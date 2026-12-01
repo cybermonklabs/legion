@@ -11,6 +11,7 @@ import type {
   DeliveryPR,
   DeliveryRun,
   DeliverySessionGroup,
+  EvalLayoutItem,
   EvalListItem,
   ProjectTimelineRow,
 } from "../../../api/types";
@@ -22,7 +23,7 @@ type Item = { readonly id: string | number };
  *  lands in one order: pull requests by merge time (`ListPullRequestsInWindow`), runs by their head
  *  commit's time, then id (`deliveryTimelineCompute`'s sort of `runs`), session groups by name,
  *  case aside (`ListSessionGroups`, `order by lower(g.name), g.id`), and `items`, which an evals
- *  view and a project-timeline view each send (`compareItems`). */
+ *  view, an evals-layout view and a project-timeline view each send (`compareItems`). */
 const ORDERS = {
   prs: (a: DeliveryPR, b: DeliveryPR) =>
     compareNullableTimestamps(a.merged_at, b.merged_at) || compareText(a.id, b.id),
@@ -45,13 +46,14 @@ export function rowTime(row: ProjectTimelineRow): string | null {
   return row.kind === "merge" ? row.merged_at : row.created_at;
 }
 
-/** The order of one list's items: an evals view's evals, which are one project's, by slug
- *  (`evals.Store.Current`'s `order by slug`), and a project-timeline view's rows newest first by
- *  their time (`rowTime`), then by kind, then by id (`compareProjectTimelineEntries`,
- *  api/project_timeline.go). A list holds one view's items, never both kinds. */
+/** The order of one list's items: an evals view's evals and an evals-layout view's, which are one
+ *  project's, by slug (`evals.Store.Current`'s `order by slug`), and a project-timeline view's rows
+ *  newest first by their time (`rowTime`), then by kind, then by id
+ *  (`compareProjectTimelineEntries`, api/project_timeline.go). A list holds one view's items,
+ *  never both kinds. */
 function compareItems(
-  a: EvalListItem | ProjectTimelineRow,
-  b: EvalListItem | ProjectTimelineRow
+  a: EvalListItem | EvalLayoutItem | ProjectTimelineRow,
+  b: EvalListItem | EvalLayoutItem | ProjectTimelineRow
 ): number {
   if ("definition" in a && "definition" in b) {
     return compareText(a.definition.slug, b.definition.slug);

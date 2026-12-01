@@ -4,19 +4,22 @@ import { Link } from "react-router-dom";
 
 import {
   type EvalKind,
+  evalsLayoutViewQuery,
   evalsViewQuery,
   legionDaemonQuery,
   projectDeliverySettingsQuery,
 } from "../../api/queries";
-import type { EvalListResponse } from "../../api/types";
+import type { EvalLayoutResponse, EvalListResponse } from "../../api/types";
 import { linkText, textMutedOnCanvas } from "../../theme/classes";
 import { buildProjectPath } from "../refs/routes";
+import { type BoxView, cardViewsOf } from "./boxViews";
 import { EvalPanelHost } from "./EvalPanel";
 import { EvalsHeader } from "./EvalsHeader";
 import { EvalsSection } from "./EvalsSection";
 import { type EvalsUrlState, useEvalsUrlState } from "./evals-url";
 import { bootWorkMayRun, firstScreenDrawn, releaseFirstPaint, releaseJobLists } from "./firstPaint";
 import type * as Later from "./laterSections";
+import { LAYOUT_KINDS } from "./layoutViews";
 import { keepLogged } from "./logged";
 import { SectionBox } from "./sectionBoxes";
 import type { LaterSectionId } from "./sectionCharts";
@@ -29,6 +32,7 @@ import { useUnservedViews } from "./unserved";
 import { useDrawnMark } from "./useDrawnMark";
 import { brushDays, useTabScopes } from "./useEvalsScope";
 import type { EvalsScope, EvalsViewSelect, EvalsViewState } from "./useEvalsViews";
+import type { LayoutViewSelect } from "./useLayoutViews";
 
 /** One section of the tab: what it is, its heading, the kinds of eval it reads, what it keeps
  *  of each page of their views (all of it where absent), and whether no eval it draws is narrowed
@@ -37,7 +41,7 @@ interface Section {
   readonly id: "cards" | "timeline" | LaterSectionId;
   readonly title: string;
   readonly kinds: readonly EvalKind[];
-  readonly select?: EvalsViewSelect;
+  readonly select?: EvalsViewSelect & LayoutViewSelect;
   readonly windowOnly?: boolean;
 }
 
@@ -132,12 +136,19 @@ function headOf(
   };
 }
 
+/** The window and compare range of a layout view's answer: the two a header reads of it. */
+function layoutHeadOf(answer: EvalLayoutResponse): Pick<EvalLayoutResponse, "window" | "compare"> {
+  return { compare: answer.compare, window: answer.window };
+}
+
 /** The header, naming the days of the first answer any of the tab's views gives, the freshness
  *  line of the delivery view's `delivery_freshness`, read at that view's last answer (plan D2),
  *  and, where the project has a Legion daemon (`daemon`), its daemon's newest read beside it (plan
  *  D23), from a view of its own the header opens with the evals views. It reads only each view's
  *  window, compare range and delivery freshness, and the delivery view's answer time, so a delta
- *  of another view that moves none of them renders no header. */
+ *  of another view that moves none of them renders no header. The layout views answer the days
+ *  too, and sooner for the kinds whose evals view is held until the first screen has painted: a
+ *  project whose only view is such a kind (every source missing) names its days from them. */
 function LiveHeader({
   daemon,
   kinds,
@@ -158,7 +169,20 @@ function LiveHeader({
     [kinds, scope]
   );
   const heads = useQueries({ queries });
-  const first = heads.find((view) => view.data !== undefined)?.data;
+  const layoutQueries = useMemo(
+    () =>
+      kinds
+        .filter((kind) => LAYOUT_KINDS.includes(kind))
+        .map((kind) => ({
+          ...evalsLayoutViewQuery({ ...scope, kind, offset: 0 }),
+          select: layoutHeadOf,
+        })),
+    [kinds, scope]
+  );
+  const layouts = useQueries({ queries: layoutQueries });
+  const first = (
+    heads.find((view) => view.data !== undefined) ?? layouts.find((view) => view.data !== undefined)
+  )?.data;
   const delivery = heads[kinds.indexOf("delivery")];
   const freshness = delivery?.data?.delivery_freshness;
   return (
@@ -206,16 +230,20 @@ function loadLaterSections(): Promise<LaterSections> {
  * (`LaterSectionContent`), into the box at its size (dispatch://INFRA-2918). So each such
  * section shows its header and its box as soon as its views answer, whether its code has loaded
  * or not, and draws its charts, and runs that code, only when the plan draws it: the plan draws
- * it only once its code is in (`useHoldDraw`). The code comes in through a state update, not
- * `lazy()`: React commits a Suspense boundary's retry no sooner than 300 ms after the last
- * fallback it showed. A load that fails is thrown from here, as `lazy()` throws it.
+ * it only once its code is in and every evals view has landed (`useHoldDraw`). The box reads
+ * `boxes`, which a layout view answers before the evals view of the kind it covers has been
+ * applied; the section it draws reads `views`, the evals views. The code comes in through a state
+ * update, not `lazy()`: React commits a Suspense boundary's retry no sooner than 300 ms after the
+ * last fallback it showed. A load that fails is thrown from here, as `lazy()` throws it.
  */
 function LaterSection({
+  boxes,
   id,
   project,
   scope,
   views,
 }: {
+  boxes: readonly BoxView[];
   id: LaterSectionId;
   project: string;
   scope: EvalsScope;
@@ -224,7 +252,7 @@ function LaterSection({
   const [code, setCode] = useState(loadedLaterSections);
   const [failure, setFailure] = useState<{ error: unknown }>();
   const drawn = useChartsDrawn();
-  useHoldDraw(code === undefined);
+  useHoldDraw(code === undefined || views.some((view) => view.status === "subscribed"));
   useEffect(() => {
     if (code !== undefined) return;
     let mounted = true;
@@ -244,26 +272,34 @@ function LaterSection({
   return code !== undefined && drawn ? (
     <code.LaterSectionContent id={id} project={project} scope={scope} views={views} />
   ) : (
-    <SectionBox id={id} scope={scope} views={views} />
+    <SectionBox id={id} scope={scope} views={boxes} />
   );
 }
 
 /** What a section draws of its views: the target cards their cards, naming the brushed days they
- *  read while the merge timeline's brush is set (`days`); every other section its box, then what
- *  its code, loaded after the cards', draws (`LaterSection`). */
+ *  read while the merge timeline's brush is set (`days`), from the views of their kinds, or, while
+ *  a kind's evals view is held, from its layout view (`cardViewsOf`); every other section its box,
+ *  then what its code, loaded after the cards', draws (`LaterSection`). */
 function drawSection(
   id: Exclude<Section["id"], "timeline">,
   project: string,
   scope: EvalsScope,
   delivery: boolean,
   days: { from: string; to: string } | null
-): (views: readonly EvalsViewState[]) => ReactNode {
+): (views: readonly EvalsViewState[], boxes: readonly BoxView[]) => ReactNode {
   if (id === "cards") {
-    return (views) => (
-      <TargetCards days={days} delivery={delivery} project={project} views={views} />
+    return (views, boxes) => (
+      <TargetCards
+        days={days}
+        delivery={delivery}
+        project={project}
+        views={cardViewsOf(views, boxes)}
+      />
     );
   }
-  return (views) => <LaterSection id={id} project={project} scope={scope} views={views} />;
+  return (views, boxes) => (
+    <LaterSection boxes={boxes} id={id} project={project} scope={scope} views={views} />
+  );
 }
 
 /**

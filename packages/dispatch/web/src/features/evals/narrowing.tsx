@@ -5,7 +5,6 @@
 import type { ReactNode } from "react";
 
 import { textMutedOnSurface } from "../../theme/classes";
-import type { EvalSeriesValues } from "./chart-model";
 import type { EvalsViewFacets } from "./useEvalsViews";
 
 /** The evals a facet but the repository, or the search, narrows: those that count pull requests,
@@ -46,11 +45,12 @@ export type Narrowing =
   | { readonly kind: "window-only" };
 
 /** What the chart of eval `slug`, drawing `series` of a view whose facets stand as `facets`, says
- *  of them; null for nothing, as with no facet set. */
+ *  of them; null for nothing, as with no facet set. `series` is any series that names the facets
+ *  it was narrowed by: the evals view's, or the layout's. */
 export function narrowingOf(
   facets: EvalsViewFacets | undefined,
   slug: string,
-  series: EvalSeriesValues | undefined
+  series: { readonly narrowed: string[] | null } | undefined
 ): Narrowing | null {
   if (facets === undefined) return null;
   if (NARROWED_EVALS[slug] !== true) return facets.set ? { kind: "window-only" } : null;

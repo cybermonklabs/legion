@@ -15,7 +15,7 @@ import { type UseQueryResult, useQueries } from "@tanstack/react-query";
 import { memo, type ReactNode, useId, useMemo } from "react";
 
 import { type EvalKind, itemsViewQuery } from "../../api/queries";
-import type { EvalItemRow, EvalItemsResponse, EvalListItem } from "../../api/types";
+import type { EvalItemRow, EvalItemsResponse, EvalLayoutItem, EvalListItem } from "../../api/types";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -25,7 +25,8 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { fieldClass } from "../delivery/WindowControl";
-import { everyEvalSizing, NO_DATA } from "./chart-model";
+import type { BoxView } from "./boxViews";
+import { type EvalRanges, everyEvalSizing, NO_DATA } from "./chart-model";
 import { JOB_LISTS, type JobListId, jobListView } from "./jobLists";
 import {
   CI_CHARTS,
@@ -70,7 +71,7 @@ import {
   traceSection,
 } from "./sectionSizes";
 import { stackHeight } from "./textLayout";
-import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
+import type { EvalsScope } from "./useEvalsViews";
 
 // ---------------------------------------------------------------------------------------------
 // The parts a section draws
@@ -277,7 +278,11 @@ function jobListBody(
 // alone (`SizedChart`, no chart model) and each tile once for the same inputs (`tileOnce`)
 
 /** The grid of the evals `drawn` (`EvalBoxes`), `rows` where each has its rows' button. */
-function evalGrid(layout: BoxLayout, drawn: readonly HeldEval[], rows: boolean): number {
+function evalGrid(
+  layout: BoxLayout,
+  drawn: readonly HeldEval<EvalRanges, EvalLayoutItem>[],
+  rows: boolean
+): number {
   return gridHeight(
     layout,
     layout.width,
@@ -299,18 +304,14 @@ function chartGrid(layout: BoxLayout, tiles: readonly ((inner: number) => number
 
 /** The grid of `kind`'s computed evals no section draws by name (`UnnamedEvals`), none where it
  *  holds none. */
-function unnamedPart(
-  layout: BoxLayout,
-  kind: EvalKind,
-  views: readonly EvalsViewState[]
-): number[] {
+function unnamedPart(layout: BoxLayout, kind: EvalKind, views: readonly BoxView[]): number[] {
   const drawn = unnamedEvals(kind, views);
   return drawn.length === 0 ? [] : [evalGrid(layout, drawn, false)];
 }
 
 /** The Legion measures' parts (`LegionSection`): its pick of the issues, every issue at first,
  *  over its charts, then its computed evals no chart names. */
-function legionParts(layout: BoxLayout, views: readonly EvalsViewState[]): number[] {
+function legionParts(layout: BoxLayout, views: readonly BoxView[]): number[] {
   const view = views.find((candidate) => candidate.kind === "legion");
   const answer = view?.answer;
   const own: number[] = [];
@@ -351,7 +352,7 @@ function legionParts(layout: BoxLayout, views: readonly EvalsViewState[]): numbe
  *  items views, then its computed evals no chart names. */
 function ciParts(
   layout: BoxLayout,
-  views: readonly EvalsViewState[],
+  views: readonly BoxView[],
   lists: readonly UseQueryResult<EvalItemsResponse>[]
 ): number[] {
   const view = views.find((candidate) => candidate.kind === "ci");
@@ -397,7 +398,7 @@ function ciParts(
 
 /** Deploys and lead time's parts (`DeploysSection`): its charts, then its computed evals no chart
  *  names. */
-function deploysParts(layout: BoxLayout, views: readonly EvalsViewState[]): number[] {
+function deploysParts(layout: BoxLayout, views: readonly BoxView[]): number[] {
   const view = views.find((candidate) => candidate.kind === "delivery");
   const answer = view?.answer;
   const own: number[] = [];
@@ -432,7 +433,7 @@ function deploysParts(layout: BoxLayout, views: readonly EvalsViewState[]): numb
 
 /** The Logged section's parts (`LoggedEvals`): its evals with their rows' buttons, or "no data"
  *  once every view has answered none. */
-function loggedParts(layout: BoxLayout, views: readonly EvalsViewState[]): number[] {
+function loggedParts(layout: BoxLayout, views: readonly BoxView[]): number[] {
   const drawn = loggedEvals(views);
   if (drawn.length > 0) return [evalGrid(layout, drawn, true)];
   return views.every((view) => view.status === "painted") ? [sectionNoDataHeight(layout)] : [];
@@ -470,7 +471,7 @@ function CiBox({
 }: {
   layout: BoxLayout | null;
   scope: EvalsScope;
-  views: readonly EvalsViewState[];
+  views: readonly BoxView[];
 }): ReactNode {
   const answered = views.some((view) => view.kind === "ci" && view.answer !== undefined);
   // The same queries while the views' answer and the scope stand, as each section's
@@ -501,7 +502,7 @@ export const SectionBox = memo(function SectionBox({
 }: {
   id: LaterSectionId;
   scope: EvalsScope;
-  views: readonly EvalsViewState[];
+  views: readonly BoxView[];
 }): ReactNode {
   const layout = useSectionLayout();
   useHoldBox(layout === null);

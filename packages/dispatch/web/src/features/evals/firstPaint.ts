@@ -1,10 +1,18 @@
 import { type QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import { releaseLiveBoot } from "../../api/live-socket";
-import { evalsViewQuery, itemsViewQuery, legionReadViewQuery } from "../../api/queries";
+import { holdLiveFrames, releaseLiveBoot } from "../../api/live-socket";
+import {
+  evalsLayoutViewQuery,
+  evalsViewQuery,
+  itemsViewQuery,
+  legionReadViewQuery,
+} from "../../api/queries";
+import type { DeliveryLiveView } from "../../api/types";
 import { firstScreenPainted, holdBootWork, releaseBootWork } from "../shell/boot-work";
+import { onceLaterShellWorkGoes } from "../shell/later-work";
 import { firstPaintViews } from "./firstPaintViews";
 import { JOB_LISTS, type JobListId } from "./jobLists";
+import { LAYOUT_KINDS } from "./layoutViews";
 
 /** The queries of the views the Evals tab's first paint reads (`firstPaintViews`). */
 function firstPaintQueries(project: string, search: URLSearchParams, now: number) {
@@ -12,6 +20,7 @@ function firstPaintQueries(project: string, search: URLSearchParams, now: number
   return {
     evals: views.evals.map(evalsViewQuery),
     jobLists: views.jobLists.map(([id, params]) => [id, itemsViewQuery(params)] as const),
+    layouts: views.layouts.map(evalsLayoutViewQuery),
     legionRead: legionReadViewQuery(views.legionRead),
   };
 }
@@ -58,7 +67,7 @@ export function holdFirstPaint(
   search: URLSearchParams,
   now: number
 ): () => void {
-  const { evals, jobLists, legionRead } = firstPaintQueries(project, search, now);
+  const { evals, jobLists, layouts, legionRead } = firstPaintQueries(project, search, now);
   const cache = queryClient.getQueryCache();
   const observed = [...evals.map((view) => view.queryKey), legionRead.queryKey].some(
     (queryKey) => (cache.find({ exact: true, queryKey })?.getObserversCount() ?? 0) > 0
@@ -75,6 +84,7 @@ export function holdFirstPaint(
   const hold: Hold = {
     views: [
       ...evals.map((view) => new QueryObserver(queryClient, view).subscribe(() => {})),
+      ...layouts.map((view) => new QueryObserver(queryClient, view).subscribe(() => {})),
       new QueryObserver(queryClient, legionRead).subscribe(() => {}),
     ],
     jobLists: new Map(
@@ -126,6 +136,46 @@ const BOOT_WORK_HOLDER = "evals-tab";
  */
 export function holdBootWorkForTab(): void {
   holdBootWork(BOOT_WORK_HOLDER);
+}
+
+/** Whether `view` is a view of kind `kind` (`evals` or `evals-layout`) of `project`: the view's
+ *  own query names its eval kind. */
+function readsKind(
+  view: DeliveryLiveView,
+  name: "evals" | "evals-layout",
+  project: string,
+  kind: string
+): boolean {
+  return (
+    view.kind === name &&
+    view.project === project &&
+    new URLSearchParams(view.query).get("kind") === kind
+  );
+}
+
+/**
+ * Keeps the frames of the evals views of each of LAYOUT_KINDS unread, as they come off the page's
+ * live socket (`holdLiveFrames`), until the tab's first screen has painted
+ * (`firstScreenDrawn`, and `BOOT_WORK_HOLD_MS` at the latest), or Dispatch refuses the layout
+ * view of the kind (an older build, which serves the tab's other views): the two largest answers
+ * of the tab, 423 and 389 KB of JSON at 84 days, are then read and applied after the first screen
+ * has painted rather than before it, in the order they arrived, a delta among them
+ * (dispatch://INFRA-2918). Until then the boxes and the Legion target cards draw from the layout
+ * views (`boxViewsOf`). The page calls it as it starts, on an address of the tab, after it holds
+ * the boot work (`holdBootWorkForTab`) and before it takes its head's socket over
+ * (`adoptLiveBoot`), whose frames are read as that socket is taken over. Of `project`'s views
+ * alone.
+ */
+export function holdTabFrames(queryClient: QueryClient, project: string): void {
+  const releases = LAYOUT_KINDS.map((kind) =>
+    holdLiveFrames(queryClient, {
+      endsOnRefusal: (view) => readsKind(view, "evals-layout", project, kind),
+      keeps: (view) => readsKind(view, "evals", project, kind),
+    })
+  );
+  onceLaterShellWorkGoes(() => {
+    for (const release of releases) release();
+  });
 }
 
 /**

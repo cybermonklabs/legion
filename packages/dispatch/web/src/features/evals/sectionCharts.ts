@@ -7,6 +7,7 @@ import type { EvalKind } from "../../api/queries";
 import type {
   EvalItemRow,
   EvalItemsResponse,
+  EvalLayoutItem,
   EvalListItem,
   EvalListResponse,
 } from "../../api/types";
@@ -22,6 +23,7 @@ import {
   categoryChartModel,
   dayChartModel,
   type EvalRanges,
+  type EvalSeriesValues,
   plural,
   type SeriesSpec,
   type SizedChart,
@@ -34,7 +36,7 @@ import { type JobListId, SLOWEST_JOBS } from "./jobLists";
 import { isLogged } from "./logged";
 import { type Narrowing, narrowingOf } from "./narrowing";
 import { TARGET_CARDS } from "./TargetCards";
-import type { EvalsViewFacets, EvalsViewState } from "./useEvalsViews";
+import type { EvalsViewFacets } from "./useEvalsViews";
 
 /** The sections below the target cards, each drawn by the code the tab loads after its first
  *  commit (`laterSections.tsx`) and, until then, by its box (`sectionBoxes.tsx`). */
@@ -43,15 +45,25 @@ export type LaterSectionId = "legion" | "ci" | "deploys" | "logged";
 const MEDIAN: ChartStatistic = { id: "median", label: "Median" };
 const P90: ChartStatistic = { id: "p90", label: "p90" };
 
-/** The charts of `specs`, in order, whose evals `view` holds, each with its eval. */
-export function heldCharts<Spec extends { readonly slug: string }>(
-  view: EvalsViewState,
-  specs: readonly Spec[]
-): { spec: Spec; item: EvalListItem }[] {
+/** The charts of `specs`, in order, whose evals `view` holds, each with its eval: the evals
+ *  view's, or the layout's that a box is sized from. */
+export function heldCharts<
+  Spec extends { readonly slug: string },
+  Item extends { readonly definition: { readonly slug: string } },
+>(view: { readonly items: readonly Item[] }, specs: readonly Spec[]): { spec: Spec; item: Item }[] {
   return specs.flatMap((spec) => {
     const item = view.items.find((candidate) => candidate.definition.slug === spec.slug);
     return item === undefined ? [] : [{ item, spec }];
   });
+}
+
+/** An eval's series by name, each with the day its input began: all a Legion chart's bars read
+ *  of an eval to know which roles it draws, which the evals view's item and the layout's both
+ *  state. */
+interface NamedSeries {
+  readonly series:
+    | readonly { readonly series: string; readonly data_since: string | null }[]
+    | null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -139,7 +151,7 @@ export interface RoleChart {
  * a day row (`data_since`: the eval registers each such role's bar in every cut), by name and
  * labelled by it; then the no-role bar.
  */
-export function chartRoles(chart: RoleChart, item: EvalListItem, cut: Cut): readonly Category[] {
+export function chartRoles(chart: RoleChart, item: NamedSeries, cut: Cut): readonly Category[] {
   const { noRole, roles } = chart;
   if (noRole === undefined) return roles;
   const own = new Set([...roles, noRole].map(({ name }) => name));
@@ -323,7 +335,7 @@ function legionDaySeries(chart: DayChart, cut: Cut): ChartSeriesSpec[] {
 }
 
 /** A Legion chart's bars by role, each role's series in `cut` (`chartRoles`). */
-function legionCategories(chart: RoleChart, item: EvalListItem, cut: Cut): Category[] {
+function legionCategories(chart: RoleChart, item: NamedSeries, cut: Cut): Category[] {
   return chartRoles(chart, item, cut).map((role) => ({ ...role, name: inCut(role.name, cut) }));
 }
 
@@ -362,11 +374,11 @@ export function legionChartModel(
       );
 }
 
-/** What a box sizes a Legion chart of `item` by (`SizedChart`): the series `legionChartModel`
- *  draws, read with no chart model. */
+/** What a box sizes a Legion chart of `item`, an eval of the layout, by (`SizedChart`): the series
+ *  `legionChartModel` draws, read with no chart model. */
 export function legionChartSizing(
   chart: DayChart | RoleChart,
-  item: EvalListItem,
+  item: EvalLayoutItem,
   answer: EvalRanges,
   cut: Cut
 ): SizedChart | null {
@@ -377,12 +389,16 @@ export function legionChartSizing(
 }
 
 /** The count a Legion chart's headline links to the issues of (`legionHeadline`), read from
- *  `item` with no chart model: its links' series' window figure of their statistic, 0 where it
- *  states none; null for a chart by role, one with no such link, or one whose eval holds no
- *  series of its links. */
+ *  `item`, the evals view's or the layout's, with no chart model: its links' series' window figure
+ *  of their statistic, 0 where it states none; null for a chart by role, one with no such link,
+ *  or one whose eval holds no series of its links. */
 export function legionHeadlineCount(
   chart: DayChart | RoleChart,
-  item: EvalListItem,
+  item: {
+    readonly series:
+      | readonly { readonly series: string; readonly window: EvalSeriesValues["window"] }[]
+      | null;
+  },
   cut: Cut
 ): number | null {
   if (chart.by === "role" || chart.links === undefined) return null;
@@ -470,7 +486,7 @@ export function ciChartModel(
 
 /** What a box sizes a CI eval's timing chart by (`SizedChart`), read with no chart model. */
 export function ciChartSizing(
-  item: EvalListItem,
+  item: EvalLayoutItem,
   answer: EvalRanges,
   title: string
 ): SizedChart | null {
@@ -480,7 +496,7 @@ export function ciChartSizing(
 /** Whether a CI eval's `minutes` series has any input yet (a `data_since`): one with none draws
  *  "no data" with no figure, since the deploy source names no job of the eval's, or the job it
  *  names has not run (spec R18). */
-export function ciChartBegun(item: EvalListItem): boolean {
+export function ciChartBegun(item: NamedSeries): boolean {
   return (item.series ?? []).some(
     (series) => series.series === "minutes" && series.data_since !== null
   );
@@ -724,7 +740,7 @@ export function deployChartModel(
 /** What a box sizes a delivery chart of `item` by (`SizedChart`), read with no chart model. */
 export function deployChartSizing(
   chart: DeployChart,
-  item: EvalListItem,
+  item: EvalLayoutItem,
   answer: EvalRanges
 ): SizedChart | null {
   return sizedDayChart(answer, item, { name: chart.slug, title: chart.title }, [
@@ -737,7 +753,11 @@ export function deployChartSizing(
 export function deployNarrowing(
   facets: EvalsViewFacets | undefined,
   chart: DeployChart,
-  item: EvalListItem
+  item: {
+    readonly series:
+      | readonly { readonly series: string; readonly narrowed: string[] | null }[]
+      | null;
+  }
 ): Narrowing | null {
   return narrowingOf(
     facets,
@@ -766,15 +786,27 @@ const NAMED: Readonly<Record<EvalKind, ReadonlySet<string>>> = {
   ),
 };
 
-/** One eval drawn in a box of its own, with the answer of the view that holds it. */
-export interface HeldEval {
-  readonly answer: EvalListResponse;
-  readonly item: EvalListItem;
+/** One eval drawn in a box of its own, with the answer of the view that holds it: of the evals
+ *  view, its list page, and of the layout a box is sized from, the ranges it answered. */
+export interface HeldEval<Answer extends EvalRanges = EvalListResponse, Item = EvalListItem> {
+  readonly answer: Answer;
+  readonly item: Item;
+}
+
+/** What the evals a section draws are read from: a view's kind, its answer once it has one, and
+ *  its evals. */
+interface HeldView<Answer extends EvalRanges, Item> {
+  readonly kind: EvalKind;
+  readonly answer: Answer | undefined;
+  readonly items: readonly Item[];
 }
 
 /** The computed evals of `kind`'s view no section draws by name, which that kind's section draws
  *  after its own charts (plan D7, spec R19); none before the view answers. */
-export function unnamedEvals(kind: EvalKind, views: readonly EvalsViewState[]): HeldEval[] {
+export function unnamedEvals<
+  Answer extends EvalRanges,
+  Item extends { readonly definition: { readonly slug: string; readonly source: string } },
+>(kind: EvalKind, views: readonly HeldView<Answer, Item>[]): HeldEval<Answer, Item>[] {
   const view = views.find((candidate) => candidate.kind === kind);
   const answer = view?.answer;
   if (view === undefined || answer === undefined) return [];
@@ -785,7 +817,10 @@ export function unnamedEvals(kind: EvalKind, views: readonly EvalsViewState[]): 
 
 /** Every eval the Logged section's views keep, of the views that have answered, in the order the
  *  list read answers a project's evals: by slug, byte by byte (collate "C"). */
-export function loggedEvals(views: readonly EvalsViewState[]): HeldEval[] {
+export function loggedEvals<
+  Answer extends EvalRanges,
+  Item extends { readonly definition: { readonly slug: string } },
+>(views: readonly HeldView<Answer, Item>[]): HeldEval<Answer, Item>[] {
   return views
     .flatMap(({ answer, items }) =>
       answer === undefined ? [] : items.map((item) => ({ answer, item }))
@@ -800,7 +835,10 @@ export function loggedEvals(views: readonly EvalsViewState[]): HeldEval[] {
 }
 
 /** What an eval's box says of it under its chart: its unit, and its target or that it has none. */
-export function evalFacts(item: EvalListItem): string {
+export function evalFacts(item: {
+  readonly definition: { readonly unit: string };
+  readonly verdict: EvalListItem["verdict"];
+}): string {
   const { unit } = item.definition;
   const target = targetOf(item.verdict);
   return `${unit === "" ? "" : `in ${unit} \u00b7 `}${target === null ? "no target" : `target ${targetLabel(target)}`}`;

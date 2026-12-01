@@ -3,6 +3,7 @@ import { type ReactNode, useId, useRef } from "react";
 import type { EvalKind } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnCanvas } from "../../theme/classes";
+import { type BoxView, boxViewsOf } from "./boxViews";
 import { WINDOW_ONLY } from "./narrowing";
 import { SectionCharts, useSectionDraw } from "./sectionDraw";
 import { UnservedViews } from "./unserved";
@@ -14,6 +15,7 @@ import {
   type EvalsViewStatus,
   useEvalsViews,
 } from "./useEvalsViews";
+import { type LayoutViewSelect, useLayoutViews } from "./useLayoutViews";
 
 /** A section's own state: `failed` while any of its views is refused, else `subscribed` while any
  *  has not answered, else `painted`. */
@@ -31,11 +33,20 @@ function sectionState(statuses: readonly EvalsViewStatus[]): SectionState {
  * only the sections that draw something it moved. While a view has not answered the section says
  * so on a line of its own; a refused view shows its error with Retry. While the server does not
  * serve the tab's views (`unserved`, `useUnservedViews`), a section that has not painted says so
- * in place of both. What the section draws of its views is `children`'s (the target cards draw
- * their cards, each as its own view lands). A section of evals no facet narrows (`windowOnly`)
- * says "window and repository only" under its heading while a facet or the search is set (plan
- * D3). A section shown only once it holds an eval (`untilHeld`) draws nothing before, while its
- * views stay open, unless the server does not serve them or refuses them.
+ * in place of both. What the section draws of its views is `children`'s: the target cards draw
+ * their cards, each as its own view lands, and the other sections their box and then their charts.
+ * A section of evals no facet narrows (`windowOnly`) says "window and repository only" under its
+ * heading while a facet or the search is set (plan D3). A section shown only once it holds an eval
+ * (`untilHeld`) draws nothing before, while its views stay open, unless the server does not serve
+ * them or refuses them.
+ *
+ * Each kind's evals are read from two views where it has a layout view (`useLayoutViews`,
+ * `boxViewsOf`): the evals view, which the page applies only once its first screen has painted,
+ * and the small layout view that is sized from the same evals. The section's box state (`boxes`)
+ * is read from whichever has answered, so the section is settled, shows its box, says "loading…"
+ * or hides as soon as one has, and its box has the size it has once drawn, whichever view
+ * answered; `data-state` is the evals views' own. A section that shows its box but whose evals
+ * views have not all answered draws nothing in it until they have (`LaterSection`).
  *
  * Once every view has answered or been refused (or none is served), and nothing in it holds its
  * box back (a CI job list still out, `useHoldBox`), the section shows its header and its box: the
@@ -61,16 +72,17 @@ export function EvalsSection({
   untilHeld = false,
   windowOnly = false,
 }: {
-  /** Draws the section's views, each as it stands. */
-  children: (views: readonly EvalsViewState[]) => ReactNode;
+  /** Draws the section's views, each as it stands, and the boxes' views of them. */
+  children: (views: readonly EvalsViewState[], boxes: readonly BoxView[]) => ReactNode;
   id: string;
   /** The kinds of eval the section reads, each its own view. */
   kinds: readonly EvalKind[];
   /** Whether the section is the page's first, which draws its charts with its box. */
   leads?: boolean;
   scope: EvalsScope;
-  /** What the section keeps of each page; all of it where absent. */
-  select?: EvalsViewSelect;
+  /** What the section keeps of each page, of the evals views and of the layout views; all of it
+   *  where absent. */
+  select?: EvalsViewSelect & LayoutViewSelect;
   title: string;
   /** Whether the server refused one of the tab's views as a frame it cannot read. */
   unserved?: boolean;
@@ -83,19 +95,27 @@ export function EvalsSection({
   const headingId = useId();
   const element = useRef<HTMLElement>(null);
   const views = useEvalsViews(scope, kinds, select);
+  const layouts = useLayoutViews(scope, kinds, select);
+  const boxes = boxViewsOf(views, layouts);
   const state = sectionState(views.map((view) => view.status));
-  const notServed = unserved && state !== "painted";
+  // The box state: where each kind's box reads its evals from (`boxViewsOf`), which settles the
+  // section, hides it, and says whether its views are out, as `state` did before the layout view.
+  const boxState = sectionState(boxes.map((box) => box.status));
+  const notServed = unserved && boxState !== "painted";
   const hidden =
-    untilHeld && !notServed && state !== "failed" && views.every((view) => view.items.length === 0);
-  // Its size is its last once every view has answered or been refused, or none is served.
-  const settled = state !== "subscribed" || notServed;
+    untilHeld &&
+    !notServed &&
+    boxState !== "failed" &&
+    boxes.every((box) => box.items.length === 0);
+  // Its size is its last once every box has been read or refused, or none is served.
+  const settled = boxState !== "subscribed" || notServed;
   const draw = useSectionDraw(element, {
     box: settled && !hidden,
     boxMark: `dispatch:evals-section-box:${id}`,
     leads,
     settled,
   });
-  useDrawnMark(`dispatch:evals-section:${id}`, state === "painted" && !hidden && draw.drawn);
+  useDrawnMark(`dispatch:evals-section:${id}`, boxState === "painted" && !hidden && draw.drawn);
   if (hidden) return null;
   return (
     <section
@@ -115,7 +135,7 @@ export function EvalsSection({
         </p>
       ) : null}
       {notServed ? <UnservedViews what={title} /> : null}
-      {state === "failed" && !notServed ? (
+      {boxState === "failed" && !notServed ? (
         <QueryError
           message={`${title}: could not load.`}
           onRetry={() => {
@@ -123,12 +143,12 @@ export function EvalsSection({
           }}
         />
       ) : null}
-      {state === "subscribed" && !notServed ? (
+      {boxState === "subscribed" && !notServed ? (
         <p className={`text-sm ${textMutedOnCanvas}`} role="status">
           {title}: loading…
         </p>
       ) : null}
-      <SectionCharts draw={draw}>{children(views)}</SectionCharts>
+      <SectionCharts draw={draw}>{children(views, boxes)}</SectionCharts>
     </section>
   );
 }

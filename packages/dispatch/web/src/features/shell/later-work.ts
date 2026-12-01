@@ -42,7 +42,7 @@ function laterShellReads(): QueryKey[] {
 /** Calls `run` once, as soon as no route holds the shell's later work (`laterShellWorkHeld`): at
  *  once where none does now. Answers the call's removal, which leaves `run` uncalled if it has not
  *  run yet. */
-function onceLaterShellWorkGoes(run: () => void): () => void {
+export function onceLaterShellWorkGoes(run: () => void): () => void {
   let done = false;
   const check = () => {
     if (done || laterShellWorkHeld()) return;

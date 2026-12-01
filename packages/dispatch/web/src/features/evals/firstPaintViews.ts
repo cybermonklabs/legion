@@ -6,7 +6,12 @@
 // imports React or the query cache: `web/vite.config.ts` writes `bootFirstPaint` into the head
 // whole.
 import { startLiveBoot } from "../../api/live-boot";
-import { evalsLiveView, itemsLiveView, legionReadLiveView } from "../../api/live-views";
+import {
+  evalsLayoutLiveView,
+  evalsLiveView,
+  itemsLiveView,
+  legionReadLiveView,
+} from "../../api/live-views";
 import type { EvalKind, EvalsViewParams, ItemsViewParams } from "../../api/queries";
 import type { DeliveryLiveView } from "../../api/types";
 import {
@@ -17,6 +22,7 @@ import {
   readWindow,
 } from "../delivery/lib/window";
 import { JOB_LISTS, type JobListId, jobListView } from "./jobLists";
+import { LAYOUT_KINDS } from "./layoutViews";
 
 /**
  * The kinds whose evals views the Evals tab's first render opens: every kind, since the reads that
@@ -29,6 +35,9 @@ const FIRST_PAINT_KINDS: readonly EvalKind[] = ["delivery", "legion", "ci", "exp
 export interface FirstPaintViews {
   /** One evals view of each of FIRST_PAINT_KINDS. */
   readonly evals: readonly EvalsViewParams[];
+  /** One layout view of each of LAYOUT_KINDS (`layoutViews.ts`), over the evals views' scope: the
+   *  small answer the boxes are sized from while those kinds' evals views are held. */
+  readonly layouts: readonly EvalsViewParams[];
   /** The CI section's two job lists' items views. */
   readonly jobLists: readonly (readonly [JobListId, ItemsViewParams])[];
   /** The project whose daemon's newest read the header's legion-read view reads. */
@@ -39,11 +48,12 @@ export interface FirstPaintViews {
  * The live views the Evals tab of `project` opens for its first paint at an address whose query is
  * `search`, at `now`: one evals view of each of FIRST_PAINT_KINDS over the header's window, its
  * compare range and the repositories the address names, none narrowed, since the first paint is
- * never narrowed (plan D25, `useTabScopes`), and the header's legion-read view (plan D23), which
- * its first render opens; and the CI section's two job lists' items views, which the lists open
- * only once the CI evals view has answered (`CiHealth`). They are the views `useEvalsScope`,
- * `useEvalsViews` and the job lists build from the same address, so the tab takes over their
- * subscriptions rather than opening its own.
+ * never narrowed (plan D25, `useTabScopes`), the layout view of each of LAYOUT_KINDS over the same
+ * scope, which Dispatch answers from the read of the evals view of that kind, and the header's
+ * legion-read view (plan D23), which its first render opens; and the CI section's two job lists'
+ * items views, which the lists open only once the CI evals view has answered (`CiHealth`). They
+ * are the views `useEvalsScope`, `useEvalsViews`, `useLayoutViews` and the job lists build from
+ * the same address, so the tab takes over their subscriptions rather than opening its own.
  */
 export function firstPaintViews(
   project: string,
@@ -60,6 +70,7 @@ export function firstPaintViews(
   };
   return {
     evals: FIRST_PAINT_KINDS.map((kind) => ({ ...scope, kind, offset: 0 })),
+    layouts: LAYOUT_KINDS.map((kind) => ({ ...scope, kind, offset: 0 })),
     jobLists: JOB_LISTS.map((id) => [id, jobListView(id, scope)] as const),
     legionRead: project,
   };
@@ -81,10 +92,13 @@ export function evalsTabProject(pathname: string): string | null {
   }
 }
 
-/** The views of the tab's first paint (`firstPaintViews`) as the live socket subscribes them. */
+/** The views of the tab's first paint (`firstPaintViews`) as the live socket subscribes them: the
+ *  evals views, then the layout views, so each evals view is subscribed before the layout view
+ *  that follows it (`evals-layout` follows the evals view of its query, as Dispatch holds it). */
 export function firstPaintLiveViews(views: FirstPaintViews): DeliveryLiveView[] {
   return [
     ...views.evals.map(evalsLiveView),
+    ...views.layouts.map(evalsLayoutLiveView),
     ...views.jobLists.map(([, params]) => itemsLiveView(params)),
     legionReadLiveView(views.legionRead),
   ];

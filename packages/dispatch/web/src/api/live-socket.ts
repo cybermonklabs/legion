@@ -1,6 +1,6 @@
 // The page's one live socket: one websocket to `GET /ws/live` per query client, over which every
 // live subscription of the page runs. The live-owned queries (`meta.live`: `api/queries.ts`'s
-// legion-read view and the Evals tab's evals, items and project-timeline views, and
+// legion-read view and the Evals tab's evals, evals-layout, items and project-timeline views, and
 // `api/legion-issue.ts`'s legion_issue view) subscribe to their views (LEGION-690): Dispatch
 // answers each with a snapshot, the matching GET route's body, and
 // from then on sends only what changed, and this client writes both into the query cache with
@@ -17,11 +17,14 @@
 // a retired build with 4002: the page stops reconnecting and asks the shell for a reload. A page of
 // the Evals tab opens its socket from its head, before its code has loaded, and subscribes the
 // tab's first views there (`live-boot.ts`); the page's socket takes that socket over as the page
-// starts (`adoptLiveBoot`), and gives each view's query the head's subscription of it.
+// starts (`adoptLiveBoot`), and gives each view's query the head's subscription of it. A page of the
+// Evals tab keeps the frames of its two largest views unparsed until its first screen has painted
+// (`holdLiveFrames`), and reads them, in the order they arrived, once it has.
 import {
   type AgentStreamResponder,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
+  LIVE_SOCKET_WEB_BUILD_PARAM,
 } from "@legion/contracts";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
@@ -284,6 +287,80 @@ export function projectDeployRunKey(project: string, repo: string, id: number) {
   return ["project-deploy-run", project, repo, id] as const;
 }
 
+/** The address of a socket the page opens: the live route, naming the page's build where it has
+ *  one (`runningBuild`), since a browser sets no header on a websocket. */
+function pageSocketUrl(): string {
+  const build = runningBuild();
+  return liveSocketUrl(
+    build === "" ? "" : `?${new URLSearchParams({ [LIVE_SOCKET_WEB_BUILD_PARAM]: build })}`
+  );
+}
+
+/** What keeps the frames of some of a client's delivery subscriptions unread (`holdLiveFrames`):
+ *  its snapshots and deltas, and the errors and ends that follow them, are held as they came off
+ *  the socket, unparsed, and read in the order they arrived once nothing keeps them. */
+export interface FrameHold {
+  /** Whether the frames of a subscription to `view` are kept. */
+  readonly keeps: (view: DeliveryLiveView) => boolean;
+  /** Whether Dispatch refusing a subscription to `view` ends the hold. */
+  readonly endsOnRefusal: (view: DeliveryLiveView) => boolean;
+}
+
+/** A frame kept for subscription `sub`, as it came off the socket. */
+interface KeptFrame {
+  readonly sub: string;
+  readonly data: unknown;
+}
+
+/** What one client's sockets keep frames for (`holdLiveFrames`): the holds standing, and each
+ *  socket's reading of the frames it kept, which a hold calls as it ends. */
+interface ClientHolds {
+  readonly holds: Set<FrameHold>;
+  readonly readers: Set<() => void>;
+}
+
+const clientHolds = new WeakMap<QueryClient, ClientHolds>();
+
+/** `queryClient`'s holds, made on first use. */
+function holdsOf(queryClient: QueryClient): ClientHolds {
+  let held = clientHolds.get(queryClient);
+  if (held === undefined) {
+    held = { holds: new Set(), readers: new Set() };
+    clientHolds.set(queryClient, held);
+  }
+  return held;
+}
+
+/** The start of every frame Dispatch writes of one subscription: its type, then its `sub`
+ *  (`DeliveryLiveSnapshot`, `DeliveryLiveDelta`, `LiveEnded` and `LiveError` in
+ *  api/live_frames.go, whose fields are written in that order). */
+const FRAME_PREFIX = /^\{"type":"([a-z_]+)","sub":"([^"\\]*)"/;
+
+/** The type and the subscription `data`, a frame off the socket, names: read from its first
+ *  bytes, with no parse of the frame. A frame that does not start so (another order of fields,
+ *  which Dispatch does not write) is parsed for them when it names a sub at all. Undefined for a
+ *  frame that names none, and for one that is not JSON, which the frame's own reading reports. */
+function subOfFrame(data: unknown): { readonly type: string; readonly sub: string } | undefined {
+  const text = String(data);
+  const prefix = FRAME_PREFIX.exec(text);
+  if (prefix !== null) return { sub: prefix[2] ?? "", type: prefix[1] ?? "" };
+  if (!text.includes('"sub"')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const { sub, type } = parsed as { sub?: unknown; type?: unknown };
+    return typeof sub === "string" && typeof type === "string" ? { sub, type } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the page can do without a view of this kind: a process that does not serve it (an
+ *  older build, while a release rolls out) refuses it alone. The page falls back to what it
+ *  does without it, so the refusal fails that subscription and nothing else: the socket stays,
+ *  and no other view of the tab is refused with it. */
+const optionalView = (view: DeliveryLiveView): boolean => view.kind === "evals-layout";
+
 /** The performance mark a delivery subscription's snapshot sets once its frame is parsed
  *  (`onSnapshot`), which a browser measurement of the page reads (packages/envoy's
  *  evalbench/tab/paint.ts observes every `dispatch:` mark); nothing else does. Each snapshot
@@ -313,6 +390,7 @@ export function createLiveSocket(
   boot: LiveBoot | null = null
 ): LiveSocket {
   const cache = queryClient.getQueryCache();
+  const { holds, readers } = holdsOf(queryClient);
   const subs = new Map<string, Subscription>();
   const byHash = new Map<string, DeliverySubscription>();
   /** The views the head subscribed that no query has taken over, by `viewKey`. */
@@ -339,6 +417,8 @@ export function createLiveSocket(
   let lastFrameAt = 0;
   let signInCheckedAt = Number.NEGATIVE_INFINITY;
   let nextId = 0;
+  /** The frames kept for a subscription a hold keeps (`FrameHold`), in the order they arrived. */
+  let kept: KeptFrame[] = [];
 
   const update = (next: Partial<LiveSocketState>) => {
     current = { ...current, ...next };
@@ -522,13 +602,25 @@ export function createLiveSocket(
     // A subscription that already answered fails as a failed refetch does, keeping its data. It
     // stays subscribed: Dispatch answers it again once it can (a configuration saved, say).
     const query = cache.find({ exact: true, queryKey: sub.queryKey });
-    query?.setState({
-      ...query.state,
-      error: failure,
-      errorUpdateCount: query.state.errorUpdateCount + 1,
-      errorUpdatedAt: Date.now(),
-      fetchFailureReason: failure,
-      status: "error",
+    if (query === undefined) return;
+    const fail = () =>
+      query.setState({
+        ...query.state,
+        error: failure,
+        errorUpdateCount: query.state.errorUpdateCount + 1,
+        errorUpdatedAt: Date.now(),
+        fetchFailureReason: failure,
+        status: "error",
+      });
+    if (query.state.fetchStatus !== "fetching") return fail();
+    // Its snapshot was applied in this very turn, as the frames a hold kept are, and its first
+    // load has not landed in the query: the landing would clear the failure, which is therefore
+    // written once the load has left the query.
+    const stop = cache.subscribe((event) => {
+      if (event.query !== query) return;
+      if (event.type !== "removed" && query.state.fetchStatus === "fetching") return;
+      stop();
+      if (event.type !== "removed") fail();
     });
   };
 
@@ -551,9 +643,14 @@ export function createLiveSocket(
       console.error("live socket: Dispatch refused a frame this page sent", frame);
       return;
     }
+    const view = sub.kind === "delivery" || sub.kind === "unclaimed" ? sub.view : undefined;
+    const optional = view !== undefined && optionalView(view);
     switch (sub.kind) {
       case "delivery":
         failDelivery(sub, frame);
+        // Dispatch holds no subscription it refused: one the page can do without is let go, so
+        // no later socket sends it again to a process that refuses it again.
+        if (optional) remove(sub, false);
         break;
       case "unclaimed":
         // Refused before its snapshot, it fails the query that takes it over, as that query's own
@@ -575,11 +672,14 @@ export function createLiveSocket(
         resendLater(sub);
         break;
     }
+    // A view whose frames a hold keeps, that Dispatch refuses, has nothing to wait for.
+    if (view !== undefined) releaseHolds((hold) => hold.endsOnRefusal(view));
     // While a release rolls out, the process this socket reached can be of an older build that
     // cannot serve a frame this page sends (a frame type or a view kind it does not know). Each
     // reconnect may reach another process, so the page closes the socket and reconnects through
-    // the lost socket's backoff, and the reconnect subscribes again.
-    if (frame.code === "INVALID_FRAME") refused();
+    // the lost socket's backoff, and the reconnect subscribes again. Not for a view the page can
+    // do without (`optionalView`): the process serves the rest, and the socket stays.
+    if (frame.code === "INVALID_FRAME" && !optional) refused();
   };
 
   /** Closes the socket a process refused a frame on and reconnects as a lost socket does, with
@@ -590,8 +690,8 @@ export function createLiveSocket(
     retryLater();
   };
 
-  const receive = (data: unknown) => {
-    lastFrameAt = Date.now();
+  /** Reads `data`, a frame as it came off the socket, and handles it. */
+  const handle = (data: unknown) => {
     let parsed: unknown;
     try {
       parsed = JSON.parse(String(data));
@@ -642,6 +742,63 @@ export function createLiveSocket(
     }
   };
 
+  /** Whether any hold keeps the frames of a subscription to `view`. */
+  const heldView = (view: DeliveryLiveView): boolean => {
+    for (const hold of holds) if (hold.keeps(view)) return true;
+    return false;
+  };
+
+  /** Keeps `data`, a frame off the socket, where a hold keeps it, unread: a snapshot or a delta
+   *  of a subscription a hold keeps, and an error or an end of one whose frames are kept already,
+   *  so that everything of it is read in the order it arrived. Any other frame is read at once, an
+   *  error among them: a refusal of a view stands for the view, whatever it held. */
+  const keepWhileHeld = (data: unknown): boolean => {
+    if (holds.size === 0) return false;
+    const named = subOfFrame(data);
+    if (named === undefined) return false;
+    const sub = subs.get(named.sub);
+    if (sub === undefined || (sub.kind !== "delivery" && sub.kind !== "unclaimed")) return false;
+    const keeps =
+      named.type === "snapshot" || named.type === "delta"
+        ? heldView(sub.view)
+        : (named.type === "error" || named.type === "ended") &&
+          kept.some((frame) => frame.sub === named.sub);
+    if (keeps) kept.push({ data, sub: named.sub });
+    return keeps;
+  };
+
+  const receive = (data: unknown) => {
+    lastFrameAt = Date.now();
+    if (!keepWhileHeld(data)) handle(data);
+  };
+
+  const applyKept = () => {
+    // The frames of a subscription no hold keeps now are read in the order they arrived, those of
+    // one the page dropped meanwhile not at all; the rest stay kept.
+    const ready: KeptFrame[] = [];
+    kept = kept.filter((frame) => {
+      const sub = subs.get(frame.sub);
+      if (sub === undefined) return false;
+      if ((sub.kind === "delivery" || sub.kind === "unclaimed") && heldView(sub.view)) return true;
+      ready.push(frame);
+      return false;
+    });
+    for (const frame of ready) handle(frame.data);
+  };
+  readers.add(applyKept);
+
+  /** Ends each hold of this client that `ends` names, and reads what it kept. */
+  const releaseHolds = (ends: (hold: FrameHold) => boolean) => {
+    let released = false;
+    for (const hold of [...holds]) {
+      if (ends(hold)) {
+        holds.delete(hold);
+        released = true;
+      }
+    }
+    if (released) applyKept();
+  };
+
   /** Every event feed subscription may have missed events by its next send. */
   const markGap = () => {
     for (const sub of subs.values()) if (sub.kind === "events") sub.gap = true;
@@ -676,6 +833,9 @@ export function createLiveSocket(
     // A view the head subscribed that no query has taken over goes with the socket it was sent on:
     // a query of it subscribes it on the next.
     dropUnclaimed(false);
+    // What it kept is lost with it: a snapshot kept for a hold is not applied, so the next socket
+    // subscribes it again with no resume.
+    kept = [];
     stopSilenceCheck?.();
     stopSilenceCheck = undefined;
     return detached;
@@ -763,7 +923,7 @@ export function createLiveSocket(
 
   const open = () => {
     cancelReconnect = undefined;
-    attach(new WebSocket(liveSocketUrl(runningBuild())));
+    attach(new WebSocket(pageSocketUrl()));
   };
 
   const lost = (code: number) => {
@@ -867,6 +1027,7 @@ export function createLiveSocket(
     if (sub.kind === "unclaimed" && unclaimed.get(sub.key) === sub) unclaimed.delete(sub.key);
     if (sub.kind === "delivery" || sub.kind === "unclaimed") {
       performance.clearMarks(snapshotMark(sub.id));
+      kept = kept.filter((frame) => frame.sub !== sub.id);
     }
     // Told even for a feed waiting out a backoff: Dispatch holds a subscription whose events
     // ended against the socket's cap of them until it is unsubscribed, and a page that never
@@ -961,9 +1122,16 @@ export function createLiveSocket(
         view,
       };
       byHash.set(hash, sub);
+      // The first load settles with what the cache holds by then rather than with the snapshot's
+      // body: frames applied in the turn the snapshot was, as the frames a hold kept are, have
+      // moved the cache on, and the load's own write of the snapshot would put it back.
+      const firstLoad = () =>
+        pending.promise.then(
+          (snapshot) => queryClient.getQueryData<DeliveryLiveBody>(queryKey) ?? snapshot
+        );
       if (head === undefined) {
         add(sub);
-        return pending.promise;
+        return firstLoad();
       }
       // The head's subscription of this view becomes this query's: Dispatch holds it already, so
       // nothing is sent, and what Dispatch has sent of it settles the first load.
@@ -975,9 +1143,11 @@ export function createLiveSocket(
       }
       if (head.refusal !== undefined) {
         sub.pending = null;
+        // Dispatch holds no subscription it refused: one the page can do without is let go.
+        if (optionalView(view)) remove(sub, false);
         return Promise.reject(head.refusal);
       }
-      return pending.promise;
+      return firstLoad();
     },
     grow(queryKey, view) {
       const sub = byHash.get(hashKey(queryKey));
@@ -1029,6 +1199,8 @@ export function createLiveSocket(
       reportAgentSubscriptions();
       byHash.clear();
       unclaimed.clear();
+      kept = [];
+      readers.delete(applyKept);
       shutDown();
     },
   };
@@ -1064,6 +1236,21 @@ export function adoptLiveBoot(queryClient: QueryClient): void {
  *  over (`LiveSocket.releaseUnclaimed`). Asking opens no socket. */
 export function releaseLiveBoot(queryClient: QueryClient): void {
   sockets.get(queryClient)?.releaseUnclaimed();
+}
+
+/** Keeps the frames of the delivery subscriptions of `queryClient`'s live socket that `hold`
+ *  names unread, as they come off the socket, until the returned release, or until Dispatch
+ *  refuses a view `hold` ends on (`FrameHold.endsOnRefusal`): each is then read in the order it
+ *  arrived, as a frame off the socket is. The page calls it before it adopts its head's socket
+ *  (`adoptLiveBoot`), whose frames are read as that socket is taken over. A subscription whose
+ *  frames are kept answers nothing, and a query of it stays loading, until the release. */
+export function holdLiveFrames(queryClient: QueryClient, hold: FrameHold): () => void {
+  const { holds, readers } = holdsOf(queryClient);
+  holds.add(hold);
+  return () => {
+    if (!holds.delete(hold)) return;
+    for (const read of [...readers]) read();
+  };
 }
 
 /** Whether `queryClient`'s live feed is up: its socket open and the event feed's subscription on

@@ -5,6 +5,7 @@ import { surfaceBg, textMutedOnSurface } from "../../theme/classes";
 import { targetLabel } from "../delivery/lib/target";
 import { lastUtcDate, utcDate } from "../delivery/lib/window";
 import { TargetBadge } from "../delivery/TargetBadge";
+import type { CardView } from "./boxViews";
 import {
   type ChartModel,
   type ChartStatistic,
@@ -17,7 +18,6 @@ import { PerDayBars, PerDaySpread } from "./chart-renderers";
 import { EvalChart, TILE } from "./EvalChart";
 import { IssuesLinkControl, readIssueKeys, useIssuesLink } from "./issue-links";
 import { NarrowedChart, narrowingOf } from "./narrowing";
-import type { EvalsViewState } from "./useEvalsViews";
 
 /** One target card: the eval it draws, the view it reads, its chart, and the statistics of the
  *  eval's primary series its table holds, those of `headline` standing beside the chart. */
@@ -153,7 +153,7 @@ interface TargetCardProps {
   days: { from: string; to: string } | null;
   project: string;
   spec: CardSpec;
-  view: EvalsViewState;
+  view: CardView;
 }
 
 /** One target card: its eval's primary series as a chart (`EvalChart`), its verdict's badge
@@ -292,7 +292,9 @@ const TargetCard = memo(
  * primary series from the delivery or the Legion view, judged by its target (`lib/target.ts`),
  * with its change against the compare range, "no data", "no data before <day>" and the default-
  * repository note (`EvalChart`), and the P0 link to the issues it counts. Each card paints
- * as its own view lands. A card of a view the tab does not read (no Legion daemon) is not drawn,
+ * as its own view lands; while the Legion evals view is held until the tab's first screen has
+ * painted, the two Legion cards draw from the layout view's `card`, the same series
+ * (`cardViewsOf`). A card of a view the tab does not read (no Legion daemon) is not drawn,
  * and a delivery card is not drawn while `delivery` is off, though its eval is in the view (spec
  * R5). While the merge timeline's brush is set, the views are of the days it touches, which each
  * card names (`days`, decision 3).
@@ -307,7 +309,7 @@ export function TargetCards({
   days?: { from: string; to: string } | null;
   delivery: boolean;
   project: string;
-  views: readonly EvalsViewState[];
+  views: readonly CardView[];
 }): ReactNode {
   return (
     <div className="@container">

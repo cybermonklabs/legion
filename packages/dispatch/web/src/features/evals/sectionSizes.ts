@@ -9,7 +9,7 @@
 // (`BoxLayout`'s `rem`). Pure.
 import type { UseQueryResult } from "@tanstack/react-query";
 
-import type { EvalItemsResponse, EvalListItem } from "../../api/types";
+import type { EvalItemsResponse, EvalLayoutItem } from "../../api/types";
 import { RETRY_WORDS } from "../../components/QueryError";
 import {
   type ChartModel,
@@ -529,7 +529,7 @@ export function legionTileHeight(
  *  what its series says of its input where its input has not begun. */
 export function ciTileHeight(
   layout: BoxLayout,
-  item: EvalListItem,
+  item: EvalLayoutItem,
   sized: SizedChart | null,
   title: string,
   width: number
@@ -573,7 +573,7 @@ export function deployTileHeight(
  *  line, or "no data", its facts and, where `rows`, its rows' button. */
 export function evalTileHeight(
   layout: BoxLayout,
-  item: EvalListItem,
+  item: EvalLayoutItem,
   sized: SizedChart | null,
   rows: boolean,
   width: number

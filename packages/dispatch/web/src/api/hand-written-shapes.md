@@ -47,8 +47,12 @@ generated.
   `paths`, and none declares a field.
 - **`live-socket.ts`** — `LiveSocketConnection`, `LiveSocketState`, `DeliveryLiveVerdict`,
   `EventsHandlers`, `AgentHandlers`, `LiveSocket`, `PendingLoad`, the four `*Subscription`s,
-  `Subscription`, `LiveSocketPill`. The socket's own state machine, not a wire shape. The frames
-  it carries are hand-written too, in `@legion/contracts`, for the reason below.
+  `Subscription`, `LiveSocketPill`, and the frame hold's `FrameHold`, `KeptFrame` and
+  `ClientHolds`. The socket's own state machine, not a wire shape: a `FrameHold` is the rule by
+  which the page keeps the large evals views' frames unparsed until the Evals tab's first screen
+  has painted, a `KeptFrame` one such frame as it came off the socket, and `ClientHolds` the holds
+  a client's sockets keep them for. The frames it carries are hand-written too, in
+  `@legion/contracts`, for the reason below.
 - **`live-boot.ts`** — `BootSubscription`, `LiveBoot` and its `Window` member: what the page's
   head hands its live socket, the subscriptions it sent and the frames it kept.
 - **`queries.ts`'s view parameters** — `EvalsViewParams`, `ItemsViewParams`,

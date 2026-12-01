@@ -11,6 +11,7 @@ import {
   everyEvalSizing,
 } from "./chart-model";
 import { PerDayLine, Timing } from "./chart-renderers";
+import { layoutItemOf } from "./layout";
 import {
   CI_CHARTS,
   ciChartModel,
@@ -31,7 +32,9 @@ import { sizedChart } from "./sectionSizes";
 // dispatch://INFRA-2918/comment/797ea6fe-22b8-4fa4-8614-7814688d2af0): a small model read from the
 // eval's series with no chart model (`SizedChart`), which must say what the chart's model says
 // of every word the box measures and every part it counts (`sizedChart` of the model, the box's
-// reading before), for every kind the sections draw, whether the chart draws its days or not.
+// reading before), for every kind the sections draw, whether the chart draws its days or not. The
+// box reads the layout's shape of the eval (`layoutItemOf`, which Dispatch's layout view states
+// the same: `layout.test.ts`), so a box sized from either view is the chart's model's.
 
 /** A series' variants: its figures beside a compare range that holds a value, one that holds
  *  none, one whose value lies past the window's length, an input that has not begun, and a
@@ -122,12 +125,16 @@ test("a Legion chart's sizing is its model's, by day and by role, with its headl
       ]);
       for (const ranges of RANGES) {
         const label = `${chart.slug} ${variant} ${ranges.compare === null ? "alone" : "compared"}`;
-        const sized = legionChartSizing(chart, item, ranges, "all");
+        const layoutItem = layoutItemOf(item, ranges);
+        const sized = legionChartSizing(chart, layoutItem, ranges, "all");
         for (const days of [false, true]) {
           const model = legionChartModel(chart, item, ranges, "all", NOW, days);
           expect(sized, label).toEqual(read(model, legionRenderer(chart)));
           expect(legionHeadlineCount(chart, item, "all"), label).toEqual(
             model === null ? null : (legionHeadline(chart, model, "all")?.count ?? null)
+          );
+          expect(legionHeadlineCount(chart, layoutItem, "all"), label).toEqual(
+            legionHeadlineCount(chart, item, "all")
           );
         }
       }
@@ -141,7 +148,7 @@ test("a CI chart's sizing is its model's", () => {
     for (const variant of VARIANTS) {
       const item = evalItem(chart.slug, "ci", [series("minutes", "minutes", timing, variant)]);
       for (const ranges of RANGES) {
-        const sized = ciChartSizing(item, ranges, chart.title);
+        const sized = ciChartSizing(layoutItemOf(item, ranges), ranges, chart.title);
         for (const days of [false, true]) {
           expect(sized, `${chart.slug} ${variant}`).toEqual(
             read(ciChartModel(item, ranges, chart.title, NOW, days), Timing)
@@ -161,7 +168,7 @@ test("a delivery chart's sizing is its model's, judged by a target or by none", 
       ]);
       for (const item of [plain, judged(plain, `${chart.series}.${ids[0] ?? ""}`)]) {
         for (const ranges of RANGES) {
-          const sized = deployChartSizing(chart, item, ranges);
+          const sized = deployChartSizing(chart, layoutItemOf(item, ranges), ranges);
           for (const days of [false, true]) {
             expect(sized, `${chart.slug} ${variant}`).toEqual(
               read(deployChartModel(chart, item, ranges, NOW, days), chart.renderer)
@@ -186,7 +193,7 @@ test("an eval no section draws by name sizes as its model, logged or computed, l
     ]);
     for (const one of [item, judged(item, "widgets.value"), evalItem("empty", "experiment", [])]) {
       for (const ranges of RANGES) {
-        const sized = everyEvalSizing(ranges, one);
+        const sized = everyEvalSizing(ranges, layoutItemOf(one, ranges));
         for (const days of [false, true]) {
           expect(sized, `${one.definition.slug} ${variant}`).toEqual(
             read(everyEvalModel(ranges, one, NOW, days), PerDayLine)

@@ -8,8 +8,6 @@
 // cache or the page's code: the head script, `src/head.ts`, reaches this module through
 // `features/evals/firstPaintViews.ts`, and `web/vite.config.ts` (`headScript`) bundles it with
 // every module it imports and writes it into the head whole.
-import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts";
-
 import type { DeliveryLiveView, LiveSubscribe } from "./types";
 
 /** WebSocket's OPEN state: a socket past it is closing or closed. Named here rather than read off
@@ -17,15 +15,14 @@ import type { DeliveryLiveView, LiveSubscribe } from "./types";
 const OPEN = 1;
 
 /** The live route on this page's own origin, as `features/doc/connection.ts`'s `wsUrl` builds the
- *  document socket's, naming `build` where it is one (`LIVE_SOCKET_WEB_BUILD_PARAM`). The head
- *  opens its socket before the page's entry chunk is in the document, so it names no build; the
- *  page's socket names the page's build on every socket it opens (`runningBuild`), the first
- *  reconnect of an adopted head socket among them. */
-export function liveSocketUrl(build = ""): string {
+ *  document socket's, with `search` as its query. The head opens its socket before the page's
+ *  entry chunk is in the document, so it names no build and passes none; the page's socket names
+ *  the page's build on every socket it opens (`pageSocketUrl`, `live-socket.ts`). This module
+ *  imports nothing of `@legion/contracts` at run time: the head script would bundle that package
+ *  whole, and its strings hold control characters an HTML document refuses. */
+export function liveSocketUrl(search = ""): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const query =
-    build === "" ? "" : `?${new URLSearchParams({ [LIVE_SOCKET_WEB_BUILD_PARAM]: build })}`;
-  return `${protocol}//${window.location.host}/ws/live${query}`;
+  return `${protocol}//${window.location.host}/ws/live${search}`;
 }
 
 /** One subscription the head sent: its sub, which the page's own socket never gives one (`s<n>`),

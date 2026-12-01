@@ -23,13 +23,16 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import type { EvalItemsResponse, EvalListItem } from "../../api/types";
+import { type BoxView, boxViewsOf } from "./boxViews";
 import type { EvalSeriesValues } from "./chart-model";
 import { LaterSectionContent } from "./laterSections";
+import { layoutItemOf } from "./layout";
 import { SectionBox } from "./sectionBoxes";
 import type { LaterSectionId } from "./sectionCharts";
 import { SectionColumn } from "./sectionLayout";
 import { countLines, floorUnit } from "./textLayout";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
+import type { LayoutViewState } from "./useLayoutViews";
 
 // The box each section below the target cards shows from the tab's first chunk, before its code
 // has loaded (dispatch://INFRA-2918, the architect's (c),
@@ -96,9 +99,21 @@ const test = (name: string, body: () => Promise<void>): void =>
     }
   });
 
-/** A row of this file at each of `WIDTHS`. */
-const atEachWidth = (name: string, body: (width: number) => Promise<void>): void => {
-  for (const width of WIDTHS) test(`${name}, at ${width} px`, () => body(width));
+/** Where a row's boxes read their evals from (`boxViewsOf`): the evals views, or the layout views
+ *  that answered the same evals while the evals views were still held. */
+type Source = "evals" | "layout";
+const SOURCES: readonly Source[] = ["evals", "layout"];
+
+/** A row of this file at each of `WIDTHS`, and from each of `SOURCES`. */
+const atEachWidth = (
+  name: string,
+  body: (width: number, source: Source) => Promise<void>
+): void => {
+  for (const width of WIDTHS) {
+    for (const source of SOURCES) {
+      test(`${name}, at ${width} px, from the ${source} view`, () => body(width, source));
+    }
+  }
 };
 
 /** A series of the window with `window` as its figures and as its second day's, and the compare
@@ -131,14 +146,47 @@ function named(item: EvalListItem, name: string, unit?: string): EvalListItem {
   return { ...item, definition: { ...item.definition, name, unit: unit ?? item.definition.unit } };
 }
 
-/** Section `id` over `views`, twice, in the tab's column `width` px wide: as its box and as its
- *  code draws it, each in its own element. */
+/** The layout view of `view`'s kind that answers the evals `view` holds: each eval as the layout
+ *  states it (`layoutItemOf`). One that has not answered, answers nothing. */
+function layoutOf(view: EvalsViewState): LayoutViewState {
+  const { answer } = view;
+  if (answer === undefined) return { answer: undefined, items: [], kind: view.kind };
+  const items = view.items.map((item) => layoutItemOf(item, answer));
+  return {
+    answer: {
+      compare: answer.compare,
+      items,
+      limit: answer.limit,
+      offset: answer.offset,
+      total: answer.total,
+      window: answer.window,
+    },
+    items,
+    kind: view.kind,
+  };
+}
+
+/** The boxes' views of `views` from `source`: of the evals views as they stand, or of the layout
+ *  views that answered while the evals views were not yet applied (`subscribed`). */
+function boxesOf(views: readonly EvalsViewState[], source: Source): BoxView[] {
+  if (source === "evals") return boxViewsOf(views, []);
+  return boxViewsOf(
+    views.map((view) => ({ ...view, status: "subscribed" as const })),
+    views.map(layoutOf)
+  );
+}
+
+/** Section `id` over `views`, twice, in the tab's column `width` px wide: its box, sized from
+ *  `source`'s views, and as its code draws the evals views, each in its own element. */
 function renderBoth(
   id: LaterSectionId,
   views: readonly EvalsViewState[],
-  width: number
+  width: number,
+  source: Source
 ): { box: HTMLElement; drawn: HTMLElement } {
   restoreLayout = installTextLayout(width);
+  const boxes = boxesOf(views, source);
+  expect(boxes.every((box) => box.source === source || box.items.length === 0)).toBe(true);
   const { container } = render(
     <MemoryRouter>
       <QueryClientProvider
@@ -146,7 +194,7 @@ function renderBoth(
       >
         <SectionColumn className="flex flex-col">
           <section data-side="box">
-            <SectionBox id={id} scope={SCOPE} views={views} />
+            <SectionBox id={id} scope={SCOPE} views={boxes} />
           </section>
         </SectionColumn>
         <section data-side="drawn">
@@ -272,11 +320,11 @@ function legionViews(step: string, unnamed: string): EvalsViewState[] {
 for (const lines of [1, 2, 3]) {
   atEachWidth(
     `the Legion measures' box is the section's height: day charts with their links, a chart by role with a step's label of ${lines} lines, one with no data, one whose input has not begun, and an eval no chart names titled in ${lines} lines`,
-    async (width) => {
+    async (width, source) => {
       // A role's label stands in its 8rem column, an eval's title across its box.
       const step = wrapping(lines, 128);
       const title = wrapping(lines, inner(width));
-      const { box, drawn } = renderBoth("legion", legionViews(step, title), width);
+      const { box, drawn } = renderBoth("legion", legionViews(step, title), width, source);
       await waitFor(() => expect(drawn.querySelectorAll("[data-eval]")).toHaveLength(5));
       expect(drawn.textContent).toContain(step);
       expect(drawn.textContent).toContain(title);
@@ -287,7 +335,7 @@ for (const lines of [1, 2, 3]) {
 
 atEachWidth(
   "the CI section's box is the section's height: its timing charts, one not begun, an eval no chart names, and its job lists, one of jobs and one empty, each table the height its row count gives",
-  async (width) => {
+  async (width, source) => {
     for (const lines of [1, 2, 3]) {
       const title = wrapping(lines, inner(width));
       const views = [
@@ -305,7 +353,7 @@ atEachWidth(
           ),
         ]),
       ];
-      const { box, drawn } = renderBoth("ci", views, width);
+      const { box, drawn } = renderBoth("ci", views, width, source);
       const jobs = ["build", "lint", "e2e (chromium)"].map((name, index) =>
         itemRow(name, "job", {
           median_minutes: 4 + index,
@@ -334,11 +382,11 @@ atEachWidth(
 
 atEachWidth(
   "the CI section's box is the section's height with a refused job list",
-  async (width) => {
+  async (width, source) => {
     const views = [
       evalsView("ci", [evalItem("pr-ci", "ci", [compared("minutes", "minutes", TIMING, null)])]),
     ];
-    const { box, drawn } = renderBoth("ci", views, width);
+    const { box, drawn } = renderBoth("ci", views, width, source);
     await answerJobList("median", "refused");
     await answerJobList(
       "failures",
@@ -356,7 +404,7 @@ atEachWidth(
 for (const lines of [1, 2, 3]) {
   atEachWidth(
     `the deploys' box is the section's height, with the facets' marks under the charts they narrow, one of ${lines} lines, and an eval no chart names titled in ${lines} lines`,
-    async (width) => {
+    async (width, source) => {
       // What a narrowed chart says, `narrowed by <the facets>` in 11px words across its box.
       const facets = wrapping(lines, inner(width), 11, "narrowed by ").slice("narrowed by ".length);
       const title = wrapping(lines, inner(width));
@@ -385,7 +433,7 @@ for (const lines of [1, 2, 3]) {
         ]),
         facets: { loading: false, set: true },
       };
-      const { box, drawn } = renderBoth("deploys", [view], width);
+      const { box, drawn } = renderBoth("deploys", [view], width, source);
       await waitFor(() => expect(drawn.querySelectorAll("[data-eval]")).toHaveLength(4));
       expect(drawn.querySelectorAll("[data-narrowing]")).toHaveLength(2);
       expect(drawn.querySelector('[data-narrowing="narrowed"]')?.textContent).toContain(facets);
@@ -396,7 +444,7 @@ for (const lines of [1, 2, 3]) {
 
 atEachWidth(
   "the deploys' box is the section's height while the facets' view has not answered",
-  async (width) => {
+  async (width, source) => {
     const view: EvalsViewState = {
       ...evalsView("delivery", [
         evalItem("deploy-frequency", "delivery", [
@@ -409,7 +457,7 @@ atEachWidth(
       ]),
       facets: { loading: true, set: true },
     };
-    const { box, drawn } = renderBoth("deploys", [view], width);
+    const { box, drawn } = renderBoth("deploys", [view], width, source);
     await waitFor(() => expect(drawn.querySelectorAll("[data-eval]")).toHaveLength(3));
     expect(drawn.querySelectorAll("[data-narrowing]")).toHaveLength(3);
     expectOneHeight(box, drawn, width);
@@ -419,7 +467,7 @@ atEachWidth(
 for (const lines of [1, 2, 3]) {
   atEachWidth(
     `the Logged section's box is the section's height, every view's evals with their rows' toggles: one titled in ${lines} lines, one with no series titled in ${lines} lines, one with its notes and facts of ${lines} lines`,
-    async (width) => {
+    async (width, source) => {
       const title = wrapping(lines, inner(width));
       const unit = wrapping(lines, inner(width), 11);
       const views = [
@@ -454,7 +502,7 @@ for (const lines of [1, 2, 3]) {
           null
         ),
       ];
-      const { box, drawn } = renderBoth("logged", views, width);
+      const { box, drawn } = renderBoth("logged", views, width, source);
       await waitFor(() => expect(drawn.querySelectorAll("[data-eval]")).toHaveLength(3));
       expect(drawn.querySelectorAll('[data-note="data"], [data-note="repository"]')).toHaveLength(
         2
@@ -466,7 +514,7 @@ for (const lines of [1, 2, 3]) {
 
 atEachWidth(
   "a section's box with nothing to chart is the section's height: no data, and a compare range that holds no day",
-  async (width) => {
+  async (width, source) => {
     const emptyCompare = evalsView("legion", [
       evalItem("legion-work-time", "legion", [
         evalSeries("hours", "hours", {
@@ -477,7 +525,7 @@ atEachWidth(
         }),
       ]),
     ]);
-    const noted = renderBoth("legion", [emptyCompare], width);
+    const noted = renderBoth("legion", [emptyCompare], width, source);
     await waitFor(() => expect(noted.drawn.querySelector("[data-compare-legend]")).not.toBeNull());
     expect(noted.drawn.querySelector("[data-compare-legend]")?.textContent).toBe(
       "compare 2026-10-29 to 2026-10-31: no data"
@@ -489,7 +537,7 @@ atEachWidth(
       const views = ["delivery", "legion", "ci", "experiment"].map((kind) =>
         evalsView(kind as EvalsViewState["kind"], [], COMPARE)
       );
-      const { box, drawn } = renderBoth(id, views, width);
+      const { box, drawn } = renderBoth(id, views, width, source);
       await waitFor(() => expect(drawn.textContent).toContain("no data"));
       expectOneHeight(box, drawn, width);
       reset();
@@ -502,7 +550,7 @@ test("a section that draws nothing of its views shows no box", async () => {
   const views = [
     { ...evalsView("experiment", []), answer: undefined, status: "subscribed" as const },
   ];
-  const { box, drawn } = renderBoth("logged", views, 360);
+  const { box, drawn } = renderBoth("logged", views, 360, "evals");
   // Past the column's first reading, which happy-dom's `ResizeObserver` never reports, so the
   // reading comes at the end of the first frame (`SectionColumn`).
   await afterFrameAndTasks();

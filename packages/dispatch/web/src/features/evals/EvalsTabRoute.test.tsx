@@ -45,6 +45,14 @@ afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
+/** How many views the tab's first render subscribes: its four evals views, the layout view of each
+ *  of the two kinds that have one, and the header's legion-read view. */
+const FIRST_RENDER_VIEWS = 7;
+
+/** How many views the first paint holds once the CI evals view has answered: the first render's,
+ *  and the CI section's two job lists' items views. */
+const FIRST_PAINT_VIEWS = FIRST_RENDER_VIEWS + 2;
+
 /** A row of this file, its page unmounted inside its body, as EvalsTab.test.tsx's rows are: the
  *  tab's timers are real ones. */
 const test = (name: string, body: () => Promise<void>): void =>
@@ -113,6 +121,10 @@ function headSocket(search = SEARCH): FakeLiveSocket {
 function emptyAnswer(frame: LiveSubscribe): DeliveryLiveBody {
   if (frame.view.kind === "items") return itemsPage([]);
   if (frame.view.kind === "legion-read") return { error: null, ok: true, read_at: null };
+  if (frame.view.kind === "evals-layout") {
+    const { compare, limit, offset, total, window } = evalsAnswer([]);
+    return { compare, items: [], limit, offset, total, window };
+  }
   return evalsAnswer([]);
 }
 
@@ -157,16 +169,16 @@ test("the route opens the views the tab's first paint reads, while the page's co
   // render's four evals views and its header's legion-read view, then, once the CI evals view has
   // answered, its two job lists' items views.
   renderRoutes(<Route element={<EvalsTab project="ACME" />} path="/projects/:key/evals" />);
-  const socket = await subscribed(5);
+  const socket = await subscribed(FIRST_RENDER_VIEWS);
   const ci = evalsSubscribe(socket, "ci");
   act(() => socket.receive(snapshotFrame(ci?.sub ?? "none", evalsAnswer([]))));
-  await waitFor(() => expect(socket.subscribes()).toHaveLength(7));
+  await waitFor(() => expect(socket.subscribes()).toHaveLength(FIRST_PAINT_VIEWS));
   const tab = viewsOf(socket);
   cleanup();
 
   const NeverLoaded = lazy(() => Promise.withResolvers<{ default: () => ReactNode }>().promise);
   renderRoute(<NeverLoaded />);
-  expect(viewsOf(await subscribed(7, 1))).toEqual(tab);
+  expect(viewsOf(await subscribed(FIRST_PAINT_VIEWS, 1))).toEqual(tab);
 });
 
 test("the tab takes the route's views over once its code loads, and the route's hold goes with its mount", async () => {
@@ -175,7 +187,7 @@ test("the tab takes the route's views over once its code loads, and the route's 
   const page = Promise.withResolvers<{ default: () => ReactNode }>();
   const Later = lazy(() => page.promise);
   renderRoute(<Later />);
-  const socket = await subscribed(7);
+  const socket = await subscribed(FIRST_PAINT_VIEWS);
 
   // The page's code loads: the tab subscribes none of its views again, and drops none, its job
   // lists' among them, which its CI section draws only once the CI evals view has answered.
@@ -184,7 +196,7 @@ test("the tab takes the route's views over once its code loads, and the route's 
     await page.promise;
   });
   await waitFor(() => expect(document.querySelector("[data-section]")).not.toBeNull());
-  expect(socket.subscribes()).toHaveLength(7);
+  expect(socket.subscribes()).toHaveLength(FIRST_PAINT_VIEWS);
   expect(socket.unsubscribes()).toHaveLength(0);
 
   // The CI evals view answers: the CI section's box reads its job lists' views, which the route
@@ -194,7 +206,7 @@ test("the tab takes the route's views over once its code loads, and the route's 
   act(() => socket.receive(snapshotFrame(ci?.sub ?? "none", evalsAnswer([]))));
   await answerJobLists(socket);
   await waitFor(() => expect(document.querySelectorAll('[data-section="ci"] h3')).toHaveLength(2));
-  expect(socket.subscribes()).toHaveLength(7);
+  expect(socket.subscribes()).toHaveLength(FIRST_PAINT_VIEWS);
   expect(socket.unsubscribes()).toHaveLength(0);
 
   // The project names no daemon: the tab drops its Legion evals view, which the route's hold,
@@ -215,7 +227,7 @@ test("a tab that draws no CI section lets go of the job lists' views the route o
   const page = Promise.withResolvers<{ default: () => ReactNode }>();
   const Later = lazy(() => page.promise);
   renderRoute(<Later />);
-  const socket = await subscribed(7);
+  const socket = await subscribed(FIRST_PAINT_VIEWS);
   expect(itemsSubs(socket)).toHaveLength(2);
   // The page's code loads, and its delivery settings say delivery is off: no CI section draws.
   await act(async () => {
@@ -252,7 +264,7 @@ test("the page's head subscribes, as the document is parsed, the views the route
     // With no head to take over, the route subscribes the views on a socket of its own.
     const before = sockets.sockets.length;
     renderRoute(<NeverLoaded />, search);
-    const route = await subscribed(7, before);
+    const route = await subscribed(FIRST_PAINT_VIEWS, before);
     expect(viewsOf(head), search).toEqual(viewsOf(route));
     cleanup();
   }
@@ -264,7 +276,7 @@ test("the route's views take the head's subscriptions over: nothing is subscribe
     Promise.resolve(deliverySettings("ACME"))
   );
   const head = headSocket();
-  expect(head.subscribes()).toHaveLength(7);
+  expect(head.subscribes()).toHaveLength(FIRST_PAINT_VIEWS);
   const ci = evalsSubscribe(head, "ci");
   head.receive(snapshotFrame(ci?.sub ?? "none", evalsAnswer([])));
 
@@ -286,7 +298,7 @@ test("the route's views take the head's subscriptions over: nothing is subscribe
   await answerJobLists(head);
   await waitFor(() => expect(document.querySelectorAll('[data-section="ci"] h3')).toHaveLength(2));
   expect(sockets.sockets).toHaveLength(1);
-  expect(head.subscribes()).toHaveLength(7);
+  expect(head.subscribes()).toHaveLength(FIRST_PAINT_VIEWS);
   expect(head.unsubscribes()).toHaveLength(0);
 });
 
@@ -298,7 +310,7 @@ test("with the first paint's views answered before the tab's code loads, the tar
   const page = Promise.withResolvers<{ default: () => ReactNode }>();
   const Later = lazy(() => page.promise);
   renderRoute(<Later />);
-  const socket = await subscribed(7);
+  const socket = await subscribed(FIRST_PAINT_VIEWS);
   for (const frame of socket.subscribes()) {
     act(() => socket.receive(snapshotFrame(frame.sub, emptyAnswer(frame))));
   }
@@ -376,7 +388,7 @@ test("a route told its page's code draws its fallback, its views opened, until t
       <Route element={<Lazy />} path="/projects/:key/evals" />
     </Route>
   );
-  await subscribed(7);
+  await subscribed(FIRST_PAINT_VIEWS);
   expect(screen.getByText("Loading…")).toBeInTheDocument();
   const shown = renders();
   expect(shown).toBeGreaterThan(0);
@@ -407,5 +419,5 @@ test("a route whose page's code had loaded when it first rendered draws the page
   );
   expect(screen.getByText("the page")).toBeInTheDocument();
   expect(renders()).toBe(0);
-  await subscribed(7);
+  await subscribed(FIRST_PAINT_VIEWS);
 });

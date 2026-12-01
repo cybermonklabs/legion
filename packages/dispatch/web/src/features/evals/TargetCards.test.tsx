@@ -8,11 +8,14 @@ import { drawnValues, openLiveSocket, queryOf } from "../../__tests__/evals-fixt
 import { installFakeLiveSockets, snapshotFrame } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import type { EvalListItem, EvalListResponse } from "../../api/types";
+import { boxViewsOf, type CardView, cardViewsOf } from "./boxViews";
 import type { EvalSeriesValues } from "./chart-model";
 import * as chartModel from "./chart-model";
 import { EvalsSection } from "./EvalsSection";
+import { layoutItemOf } from "./layout";
 import { TargetCards } from "./TargetCards";
 import type { EvalsScope, EvalsViewFacets, EvalsViewState } from "./useEvalsViews";
+import type { LayoutViewState } from "./useLayoutViews";
 
 // The target cards' rows (dispatch://INFRA-2918/artifact/plan-md), and the P0 link's rows of
 // "The state table of the drill-down's controls and the P0 link", each read answered by a fake
@@ -149,7 +152,7 @@ function Landed() {
   return <p data-testid="landed">{`${location.pathname}${location.search}`}</p>;
 }
 
-function renderCards(views: EvalsViewState[], delivery = true): void {
+function renderCards(views: readonly CardView[], delivery = true): void {
   render(
     <MemoryRouter initialEntries={["/projects/ACME/evals"]}>
       <Routes>
@@ -742,6 +745,74 @@ test("a frame of one of the cards' two views draws none of the other view's card
   spies.push(drawn);
 
   rerender(tree([delivery, legion(3)]));
-  expect(drawn.mock.calls.map(([item]) => item.definition.slug)).toEqual(["legion-work-time"]);
+  expect(drawn.mock.calls.map(([item]) => (item as EvalListItem).definition.slug)).toEqual([
+    "legion-work-time",
+  ]);
   expect(figure("legion-work-time", "median")).toBe("3.0 h");
+});
+
+test("a Legion card drawn from the layout view's card is the card drawn from the evals view's item", async () => {
+  const verdict: Verdict = {
+    direction: "lower_better",
+    inclusive: true,
+    judges: [{ judge: "hours.median", met: false, value: 6 }],
+    met: false,
+    target: 5,
+  };
+  const items = [
+    evalItem(
+      "legion-work-time",
+      "legion",
+      series("hours", "hours", {
+        change: { median: 1, n: 1, p90: 2 },
+        compare: { median: 5, n: 1, p90: 8 },
+        compare_days: [{ day: "2026-09-27", statistics: { median: 5, n: 1, p90: 8 } }],
+        days: [
+          { day: "2026-10-27", statistics: { median: 4, n: 2, p90: 7 } },
+          { day: "2026-10-28", statistics: { median: 6, n: 1, p90: 9 } },
+        ],
+        via_repository: 2,
+        window: { median: 6, n: 3, p90: 9 },
+      }),
+      verdict
+    ),
+    evalItem(
+      "legion-rework",
+      "legion",
+      series("review_rounds", "count", { data_since: null, window: { median: null } })
+    ),
+  ];
+  const evals = view("legion", items);
+  const ranges = answerOf(items);
+  // The layout view of the same evals, Dispatch's `card` its primary series, as the list holds it.
+  const layoutItems = items.map((item) => ({
+    ...layoutItemOf(item, ranges),
+    card: chartModel.primarySeries(item) ?? null,
+  }));
+  const layout: LayoutViewState = {
+    answer: {
+      compare: ranges.compare,
+      items: layoutItems,
+      limit: 200,
+      offset: 0,
+      total: items.length,
+      window: ranges.window,
+    },
+    items: layoutItems,
+    kind: "legion",
+  };
+  // The evals view is held: not answered, the layout's card sizes the box and draws the card.
+  const held: EvalsViewState = { ...evals, answer: undefined, items: [], status: "subscribed" };
+  const boxes = boxViewsOf([held], [layout]);
+  expect(boxes.map((box) => [box.source, box.status])).toEqual([["layout", "painted"]]);
+  renderCards(cardViewsOf([held], boxes));
+  const slugs = ["legion-work-time", "legion-rework"];
+  // The markup of each card, but for the ids React hands each render's elements.
+  const markup = () => slugs.map((slug) => card(slug).innerHTML.replace(/_r_[0-9a-z]+_/g, "_id_"));
+  const fromLayout = markup();
+  expect(figure("legion-work-time", "median")).toContain("6");
+  cleanup();
+
+  renderCards([evals]);
+  expect(markup()).toEqual(fromLayout);
 });

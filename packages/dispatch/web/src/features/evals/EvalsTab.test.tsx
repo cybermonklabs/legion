@@ -37,6 +37,7 @@ import type {
   EvalDetailResponse,
   EvalItemRow,
   EvalItemsResponse,
+  EvalLayoutResponse,
   EvalListItem,
   EvalListResponse,
   LegionSetting,
@@ -47,11 +48,13 @@ import type {
 import { applyRevs } from "../delivery/lib/applyDelta";
 import * as timeline from "../delivery/Timeline";
 import { deferBootWork } from "../shell/boot-work";
+import { primarySeries } from "./chart-model";
 import bandReadings from "./charts/__fixtures__/band-readings.json";
 import xyReadings from "./charts/__fixtures__/xy-readings.json";
 import * as sections from "./EvalsSection";
 import { EvalsTab } from "./EvalsTab";
-import { holdBootWorkForTab } from "./firstPaint";
+import { bootWorkMayRun, holdBootWorkForTab, holdTabFrames } from "./firstPaint";
+import { layoutItemOf } from "./layout";
 
 // The state table of a section (dispatch://INFRA-2918/artifact/plan-md, "The state table of a
 // section"): each row a test driven by a fake live socket that sends the frames in the order the
@@ -480,6 +483,97 @@ async function paintedWithAuthor(): Promise<{
     ).toEqual(["painted", "painted", "painted", "painted", "closed", "painted"])
   );
   return { narrowed, plain, socket };
+}
+
+/** The layout view's answer to the evals view's `list`: each eval cut down as Dispatch cuts it for
+ *  the boxes (`layoutItemOf`), and the primary series whole of each eval `cards` names. */
+function layoutAnswer(list: EvalListResponse, cards: readonly string[] = []): EvalLayoutResponse {
+  const items = (list.items ?? []).map((item) => ({
+    ...layoutItemOf(item, list),
+    card: cards.includes(item.definition.slug) ? (primarySeries(item) ?? null) : null,
+  }));
+  return {
+    compare: list.compare,
+    items,
+    limit: list.limit,
+    offset: list.offset,
+    total: list.total,
+    window: list.window,
+  };
+}
+
+/** The Legion evals the target cards draw, which the Legion layout view carries whole. */
+const LEGION_CARDS = ["legion-work-time", "legion-rework"];
+
+/** The newest subscribe frame of the `kind` layout view, once the page has sent one. */
+function layoutSubscription(socket: FakeLiveSocket, kind: EvalKind): Promise<LiveSubscribe> {
+  return waitFor(() => {
+    const frame = socket
+      .subscribes()
+      .filter(
+        (sent) =>
+          sent.view.kind === "evals-layout" &&
+          new URLSearchParams(sent.view.query).get("kind") === kind
+      )
+      .at(-1);
+    if (frame === undefined) throw new Error(`no ${kind} layout view was subscribed`);
+    return frame;
+  });
+}
+
+/** Dispatch answers the `kind` layout view's first page with `body`. */
+async function answerLayout(
+  socket: FakeLiveSocket,
+  kind: EvalKind,
+  body: EvalLayoutResponse
+): Promise<void> {
+  const { sub } = await layoutSubscription(socket, kind);
+  serve(socket, snapshotFrame(sub, body));
+}
+
+/** The Legion work time eval, its median `median` hours. */
+const workTime = (median: number): EvalListItem =>
+  charted(evalItem("legion-work-time", "legion"), "hours", "hours", { median, n: 4, p90: 20 });
+
+/** The median the card of `slug`, or the section `name`'s chart, draws. */
+const drawnMedian = (root: Element): string | null | undefined =>
+  root.querySelector('[data-window-statistic="median"]')?.textContent;
+
+/** The height of the Legion measures' box, once the section shows it. */
+async function legionBoxHeight(): Promise<string> {
+  return waitFor(() => {
+    const box = region("Legion measures").querySelector<HTMLElement>("[data-section-box]");
+    if (box === null || box.style.height === "") throw new Error("the Legion box has no height");
+    return box.style.height;
+  });
+}
+
+/** A tab whose Legion measures lie below the first screen and are not drawn until the page is
+ *  idle, which no row here runs: its box stays, so its height can be read. */
+function renderTabWithBoxes() {
+  placeSections({ cards: 0, ci: 1000, deploys: 1400, legion: 1200, logged: 2200, timeline: 1800 });
+  spies.push({ mockRestore: installTextLayout(COLUMN_WIDTH, { column: false }) });
+  holdIdleCallbacks();
+  return renderTab();
+}
+
+/** The height of the Legion measures' box with the layout view answered first, or the evals view,
+ *  once the first has answered and once both have. */
+async function legionBoxAfter(first: "evals" | "layout"): Promise<[string, string]> {
+  renderTabWithBoxes();
+  const socket = await openSocket();
+  await answerView(socket, "delivery");
+  const list = answer([workTime(12)]);
+  const answers = {
+    evals: () => answerView(socket, "legion", list),
+    layout: () => answerLayout(socket, "legion", layoutAnswer(list, LEGION_CARDS)),
+  };
+  await answers[first]();
+  const alone = await legionBoxHeight();
+  await answers[first === "evals" ? "layout" : "evals"]();
+  // The evals view's answer is the one the section draws from: wait for it to be applied.
+  await waitFor(() => expect(region("Legion measures")).toHaveAttribute("data-state", "painted"));
+  return [alone, await legionBoxHeight()];
 }
 
 const stateRows: [string, () => Promise<void>][] = [
@@ -1194,6 +1288,142 @@ const stateRows: [string, () => Promise<void>][] = [
       expect(cardsDrawn()).toEqual(["legion-work-time", "legion-rework"]);
     },
   ],
+  [
+    "subscribed | the layout view's snapshot, before the evals view's | the section's box and the Legion cards from the layout; the section draws once the evals view lands",
+    async () => {
+      renderTab();
+      const socket = await openSocket();
+      await answerView(socket, "delivery");
+      const list = answer([workTime(12)]);
+      await answerLayout(socket, "legion", layoutAnswer(list, LEGION_CARDS));
+      const legion = region("Legion measures");
+      // The evals view has not answered: `data-state` is its own, and the section is not drawn.
+      expect(legion).toHaveAttribute("data-state", "subscribed");
+      expect(legion).toHaveAttribute("data-drawn", "false");
+      expect(within(legion).queryByRole("status")).toBeNull();
+      expect(listed("Legion measures")).toEqual([]);
+      // The card of the Legion evals draws from the layout's `card`.
+      const card = region("Target cards").querySelector('[data-card="legion-work-time"]');
+      expect(drawnMedian(card ?? legion)).toContain("12");
+
+      await answerView(socket, "legion", list);
+      await waitFor(() => expect(legion).toHaveAttribute("data-state", "painted"));
+      await waitFor(() => expect(legion).toHaveAttribute("data-drawn", "true"));
+      expect(listed("Legion measures")).toEqual(["legion-work-time"]);
+      expect(drawnMedian(legion)).toContain("12");
+    },
+  ],
+  [
+    "subscribed | the evals view's snapshot, before the layout view's | painted from the evals view; the layout view's snapshot moves no box",
+    async () => {
+      renderTab();
+      const socket = await openSocket();
+      await answerView(socket, "delivery");
+      const list = answer([workTime(12)]);
+      await answerView(socket, "legion", list);
+      const legion = region("Legion measures");
+      await waitFor(() => expect(legion).toHaveAttribute("data-state", "painted"));
+      await answerLayout(socket, "legion", layoutAnswer(list, LEGION_CARDS));
+      await waitFor(() => expect(legion).toHaveAttribute("data-drawn", "true"));
+      expect(listed("Legion measures")).toEqual(["legion-work-time"]);
+      expect(drawnMedian(legion)).toContain("12");
+      const card = region("Target cards").querySelector('[data-card="legion-work-time"]');
+      expect(drawnMedian(card ?? legion)).toContain("12");
+    },
+  ],
+  [
+    "subscribed | the layout view's snapshot and the evals view's, in either order | the Legion box has the one height whichever answered first or both",
+    async () => {
+      const [layoutAlone, layoutThenEvals] = await legionBoxAfter("layout");
+      cleanup();
+      // The second pass lays out and measures anew: the first one's stubs are taken back.
+      for (const spy of spies.splice(0)) spy.mockRestore();
+      sockets.sockets.splice(0);
+      const [evalsAlone, evalsThenLayout] = await legionBoxAfter("evals");
+      expect([layoutThenEvals, evalsAlone, evalsThenLayout]).toEqual([
+        layoutAlone,
+        layoutAlone,
+        layoutAlone,
+      ]);
+    },
+  ],
+  [
+    "subscribed | the layout views refused as a kind the server does not know | the socket stays, the held evals frames apply, and no section says the views are not served",
+    async () => {
+      bootWorkMayRun();
+      holdBootWorkForTab();
+      const { queryClient } = renderTab();
+      holdTabFrames(queryClient, "ACME");
+      try {
+        const socket = await openSocket();
+        // The Legion evals view's snapshot arrives first, and is kept.
+        await answerView(socket, "legion", answer([workTime(12)]));
+        expect(region("Legion measures")).toHaveAttribute("data-state", "subscribed");
+        for (const kind of ["legion", "experiment"] as const) {
+          const { sub } = await layoutSubscription(socket, kind);
+          serve(
+            socket,
+            errorFrame(sub, "INVALID_FRAME", "view kind must be one of timeline, pipeline, evals")
+          );
+        }
+        expect(socket.closedWith).toBeUndefined();
+        expect(sockets.sockets).toHaveLength(1);
+        // The held kind is released, and its section paints from the evals view as it did before.
+        await waitFor(() =>
+          expect(region("Legion measures")).toHaveAttribute("data-state", "painted")
+        );
+        expect(document.querySelector("[data-unserved]")).toBeNull();
+        expect(cardsDrawn()).toContain("legion-work-time");
+      } finally {
+        act(() => bootWorkMayRun());
+      }
+    },
+  ],
+  [
+    "subscribed | the Legion evals view's snapshot and a delta, before the first screen has painted | the drawn number is the server's answer after the delta",
+    async () => {
+      placeSections({
+        cards: 0,
+        ci: 1000,
+        deploys: 1400,
+        legion: 400,
+        logged: 2200,
+        timeline: 1800,
+      });
+      spies.push({ mockRestore: installTextLayout(COLUMN_WIDTH, { column: false }) });
+      bootWorkMayRun();
+      holdBootWorkForTab();
+      const { queryClient } = renderTab();
+      holdTabFrames(queryClient, "ACME");
+      try {
+        const socket = await openSocket();
+        const before = answer([workTime(12)]);
+        // The layout views answer first, as Dispatch sends the small frame before the large one.
+        await answerLayout(socket, "legion", layoutAnswer(before, LEGION_CARDS));
+        await answerLayout(socket, "experiment", layoutAnswer(ANSWERS.experiment));
+        // The Legion evals view's snapshot and a delta that moves the median arrive before the
+        // first screen has painted, and are kept: the card draws the layout's number.
+        const { sub } = await subscription(socket, "legion");
+        serve(socket, snapshotFrame(sub, before));
+        serve(socket, deltaFrame(sub, [workTime(15)]));
+        const card = () => region("Target cards").querySelector('[data-card="legion-work-time"]');
+        expect(drawnMedian(card() ?? document.body)).toContain("12");
+        expect(region("Legion measures")).toHaveAttribute("data-drawn", "false");
+
+        // The rest of the first screen answers, the first screen paints, and the frames kept are
+        // applied in order: every number drawn is the server's answer after the delta.
+        await answerCharted(socket, ["delivery", "ci", "experiment"]);
+        await answerJobLists(socket);
+        await waitFor(() =>
+          expect(region("Legion measures")).toHaveAttribute("data-drawn", "true")
+        );
+        expect(drawnMedian(region("Legion measures"))).toContain("15");
+        expect(drawnMedian(card() ?? document.body)).toContain("15");
+      } finally {
+        act(() => bootWorkMayRun());
+      }
+    },
+  ],
 ];
 
 bunTest.each(stateRows)("%s", async (_row, run) => {
@@ -1244,6 +1474,8 @@ bunTest.each(everySourceMissingRows)(
       expect(sectionsDrawn()).toEqual([]);
 
       // The view answers no eval: still no section.
+      // Dispatch sends the layout view's frame first, and the evals view's after it.
+      await answerLayout(socket, "experiment", layoutAnswer(answer([])));
       const sub = await answerView(socket, "experiment", answer([]));
       // The first load ends with the snapshot, as a page's does before any later frame lands.
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));

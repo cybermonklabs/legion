@@ -24,6 +24,7 @@ import {
 import { liveSocketFor, projectDeployRunKey } from "./live-socket";
 import {
   EVALS_VIEW_LIMIT,
+  evalsLayoutLiveView,
   evalsLiveView,
   itemsLiveView,
   legionReadLiveView,
@@ -35,6 +36,7 @@ import type {
   DeliveryLiveView,
   DeliveryLiveWindow,
   EvalItemsResponse,
+  EvalLayoutResponse,
   EvalListResponse,
   InboxRow,
   IssueDetails,
@@ -552,6 +554,9 @@ const GITHUB = {
 /** The body each live view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {
   readonly evals: EvalListResponse;
+  /** The small answer the Evals tab's boxes are sized from, `GET /api/v1/projects/{key}/
+   *  evals-layout`'s body (`evalsLayoutViewQuery`). */
+  readonly "evals-layout": EvalLayoutResponse;
   readonly items: EvalItemsResponse;
   readonly "project-timeline": ProjectTimelineResponse;
   /** The newest read of one project's Legion daemon, `GET /api/v1/projects/{key}/legion/read`'s
@@ -563,8 +568,8 @@ interface DeliveryLiveBodies {
 }
 
 /** The live view's answer, which is the body of the GET route its kind mirrors. Only the views
- *  the Evals tab subscribes - evals, items, project-timeline and legion-read - and an issue's
- *  Legion state are keyed here; the socket serves other kinds no page reads. */
+ *  the Evals tab subscribes - evals, evals-layout, items, project-timeline and legion-read - and
+ *  an issue's Legion state are keyed here; the socket serves other kinds no page reads. */
 function subscribeLive<K extends keyof DeliveryLiveBodies>(
   context: QueryFunctionContext,
   view: DeliveryLiveView & { readonly kind: K }
@@ -653,6 +658,21 @@ export const evalsViewQuery = (params: EvalsViewParams) => {
   return queryOptions({
     ...LIVE,
     queryKey: [...evalsProjectKey(params.project), "view", view],
+    queryFn: (context) => subscribeLive(context, view),
+  });
+};
+
+/** The layout of one project's evals of one kind, live (dispatch://INFRA-2918): the body of `GET
+ *  /api/v1/projects/{key}/evals-layout` for the evals view of `params`' window and query, which
+ *  the Legion kind names the target cards' evals in (`evalsLayoutLiveView`): the fields the Evals
+ *  tab's boxes are sized from, which Dispatch answers from the read of the evals view it follows.
+ *  Keyed under the project's evals by the view, beside the evals view's own entry, so a change of
+ *  the window, the compare range or the repositories subscribes its own. */
+export const evalsLayoutViewQuery = (params: EvalsViewParams) => {
+  const view = evalsLayoutLiveView(params);
+  return queryOptions({
+    ...LIVE,
+    queryKey: [...evalsProjectKey(params.project), "layout", view],
     queryFn: (context) => subscribeLive(context, view),
   });
 };

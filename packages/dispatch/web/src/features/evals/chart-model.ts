@@ -6,7 +6,13 @@
 // (spec R18) and the default-repository note (spec R15) read the same wherever a number is. Pure.
 import type { ComponentType } from "react";
 
-import type { EvalItemRow, EvalListItem, EvalListResponse } from "../../api/types";
+import type {
+  EvalItemRow,
+  EvalLayoutItem,
+  EvalLayoutSeries,
+  EvalListItem,
+  EvalListResponse,
+} from "../../api/types";
 import { formatMinutes, pct } from "../delivery/lib/format";
 import {
   type Judge,
@@ -341,8 +347,10 @@ export function targetOf(verdict: EvalVerdict | null): Target {
 }
 
 /** The series an eval is judged by and a card draws: its primary listed series, else its first
- *  listed one. */
-export function primarySeries(item: EvalListItem): EvalSeriesValues | undefined {
+ *  listed one. A card the layout view draws (`card`) holds that one series alone. */
+export function primarySeries(item: {
+  readonly series: readonly EvalSeriesValues[] | null;
+}): EvalSeriesValues | undefined {
   const listed = (item.series ?? []).filter((series) => series.listed);
   return listed.find((series) => series.is_primary) ?? listed[0];
 }
@@ -401,7 +409,7 @@ export interface SeriesContext {
 
 /** The start of the UTC day `ms` lies in, in milliseconds since the epoch: what `Date.parse`
  *  reads of that day's `YYYY-MM-DDT00:00:00Z` (`daysOf` names each day of a range so). */
-function utcDayStart(ms: number): number {
+export function utcDayStart(ms: number): number {
   return ms - (((ms % DAY_MS) + DAY_MS) % DAY_MS);
 }
 
@@ -626,7 +634,9 @@ export function dayChartModel(
 
 /** What an eval is called on the page: its name, or its slug where it has none (an eval its first
  *  reading registered). */
-export function evalName(item: EvalListItem): string {
+export function evalName(item: {
+  readonly definition: { readonly name: string; readonly slug: string };
+}): string {
   return item.definition.name === "" ? item.definition.slug : item.definition.name;
 }
 
@@ -666,16 +676,35 @@ const AGG_HEADLINE: Readonly<Record<string, string>> = {
   weighted_mean: "mean",
 };
 
-/** How a chart of an eval no section draws by name shows one of its series: every statistic the
- *  read answers of it, led by one the eval's verdict judges of it (`judged`), else the one its agg
- *  states first, else the first by name; and its count beside the lead, where it has one. */
-function everySeriesSpec(values: EvalSeriesValues, judged: readonly string[]): SeriesSpec {
-  // Each day's statistics added in place: a series of 84 days would otherwise build a list of
-  // every day's names before the set (dispatch://INFRA-2918).
+/** The statistics a drawn series answers, by name: its window's and every day's, a day's null
+ *  among them. Each day's statistics are added in place: a series of 84 days would otherwise
+ *  build a list of every day's names before the set (dispatch://INFRA-2918). */
+function drawnAnswered(values: EvalSeriesValues): Set<string> {
   const answered = new Set(Object.keys(values.window ?? {}));
   for (const day of values.days ?? []) {
     if (day.statistics !== null) for (const id in day.statistics) answered.add(id);
   }
+  return answered;
+}
+
+/** The statistics a box counts a series as answering: its window's and `day_statistics`, which
+ *  the layout states in place of the days (`evalLayoutOf`), so the box's chart offers what the
+ *  drawn one does (`drawnAnswered`). */
+function sizedAnswered(values: EvalLayoutSeries): Set<string> {
+  const answered = new Set(Object.keys(values.window ?? {}));
+  for (const id of values.day_statistics ?? []) answered.add(id);
+  return answered;
+}
+
+/** How a chart of an eval no section draws by name shows one of its series: every statistic the
+ *  read answers of it (`answered`), led by one the eval's verdict judges of it (`judged`), else
+ *  the one its agg states first, else the first by name; and its count beside the lead, where it
+ *  has one. */
+function everySeriesSpec(
+  values: { readonly agg: string; readonly series: string; readonly unit: string },
+  answered: ReadonlySet<string>,
+  judged: readonly string[]
+): SeriesSpec {
   const byName = [...answered].sort();
   const stated = AGG_HEADLINE[values.agg] ?? "value";
   const lead =
@@ -696,8 +725,12 @@ function everySeriesSpec(values: EvalSeriesValues, judged: readonly string[]): S
 }
 
 /** The series a chart of `item`, an eval no section draws by name, draws (`everyEvalModel`):
- *  each listed one in the order the read answers them, led by a statistic its verdict judges. */
-function everySeries(item: EvalListItem): ChartSeriesSpec[] {
+ *  each listed one in the order the read answers them, led by a statistic its verdict judges,
+ *  each series' statistics being the `answered` set of its own values. */
+function everySeries<V extends EvalLayoutSeries | EvalSeriesValues>(
+  item: { readonly series: readonly V[] | null; readonly verdict: EvalListItem["verdict"] },
+  answered: (values: V) => ReadonlySet<string>
+): ChartSeriesSpec[] {
   const judges = (item.verdict?.judges ?? []).map(({ judge }) => judge);
   return (item.series ?? [])
     .filter((values) => values.listed)
@@ -706,7 +739,7 @@ function everySeries(item: EvalListItem): ChartSeriesSpec[] {
       const judged = judges.flatMap((judge) =>
         judge.startsWith(prefix) ? [judge.slice(prefix.length)] : []
       );
-      return { name: values.series, spec: everySeriesSpec(values, judged) };
+      return { name: values.series, spec: everySeriesSpec(values, answered(values), judged) };
     });
 }
 
@@ -725,20 +758,20 @@ export function everyEvalModel(
     answer,
     item,
     { kind: "line", name: item.definition.slug, title: evalName(item) },
-    everySeries(item),
+    everySeries(item, drawnAnswered),
     nowMs,
     days
   );
 }
 
 /** What a box of `item`, an eval no section draws by name, sizes its chart by (`SizedChart`):
- *  the series `everyEvalModel` draws, read with no chart model. */
-export function everyEvalSizing(answer: EvalRanges, item: EvalListItem): SizedChart | null {
+ *  the series `everyEvalModel` draws, read with no chart model, from the layout's. */
+export function everyEvalSizing(answer: EvalRanges, item: EvalLayoutItem): SizedChart | null {
   return sizedDayChart(
     answer,
     item,
     { name: item.definition.slug, title: evalName(item) },
-    everySeries(item)
+    everySeries(item, sizedAnswered)
   );
 }
 
@@ -843,44 +876,30 @@ export interface SizedChart {
 /** What a sized series reads of its answer: its window, its compare range, its target. */
 type SizedContext = Pick<SeriesContext, "window" | "compare" | "target">;
 
-/** The number of UTC days of `range`, as `daysOf` names them. */
-function dayCount(range: EvalRange): number {
-  const from = Date.parse(range.from);
-  return Math.max(0, Math.ceil((Date.parse(range.to) - from) / DAY_MS));
-}
-
 /** Whether the compare range holds no value of any of `spec`'s statistics at any day of the
- *  window, each the compare range's day at the same offset (`chartSeries`'s `compareEmpty`):
- *  read over the series' own compare rows, the last of each day as the chart keeps it, rather
- *  than over every day of the window. */
+ *  window, each the compare range's day at the same offset (`chartSeries`'s `compareEmpty`): the
+ *  layout states which statistics it does hold a value of (`compare_stated`, read over the
+ *  series' own compare rows, the last of each day as the chart keeps it), and null where the
+ *  series has no compare days. */
 function compareEmptyOf(
-  values: EvalSeriesValues,
+  values: EvalLayoutSeries,
   spec: SeriesSpec,
   context: SizedContext
 ): boolean {
-  const compare = context.compare;
-  if (compare === null || values.compare_days === null) return true;
-  const span = Math.min(dayCount(context.window), dayCount(compare));
-  const first = utcDayStart(Date.parse(compare.from));
-  const byDay = new Map<string, Statistics | null>();
-  for (const point of values.compare_days) byDay.set(point.day, point.statistics);
-  for (const [day, statistics] of byDay) {
-    const at = (Date.parse(`${day}T00:00:00Z`) - first) / DAY_MS;
-    if (!Number.isInteger(at) || at < 0 || at >= span) continue;
-    if (spec.statistics.some(({ id }) => (statistics?.[id] ?? null) !== null)) return false;
-  }
-  return true;
+  const stated = values.compare_stated;
+  if (context.compare === null || stated === null) return true;
+  return !spec.statistics.some(({ id }) => stated.includes(id));
 }
 
 /** A series of `values` as `spec` draws it, sized (`SizedSeries`): its window figures in the
  *  words `chartSeries`' window point and `seriesFigures` write, read for its headline's statistics
  *  alone, each judged by `context`'s target, and its change while the compare range is shown. */
 function sizedSeriesOf(
-  values: EvalSeriesValues,
+  values: EvalLayoutSeries,
   spec: SeriesSpec,
   context: SizedContext
 ): SizedSeries {
-  const comparing = context.compare !== null && values.compare_days !== null;
+  const comparing = context.compare !== null && values.compare_stated !== null;
   return {
     dataNote: dataNoteOf(values.data_since, context.window),
     figures: spec.headline.flatMap((id, index) => {
@@ -920,7 +939,7 @@ function sizedSeriesOf(
  *  `series` the eval holds; null where it holds none of them. */
 export function sizedDayChart(
   answer: EvalRanges,
-  item: EvalListItem,
+  item: EvalLayoutItem,
   head: { readonly name: string; readonly title: string },
   series: readonly ChartSeriesSpec[]
 ): SizedChart | null {
@@ -954,7 +973,7 @@ export function sizedDayChart(
  *  it, and the first category's notes; null where the eval holds none of the categories. */
 export function sizedCategoryChart(
   answer: EvalRanges,
-  item: EvalListItem,
+  item: EvalLayoutItem,
   head: { readonly name: string; readonly title: string },
   categories: readonly Category[],
   spec: SeriesSpec
@@ -976,7 +995,7 @@ export function sizedCategoryChart(
             answer.compare,
             drawn.every(
               ({ values }) =>
-                values.compare_days === null ||
+                values.compare_stated === null ||
                 spec.statistics.every(({ id }) => (values.compare?.[id] ?? null) === null)
             )
           ),

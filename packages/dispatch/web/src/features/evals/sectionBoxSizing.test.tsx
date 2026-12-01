@@ -11,7 +11,8 @@ import {
   logged,
 } from "../../__tests__/evals-fixture";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
-import type { EvalListItem } from "../../api/types";
+import type { EvalLayoutItem } from "../../api/types";
+import { boxViewsOf } from "./boxViews";
 import * as chartModel from "./chart-model";
 import { JOB_LISTS } from "./jobLists";
 import { SectionBox } from "./sectionBoxes";
@@ -51,7 +52,7 @@ function page(client: QueryClient, views: Readonly<Record<LaterSectionId, EvalsV
         <SectionColumn className="flex flex-col">
           {ids.map((id) => (
             <section data-side={id} key={id}>
-              <SectionBox id={id} scope={SCOPE} views={views[id]} />
+              <SectionBox id={id} scope={SCOPE} views={boxViewsOf(views[id], [])} />
             </section>
           ))}
         </SectionColumn>
@@ -64,7 +65,7 @@ function page(client: QueryClient, views: Readonly<Record<LaterSectionId, EvalsV
 function slugs(spy: { mock: { calls: unknown[][] } }): (string | undefined)[] {
   return spy.mock.calls.map((call) => {
     const item = call.find(
-      (one): one is EvalListItem => typeof one === "object" && one !== null && "definition" in one
+      (one): one is EvalLayoutItem => typeof one === "object" && one !== null && "definition" in one
     );
     return item?.definition.slug;
   });
