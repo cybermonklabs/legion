@@ -2,41 +2,88 @@ package api
 
 import (
 	"fmt"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The package's own waits for a fact, beside testwait's. Each ends on its fact, and its one bound
-// is the test binary's deadline less testwait's margin, never a span of its own: a loaded machine
-// that is merely slow passes, and a fact that never comes fails the test by name, with what was
-// last read, before go test's alarm.
+// is the test binary's deadline less testwait's margin: a loaded machine that is merely slow
+// passes, and a fact that never comes fails the test by name, with what was last read, before go
+// test's alarm. None holds a span of its own but awaitStill, whose fact is an absence no proof
+// from state, synctest or a later action reaches: it holds its caller's span through testwait.Span,
+// with the why stillWhy gives.
 
-// waitUntil asks condition every 10 ms until it holds, failing the test with what when it never
-// does (testwait.UntilPolling).
+// waitUntil waits until condition holds, failing the test with what when it never does. It asks at
+// the shared wait's pace and gives up at its bound (testwait.Until).
 func waitUntil(t *testing.T, what string, condition func() bool) {
 	t.Helper()
-	testwait.UntilPolling(t, 10*time.Millisecond, what, func() (bool, bool) {
+	testwait.Until(t, what, func() (bool, bool) {
 		held := condition()
 		return held, held
 	})
 }
 
-// awaitStill waits until count has not moved for still, reading it every 10 ms, and answers its
-// value then: a wait for activity to settle - a hub's recomputes, a pool's acquires, a log's head
-// - before a test measures one change alone. still is the length of the calm the test needs, not a
-// bound: the wait ends only once count holds still that long, however long the activity runs.
+// stillWhy is the why of the span awaitStill holds (testwait.Span): what its callers count is a
+// product's background work over real network I/O, which no proof of an absence reaches before it.
+const stillWhy = "the count is of background work the product runs on its own over real network I/O (a hub's " +
+	"recomputes, a pool's acquires, a log's head, a relay's reads, a sweep's statements): no state the test reads says that " +
+	"work is finished, the code does real network I/O, which synctest cannot wait on, and no later action of the test's is " +
+	"ordered after work the product starts on its own"
+
+// awaitStill waits until count has not moved over a span of still, and answers its value then: a
+// wait for activity to settle - a hub's recomputes, a pool's acquires, a log's head - before a
+// test measures one change alone. Each ask reads count, holds the span (testwait.Span, for
+// stillWhy) and reads count again; it holds once the two readings agree, and every count a caller
+// passes only grows, so the count held still across the whole span. It asks at the shared wait's
+// pace and gives up at its bound (testwait.Until), and a span that would end past that bound ends
+// there and fails. still is the length of the calm the test needs, not a bound: the wait ends only
+// once count holds still that long, however long the activity runs.
 func awaitStill(t *testing.T, what string, still time.Duration, count func() int64) int64 {
 	t.Helper()
-	last, since := count(), time.Now()
-	return testwait.UntilPolling(t, 10*time.Millisecond, fmt.Sprintf("%s to hold still for %s (its last reading)", what, still), func() (int64, bool) {
-		if n := count(); n != last {
-			last, since = n, time.Now()
-		}
-		return last, time.Since(since) >= still
+	return testwait.Until(t, fmt.Sprintf("%s to hold still for %s (its last reading)", what, still), func() (int64, bool) {
+		before := count()
+		testwait.Span(t, still, stillWhy)
+		after := count()
+		return after, after == before
 	})
+}
+
+// awaitParked waits until the goroutine whose id is id (goroutinetest.ID), which what names, is
+// parked in state, the wait its trace's header names ("sync.WaitGroup.Wait", "select"), inside in,
+// a function its trace names. Parked there, the goroutine moves on only once what that wait waits
+// for comes, so its state is the proof of where it stands, read rather than waited out over a
+// span. The state is read from one dump of every goroutine (goroutineTrace), by the goroutine's
+// own id, so another test's goroutine parked in the same place is never taken for this one. Each
+// ask first reads refuted, which answers why the park can no longer come (the goroutine returned,
+// or went on past where it was to park) or "": a reason fails the row at once with it, rather than
+// at the wait's bound. That bound is the test binary's deadline less testwait's margin
+// (testwait.Until), and its failure prints the last trace read.
+func awaitParked(t *testing.T, what string, id uint64, state, in string, refuted func() string) {
+	t.Helper()
+	parked := fmt.Sprintf("goroutine %d [%s", id, state)
+	testwait.Until(t, what+" parked in "+state+" inside "+in+" (its goroutine's trace)", func() (string, bool) {
+		if reason := refuted(); reason != "" {
+			t.Fatal(reason)
+		}
+		trace := goroutineTrace(id)
+		return trace, strings.HasPrefix(trace, parked) && strings.Contains(trace, in+"(")
+	})
+}
+
+// goroutineTrace is the trace of the goroutine whose id is id (goroutinetest.ID), read from one
+// dump of every goroutine, or "" once that goroutine has returned.
+func goroutineTrace(id uint64) string {
+	header := fmt.Sprintf("goroutine %d [", id)
+	for _, trace := range goroutinetest.Traces() {
+		if strings.HasPrefix(trace, header) {
+			return trace
+		}
+	}
+	return ""
 }
 
 // pastTheRun is a span longer than any run of a test binary of this package: longer than the
@@ -46,120 +93,3 @@ func awaitStill(t *testing.T, what string, still time.Duration, count func() int
 // liveness it does not exercise), so a loaded machine cannot close it before the binary's deadline
 // ends the test.
 const pastTheRun = 24 * time.Hour
-
-// stallTick is how often a stallMeter's goroutine wakes.
-const stallTick = 5 * time.Millisecond
-
-// stallMeter measures how late this test process runs a goroutine that is ready: a goroutine of
-// its own wakes every stallTick, and a wake that comes more than two ticks after the one before
-// records how late it came. A row that bounds a product's span by the product's own stated time (a
-// close within a heartbeat of the refusal that orders it, a heartbeat's call within a beat of the
-// one before) reads its span from the product's records and allows, for each goroutine wake inside
-// that span that the row names, the longest single delay the meter saw there: one scheduling delay,
-// or one stop of the whole process (a long GC pause). It never allows the sum of the meter's own
-// late wakes, which on a loaded machine grows with the span and would let a product that waits on
-// one timer pass. A product that waits on its own fails the bound by its wait, unless a single
-// stall in the span is as long as that wait divided by the row's wakes.
-type stallMeter struct {
-	mu       sync.Mutex
-	stalls   [][2]time.Time
-	lastWake time.Time
-}
-
-// startStallMeter starts a stallMeter that runs until the test ends.
-func startStallMeter(t *testing.T) *stallMeter {
-	t.Helper()
-	m := &stallMeter{}
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(stallTick)
-		defer ticker.Stop()
-		last := time.Now()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				now := time.Now()
-				m.mu.Lock()
-				if gap := now.Sub(last); gap > 2*stallTick {
-					m.stalls = append(m.stalls, [2]time.Time{last.Add(stallTick), now})
-				}
-				m.lastWake = now
-				m.mu.Unlock()
-				last = now
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		close(stop)
-		<-done
-	})
-	return m
-}
-
-// longestStallBetween is the longest single stall the meter saw that overlaps [from, to], the part
-// inside it.
-func (m *stallMeter) longestStallBetween(from, to time.Time) time.Duration {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var longest time.Duration
-	for _, s := range m.stalls {
-		start, end := s[0], s[1]
-		if start.Before(from) {
-			start = from
-		}
-		if end.After(to) {
-			end = to
-		}
-		if d := end.Sub(start); d > longest {
-			longest = d
-		}
-	}
-	return longest
-}
-
-// wokeAfter says whether the meter has woken after at, and so recorded every stall that ended
-// before it: a stall is recorded only at the wake that ends it.
-func (m *stallMeter) wokeAfter(at time.Time) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.lastWake.After(at)
-}
-
-// requireClosedWithin fails the test unless closedAt comes within bound of orderedAt, both read
-// from the product's records, allowing for each of the close's hops - the goroutine wakes between
-// the record of the order and the record of the close, which the row counts - the longest single
-// stall the meter saw between them: what names the close and its order, for the failure. It reads
-// the meter only once the meter has woken after closedAt, so a stop of the process that ended just
-// before the close is counted.
-func requireClosedWithin(t *testing.T, m *stallMeter, what string, orderedAt, closedAt time.Time, bound time.Duration, hops int) {
-	t.Helper()
-	waitUntil(t, "the stall meter to wake after the close", func() bool { return m.wokeAfter(closedAt) })
-	took := closedAt.Sub(orderedAt)
-	longest := m.longestStallBetween(orderedAt, closedAt)
-	if allowed := bound + time.Duration(hops)*longest; took > allowed {
-		t.Fatalf("%s: closed %s after the refusal that orders it, want within %s plus %d times the longest stall this process saw meanwhile (%s): the product waited on its own", what, took, bound, hops, longest)
-	}
-}
-
-// requireGapWithin fails the test unless the product's span from from to to, both read from the
-// product's records, is within bound plus the longest single stall the meter saw inside it: one
-// goroutine wake, such as a heartbeat's next call on its tick. It reads the meter only once the
-// meter has woken after to. what names the span, for the failure.
-func requireGapWithin(t *testing.T, m *stallMeter, what string, from, to time.Time, bound time.Duration) {
-	t.Helper()
-	if gap, allowed := gapWithin(t, m, from, to, bound); gap > allowed {
-		t.Fatalf("%s: %s, want within %s plus the longest stall this process saw meanwhile (%s)", what, gap, bound, allowed-bound)
-	}
-}
-
-// gapWithin is the span from from to to and what it is allowed: bound plus the longest single stall
-// the meter saw inside it, read once the meter has woken after to.
-func gapWithin(t *testing.T, m *stallMeter, from, to time.Time, bound time.Duration) (gap, allowed time.Duration) {
-	t.Helper()
-	waitUntil(t, "the stall meter to wake after the span", func() bool { return m.wokeAfter(to) })
-	return to.Sub(from), bound + m.longestStallBetween(from, to)
-}
