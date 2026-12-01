@@ -59,9 +59,6 @@ CHUNK = 1 << 20
 
 
 class Lines:
-    """What has been stamped so far: the unfinished last line, when its bytes were last read,
-    the bytes consumed, and the hash of everything stamped, which the end check compares with the
-    log's own."""
 
     def __init__(self):
         self.rest = b""
@@ -114,7 +111,6 @@ def drain(log, out, state: Lines) -> int:
 
 
 def log_digest(path: str) -> str:
-    """The hash of the log as it stands, read in one pass."""
     digest = hashlib.blake2b()
     with open(path, "rb") as log:
         while True:
