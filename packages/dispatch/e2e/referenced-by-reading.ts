@@ -39,10 +39,11 @@
  * the edges it draws, without the issue's own conversation on `details`, source by source), read
  * by the same reader in the same run, with their sources and `more`; a line `SLOW <KEY> <surface>
  * #<n> elapsed_ms=<ms>` for each timed read above 200 ms; for each issue `COUNT-READ <KEY>
- * median=<ms> p90=<ms> max=<ms>` over the timed count reads, and `COUNT-READ-OVER-1000 <KEY>
- * p90=<ms>` where that p90 is over 1,000 ms; `WHOLE-READ <KEY> ...` for today's whole read; and a
- * last line `REFERENCED-BY-READING <json>` with every figure and every read's line. Figures are
- * the median, the 90th percentile by nearest rank (the 27th of 30) and the maximum.
+ * median=<ms> p90=<ms> max=<ms>` over the timed count reads, and `COUNT-READ-OVER-200 <KEY>
+ * p90=<ms>` where that p90 is over 200 ms, spec R2's bound; `WHOLE-READ <KEY> ...` for today's
+ * whole read; and a last line `REFERENCED-BY-READING <json>` with every figure and every read's
+ * line. Figures are the median, the 90th percentile by nearest rank (the 27th of 30) and the
+ * maximum.
  *
  * It exits 0 when every read matched its one line, answered 200 and, for a page or a count, held
  * what today's whole answer gives; 1 otherwise, each such read named on a line of its own
@@ -69,8 +70,9 @@ const FIRST_PAGE_ROWS = 20;
 /** The time a read above which is named. */
 const SLOW_MS = 200;
 
-/** The p90 of the count read above which the record says so. */
-const COUNT_READ_LIMIT_MS = 1000;
+/** The p90 of the count read above which the record says so: spec R2 bounds the read that gives
+ *  Show more its number at 200 ms, as it bounds the first page. */
+const COUNT_READ_LIMIT_MS = 200;
 
 /** How many bytes of a user agent the access log keeps (`accesslog.fieldBytes`). */
 const USER_AGENT_BYTES = 256;
@@ -926,7 +928,7 @@ async function main(argv: readonly string[]): Promise<number> {
     const countFigures = figures(countElapsed);
     console.log(`COUNT-READ ${key} ${figureWords(countElapsed)}`);
     if (countFigures !== undefined && countFigures.p90 > COUNT_READ_LIMIT_MS) {
-      console.log(`COUNT-READ-OVER-1000 ${key} p90=${countFigures.p90}`);
+      console.log(`COUNT-READ-OVER-${COUNT_READ_LIMIT_MS} ${key} p90=${countFigures.p90}`);
     }
     const wholeReads = reads.filter((read) => read.route === "references" && read.n >= 1);
     const wholeElapsed = wholeReads.flatMap((read) => elapsedOf(read) ?? []);
