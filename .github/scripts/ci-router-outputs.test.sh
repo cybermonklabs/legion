@@ -411,10 +411,11 @@ check "kind=true with the kind filter saying no: kind is false" \
 # job's some-with-excludes) against the kind filter the changes job computed: each must select
 # kind. The kind job's actions are its own two and the three it uses; under packages/daemon, a file
 # of the rig the tests import; under packages/envoy, the listener the tree rig builds; and of
-# worker.Dockerfile's inputs, the file and its context's .dockerignore, whose COPY sources
-# check-image-trigger-paths.sh holds the filter to whole. The control takes out of a copy of the
-# filter each pattern that matches a file of this tree under deploy/kubernetes/, and that case then
-# fails.
+# worker.Dockerfile's inputs, the file, its context's .dockerignore and one link of
+# packages/claude-envoy/skills/ (below); check-image-trigger-paths.sh holds the filter to every
+# other file of the COPY sources, its walk passing over a symlink to a directory. The control
+# takes out of a copy of the filter each pattern that matches a file of this tree under
+# deploy/kubernetes/, and that case then fails.
 kind_reads=(bun.lock package.json .bun-version .github/ci-images.yaml .github/ci-tools.yaml .github/workflows/ci.yaml
   .github/actions/kind/action.yml .github/actions/kind/image/action.yml .github/actions/go-test-events-upload/action.yml
   .github/actions/install-gotestsum/action.yml .github/actions/setup-bun/action.yml go.work
@@ -423,13 +424,12 @@ kind_reads=(bun.lock package.json .bun-version .github/ci-images.yaml .github/ci
   packages/pi-envoy/package.json packages/pi-legion/package.json scripts/e2e/lib/kind-sandbox.sh
   scripts/e2e/leak-guard-image-probe.sh packages/daemon/docker/worker.Dockerfile .dockerignore
   packages/claude-envoy/skills/dispatch)
-# packages/claude-envoy/skills/dispatch is the tester's red case (INFRA-5795): worker.Dockerfile
-# copies packages/claude-envoy whole, and its claude-envoy build (scripts/build.ts, PLUGIN_SOURCES
-# "skills") copies each link of packages/claude-envoy/skills/ dereferenced into the image, so a
-# change that adds, removes or retargets one changes the image the kind legs run. Each such link is
-# a symlink to a directory, which workflow_paths.walk passes over, and the computed kind filter
-# lists packages/claude-envoy's subdirectories but skills/, while worker_image's filter selects it
-# (packages/claude-envoy/**).
+# packages/claude-envoy/skills/dispatch stands for the links of packages/claude-envoy/skills/:
+# worker.Dockerfile copies packages/claude-envoy whole, and its claude-envoy build (scripts/build.ts,
+# PLUGIN_SOURCES "skills") copies each link dereferenced into the image, so a change that adds,
+# removes or retargets one changes the image the kind legs run. Each link is a symlink to a
+# directory; the engine's file list keeps every symlink git tracks (ci_filter_coverage.repo_files),
+# so the computed kind filter selects packages/claude-envoy/skills/, and this row fails if it stops.
 # kind_misses <filters file> <path>...: each path, a list of one changed file, the file's kind
 # filter does not select, one per line.
 kind_misses() {
