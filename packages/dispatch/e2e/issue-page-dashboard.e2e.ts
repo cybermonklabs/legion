@@ -1132,7 +1132,7 @@ function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
 }
 
 // On the new page at 1440 px, with every item drawn,
-// Dashboard uses only page colours. First check that the reported controls are present:
+// Dashboard uses only page colours. First check that the controls are present:
 // the decision's heading, author, dot, time, state, statement link and actions; the ask's
 // options, descriptions and Decline action. On the old runtime these draw off the palette.
 // SLOW(>=2s): the whole Dashboard seed, then one load of the bare address, one press of the

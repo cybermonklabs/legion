@@ -3925,8 +3925,7 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
 // `t o`, and a load of `/collaborators`, put the focus on the Collaborators control: Details
 // brings the control's row into its view, then focuses it. A row above it that reads what it
 // shows once Details opens - Blocked by, which reads the titles of the issues it names - grows
-// when that read lands, after the focus, and pushes the focused control down out of Details'
-// view, where the reader cannot see the focus.
+// when that read lands, after the focus.
 // Here the titles' read is held back until the focus has landed, as a slow answer is, so it lands after the focus.
 test("t o and a load of /collaborators keep the focused Collaborators control in Details' view when a row above it grows", async ({
   browser,
@@ -4184,9 +4183,8 @@ async function grows(
 // its last 80 px still in it, the focused Collaborators control below them in the view. Blocked
 // by then grows as the titles of the issues it names land. The browser's own scroll anchoring
 // keeps a node in the part of Blocked by left in view, which a growth below that node does not
-// move, so it puts nothing back; the hold of the place `t o` landed the focus at had ended at the
-// wheel, and every row under Blocked by went down by the growth, the focused control with them.
-// The hold now lasts while the focus stays on the control, and takes the place where the
+// move, so it puts nothing back.
+// The hold lasts while the focus stays on the control, and takes the place where the
 // reader's scroll left it.
 test("t o, then a wheel that leaves Blocked by partly in view above the focused control: the control stays where the wheel left it as Blocked by grows", async ({
   browser,
@@ -4234,9 +4232,8 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
 });
 
 // After `t o` the reader presses Shift, a key that leaves the focus on the control and scrolls
-// nothing, and Blocked by, in view above the control, grows as the titles land. The hold had
-// ended at the key, and the growth pushed the focused control down out of Details' view. The
-// hold now lasts while the focus stays on the control.
+// nothing, and Blocked by, in view above the control, grows as the titles land. The hold lasts
+// while the focus stays on the control.
 test("t o, then Shift: the focused Collaborators control stays where it landed as Blocked by grows above it", async ({
   browser,
 }) => {
@@ -4274,8 +4271,7 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
 // At 390 px the reader's wheel after `t o` takes Blocked by wholly above Details' view. Its
 // growth as the titles land is then above every row in view, and the browser's own scroll
 // anchoring keeps those rows where they are, while the hold, which keeps the control's place
-// from where the wheel left it, finds nothing to put back. The row holds that case, which the
-// hold that ended at the wheel kept too.
+// from where the wheel left it, finds nothing to put back. The row holds that case.
 test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' view: no row in view moves as Blocked by grows", async ({
   browser,
 }) => {
@@ -4619,9 +4615,8 @@ async function keyAfterReadingDown(
 // control focused; the reader then reads the history down to its end, pressing Show more by
 // Enter until it goes, and presses `t o`. Details brings the collaborators' row into its view by
 // the least scroll (`useOpenDetailsAt`), and the row, its list open, is taller than the view:
-// coming from below, that scroll shows the row's foot, and the control at its head stayed above
-// the view, where the hold of the landed place found it wholly outside the view and kept nothing.
-// The hold now brings the focused control into the view as the focus lands. At 390 px Details is
+// coming from below, that scroll shows the row's foot.
+// The hold brings the focused control into the view as the focus lands. At 390 px Details is
 // a sheet whose dialog masks the page's keys, so there the reader closes it with Escape before the
 // key, and `t o` opens it again (`readyForPageKey`).
 test("t o after the history is read down by Show more leaves the focused Collaborators control wholly in Details' view, though its open list makes its row taller than the view", async ({
@@ -4716,9 +4711,7 @@ test("/activity read cold opens Details with the history's heading at the top of
 // `t v` from a load with Details shut opens Details at the history and puts the focus there. The
 // log is unread when the key is pressed, so the history first stands at the end of what Details
 // holds, its list still the loading line, and the landing brings the heading to the top of
-// Details' view once the list is drawn, as a load of `/activity` does. The hold of the place a
-// key lands the focus at (`details-more.tsx`) took the history's top as the focus found it, at
-// the end of Details, and put it back there when the list drew, undoing the landing. This row
+// Details' view once the list is drawn, as a load of `/activity` does. This row
 // holds the key, as the row above holds the load.
 test("t v from a load with Details shut opens Details with the history's heading at the top of its view", async ({
   browser,
@@ -4773,9 +4766,7 @@ test("t v from a load with Details shut opens Details with the history's heading
 // A load of `/activity` opens Details with the history's heading at the top of its view; the
 // reader then reads the history down to its end, pressing Show more by Enter until it goes, and
 // presses `t v`. Each press is a following of `/activity` of its own (`useFollowing`), which
-// brings the heading back to the top of Details' view. The history's landing told one following
-// from the next by the address alone, the same for every following of `/activity`, so `t v` put
-// the focus on the history and left its heading far above the view. At 390 px Details is a sheet
+// brings the heading back to the top of Details' view. At 390 px Details is a sheet
 // whose dialog masks the page's keys, so there the reader closes it with Escape before the key
 // (`readyForPageKey`).
 test("t v after the history is read down by Show more brings the history's heading to the top of Details' view", async ({
@@ -4919,9 +4910,8 @@ test("the address of a long agents' turn lands on its head", async ({ browser })
 
 // The address of a short reply under a long agents' turn opens Details with the reply marked in
 // the middle of its view, the turn above it drawn whole. A change of that turn's height after the
-// landing's scroll - its words finishing their drawing, as a cut to six lines once did - moves
-// the reply and leaves the top of the thread's entry where it was; the history's anchor kept
-// that entry's top, so the reply went up by the change, out of Details' view. The anchor now
+// landing's scroll - its words finishing their drawing - moves the reply and leaves the top of the
+// thread's entry where it was. The anchor
 // keeps the landed turn's own place inside its entry (`ViewportAnchor.tsx`'s `keepRow`).
 test("the address of a short reply under a long agents' turn keeps the reply in Details' view, the turn above it drawn whole", async ({
   browser,
@@ -5470,8 +5460,8 @@ test("at 1440 px Tab from a row passes through the box at the foot into its fact
 
 // Decision 573: a person's reply from the box to a turn of an agent's comment tied to no text, a
 // thread the history holds, takes that thread out of the history (`agents-only.ts`), so the reply
-// lands in the outline: its row under the comment it answers, focused and on screen. The history
-// no longer draws the thread, and the focus never falls to the page's body.
+// lands in the outline: its row under the comment it answers, focused and on screen. The focus
+// never falls to the page's body.
 // SLOW(>=2s): an issue with three entries written, a sign-in, one load of the issue and one reply.
 test("a reply sent by keyboard from the box to an agent's comment in the history lands in the outline under it, focused and on screen", async ({
   browser,
@@ -6357,8 +6347,7 @@ async function afterOpener(
 // After `t o` the reader turns the wheel until the history's newest entry
 // stands at 500 px, and rests the pointer 12 px below that entry's top, so a growth of more than
 // 12 px above takes the entry from under it. Blocked by, wholly above the view, grows as the
-// titles land, by 500 px at 1440 px here. The anchor read the entry's `pointerout` as the hand
-// moving, let its place go, and the growth's observation found nothing to put back.
+// titles land, by 500 px at 1440 px here.
 test("t o, a wheel to the history and the pointer coming to rest on its newest entry: Blocked by growing wholly above Details' view moves no row in the view", async ({
   browser,
 }) => {
