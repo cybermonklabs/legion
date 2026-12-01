@@ -348,21 +348,21 @@ type stepItem struct {
 }
 
 // ListWorkflowRunJobs lists every job of one run's latest attempt via GET
-// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest, paginated fully (readRunPages).
-// Named distinctly from store.go's ListRunJobs (a Postgres read of already-stored jobs): this is
-// the GitHub fetch that feeds it.
+// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest, paginated fully (readRunPages),
+// a short listing taken as it stands. Named distinctly from store.go's ListRunJobs (a Postgres read
+// of already-stored jobs): this is the GitHub fetch that feeds it.
 func ListWorkflowRunJobs(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, error) {
 	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/jobs?filter=latest&", url.PathEscape(owner), url.PathEscape(repo), runID)
-	return readRunPages(ctx, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID), path, runJobsPageSize, DecodeJobsPage)
+	return readRunPages(ctx, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID), path, runJobsPageSize, false, DecodeJobsPage)
 }
 
 // ListWorkflowRunAttemptJobs lists every job of one attempt of a run, whichever attempt is the
 // run's latest, via GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs,
 // paginated fully as ListWorkflowRunJobs is (readRunPages), each job with its check run's id and
-// its commit.
+// its commit. A listing that ends short of the total GitHub names is an error.
 func ListWorkflowRunAttemptJobs(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64, attempt int) ([]FetchedJob, error) {
 	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/attempts/%d/jobs?", url.PathEscape(owner), url.PathEscape(repo), runID, attempt)
-	return readRunPages(ctx, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt), path, runJobsPageSize, DecodeJobsPage)
+	return readRunPages(ctx, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt), path, runJobsPageSize, true, DecodeJobsPage)
 }
 
 // readRunPages reads every page of one of a run's listings whose answer names how many items it
@@ -370,7 +370,16 @@ func ListWorkflowRunAttemptJobs(ctx context.Context, client *githubapp.Client, o
 // the listing in errors, and decode reads one page's items and that count. Each page asks for its
 // own token, by readGitHubPage's rule. A 404 is ErrRunNotFound and a 403 that is no rate limit
 // ErrRunRefused (checkActionsAnswer).
-func readRunPages[Item any](ctx context.Context, client *githubapp.Client, owner, repo, what, path string, pageSize int, decode func([]byte) ([]Item, int, error)) ([]Item, error) {
+//
+// The listing ends at the first empty page. Where whole, an empty page that comes before the
+// listing holds the total GitHub named is an error that names the page and the items listed of
+// that total; a total of 0 with an empty first page is a whole, empty listing. Where not whole,
+// the listing is what the pages before the empty one held. The reads of a CI-results run
+// (ListWorkflowRunAttemptJobs, ListWorkflowRunArtifacts) read it whole, since their reader judges
+// a run on every job and artifact it has, and a listing short of one would judge it on part of
+// it. ListWorkflowRunJobs does not: intake, the jobs read and the reconcile pass read with it a run
+// that may still be running, and take a short listing as it stands, as they always have.
+func readRunPages[Item any](ctx context.Context, client *githubapp.Client, owner, repo, what, path string, pageSize int, whole bool, decode func([]byte) ([]Item, int, error)) ([]Item, error) {
 	var items []Item
 	total := -1
 	for page := 1; total < 0 || len(items) < total; page++ {
@@ -391,6 +400,9 @@ func readRunPages[Item any](ctx context.Context, client *githubapp.Client, owner
 		}
 		total = pageTotal
 		if len(fetched) == 0 {
+			if whole && len(items) < total {
+				return nil, fmt.Errorf("list %s (page %d): the page is empty with %d of the %d items GitHub counts listed", what, page, len(items), total)
+			}
 			break
 		}
 		items = append(items, fetched...)
@@ -467,7 +479,8 @@ type artifactsPayload struct {
 // ListWorkflowRunArtifacts lists the artifacts of one run via GET
 // /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts, paginated fully (readRunPages); name,
 // where it is not empty, keeps the artifacts of that name alone (GitHub's name filter). An expired
-// artifact is listed as GitHub lists it, with Expired set.
+// artifact is listed as GitHub lists it, with Expired set. A listing that ends short of the total
+// GitHub names is an error.
 func ListWorkflowRunArtifacts(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64, name string) ([]FetchedArtifact, error) {
 	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/artifacts?", url.PathEscape(owner), url.PathEscape(repo), runID)
 	what := fmt.Sprintf("artifacts of %s/%s run %d", owner, repo, runID)
@@ -475,7 +488,7 @@ func ListWorkflowRunArtifacts(ctx context.Context, client *githubapp.Client, own
 		path += "name=" + url.QueryEscape(name) + "&"
 		what += fmt.Sprintf(" named %q", name)
 	}
-	return readRunPages(ctx, client, owner, repo, what, path, artifactsPageSize, decodeArtifactsPage)
+	return readRunPages(ctx, client, owner, repo, what, path, artifactsPageSize, true, decodeArtifactsPage)
 }
 
 // decodeArtifactsPage decodes one page of a run's artifacts listing: its artifacts, and how many
