@@ -18,9 +18,9 @@ import (
 // or delete anything (packages/envoy/infra/core/permissions.go, ListenerPermissions).
 const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 
-// storedMessageWait bounds a stored-message read whose caller set no deadline of its own on a
-// client that set no WithRequestWait (confirmedWait), and a core request whose caller set none
-// (RequestCore).
+// storedMessageWait bounds a requestConfirmed whose ctx has no deadline, on a client that set no
+// WithRequestWait (confirmedWait): every consumer request of SessionConsumers, each stored-message
+// read and Client.StreamID. It also bounds a RequestCore whose ctx has none.
 const storedMessageWait = 10 * time.Second
 
 // StoredMessage is one message the notification stream holds: its stream sequence, the concrete

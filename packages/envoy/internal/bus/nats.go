@@ -471,12 +471,13 @@ func WithReconnectWait(d time.Duration) DialOption {
 // after a connection event (ensureStreamOn) and the one a replacement connection opens
 // (ensureConnWithContext), and the MaxWait RequestTimeout gives the stream message reads of a KV
 // handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), all of which
-// take it through jetStreamWait. It also bounds the bus's own requests that a caller sends with no
-// deadline of its own, in place of their constants: each request of requestConfirmed (every request
-// of SessionConsumers and each stored-message read; confirmedWait, storedMessageWait otherwise)
-// and each stream read SessionConsumers shares (readStreamStates; streamReadWait,
-// sessionStreamReadWait otherwise). 0, the default, keeps the bus's waits. A deadline the bus arms
-// itself from RequestTimeout is no such wait: it runs on the client's clock (WithClock). A request
+// take it through jetStreamWait. It also bounds two waits of the bus's own code, in place of their
+// constants: a requestConfirmed whose ctx has no deadline (every consumer request of
+// SessionConsumers, each stored-message read and Client.StreamID; confirmedWait, storedMessageWait
+// otherwise), and each stream read SessionConsumers shares, which the bus bounds whatever its
+// callers' ctx (readStreamStates; streamReadWait, sessionStreamReadWait otherwise). RequestCore
+// keeps storedMessageWait. 0, the default, keeps the bus's waits. A deadline the bus arms itself
+// from RequestTimeout is no such wait: it runs on the client's clock (WithClock). A request
 // the test expects to go unanswered may take the short value, and the test waits for its give-up
 // through testwait. A request the test needs answered may share it only when the test sends it
 // again after a wait that ended with no answer, and the resend changes no state the row reads;
@@ -757,9 +758,9 @@ type Client struct {
 	// changed.
 	dialClock clock.Clock
 	// requestWait is WithRequestWait's wait of the JetStream requests nats.go runs for the client
-	// and of the bus's own requests sent with no deadline of their own, zero for the bus's waits
-	// (jetStreamWait, confirmedWait, streamReadWait). It is set before the client connects and
-	// never changed.
+	// (jetStreamWait), of its requestConfirmed whose ctx has no deadline (confirmedWait) and of the
+	// stream read SessionConsumers shares (streamReadWait), zero for the bus's waits. It is set
+	// before the client connects and never changed.
 	requestWait time.Duration
 	// connectedVersion is withConnectedVersion's read of the connected server's version, which the
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion
@@ -1398,10 +1399,10 @@ func (c *Client) jetStreamWait() time.Duration {
 }
 
 // confirmedWait bounds a request of the client's requestConfirmed whose caller set no deadline of
-// its own (every request of SessionConsumers, and each stored-message read): WithRequestWait's, or
-// storedMessageWait for a client that set none, a zero-value Client, and a nil one. A test's
-// client built through its connect helper so ends such a request at the test's give-up, not at the
-// bus's ten seconds, which a loaded runner can pass.
+// its own (every consumer request of SessionConsumers, each stored-message read and
+// Client.StreamID): WithRequestWait's, or storedMessageWait for a client that set none, a
+// zero-value Client, and a nil one. A test's client built through its connect helper so ends such
+// a request at the test's give-up, not at the bus's ten seconds, which a loaded runner can pass.
 func (c *Client) confirmedWait() time.Duration {
 	if c == nil {
 		return storedMessageWait
