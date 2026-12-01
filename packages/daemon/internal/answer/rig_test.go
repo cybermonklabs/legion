@@ -414,20 +414,30 @@ type rig struct {
 	gh       *fakeGH
 }
 
-// rigOption changes the engine's settings before New.
-type rigOption func(*config.Answers)
+// rigOption changes the engine's settings (rig.answers), or a file they name, before New.
+type rigOption func(*rig)
 
 func withBounds(change func(*config.AnswerBounds)) rigOption {
-	return func(a *config.Answers) { change(&a.Bounds) }
+	return func(r *rig) { change(&r.answers.Bounds) }
 }
 
 // withCredential gives the rig's provider credential in place of the key file newRig writes.
 func withCredential(credential config.AnswerCredential) rigOption {
-	return func(a *config.Answers) {
-		for provider, endpoint := range a.Providers {
+	return func(r *rig) {
+		for provider, endpoint := range r.answers.Providers {
 			endpoint.Credential = credential
-			a.Providers[provider] = endpoint
+			r.answers.Providers[provider] = endpoint
 		}
+	}
+}
+
+// withRoutes gives the engine a routes file of its own (answers.routes_file), routes of the rig's
+// API and the stand-in's base URL, in place of the agents' routes file (agentRoutes), which the
+// agent's own Oh My Pi still reads (agentSession).
+func withRoutes(routes func(api apiCase, baseURL string) string) rigOption {
+	return func(r *rig) {
+		r.answers.RoutesFile = filepath.Join(r.dir, "engine-models.yml")
+		writeFile(r.t, r.answers.RoutesFile, routes(r.stand.api, r.stand.baseURL()))
 	}
 }
 
@@ -452,7 +462,7 @@ func newRig(t *testing.T, api apiCase, options ...rigOption) *rig {
 		},
 	}
 	for _, option := range options {
-		option(&r.answers)
+		option(r)
 	}
 	engineDir := filepath.Join(r.dir, "engine")
 	testbin.OMPHome(t, r.omp, filepath.Join(engineDir, "home"))
@@ -564,9 +574,9 @@ func (r *rig) answer(req Request) Reply {
 	return reply
 }
 
-// readSession reads the agent's session through RPC with a new Oh My Pi process, as the engine's
-// own would resume it, and answers its messages.
-func (r *rig) readSession() []omprpc.Message {
+// resume starts a new Oh My Pi process on the agent's session, as the engine's own would resume it
+// (Engine.process, Engine.launch), hands its client, once ready, to read, and ends it.
+func (r *rig) resume(read func(ctx context.Context, client *omprpc.Client) error) {
 	t := r.t
 	t.Helper()
 	p := r.engine.process(r.request(), t.TempDir())
@@ -581,11 +591,33 @@ func (r *rig) readSession() []omprpc.Message {
 	if _, err := client.Ready(ctx); err != nil {
 		t.Fatal(err)
 	}
-	messages, err := client.GetMessages(ctx)
-	if err != nil {
+	if err := read(ctx, client); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// readSession reads the agent's session through RPC with a new Oh My Pi process (resume) and
+// answers its messages.
+func (r *rig) readSession() []omprpc.Message {
+	r.t.Helper()
+	var messages []omprpc.Message
+	r.resume(func(ctx context.Context, client *omprpc.Client) (err error) {
+		messages, err = client.GetMessages(ctx)
+		return err
+	})
 	return messages
+}
+
+// readState reads the state a new Oh My Pi process resumes the agent's session in (resume): among
+// the rest the session's model as the engine's routes give it, its output limit included.
+func (r *rig) readState() omprpc.State {
+	r.t.Helper()
+	var state omprpc.State
+	r.resume(func(ctx context.Context, client *omprpc.Client) (err error) {
+		state, err = client.GetState(ctx)
+		return err
+	})
+	return state
 }
 
 // fakeGH is a gh tool that records each call and answers output.

@@ -90,6 +90,46 @@ func TestAnswerOutputBound(t *testing.T) {
 	}
 }
 
+// builtInRoutes is a routes file whose api provider names its endpoint, API and key and neither
+// lists nor overrides a model, so Oh My Pi serves its own built-in models of that provider there,
+// each at Oh My Pi's own output limit.
+func builtInRoutes(api apiCase, baseURL string) string {
+	return "providers:\n" +
+		"  " + api.provider + ":\n" +
+		"    baseUrl: " + baseURL + "\n" +
+		"    api: " + api.api + "\n" +
+		"    apiKey: agents-own-key\n"
+}
+
+// TestAnswerOutputBoundOnABuiltInModel answers on a session whose model, anthropic/claude-sonnet-5-5,
+// the engine's routes file does not list (builtInRoutes): Oh My Pi serves it as one of its built-in
+// models, whose own output limit is 128000. answers.prices prices it, so the engine's routes give it
+// the output_tokens bound (routes): the answer makes its model calls and returns the stand-in's
+// reply, each model request carries the bound, and Oh My Pi resumes the session with the bound as
+// its model's output limit.
+func TestAnswerOutputBoundOnABuiltInModel(t *testing.T) {
+	const limit = 1234
+	api := anthropicMessages
+	r := newRig(t, api, withBounds(func(b *config.AnswerBounds) { b.OutputTokens = limit }), withRoutes(builtInRoutes))
+	before := len(r.stand.requests())
+	r.stand.then(step{body: api.calls(standInUsage, ghView)}, step{body: api.calls(standInUsage, firstReply)})
+	if reply := r.answer(r.request()); reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") {
+		t.Errorf("reply = %+v; want the stand-in's reply", reply)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 2 {
+		t.Errorf("the stand-in got %d model requests for the answer; want 2", len(requests))
+	}
+	for i, request := range requests {
+		if got := outputLimit(t, api, request.body); got != limit {
+			t.Errorf("request %d's output limit = %d; want the output_tokens bound %d", i+1, got, limit)
+		}
+	}
+	if model := r.readState().Model; model == nil || model.Provider != api.provider || model.ID != api.model || model.MaxTokens != limit {
+		t.Errorf("Oh My Pi resumes the session on the model %+v; want %s/%s with the output_tokens bound %d as its output limit", model, api.provider, api.model, limit)
+	}
+}
+
 // TestAnswerTokensAndCost reads an answer's tokens from the process's events, each model call's as
 // the stand-in reported it, and its dollar cost at the configured price.
 func TestAnswerTokensAndCost(t *testing.T) {
