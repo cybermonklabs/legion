@@ -404,3 +404,56 @@ func TestTheLocalStepTableNamesRealSteps(t *testing.T) {
 		}
 	}
 }
+
+// A router job may run the paths filter in more than one step, as ci.yaml's changes job did before
+// its filters were generated (filter, filter2, filter3): each step's verdicts route the outputs
+// that read it.
+func TestARouterWithTwoFilterStepsRoutesBoth(t *testing.T) {
+	workflow := `name: CI
+on:
+  pull_request:
+jobs:
+  changes:
+    runs-on: x
+    outputs:
+      fast: ${{ steps.filter.outputs.fast }}
+      other: ${{ steps.filter2.outputs.other }}
+    steps:
+      # prepush: prepare
+      - id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
+        with:
+          filters: a.yaml
+      # prepush: prepare
+      - id: filter2
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
+        with:
+          filters: b.yaml
+  a:
+    needs: changes
+    if: needs.changes.outputs.fast == 'true'
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Check a
+        run: echo a
+  b:
+    needs: changes
+    if: needs.changes.outputs.other == 'true'
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Check b
+        run: echo b
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "other": "true"}, nil, 2)
+	for _, name := range []string{"Check a", "Check b"} {
+		if r := result(t, res, name); r.Status != run.StepPassed {
+			t.Errorf("%s is %+v", name, r)
+		}
+	}
+	if res.Filters.Verdicts["fast"] != "true" || res.Filters.Verdicts["other"] != "true" {
+		t.Errorf("the verdicts are %v, want both steps'", res.Filters.Verdicts)
+	}
+}

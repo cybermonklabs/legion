@@ -149,10 +149,11 @@ type executor struct {
 	mu       sync.Mutex
 	once     map[string]*sharedStep
 	res      CIResult
-	// router is the node whose step runs the paths filter, and filterStep that step's id.
-	router     *node
-	filterStep string
-	reasons    []string
+	// router is the node whose steps run the paths filter, and filterSteps those steps' ids, in
+	// order: ci.yaml's changes job once ran three.
+	router      *node
+	filterSteps []string
+	reasons     []string
 }
 
 // node is one job of the run: a job with steps, or a call of a reusable workflow.
@@ -255,10 +256,11 @@ func (e *executor) graph() ([]*node, error) {
 		for _, s := range n.job.Steps {
 			if s.Uses != "" {
 				if name, ok := RemoteName(s.Uses); ok && name == "dorny/paths-filter" {
-					if e.router != nil {
+					if e.router != nil && e.router != n {
 						return nil, fmt.Errorf("both %s and %s run the paths filter", e.router.key, n.key)
 					}
-					e.router, e.filterStep = n, s.ID
+					e.router = n
+					e.filterSteps = append(e.filterSteps, s.ID)
 				}
 			}
 		}

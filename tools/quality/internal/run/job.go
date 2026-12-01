@@ -264,38 +264,41 @@ func (e *executor) reads(ctx context.Context, js *jobState, text string) bool {
 	return true
 }
 
-// routeOutputs reads the router job's paths filter: its verdicts, CI's outputs, and the outputs
-// the lane rewrite reads, each path-routed output as its filter's own verdict.
+// routeOutputs reads the router job's paths filter steps: their verdicts, CI's outputs, and the
+// outputs the lane rewrite reads, each path-routed output as its own filter step's verdict.
 func (e *executor) routeOutputs(js *jobState) {
 	n := js.n
 	f := Filters{Verdicts: map[string]string{}, Changes: maps.Clone(n.ciOutputs), Rewritten: map[string]string{}}
 	var reasons []string
-	state, ran := js.local.Steps[e.filterStep]
-	if !ran || state.Outcome != ResultSuccess {
-		reasons = append(reasons, "UNKNOWN: the paths filter step did not succeed, so no filter decided the run's work")
-	}
-	for k, v := range state.Outputs {
-		if k != "changes" {
-			f.Verdicts[k] = v
+	for _, step := range e.filterSteps {
+		state, ran := js.local.Steps[step]
+		if !ran || state.Outcome != ResultSuccess {
+			reasons = append(reasons, fmt.Sprintf("UNKNOWN: the paths filter step %s did not succeed, so no filter decided the run's work", step))
 		}
-	}
-	routed := regexp.MustCompile(`steps\.` + regexp.QuoteMeta(e.filterStep) + `\.outputs\.([A-Za-z0-9_]+)`)
-	for name, expr := range n.job.Outputs {
-		for _, m := range routed.FindAllStringSubmatch(expr, -1) {
-			if m[1] != name {
-				continue
+		verdicts := map[string]string{}
+		for k, v := range state.Outputs {
+			if k != "changes" {
+				f.Verdicts[k], verdicts[k] = v, v
 			}
-			v, ok := f.Verdicts[name]
-			if !ok {
-				if ran {
-					reasons = append(reasons, fmt.Sprintf("the lane rewrite of needs.%s.outputs.%s names no generated filter %s", n.job.ID, name, name))
+		}
+		routed := regexp.MustCompile(`steps\.` + regexp.QuoteMeta(step) + `\.outputs\.([A-Za-z0-9_]+)`)
+		for name, expr := range n.job.Outputs {
+			for _, m := range routed.FindAllStringSubmatch(expr, -1) {
+				if m[1] != name {
+					continue
 				}
-				continue
+				v, ok := verdicts[name]
+				if !ok {
+					if ran {
+						reasons = append(reasons, fmt.Sprintf("the lane rewrite of needs.%s.outputs.%s names no generated filter %s", n.job.ID, name, name))
+					}
+					continue
+				}
+				if n.outputs[name] != v {
+					f.Rewritten[name] = v
+				}
+				n.outputs[name] = v
 			}
-			if n.outputs[name] != v {
-				f.Rewritten[name] = v
-			}
-			n.outputs[name] = v
 		}
 	}
 	for _, state := range js.local.Steps {
