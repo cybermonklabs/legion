@@ -1312,11 +1312,13 @@ Both run `e2e/download-names.e2e.ts`, which reads how the engine names a downloa
 for a download address it holds. WebKit writes each space of the name it reads from `filename*`
 as `_`, which that file's row of a name with spaces expects.
 `firefox-download-navigation` runs the one row of
-`e2e/shell.e2e.ts` that follows a Download link before a chunk fails. `webkit-iphone` runs the
-phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts` and
-`e2e/delivery-live.e2e.ts`, and the rows of `e2e/phone-conversation.e2e.ts` that check what the
-Conversation's floating pills cover, selected by title, in WebKit with the iPhone 13 profile, since
-iOS Safari is the engine those layouts exist for.
+`e2e/shell.e2e.ts` that follows a Download link before a chunk fails.
+`webkit-iphone` uses WebKit with the iPhone 13 profile because iOS Safari uses WebKit.
+It selects rows by title from `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
+`e2e/delivery-live.e2e.ts`, `e2e/inbox-phone.e2e.ts`, `e2e/inbox-reading-pane.e2e.ts`,
+`e2e/inbox.e2e.ts`, `e2e/live-socket.e2e.ts` and `e2e/phone-conversation.e2e.ts`.
+The rows check phone layout and interactions, including what the Conversation's floating pills
+cover. They also check that all live views in one tab share one socket.
 `chromium-plain-http` runs `e2e/plain-http-origin.e2e.ts` and `e2e/plain-http-proxy.e2e.ts`, with
 the page opened at `http://dispatch-e2e.test:<PLAIN_HTTP_PORT>` (Chromium maps that name to the
 local proxy), a plain-HTTP origin that is not loopback and so not a secure context. The proxy
