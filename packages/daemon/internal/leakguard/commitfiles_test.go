@@ -57,22 +57,26 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 	return repo, base, head, destinationAt(t, fixture, repo, base+":refs/heads/main")
 }
 
-// A file is binary by its own content, a zero byte in its first 8000 bytes, unless its path sets
-// the diff attribute; -diff, binary and the rest of .gitattributes change nothing: a file
+// A file is binary by its own content, a zero byte in its first 8000 bytes, unless its diff
+// attribute makes it text; -diff, binary and the rest of .gitattributes change nothing: a file
 // .gitattributes marks -diff or binary is read as text, the .gitattributes the pushed commit adds
 // itself included, where git's own diff would write "Binary files ... differ" for it and no line
 // of it would reach the rules. The files of a commit of one parent are read as blobs, which no
 // attribute touches. A file that holds a zero byte in its first 8000 bytes adds no line, and a
 // commit that adds a line to such a file adds none, although the zero byte is in no line it adds.
-// A diff attribute set on a file's path makes a file with a zero byte text, as git's own diff
-// reads it (gitattributes(5)). A diff attribute that names a driver, -diff and binary leave such a
-// file binary.
+// A diff attribute set on a file's path, or one that names a driver whose diff.<name>.binary the
+// repository's config sets to false, makes a file with a zero byte text, as git's own diff reads
+// it (gitattributes(5)). A driver with no such setting or with it true, -diff and binary leave
+// such a file binary.
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	refused := []string{"notes.lock: " + leakguardtest.RulesHostClass}
 	for _, tc := range []struct {
 		name        string
 		held, added map[string]string
+		// config is the repository's own config the case sets, each key to its value, with git
+		// config <key> <value> in the pushed repository after pushOf; nil for none.
+		config map[string]string
 		// want is the report, and nil where the push passes.
 		want []string
 	}{
@@ -131,9 +135,23 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			name:  "a file whose first zero byte is at 300, whose path .gitattributes names a diff driver on",
 			added: map[string]string{".gitattributes": "notes.lock diff=foo\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
 		},
+		{
+			name:   "a file whose first zero byte is at 300, whose path .gitattributes names a diff driver on whose diff.foo.binary is false",
+			added:  map[string]string{".gitattributes": "notes.lock diff=foo\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			config: map[string]string{"diff.foo.binary": "false"},
+			want:   refused,
+		},
+		{
+			name:   "a file whose first zero byte is at 300, whose path .gitattributes names a diff driver on whose diff.foo.binary is true",
+			added:  map[string]string{".gitattributes": "notes.lock diff=foo\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			config: map[string]string{"diff.foo.binary": "true"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, base, head, destination := pushOf(t, tc.held, tc.added, nil)
+			for _, key := range slices.Sorted(maps.Keys(tc.config)) {
+				fixturegit.Isolated(t, t.TempDir()).Run(repo, "git", "config", key, tc.config[key])
+			}
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 			wantReport(t, guard.Push(bound(t), mainPush(repo, base, head, "origin", destination)), tc.want...)
 		})
@@ -182,7 +200,9 @@ func asked(t *testing.T, record string) []string {
 // to read, so no batch starts and cat-file is asked for no object. A text file at the bound is
 // read, a text file that replaces a binary one adds every line it has, and of a commit that
 // changes a binary file and a text file, the text file alone adds a line. A file with a zero byte
-// that a diff attribute makes text is bounded as any text file is. The bound here is 64 bytes, and
+// that a diff attribute makes text is bounded as any text file is. A failure of one file carries
+// no other git's standard error: the warning check-attr writes of a line of .gitattributes it
+// ignores is no part of the failure of a file above the bound. The bound here is 64 bytes, and
 // the objects the guard asks for are kept (blobRecord).
 func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 	big := strings.Repeat("a line of ordinary prose\n", 4)
@@ -259,6 +279,11 @@ func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 			failure: ofTheCommit("big.lock", 101),
 		},
 		{
+			name:    "a text file above the bound beside a file whose diff attribute check-attr warns about",
+			added:   map[string]string{".gitattributes": "!neg diff\na.lock diff\n", "a.lock": "\x00a line of the commit\n", "big.md": big},
+			failure: ofTheCommit("big.md", 100),
+		},
+		{
 			name:  "a text file at the bound",
 			added: map[string]string{"edge.md": atBound},
 			want:  []string{"edge.md: " + leakguardtest.RulesHostClass},
@@ -300,7 +325,9 @@ func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 // the file's path and quotes what cat-file answered: "<id> missing" for the parent's file of a
 // commit that adds a line to it, which the repository lacks, and git's own failure, its standard
 // error quoted, for a stand-in cat-file that writes a fatal: line and exits 128 without answering,
-// as a partial clone's failed fetch does.
+// as a partial clone's failed fetch does. What cat-file wrote on its standard error follows its
+// own failure, named as its: a stand-in that writes an error: line and then runs the real
+// cat-file, which answers "<id> missing" for the blob the repository lacks.
 func TestABlobCatFileDoesNotAnswerRefusesNamingTheCommitAndThePath(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	const failed = "LEAK CHECK SETUP ERROR: the push to origin: the push's commits could not be read: "
@@ -331,6 +358,24 @@ esac
 exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 `)
 		want := failed + "commit " + short(head) + "'s file notes.md could not be read: git cat-file exited 128: fatal: the stand-in cat-file failed"
+		if got := read(t, repo, base, head, destination, pathWith(bin)); got != want {
+			t.Errorf("the setup failure is %q, want %q", got, want)
+		}
+	})
+	t.Run("a missing blob whose cat-file writes on its standard error", func(t *testing.T) {
+		repo, base, head, destination := pushOf(t,
+			map[string]string{"notes.md": "a line of the parent\n"},
+			map[string]string{"notes.md": "a line of the parent\n" + named}, nil)
+		lacked := fixturegit.Isolated(t, t.TempDir()).Run(repo, "git", "rev-parse", head+"^:notes.md")
+		remove(t, filepath.Join(repo, ".git", "objects", lacked[:2], lacked[2:]))
+		bin := t.TempDir()
+		writeProgram(t, bin, "git", `case " $* " in
+*" cat-file --batch "*) echo 'error: the stand-in fetch failed' >&2 ;;
+esac
+exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
+`)
+		want := failed + "the parent of commit " + short(head) + `'s file notes.md could not be read: git cat-file answered "` + lacked + ` missing" for blob ` + lacked +
+			"\ngit cat-file wrote on its standard error: error: the stand-in fetch failed"
 		if got := read(t, repo, base, head, destination, pathWith(bin)); got != want {
 			t.Errorf("the setup failure is %q, want %q", got, want)
 		}
