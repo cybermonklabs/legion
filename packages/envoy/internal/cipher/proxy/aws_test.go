@@ -25,6 +25,7 @@ import (
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -44,6 +45,15 @@ const (
 	awsOtherKeyID    = "AKI" + "ASOMEBODYELSES000"
 	awsUnsignedBody  = "UNSIGNED-PAYLOAD"
 	awsStandInAnswer = "the stand-in service verified the signature"
+)
+
+// The wire words of an AWS call these rows write, as AWS spells them: Signature Version 4's scheme
+// and the two X-Amz-Content-Sha256 values of a chunk-signed upload, which the sign row refuses.
+// Written out rather than read from the row's code, so a row that changed them would fail here.
+const (
+	sigV4Scheme             = "AWS4-HMAC-SHA256"
+	streamingPayload        = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"
+	streamingPayloadTrailer = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER"
 )
 
 var (
@@ -333,14 +343,14 @@ func TestTheThreeAWSShapesTheAirlockRefuses(t *testing.T) {
 		},
 	}, {
 		name: "Signature Version 4a",
-		want: "Signature Version 4a (" + sigV4aScheme + ")",
+		want: "Signature Version 4a (" + way.SigV4aScheme + ")",
 		build: func(t *testing.T) *http.Request {
 			t.Helper()
 			request, err := http.NewRequest(http.MethodGet, "https://"+boundHost+"/v1/things", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			request.Header.Set("Authorization", sigV4aScheme+" Credential="+awsKeyPlaceholder+"/20260101/"+awsRegion+"/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature="+strings.Repeat("0", 96))
+			request.Header.Set("Authorization", way.SigV4aScheme+" Credential="+awsKeyPlaceholder+"/20260101/"+awsRegion+"/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature="+strings.Repeat("0", 96))
 			request.Header.Set("X-Amz-Region-Set", "*")
 			request.Header.Set("X-Amz-Date", "20260101T000000Z")
 			return request
@@ -356,8 +366,8 @@ func TestTheThreeAWSShapesTheAirlockRefuses(t *testing.T) {
 			if seen := r.requests(); len(seen) != 0 {
 				t.Fatalf("the service was sent %d calls; want none", len(seen))
 			}
-			if refusals := r.logs.refusals(); len(refusals) != 1 || refusals[0].fields["code"] != codeAWSSignature || !strings.Contains(fmt.Sprint(refusals[0].fields["reason"]), c.want) {
-				t.Errorf("the refusal recorded %v; want one record coded %s naming %q", refusals, codeAWSSignature, c.want)
+			if refusals := r.logs.refusals(); len(refusals) != 1 || refusals[0].fields["code"] != way.CodeAWSSignature || !strings.Contains(fmt.Sprint(refusals[0].fields["reason"]), c.want) {
+				t.Errorf("the refusal recorded %v; want one record coded %s naming %q", refusals, way.CodeAWSSignature, c.want)
 			}
 			if calls := r.logs.calls(); len(calls) != 0 {
 				t.Errorf("the refusal also logged the call lines %v; want its record alone", calls)
@@ -380,7 +390,7 @@ func TestTheThreeAWSShapesTheAirlockRefuses(t *testing.T) {
 func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 	const body = "a body of thirty-two bytes, this"
 	// A budget of exactly one such body, so the second call of that size has to wait for it.
-	r := newRuledRig(t, awsRules(), Options{HashBudget: int64(len(body))})
+	r := newRuledRig(t, awsRules(), Options{Ways: way.New(way.Settings{HashBudget: int64(len(body))})})
 	awsGrant(r, false)
 
 	// The stand-in holds every call it is sent until the row lets them all answer, so a call

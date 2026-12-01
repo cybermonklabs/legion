@@ -158,9 +158,10 @@ const (
 	// TagProjectChannels marks a secret whose use a private project's owner limits to the places
 	// they named. Its one value is ProjectChannelsSlack: the Legion Slack bot token, which a
 	// credential of a private project may spend only on a post to a channel that project's owner
-	// named in Dispatch (proxy's slackPostAllowed). The limit holds for a credential that
-	// names a private project, whatever project the secret itself belongs to, so the tag is read
-	// beside TagProject and never instead of it. A secret with no tag is unchanged.
+	// named in Dispatch (the swap row's postAllowed, internal/cipher/proxy/way). The limit holds
+	// for a credential that names a private project, whatever project the secret itself belongs
+	// to, so the tag is read beside TagProject and never instead of it. A secret with no tag is
+	// unchanged.
 	TagProjectChannels = "project-channels"
 	// ProjectChannelsSlack is TagProjectChannels' one value. Any other is
 	// ReasonProjectChannelsMalformed: a value the broker cannot read names no limit it could

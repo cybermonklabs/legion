@@ -9,11 +9,11 @@ diff --git a/packages/envoy/internal/cipher/proxy/enrollment.go b/packages/envoy
 index 9e345fe2c2b2..cdf36fd6e5d3 100644
 --- a/packages/envoy/internal/cipher/proxy/enrollment.go
 +++ b/packages/envoy/internal/cipher/proxy/enrollment.go
-@@ -154,7 +154,8 @@ func (s *Server) otherGrantsBinding(ctx context.Context, rules proxyrules.Rules,
- func boundEntries(rules proxyrules.Rules, host string, port uint16) []string {
+@@ -156,7 +156,8 @@
+ func boundEntries(ways way.Table, rules proxyrules.Rules, host string, port uint16) []string {
  	var names []string
  	for _, binding := range rules.Names {
--		if binding.Way != proxyrules.WayDPoP && kindBinds(rules.KindOf(&binding), host, port) {
+-		if !ways.MintedOnly(binding.Way) && kindBinds(rules.KindOf(&binding), host, port) {
 +		// MUTANT: a dpop binding's name is read for too.
 +		if kindBinds(rules.KindOf(&binding), host, port) {
  			names = append(names, binding.Name)

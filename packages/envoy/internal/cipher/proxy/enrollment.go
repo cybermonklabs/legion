@@ -9,6 +9,7 @@ package proxy
 import (
 	"context"
 
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
@@ -139,22 +140,23 @@ func (s *Server) otherGrantsBinding(ctx context.Context, rules proxyrules.Rules,
 	if own.Minted {
 		return nil, nil
 	}
-	names := boundEntries(rules, host, port)
+	names := boundEntries(s.ways, rules, host, port)
 	if len(names) == 0 {
 		return nil, nil
 	}
 	return s.grants.ProxyGrantsOfEnrollment(ctx, own.EnrollmentID, own.GrantID, names)
 }
 
-// boundEntries is the name of every binding whose kind binds host on port (kindBinds), but a dpop
-// binding's. The rules are read once at the request or CONNECT, and a grant that holds none of
-// these names binds host for no request. A dpop binding's name is left out because a minted
-// capability's grant holds it in its kind's own table, and a stored secret's release under a dpop
-// binding writes no placeholder (requests.ErrMintedOnly).
-func boundEntries(rules proxyrules.Rules, host string, port uint16) []string {
+// boundEntries is the name of every binding whose kind binds host on port (kindBinds), but a
+// binding of a row of ways the broker mints and holds (way.Row.MintedOnly: a dpop binding). The
+// rules are read once at the request or CONNECT, and a grant that holds none of these names binds
+// host for no request. A minted-only binding's name is left out because a minted capability's
+// grant holds it in its kind's own table, and a stored secret's release under such a binding
+// writes no placeholder (requests.ErrMintedOnly).
+func boundEntries(ways way.Table, rules proxyrules.Rules, host string, port uint16) []string {
 	var names []string
 	for _, binding := range rules.Names {
-		if binding.Way != proxyrules.WayDPoP && kindBinds(rules.KindOf(&binding), host, port) {
+		if !ways.MintedOnly(binding.Way) && kindBinds(rules.KindOf(&binding), host, port) {
 			names = append(names, binding.Name)
 		}
 	}

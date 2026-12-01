@@ -852,8 +852,9 @@ type AirlockSecret struct {
 	Type    string
 	// Limited says a private project's limit applies to this secret: the grant's credential names
 	// a private project and the secret carries the project-channels tag. The proxy then checks
-	// every request that spends it (proxy's slackPostAllowed). A flag, not a non-nil list:
-	// an empty Channels under Limited is a credential that may post nowhere.
+	// every request that spends it (the swap row's postAllowed, internal/cipher/proxy/way). A
+	// flag, not a non-nil list: an empty Channels under Limited is a credential that may post
+	// nowhere.
 	Limited bool
 	// Channels, under Limited, are the Slack channel ids every private project the credential
 	// names allows: the intersection of their owners' lists, sorted, never nil.

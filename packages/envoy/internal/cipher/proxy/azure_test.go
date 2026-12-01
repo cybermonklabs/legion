@@ -9,7 +9,6 @@
 package proxy
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -71,8 +71,8 @@ func newAzureRig(t *testing.T, o Options) (*rig, *proxyrulestest.MicrosoftStand)
 // and streams the other. The bound host is the token authority, unless the row names another.
 func newAzureRuledRig(t *testing.T, rules proxyrules.Rules, o Options) (*rig, *proxyrulestest.MicrosoftStand) {
 	t.Helper()
-	if o.AzureAuthority == "" {
-		o.AzureAuthority = boundHost
+	if o.Ways == nil {
+		o.Ways = way.New(way.Settings{AzureAuthority: boundHost})
 	}
 	r := newRuledRig(t, rules, o)
 	r.grants.connections[azureFederatedPlaceholder] = requests.AirlockConnection{
@@ -245,14 +245,14 @@ func TestASecondPodExchangesTheSlotForItself(t *testing.T) {
 func secondPod(t *testing.T, r *rig) string {
 	t.Helper()
 	second := New(Options{
-		Grants:         r.grants,
-		CA:             r.authority,
-		Log:            slog.New(r.logs),
-		Dial:           r.dial,
-		Clock:          r.proxy.clock,
-		Resolve:        r.resolve,
-		UpstreamRoots:  r.service.Authority().Pool(),
-		AzureAuthority: r.proxy.azureAuthority,
+		Grants:        r.grants,
+		CA:            r.authority,
+		Log:           slog.New(r.logs),
+		Dial:          r.dial,
+		Clock:         r.proxy.clock,
+		Resolve:       r.resolve,
+		UpstreamRoots: r.service.Authority().Pool(),
+		Ways:          way.New(way.Settings{AzureAuthority: boundHost}),
 	})
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -346,32 +346,6 @@ func TestAnAccessTokenNearItsExpiryIsExchangedAgain(t *testing.T) {
 	}
 }
 
-// TestAnAccessSlotCarriesTheExchangeItWasMadeFor: the slot is what a pod that holds no token
-// reads the exchange out of, so what it carries - and that it carries it unambiguously - is the
-// whole of the two-pod case.
-func TestAnAccessSlotCarriesTheExchangeItWasMadeFor(t *testing.T) {
-	made := azureExchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID}
-	slot := azureAccessSlot(made)
-	if !strings.HasPrefix(slot, airlockslot.AzureAccessPrefix) {
-		t.Fatalf("the slot %q does not open with %q", slot, airlockslot.AzureAccessPrefix)
-	}
-	if !isAzureAccessSlot(slot) {
-		t.Fatalf("%q does not read as an access slot", slot)
-	}
-	if again := azureAccessSlot(made); again != slot {
-		t.Fatalf("one exchange encoded to %q and then to %q; want one slot, so two pods name one", slot, again)
-	}
-	read, ok := azureExchangeOf(slot)
-	if !ok || read != made {
-		t.Fatalf("the slot read back as %+v, %v; want %+v", read, ok, made)
-	}
-	for _, no := range []string{"value", airlockslot.AzureFederated, airlockslot.AzureAccessPrefix + "not base64url!", airlockslot.AzureAccessPrefix + "e30"} {
-		if read, ok := azureExchangeOf(no); ok {
-			t.Errorf("%q read as the exchange %+v; want no exchange", no, read)
-		}
-	}
-}
-
 // TestARereadOfAnAzureNameDropsItsAccessTokens: a reread of an azure-login name moves its
 // federated token to a new version, so the access tokens this pod exchanged for the old one go
 // with it (DropName), and the next call carrying the access placeholder exchanges again. The
@@ -402,51 +376,6 @@ func TestARereadOfAnAzureNameDropsItsAccessTokens(t *testing.T) {
 	if sent := stand.Exchanges(); len(sent) != 2 {
 		t.Fatalf("the endpoint was sent %d exchanges; want a second one, since the reread dropped the token this pod held", len(sent))
 	}
-}
-
-// TestAnAccessSlotIsTheStringMainWrites: an access slot is a key of airlock_placeholders
-// (migration 0031) and a name every pod reads, the pods of the release before a change and of
-// the one after it alike during a rollout, so these strings change only with a migration of
-// every stored access slot. They are the strings main writes at 50452754a028, whose
-// azureExchange and azureAccessSlot this test first ran green against: a v2.0 exchange with a
-// scope, and a v1 exchange with a resource, which is where an order of the fields shows. A
-// round trip of the encoder alone (TestAnAccessSlotCarriesTheExchangeItWasMadeFor) passes under
-// any order.
-func TestAnAccessSlotIsTheStringMainWrites(t *testing.T) {
-	for _, row := range []struct {
-		name string
-		x    azureExchange
-		want string
-	}{
-		{
-			name: "a v2.0 exchange with a scope",
-			x:    azureExchange{Endpoint: "https://login.microsoftonline.com/tenant-a/oauth2/v2.0/token", Scope: "https://management.azure.com/.default", ClientID: "client-a"},
-			want: "azure-access:eyJlbmRwb2ludCI6Imh0dHBzOi8vbG9naW4ubWljcm9zb2Z0b25saW5lLmNvbS90ZW5hbnQtYS9vYXV0aDIvdjIuMC90b2tlbiIsInNjb3BlIjoiaHR0cHM6Ly9tYW5hZ2VtZW50LmF6dXJlLmNvbS8uZGVmYXVsdCIsImNsaWVudF9pZCI6ImNsaWVudC1hIn0",
-		},
-		{
-			name: "a v1 exchange with a resource",
-			x:    azureExchange{Endpoint: "https://login.microsoftonline.com/tenant-a/oauth2/token", ClientID: "client-a", Resource: "https://management.azure.com/"},
-			want: "azure-access:eyJlbmRwb2ludCI6Imh0dHBzOi8vbG9naW4ubWljcm9zb2Z0b25saW5lLmNvbS90ZW5hbnQtYS9vYXV0aDIvdG9rZW4iLCJzY29wZSI6IiIsImNsaWVudF9pZCI6ImNsaWVudC1hIiwicmVzb3VyY2UiOiJodHRwczovL21hbmFnZW1lbnQuYXp1cmUuY29tLyJ9",
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if got := azureAccessSlot(row.x); got != row.want {
-				t.Errorf("the slot is %q, the JSON %s; want %q, the JSON %s", got, slotJSON(got), row.want, slotJSON(row.want))
-			}
-			if read, ok := azureExchangeOf(row.want); !ok || read != row.x {
-				t.Errorf("%q, the JSON %s, read back as %+v, %v; want %+v", row.want, slotJSON(row.want), read, ok, row.x)
-			}
-		})
-	}
-}
-
-// slotJSON is the JSON an access slot carries after its prefix, as a failure prints it.
-func slotJSON(s string) string {
-	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(s, airlockslot.AzureAccessPrefix))
-	if err != nil {
-		return "(no base64url: " + err.Error() + ")"
-	}
-	return string(decoded)
 }
 
 // TestAnAccessPlaceholderTheBrokerDoesNotKnowIsRefused: a request carrying a placeholder whose

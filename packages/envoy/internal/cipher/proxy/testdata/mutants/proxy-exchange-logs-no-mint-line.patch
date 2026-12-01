@@ -3,23 +3,15 @@
 # must fail: TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken
 # Applied with patch -p1 from a copy.
 
---- a/packages/envoy/internal/cipher/proxy/azure.go
-+++ b/packages/envoy/internal/cipher/proxy/azure.go
-@@ -325,7 +325,7 @@
+--- a/packages/envoy/internal/cipher/proxy/way/exchange.go
++++ b/packages/envoy/internal/cipher/proxy/way/exchange.go
+@@ -375,7 +375,8 @@
  	}
- 	token, expires := accessTokenOf(fields, s.clock.Now())
- 	slot := azureAccessSlot(x)
--	s.logExchanged(info, chosen.name, slot, secret.Type, token)
-+	// MUTANT: the exchange writes no line of the token it got.
- 	// A read of this grant like any other, so it answers by the one rule (grantRefusal): a
- 	// grant that ended while the exchange ran is the read's own answer, and a read that did
- 	// not happen says nothing of the store it went to, which for Postgres would be the
-@@ -396,7 +396,7 @@
- 		return "", errors.New("the token endpoint's answer to this exchange " + err.Error())
- 	}
- 	token, expires := accessTokenOf(fields, s.clock.Now())
--	s.logExchanged(info, chosen.name, chosen.slot, secret.Type, token)
-+	// MUTANT: the second pod's exchange writes no line of the token it got either.
- 	held.keep(token, expires)
- 	return token, nil
- }
+ 	token, expires := accessTokenOf(fields, c.Now())
+ 	accessSlot := AccessSlot(x)
+-	c.Minted(accessSlot, token)
++	// MUTANT: the exchange writes no mint line of the access token it got.
++	_ = token
+ 	// A read of this grant like any other, so the proxy answers it by its one rule for a grant
+ 	// read (Refusal.Read): a grant that ended while the exchange ran is the read's own answer,
+ 	// and a read that did not happen says nothing of the store it went to, which for Postgres

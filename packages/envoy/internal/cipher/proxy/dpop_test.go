@@ -32,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -100,7 +101,7 @@ func newDPoPRig(t *testing.T) (*rig, *ecdsa.PrivateKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newRuledRig(t, dpopRules(), Options{DPoPKey: key})
+	r := newRuledRig(t, dpopRules(), Options{Ways: way.New(way.Settings{DPoPKey: key})})
 	r.grants.setConnection(mintedPlaceholder, mintedConnection())
 	r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
 	return r, key
@@ -174,7 +175,7 @@ func TestARequestWithoutThePlaceholderIsRefused(t *testing.T) {
 		{"the placeholder as a Bearer token", []string{"Authorization", "Bearer " + mintedPlaceholder}},
 	} {
 		answer, body := r.postMinted(c.headers...)
-		refusedAs(t, c.name, answer, body, codeNoPlaceholder)
+		refusedAs(t, c.name, answer, body, way.CodeNoPlaceholder)
 	}
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+boundHost+mintedPath, strings.NewReader("{}"))
 	if err != nil {
@@ -186,7 +187,7 @@ func TestARequestWithoutThePlaceholderIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refusedAs(t, "two Authorization headers", answer, bodyOf(t, answer), codeNoPlaceholder)
+	refusedAs(t, "two Authorization headers", answer, bodyOf(t, answer), way.CodeNoPlaceholder)
 	if seen := r.requests(); len(seen) != 0 {
 		t.Fatalf("the service received %d requests, want none", len(seen))
 	}
@@ -277,11 +278,11 @@ func TestNoKindLeavesADPoPHostItsKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, NoKind: true})
+	r := newRuledRig(t, dpopRules(), Options{Ways: way.New(way.Settings{DPoPKey: key}), NoKind: true})
 	r.grants.setConnection(mintedPlaceholder, mintedConnection())
 	r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
 	answer, body := r.postMinted()
-	refusedAs(t, "a write with no placeholder under NoKind", answer, body, codeNoPlaceholder)
+	refusedAs(t, "a write with no placeholder under NoKind", answer, body, way.CodeNoPlaceholder)
 	answer, body = r.postMinted(append([]string{"Authorization", "DPoP " + mintedPlaceholder}, commandForwardingHeaders...)...)
 	if answer.StatusCode != http.StatusOK || len(r.requests()) != 1 {
 		t.Fatalf("the write under NoKind = %d %s and %d requests received, want 200 and one", answer.StatusCode, body, len(r.requests()))
@@ -362,7 +363,7 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := fakeClock()
-	r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
+	r := newRuledRig(t, dpopRules(), Options{Ways: way.New(way.Settings{DPoPKey: key}), Clock: fake})
 	// Three grants of the one minted name, each with a placeholder and an end of its own: the
 	// first ends a quarter of an hour in, the other two an hour after it.
 	type mintedGrant struct {
@@ -435,7 +436,7 @@ func TestAProxyLineNamesTheGrant(t *testing.T) {
 		t.Errorf("the call line = %v, want grant %s, ci_check_run_id %s, secret %s, path %s and no enrollment", call, mintedGrantID, mintedCheckRunID, mintedName, mintedPath)
 	}
 	answer, body := r.postMinted()
-	refusedAs(t, "a write with no placeholder", answer, body, codeNoPlaceholder)
+	refusedAs(t, "a write with no placeholder", answer, body, way.CodeNoPlaceholder)
 	refusals := r.logs.refusals()
 	if len(refusals) != 1 || refusals[0].fields["caller"] != mintedGrantID || refusals[0].fields["ci_check_run_id"] != mintedCheckRunID {
 		t.Fatalf("the refusal lines = %v, want one naming the caller %s and ci_check_run_id %s", refusals, mintedGrantID, mintedCheckRunID)
@@ -448,7 +449,7 @@ func TestAProxyLineNamesTheGrant(t *testing.T) {
 func TestAProxysOwnAnswerSaysWhetherItForwarded(t *testing.T) {
 	r, _ := newDPoPRig(t)
 	answer, body := r.postMinted()
-	refusedAs(t, "a write with no placeholder", answer, body, codeNoPlaceholder)
+	refusedAs(t, "a write with no placeholder", answer, body, way.CodeNoPlaceholder)
 	r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
 		w.Header().Set("Cipher-Proxy-Forwarded", "false")
 		w.Header().Set("Cipher-Proxy-Code", "SPOOFED")
@@ -487,7 +488,7 @@ func TestAnAnswerAfterTheWriteMayHaveLeftSaysItsOutcomeIsUnknown(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fakeClock()})
+		r := newRuledRig(t, dpopRules(), Options{Ways: way.New(way.Settings{DPoPKey: key}), Clock: fakeClock()})
 		r.grants.setConnection(mintedPlaceholder, mintedConnection())
 		r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
 		r.answerWith(func(_ http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
@@ -582,48 +583,6 @@ func TestAMintedGrantReachesNoHostItsGrantDoesNotBind(t *testing.T) {
 	}
 }
 
-// recordingRoundTripper counts what it was handed, keeps the last, and sends nothing.
-type recordingRoundTripper struct {
-	sent int
-	last *http.Request
-}
-
-func (r *recordingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	r.sent++
-	r.last = req
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}, nil
-}
-
-// TestTheMintedTransportSendsNoPlaceholder: the transport behind a dpop host refuses, sending
-// nothing, a request whose Authorization is not one DPoP <token> or whose token is a placeholder,
-// a second guard behind the swap; it signs and sends a request carrying the grant's token.
-func TestTheMintedTransportSendsNoPlaceholder(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := &recordingRoundTripper{}
-	transport := &mintedTransport{key: key, origin: "https://" + boundHost, base: base}
-	for _, authorization := range [][]string{nil, {"DPoP " + mintedPlaceholder}, {"Bearer " + mintedToken}, {"DPoP " + mintedToken, "DPoP " + mintedToken}} {
-		request, err := http.NewRequest(http.MethodPost, "https://"+boundHost+mintedPath, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header["Authorization"] = authorization
-		if _, err := transport.RoundTrip(request); err == nil || base.sent != 0 {
-			t.Fatalf("Authorization %q: err = %v and %d sent, want a refusal and nothing sent", authorization, err, base.sent)
-		}
-	}
-	request, err := http.NewRequest(http.MethodPost, "https://"+boundHost+mintedPath, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "DPoP "+mintedToken)
-	if _, err := transport.RoundTrip(request); err != nil || base.sent != 1 || base.last.Header.Get("DPoP") == "" || request.Header.Get("DPoP") != "" {
-		t.Fatalf("the grant's token: err = %v, %d sent; want it sent signed, and the caller's request left as it was", err, base.sent)
-	}
-}
-
 // memoryMinted is a requests.MintedGrants holding its grants in memory, keyed by the
 // placeholder's hash, as a kind's table holds them.
 type memoryMinted map[string]oauthstore.MintedGrant
@@ -695,13 +654,13 @@ func TestAMintedConnectionCarryingAnotherMintedPlaceholderIsRefusedAsOnMain(t *t
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := newRuledRig(t, rules.rules, Options{DPoPKey: key, Grants: source})
+		r := newRuledRig(t, rules.rules, Options{Ways: way.New(way.Settings{DPoPKey: key}), Grants: source})
 		for _, c := range []struct{ name, authorization string }{
 			{"the control, a string that is no placeholder", "DPoP not-the-placeholder"},
 			{"another minted grant's placeholder", "DPoP " + k2},
 		} {
 			answer, body := r.do(r.client(k1), http.MethodPost, "https://"+boundHost+mintedPath, `{"verdict":"pass"}`, "Authorization", c.authorization)
-			refusedAs(t, rules.name+": "+c.name+" on K1's connection", answer, body, codeNoPlaceholder)
+			refusedAs(t, rules.name+": "+c.name+" on K1's connection", answer, body, way.CodeNoPlaceholder)
 		}
 		if seen := r.requests(); len(seen) != 0 {
 			t.Fatalf("%s: the service received %d requests; want none", rules.name, len(seen))
@@ -723,13 +682,13 @@ func TestAMintedConnectionReadsNoOtherGrant(t *testing.T) {
 	rules := dpopRules()
 	rules.Kinds = append(rules.Kinds, swapKind(workerKind, []string{boundHost}, "authorization"))
 	rules.Names = append(rules.Names, swapBinding(workerName, workerKind))
-	r := newRuledRig(t, rules, Options{DPoPKey: key})
+	r := newRuledRig(t, rules, Options{Ways: way.New(way.Settings{DPoPKey: key})})
 	r.grants.setConnection(mintedPlaceholder, mintedConnection())
 	r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
 	r.grants.failEnrollmentReads(databaseDown)
 	another := placeholder.MintedPrefix("testkind") + "AnotherAnotherAnotherAnotherAnot"
 	answer, body := r.postMinted("Authorization", "DPoP "+another)
-	refusedAs(t, "another minted grant's placeholder on a minted connection", answer, body, codeNoPlaceholder)
+	refusedAs(t, "another minted grant's placeholder on a minted connection", answer, body, way.CodeNoPlaceholder)
 	if reads := r.grants.enrollmentReads(); reads != 0 {
 		t.Fatalf("the request read the session's other grants %d time(s); want none", reads)
 	}

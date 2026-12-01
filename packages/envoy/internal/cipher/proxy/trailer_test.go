@@ -22,8 +22,8 @@ import (
 // length is unknown, and which declares one trailer carrying value. net/http sends a declared
 // trailer's final value after the last chunk, so a value set here reaches the proxy after the
 // body, as a trailer does on the wire. The request names no X-Amz-Content-Sha256, so the proxy
-// reads the body to hash it (signAWS) and the trailer has reached it by the time the request is
-// about to go upstream.
+// reads the body to hash it (the sign row's Inject) and the trailer has reached it by the time
+// the request is about to go upstream.
 func chunkedWithTrailer(t *testing.T, name, value, body string) *http.Request {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPut, "https://"+boundHost+"/v1/upload", io.NopCloser(strings.NewReader(body)))

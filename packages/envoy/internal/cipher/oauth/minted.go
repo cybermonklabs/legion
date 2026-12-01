@@ -16,13 +16,14 @@ import (
 )
 
 // MintGrantToken mints the token this broker pod puts into each allowed request of a grant of a
-// capability the broker mints and holds (requests.MintedKind, the airlock proxy's mintedTransport):
-// an access token of the exchange client holding the grant's decision whole - its principal as
-// subject and username, its granted scopes and its extra claims - bound to the pod key whose RFC
-// 7638 thumbprint jkt is, and ending when the grant ends, so a token the broker no longer serves is
-// no longer live at introspection. It is stored as every access token is, by its signature, so the
-// token's text is in no table, and it is minted on the pod that serves the request: no other pod
-// holds the key it is bound to, so a token minted elsewhere could not be used there.
+// capability the broker mints and holds (requests.MintedKind, the dpop row of the airlock's table
+// of ways): an access token of the exchange client holding the grant's decision whole - its
+// principal as subject and username, its granted scopes and its extra claims - bound to the pod
+// key whose RFC 7638 thumbprint jkt is, and ending when the grant ends, so a token the broker no
+// longer serves is no longer live at introspection. It is stored as every access token is, by its
+// signature, so the token's text is in no table, and it is minted on the pod that serves the
+// request: no other pod holds the key it is bound to, so a token minted elsewhere could not be used
+// there.
 func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGrant, jkt string) (string, error) {
 	if jkt == "" {
 		return "", errors.New("oauth: a minted grant's token is minted only bound to the pod's DPoP key")

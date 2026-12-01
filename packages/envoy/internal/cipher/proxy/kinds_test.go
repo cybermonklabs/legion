@@ -156,7 +156,8 @@ func callLineOf(t *testing.T, r *rig, match map[string]any) logLine {
 // stand-in's record of the call it was swapped into, so a search that finds nothing in the log is
 // one that could have.
 //
-// The named revert: drop logExchanged from exchangeToken, and the line is missing.
+// The named revert: drop the mint line from the exchange row's Answer (c.Minted, in
+// internal/cipher/proxy/way's exchange.go), and the line is missing.
 func TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken(t *testing.T) {
 	r, stand := newAzureRig(t, Options{})
 	client := r.client(azureFederatedPlaceholder)
@@ -204,7 +205,8 @@ func TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken(t *testing.T) {
 // rule touches reaches the stand-in, so the stand-in records what it is sent.
 //
 // The named reverts: keep the header in Rewrite (proxyrules' go-cipher-repository-forwarded
-// mutant), or drop the removal before signAWS, and the header reaches the service.
+// mutant), or drop the removal at the head of the sign row's Inject, and the header reaches the
+// service.
 func TestCipherRepositoryNeverReachesTheService(t *testing.T) {
 	const repository, note = "ada/proofs", "the command's own header"
 	for _, row := range []struct {

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The broker's airlock proxy puts each credential into a call through one table with a row per way (swap, mint, sign, exchange, dpop), and a profiles file's ways and a secret type's way are read from that table; every call, refusal and log line is as before.
+time: 2026-12-01T06:52:05Z
+custom:
+    Issue: airlock-ways

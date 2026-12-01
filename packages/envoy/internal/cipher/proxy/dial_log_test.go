@@ -812,8 +812,9 @@ func TestAnAzureExchangeNamesTheGrantItsRequestRead(t *testing.T) {
 
 // TestAnAzureAccessExchangeNamesTheGrantItsRequestRead: the other dial an Azure name makes for a
 // request. A call carrying an access placeholder reaches a pod that holds no token for it, and
-// that pod exchanges for itself (azureAccess) before it forwards the call. When the grant has
-// moved since the CONNECT, that exchange's failed dial names the grant the call read too.
+// that pod exchanges for itself (the exchange row's Fill) before it forwards the call. When the
+// grant has moved since the CONNECT, that exchange's failed dial names the grant the call read
+// too.
 func TestAnAzureAccessExchangeNamesTheGrantItsRequestRead(t *testing.T) {
 	r, _ := newAzureRig(t, Options{})
 	_, body := tokenRequest(t, r, r.client(azureFederatedPlaceholder), azureFederatedPlaceholder)

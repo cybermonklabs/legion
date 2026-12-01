@@ -872,7 +872,18 @@ func main() {
 		podThumbprint, err := proof.Thumbprint(&podKey.PublicKey)
 		fatal(err)
 		slog.Info("broker: the proxy's DPoP key", "thumbprint", podThumbprint)
-		reqMachine.Ways = way.New(way.Settings{GrantTokens: provider, GrantKey: podThumbprint})
+		// The airlock's table of ways, built once with every setting, which the request machine
+		// reads its rows' data from and mints a minted grant's token through (the dpop row's
+		// GrantMinter, bound to this pod's key), and the proxy puts each credential in through:
+		// one hashing budget, one access cache and one DPoP key for the pod. The stand-in token
+		// authority is a local stack's setting, refused on a production start.
+		airlockWays := way.New(way.Settings{
+			AzureAuthority: cfg.AirlockTestAzureAuthority,
+			DPoPKey:        podKey,
+			GrantTokens:    provider,
+			GrantKey:       podThumbprint,
+		})
+		reqMachine.Ways = airlockWays
 		// The capabilities this pod mints and holds, beside the approve capability's above: the
 		// results capability, its grants read from result_grants, served only under the results
 		// entry the token endpoint records in each grant (requests.MintedKind.EntryDigest).
@@ -881,12 +892,12 @@ func main() {
 			Grants: oauthStore.ResultGrants(), EntryDigest: entryDigest,
 		})
 		proxyServer = proxy.New(proxy.Options{
-			Grants:  reqMachine,
-			Hold:    holdGate,
-			DPoPKey: podKey,
-			CA:      airlockCA,
-			Idle:    time.Duration(cfg.AirlockIdleSeconds) * time.Second,
-			Log:     slog.Default(),
+			Grants: reqMachine,
+			Hold:   holdGate,
+			Ways:   airlockWays,
+			CA:     airlockCA,
+			Idle:   time.Duration(cfg.AirlockIdleSeconds) * time.Second,
+			Log:    slog.Default(),
 			// broker_answers_total, which counts the proxy's answers under caller class
 			// airlock beside the API port's.
 			Answers: answers,
@@ -901,15 +912,14 @@ func main() {
 			PrivateUpstreams: proxyDestinations(cfg.ProxyPrivateUpstreams),
 			// The local stack's settings for the proxy, every one of them refused on a
 			// production start (refuseAirlockTestSettingsInProduction): where a name is, the
-			// addresses it may dial anyway, the roots it trusts upstream, the two negative
-			// controls, and the stand-in token authority the azure exchange is held to.
-			Resolve:        airlockTestResolver(cfg.AirlockTestResolve),
-			Dial:           proxyTestDial(cfg.ProxyTestDialPorts),
-			UpstreamRoots:  airlockTestUpstreamRoots,
-			DialAllow:      cfg.AirlockTestDialAllow,
-			KeepValues:     cfg.AirlockTestKeepValues,
-			NoKind:         cfg.AirlockTestNoKind,
-			AzureAuthority: cfg.AirlockTestAzureAuthority,
+			// addresses it may dial anyway, the roots it trusts upstream and the two negative
+			// controls. The stand-in token authority is the table's (airlockWays above).
+			Resolve:       airlockTestResolver(cfg.AirlockTestResolve),
+			Dial:          proxyTestDial(cfg.ProxyTestDialPorts),
+			UpstreamRoots: airlockTestUpstreamRoots,
+			DialAllow:     cfg.AirlockTestDialAllow,
+			KeepValues:    cfg.AirlockTestKeepValues,
+			NoKind:        cfg.AirlockTestNoKind,
 		})
 		airlockProxy.Store(proxyServer)
 	}

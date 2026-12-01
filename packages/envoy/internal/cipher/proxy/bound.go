@@ -1,15 +1,17 @@
 // packages/envoy/internal/cipher/proxy/bound.go
 // One request on a bound host: the proxyrules.Request it is read as, the one (name, slot) pair of
-// the grant it is handled for, the real value behind that pair, the decision and the swap
-// (proxyrules.Decide and proxyrules.Rewrite, which decide and swap everything here, with a private
-// project's Slack check beside them for a Limited name, slack.go), what goes upstream, and the
-// line the call logs.
+// the grant it is handled for, the real value behind that pair, the refusals that apply to every
+// way, the decision and the swap (proxyrules.Decide and proxyrules.Rewrite, which decide and swap
+// everything here), the row of the airlock's table of ways that puts the credential in
+// (internal/cipher/proxy/way), what goes upstream, and the line the call logs.
 package proxy
 
 import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"maps"
@@ -27,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/slot"
@@ -245,7 +248,7 @@ func (s *Server) DropName(name string) {
 	for _, held := range s.values {
 		held.drop(name)
 	}
-	s.dropAccess(name)
+	s.ways.Drop(name)
 }
 
 // serveBound answers one request on a connection the proxy decrypted: the whole of what the
@@ -332,8 +335,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// The decision never reads the body. The airlock swaps headers alone, so nothing it
 		// decides depends on the body; reading one would mean holding every upload a command
 		// makes in the broker's memory before it could be forwarded, and the proxy streams
-		// instead. The one body this function reads is a Limited name's, which slackPostAllowed
-		// below reads, bounded, to tell which Slack channel it posts to.
+		// instead. The one body this function reads is a Limited name's, which the swap row's
+		// postAllowed (internal/cipher/proxy/way) reads, bounded, to tell which Slack channel it
+		// posts to.
 		Body: "",
 	}
 	// The airlock's rules once for this request, from the live policy: a secret's proxy tag can
@@ -369,39 +373,71 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	info.grant = handled.grant
 	r = r.WithContext(withCaller(r.Context(), info.grant))
 	chosen, holdsPlaceholder := handled.chosen, handled.holdsPlaceholder
-	// The binding's way is how the value behind this name goes into the call: swap and mint, a
-	// string a header carries, which the swap below puts there; sign, a key pair the call itself has
-	// to be signed with; exchange, a federated token exchanged at a token endpoint; or dpop, a token
-	// the broker minted for a minted capability's grant. It is carried on the pair rather than looked
-	// up again.
-	way := chosen.way
-	if s.noKind && way != proxyrules.WayDPoP {
-		// Options.NoKind: the binding's way is read as a swap, so an exchange or a sign takes
-		// the plain header swap below, and the federated token's refusal below holds as it does
-		// under every way. It is the negative control of the check those two ways belong to,
-		// and is refused on a production start. A dpop binding keeps its way: read as a swap,
-		// it would send the grant's token on with no proof and with the command's forwarding
-		// headers.
-		way = proxyrules.WaySwap
+	// The binding's way names the row of the airlock's table whose code puts the value behind this
+	// name into the call: the header swap, a signature made again with the real key, a token
+	// exchange, a DPoP proof (way.New). It is carried on the pair rather than looked up again. A way
+	// no row holds is refused with nothing sent: no production path writes one, since the policy
+	// takes a binding's way from the table, and a way with no code must not go out as a swap.
+	row, known := s.ways.Row(chosen.way)
+	if !known {
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoWay, "the binding of "+chosen.name+" takes the way "+chosen.way+", which no row of the airlock's table puts in, so nothing was sent")
+		return
 	}
-	exchange := way == proxyrules.WayExchange && isTokenRequest(r)
-	if exchange {
-		// A token request carries the grant's placeholder in its form rather than in a header,
-		// so what it is handled for is the federated slot whatever choosePair read of its
-		// headers. The exchange below checks the form itself.
-		chosen.slot = slot.AzureFederated
-	} else if holdsPlaceholder && chosen.slot == slot.AzureFederated {
+	if s.noKind && !row.KeptUnderNoKind {
+		// Options.NoKind: the binding's row is read as the plain header swap, so an exchange or a
+		// sign takes the swap below, and the federated token's refusal below holds as it does
+		// under every way. It is the negative control of the check those two ways belong to, and
+		// is refused on a production start. A dpop binding keeps its way (KeptUnderNoKind): read as
+		// a swap, it would send the grant's token on with no proof and with the command's
+		// forwarding headers.
+		row = s.ways.Plain()
+	}
+	// What the row's code reads of this request and lends of the proxy's own. The grant's values
+	// join it once they are read; the decision's swap once the decision allowed.
+	call := &way.Call{
+		Request:          r,
+		Rules:            rules,
+		Decision:         request,
+		GrantID:          info.grant.GrantID,
+		Slot:             chosen.slot,
+		HoldsPlaceholder: holdsPlaceholder,
+		Placeholders:     info.grant.Names[chosen.name].Slots,
+		Host:             info.host,
+		Authority:        hostHeaderOf(info.target),
+		Hosts:            rules.HostsOf(chosen.name),
+		Sent:             headerOf(request.Headers),
+		Now:              s.clock.Now,
+		Fresh: func(expires time.Time) bool {
+			return expires.IsZero() || expires.Sub(s.clock.Now()) >= mintAgainBefore
+		},
+		Upstream: s.upstream,
+		Reason:   upstreamReason,
+		SlotPlaceholder: func(ctx context.Context, slot string) (string, error) {
+			return s.grants.AirlockAccessPlaceholder(ctx, info.grant.GrantID, chosen.name, slot)
+		},
+	}
+	// The mint line names the binding's way, as the call line does, whichever row NoKind reads it
+	// as: the token is an exchange's whatever the request it serves.
+	call.Minted = func(slot, token string) { s.logMinted(info, chosen.name, chosen.way, slot, call.Secret.Type, token) }
+	// The one row hook ahead of the shared refusals: it reads the request's method and path alone
+	// and refuses nothing. The exchange claims a token request, which carries the grant's
+	// placeholder in its form rather than in a header, for the federated slot whatever choosePair
+	// read of its headers; it runs first, as a token request whose header also carries the
+	// federated placeholder is exchanged rather than refused.
+	var answers bool
+	chosen.slot, answers = row.Code.Claims(call)
+	if !answers && holdsPlaceholder && chosen.slot == slot.AzureFederated {
 		// The federated token leaves the broker inside an exchange at the token authority and
-		// nowhere else (exchangeToken, azureBound): Entra takes it as the assertion of every
+		// nowhere else (the exchange row's Answer): Entra takes it as the assertion of every
 		// application federated with the broker, so the header swap below would hand the host
 		// this request goes to - the authority or any other host the kind binds - the
-		// assertion of each of them. The refusal follows the slot rather than the way: an
-		// azure-login name's value fills this slot whatever way its binding takes
-		// (requests.airlockSplitOf reads the policy type first), so under another way, where no
-		// exchange is made, it is the same token. A request that
-		// carries no placeholder of the grant is still handled for this slot while the grant
-		// holds no access slot, and goes on with nothing swapped into it: az reads the tenant's
-		// OpenID configuration that way before its first token request.
+		// assertion of each of them. The refusal follows the slot rather than the way, and holds
+		// ahead of every row: an azure-login name's value fills this slot whatever way its
+		// binding takes (requests.airlockSplitOf reads the policy type first), so under another
+		// way, where no exchange is made, it is the same token. A request that carries no
+		// placeholder of the grant is still handled for this slot while the grant holds no access
+		// slot, and goes on with nothing swapped into it: az reads the tenant's OpenID
+		// configuration that way before its first token request.
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeFederatedSwap, "refusing to swap "+chosen.name+"'s federated token into a request that is no token request: that token leaves the broker only in an exchange at the token authority")
 		return
 	}
@@ -422,15 +458,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// placeholder is the command's: accountSlot may have chosen a different account's slot for
 	// the value, but the command's headers carry the placeholder it sent.
 	grant := proxyrules.Grant{Secret: chosen.name, Placeholder: commandPlaceholder}
-	if way == proxyrules.WayDPoP {
-		// A minted capability: its own admission, every rule of which is read before any value is
-		// minted or any dial is made (mintedRefusal, dpop.go). Neither azure branch above is taken
-		// for one: its way is dpop, and a minted grant's one slot is slot.Value (requests'
-		// mintedConnection), never the federated one.
-		if code, why := s.mintedRefusal(rules, r, request, grant, holdsPlaceholder); code != "" {
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, code, why)
-			return
-		}
+	call.Grant, call.Slot = grant, chosen.slot
+	// The row's admission, every rule of which is read before any value is read, minted or any
+	// dial made: a minted capability's (the dpop row's), and none for every other row.
+	if refusal := row.Code.Admit(call); refusal != nil {
+		s.refuseRow(w, r, info.callFor(chosen), refusal)
+		return
 	}
 	values, err := s.valuesFor(r.Context(), info.grant)
 	if err != nil {
@@ -447,7 +480,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, "the broker released no value for "+chosen.name)
 		return
 	}
-	if !slotReleased(secret, chosen.slot) {
+	if !s.slotReleased(secret, chosen.slot) {
 		// The grant holds a placeholder for a slot the broker's read of this name no longer
 		// fills: a github-app whose installation on that owner has gone since the release.
 		// Refused rather than forwarded with the placeholder in it, which would read as the
@@ -455,101 +488,87 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, noSlotValue(chosen))
 		return
 	}
+	call.Secret = way.Secret{Slots: secret.Slots, Facts: secret.Facts, Type: secret.Type, Limited: secret.Limited, Channels: secret.Channels}
 	value, held := secret.Slots[chosen.slot]
 	if !held {
-		// An access token of an exchange some pod made: the broker holds no value for such a
-		// slot, and this pod either holds the token already or exchanges for itself to get it.
-		value, err = s.azureAccess(r.Context(), info, chosen, secret)
+		// A slot the broker holds no value for, which the table's one row that fills it does: an
+		// access token of an exchange some pod made, which this pod holds already or exchanges
+		// for itself to get (slotReleased found that row).
+		filler, _ := s.ways.Filler(chosen.slot)
+		value, err = filler.Fill(r.Context(), call)
 		if err != nil {
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAccessToken, err.Error())
 			return
 		}
 	}
-	if secret.Limited && way != proxyrules.WaySwap {
-		// A Limited name is spent only on a Slack post, which is a header swap. A binding of
-		// another way mints, signs or exchanges what it carries, which slackPostAllowed has no
-		// reading of, so it carries nothing rather than go out unchecked.
-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": this secret's way is "+way+", not a header swap")
+	if secret.Limited && !row.Limits {
+		// A Limited name is spent only on a Slack post, which the swap row holds it to. A row
+		// that does not mints, signs or exchanges what it carries, which the swap's post check has
+		// no reading of, so it carries nothing rather than go out unchecked.
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelNotAllowed, way.ChannelNotAllowed+": this secret's way is "+row.Name+", not a header swap")
 		return
 	}
 
-	// refused answers a request the decision will not carry, and reports that it did. The
-	// reason and the status are proxyrules.Decide's own, as they were when every path through
-	// this function asked it first.
-	refused := func() bool {
-		allowed, why := proxyrules.Decide(rules, grant, value, request)
-		if !allowed {
+	// The decision, once, for every row: the swap first, and the decision only to explain a
+	// refusal. Decide and Rewrite take the same decision (proxyrules.check), which is
+	// deterministic and has no side effect, so Rewrite answers nil for exactly the requests Decide
+	// refuses: running it first costs an allowed swap (the commonest request the proxy serves) one
+	// decision rather than two, and leaves the refusal, the order its reasons are reported in and
+	// the 403 exactly as they were. A dpop request has had every rule of the decision but the
+	// value's read already, before its values were read (the dpop row's Admit, proxyrules.Admit).
+	rewritten := proxyrules.Rewrite(rules, grant, value, request)
+	if rewritten == nil {
+		if allowed, why := proxyrules.Decide(rules, grant, value, request); !allowed {
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
-		}
-		return !allowed
-	}
-	if exchange {
-		if refused() {
 			return
 		}
-		// The one request the proxy answers itself: the broker makes the exchange with the
-		// real federated token and hands the command a placeholder access token, as the
-		// application and in the tenant the name's own document names and no other.
-		s.exchangeToken(w, info, r, chosen, secret)
+		// Decide allowed what Rewrite refused, which the one decision behind both makes
+		// unreachable; refusing rather than forwarding is what keeps it unreachable and
+		// harmless if the two ever part.
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeSwapRefused, "the swap refused a request the decision allowed")
+		return
+	}
+	call.Swapped = headerOf(rewritten.Headers)
+	if answers {
+		// The one request the proxy answers itself: the row makes the call it stands for - the
+		// exchange, with the real federated token, as the application and in the tenant the
+		// name's own document names and no other - and hands the command its own answer.
+		// A row whose Claims answers holds an Answer (way's TestEveryAnsweringRowAnswers).
+		answer, refusal := row.Code.(way.Answerer).Answer(r.Context(), call)
+		if refusal != nil {
+			s.refuseRow(w, r, info.callFor(chosen), refusal)
+			return
+		}
+		for name, values := range answer.Header {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(answer.Status)
+		_, _ = w.Write(answer.Body)
+		s.log.Info(callMessage, s.callFields(answerOf(w).ID(), info.callFor(chosen), r, answer.Status, "")...)
 		return
 	}
 
-	// What the request leaves with: its headers and its query. A header swap changes the
-	// headers the kind names, and removes Cipher-Repository, and nothing else; the AWS path
-	// replaces the signature, which is the Authorization header, the date, the session token and
-	// the canonical query, after it removes Cipher-Repository itself, as the swap would, so that
-	// header never reaches the service and the signature never covers it.
-	header, rawQuery := http.Header(nil), r.URL.RawQuery
-	if way == proxyrules.WaySign {
-		if refused() {
-			return
-		}
-		r.Header.Del(proxyrules.CipherRepositoryHeader)
-		signed, signedQuery, release, why := s.signAWS(r.Context(), r, hostHeaderOf(info.target), info.grant.Names[chosen.name].Slots, secret.Slots)
-		if why != "" {
-			// A refusal gave back whatever of the hashing budget it took, so there is no
-			// release to defer here.
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAWSSignature, why)
-			return
-		}
-		// The body signAWS read to hash it is what this request serves upstream, so the
-		// budget it is held against is given back when the round trip below has ended and
-		// not when the signature was made.
-		defer release()
-		header, rawQuery = signed, signedQuery
-	} else {
-		// The swap first, and the decision only to explain a refusal. Decide and Rewrite take
-		// the same decision (proxyrules.check), which is deterministic and has no side effect, so
-		// Rewrite answers nil for exactly the requests Decide refuses: running it first costs
-		// an allowed swap (the commonest request the proxy serves) one decision rather than
-		// two, and leaves the refusal, the order its reasons are reported in and the 403
-		// exactly as they were. A dpop request has had every rule of the decision but the value's
-		// read already, before its values were read (mintedRefusal, proxyrules.Admit).
-		rewritten := proxyrules.Rewrite(rules, grant, value, request)
-		if rewritten == nil {
-			if refused() {
-				return
-			}
-			// Decide allowed what Rewrite refused, which the one decision behind both makes
-			// unreachable; refusing rather than forwarding is what keeps it unreachable and
-			// harmless if the two ever part.
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeSwapRefused, "the swap refused a request the decision allowed")
-			return
-		}
-		header = headerOf(rewritten.Headers)
-		if secret.Limited {
-			// A private project's grant of a project-channels secret
-			// (requests.AirlockSecret.Limited): the swap allowed the request, and
-			// slackPostAllowed decides whether it is a post this grant may make. What it read is
-			// what goes upstream, byte for byte, so the post Slack reads is the one checked.
-			body, why := slackPostAllowed(r, secret.Channels)
-			if why != "" {
-				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
-				return
-			}
-			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-		}
+	// What the request leaves with: its headers and its query, as the row put the credential in.
+	// A header swap changes the headers the kind names, and removes Cipher-Repository, and nothing
+	// else; the sign row replaces the signature, which is the Authorization header, the date, the
+	// session token and the canonical query, after it removes Cipher-Repository itself, as the
+	// swap would, so that header never reaches the service and the signature never covers it.
+	put, refusal := row.Code.Inject(r.Context(), call)
+	if refusal != nil {
+		s.refuseRow(w, r, info.callFor(chosen), refusal)
+		return
 	}
+	if put.Release != nil {
+		// What the row holds for this request - the body the sign row read to hash it, which is
+		// what the request serves upstream - is given back when the round trip below has ended.
+		defer put.Release()
+	}
+	if put.Body != nil {
+		// The bytes the row read, which go upstream byte for byte: a Limited name's post is the
+		// post the swap row checked.
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(put.Body)), int64(len(put.Body))
+	}
+	header, rawQuery := put.Header, put.RawQuery
 	// Headers of the proxy itself, which belong to this connection and not to the service. The
 	// swap and the signature have already run, so a header the kind names keeps its value and the
 	// signature covers neither of these.
@@ -564,17 +583,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// placeholder therefore has a boundary before it and is read whatever the value ends in, and
 	// the default prefix right before it is not joined to the text after it into a placeholder
 	// the request never sends. A space is no letter or digit and no character of
-	// placeholder.Alphabet. The empty string would join the two sides. The AWS sign path removes
-	// signerHeaders because the signer wrote them; the query is scanned as the command wrote it,
+	// placeholder.Alphabet. The empty string would join the two sides. A row that wrote headers
+	// of its own answers the headers to scan itself (Out.Scan: the sign row's, every header the
+	// command sent less the three the signer wrote); the query is scanned as the command wrote it,
 	// since the sign path does not rewrite it (presigned URLs are refused earlier). Proxy-only
 	// headers and Cipher-Repository leave before the service and are left out too.
-	var scannedHeaders http.Header
-	if way == proxyrules.WaySign {
-		scannedHeaders = headerOf(request.Headers)
-		for _, name := range signerHeaders {
-			scannedHeaders.Del(name)
-		}
-	} else {
+	scannedHeaders := put.Scan
+	if scannedHeaders == nil {
 		// SwapForScan, not a second Rewrite: Rewrite decides again, and its check refuses a
 		// request whose headers already hold the value it is given. SwapForScan takes no
 		// decision and bakes in the space separator. Rewrite above has decided this request.
@@ -647,11 +662,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// which names the destination's in-cluster address (destinationUnreachable).
 		upstreamFailed = s.destinationUnreachable(info.host, r.URL.Path)
 	}
-	if way == proxyrules.WayDPoP {
-		// The swap put the grant's token in; mintedTransport signs its proof with the pod's key,
-		// for the bound host's origin whatever address the request is sent to, and hands it to
-		// the transport above.
-		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
+	if put.Transport != nil {
+		// The row's own transport around this one: the dpop row's signs the DPoP proof of the
+		// grant's token with the pod's key, for the bound host's origin whatever address the
+		// request is sent to, and hands the request to the transport above.
+		transport = put.Transport(transport)
 	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
@@ -674,14 +689,16 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// The bound host, wherever the request is sent: the service reads the request as one
 			// to its public name, which a dpop binding's proof names too.
 			pr.Out.Host = hostHeaderOf(info.target)
-			if way == proxyrules.WayDPoP {
+			// Headers the row drops before the request is sent: the dpop row's are the two
+			// forwarding headers ReverseProxy leaves on a request.
+			for _, name := range put.Drop {
+				pr.Out.Header.Del(name)
+			}
+			if put.NoForwarding {
 				// A minted capability's request goes on without any forwarding header the command
 				// sent, so Dispatch reads the broker's address and never one the command wrote:
 				// ReverseProxy has dropped Forwarded and X-Forwarded-*, which are not set back
-				// here, and dpopDroppedHeaders are the two it leaves.
-				for _, name := range dpopDroppedHeaders {
-					pr.Out.Header.Del(name)
-				}
+				// here, and the row dropped the two it leaves.
 				return
 			}
 			// ReverseProxy drops the command's own Forwarded and X-Forwarded-* headers before
@@ -818,13 +835,6 @@ func (c *commandSide) finish() {
 // Rewrite runs, which serveBound sets back as the command sent them, each that the command's
 // Connection header does not name.
 var forwardedHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"}
-
-// dpopDroppedHeaders are the forwarding headers ReverseProxy leaves on a request, which a request
-// to a host a dpop binding binds loses in Rewrite: with the four ReverseProxy drops and
-// serveBound does not set back for that kind, they are the six that Dispatch reads a caller's
-// address from (internal/dispatch/routes's forwardingHeaders), so a minted capability's request
-// reaches Dispatch with the broker's address and none the command wrote.
-var dpopDroppedHeaders = []string{"X-Real-IP", "Via"}
 
 // upgrading reports whether a request asks to leave HTTP behind: a Connection header naming the
 // Upgrade token and an Upgrade header naming a protocol, which is how net/http and
@@ -970,7 +980,7 @@ func (s *Server) carryRefusal(ctx context.Context, info connInfo, chosen pair) *
 	if !carried {
 		return &cutCall{http.StatusForbidden, codeNoValue, chosen.name + " is no longer a name of this grant"}
 	}
-	if !slotReleased(secret, chosen.slot) {
+	if !s.slotReleased(secret, chosen.slot) {
 		return &cutCall{http.StatusForbidden, codeNoValue, noSlotValue(chosen)}
 	}
 	return nil
@@ -1003,11 +1013,14 @@ func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 
 // slotReleased is whether the broker's read of a name still fills the slot a call is handled
 // for, the one rule serveBound refuses a new call by and carryRefusal ends a carried one by: a
-// slot it holds a value for, or an azure access slot, whose token no broker read holds and the
-// proxy holds or exchanges for itself (azureAccess).
-func slotReleased(secret requests.AirlockSecret, slot string) bool {
-	_, held := secret.Slots[slot]
-	return held || isAzureAccessSlot(slot)
+// slot it holds a value for, or a slot a row of the airlock's table fills, whose value no broker
+// read holds and the row holds or makes for itself (an access slot, the exchange row's Fill).
+func (s *Server) slotReleased(secret requests.AirlockSecret, slot string) bool {
+	if _, held := secret.Slots[slot]; held {
+		return true
+	}
+	_, filled := s.ways.Filler(slot)
+	return filled
 }
 
 // noSlotValue is the words a call is refused or ended with when the broker no longer releases the
@@ -1086,6 +1099,28 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 	}
 	s.log.Warn(answer.RefusalMessage, s.refusalFields(rec.ID(), c, r, status, code, reason)...)
 	http.Error(w, "airlock: "+reason+" (answer "+rec.ID()+")", status)
+}
+
+// refuseRow answers a row's refusal: a grant read the row made (the exchange's access
+// placeholder) by the one rule every grant read is answered by (grantRefusal), and every other in
+// the row's own status, code and words.
+func (s *Server) refuseRow(w http.ResponseWriter, r *http.Request, c call, refusal *way.Refusal) {
+	if refusal.Err != nil {
+		status, code, why := s.grantRefusal(refusal.Read, refusal.Err)
+		s.refuse(w, r, c, status, code, why)
+		return
+	}
+	s.refuse(w, r, c, refusal.Status, refusal.Code, refusal.Reason)
+}
+
+// logMinted writes the one line (requests.MintMessage) of a token a row got for a grant - the
+// exchange row's access token - with the grant, the name, the row's way, the slot the token fills
+// and its SHA-256, and never the token, so a scan that finds a token on a pod can be compared with
+// what the broker got.
+func (s *Server) logMinted(info connInfo, name, wayName, slot, secretType, token string) {
+	sum := sha256.Sum256([]byte(token))
+	s.log.Info(requests.MintMessage, "enrollment", info.grant.EnrollmentID, "grant", info.grant.GrantID, "secret", name,
+		"way", wayName, "type", secretType, "slot", slot, "sha256", hex.EncodeToString(sum[:]))
 }
 
 // refusalFields is what one refusal of this port logs: the fields of the API port's refusal line

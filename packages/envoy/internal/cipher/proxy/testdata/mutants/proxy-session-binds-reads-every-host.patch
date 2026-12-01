@@ -6,10 +6,10 @@
 
 --- a/packages/envoy/internal/cipher/proxy/enrollment.go
 +++ b/packages/envoy/internal/cipher/proxy/enrollment.go
-@@ -141,7 +141,8 @@ func (s *Server) otherGrantsBinding(ctx context.Context, rules proxyrules.Rules,
+@@ -141,7 +141,8 @@
  		return nil, nil
  	}
- 	names := boundEntries(rules, host, port)
+ 	names := boundEntries(s.ways, rules, host, port)
 -	if len(names) == 0 {
 +	// MUTANT: the enrollment's grants are read for every host, one no binding binds included.
 +	if len(names) == 0 && false {

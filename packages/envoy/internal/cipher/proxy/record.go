@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -55,46 +56,31 @@ const (
 	// the host any more.
 	codeNoBoundName = "NO_NAME_BOUND"
 	// serveBound: a CONNECT, or an upgrade to h2c, on a connection the proxy decrypted - a request
-	// for a protocol whose bytes after the answer are no request the proxy reads.
-	codeProtocolSwitch = "PROTOCOL_SWITCH_REFUSED"
+	// for a protocol whose bytes after the answer are no request the proxy reads. The dpop row
+	// refuses an upgrade with it too.
+	codeProtocolSwitch = way.CodeProtocolSwitch
 	// serveBound: a name or slot the broker released no value for.
-	codeNoValue = "NO_VALUE_RELEASED"
-	// serveBound: an azure access slot whose token this pod neither holds nor could exchange for
-	// (azureAccess).
+	codeNoValue = way.CodeNoValue
+	// serveBound: a slot a row of the airlock's table fills, whose value that row neither holds
+	// nor could make: an access token this pod neither holds nor could exchange for (the exchange
+	// row's Fill).
 	codeAccessToken = "ACCESS_TOKEN_UNAVAILABLE"
 	// serveBound: a request that still carries a whole placeholder after the swap - one no live
 	// grant of the session swaps here, or one outside the headers its kind names
 	// (leftoverPlaceholder). It scans the default prefix and every kind's placeholder_prefix.
 	codePlaceholderLeft = "PLACEHOLDER_NOT_SWAPPED"
 	// serveBound: a request proxyrules.Decide refuses, in its own words.
-	codeNotAllowed = "REQUEST_NOT_ALLOWED"
-	// serveBound: a request to a host a dpop block binds that does not carry the grant's
-	// placeholder as its one Authorization header, DPoP <placeholder>.
-	codeNoPlaceholder = "NO_PLACEHOLDER"
-	// serveBound: an AWS call the airlock will not sign again (signAWS).
-	codeAWSSignature = "AWS_SIGNATURE_REFUSED"
+	codeNotAllowed = way.CodeNotAllowed
+	// serveBound: a binding whose way no row of the airlock's table holds.
+	codeNoWay = "WAY_UNKNOWN"
 	// serveBound: a request the swap refused although the decision allowed it.
 	codeSwapRefused = "SWAP_REFUSED"
 	// serveBound: a request that is no token request and carries an azure name's federated
 	// token's placeholder, which the header swap would hand the host the request goes to.
 	codeFederatedSwap = "FEDERATED_TOKEN_SWAP_REFUSED"
-	// exchangeToken: a token request whose form cannot be read.
-	codeTokenRequest = "TOKEN_REQUEST_INVALID"
-	// exchangeToken: a token request whose client_assertion is not this grant's placeholder.
-	codeTokenAssertion = "TOKEN_ASSERTION_REFUSED"
-	// exchangeToken: a token request to a host that is not the token authority's, or made as
-	// another application or in another tenant than the name's own document names (azureBound).
-	codeTokenApplication = "TOKEN_APPLICATION_REFUSED"
-	// exchangeToken: an exchange the token endpoint did not answer, or answered with nothing the
-	// proxy can hand on.
-	codeExchangeFailed = "TOKEN_EXCHANGE_FAILED"
-	// exchangeToken: an exchange the token endpoint answered with a status other than 200, which
-	// the proxy answers with.
-	codeExchangeRefused = "TOKEN_EXCHANGE_REFUSED"
-	// serveBound: a request a Limited name may not carry, a private project's grant of a
-	// project-channels secret spent other than on a post to a channel its owner named
-	// (slackPostAllowed).
-	codeChannelNotAllowed = "CHANNEL_NOT_ALLOWED"
+	// serveBound: a request a Limited name may not carry under a row that does not hold it to its
+	// channel limit (way.Row.Limits); the swap row refuses a post off the limit with it too.
+	codeChannelNotAllowed = way.CodeChannelNotAllowed
 )
 
 // answerWriter is one answer of the proxy port as it is written: its id, which it sets in the
@@ -199,7 +185,7 @@ func (w *answerWriter) carry() {
 // from there on bytes of the request may have reached the service, so an answer the proxy writes
 // itself after it - a transport error, the grant watcher's cut - says so (ownAnswer). Before it,
 // a refused or failed dial, a refused address, a TLS handshake that failed and a refusal of the
-// transport's own (mintedTransport) sent nothing of the request.
+// transport's own (the dpop row's mintedTransport) sent nothing of the request.
 func leaving(w http.ResponseWriter, r *http.Request) *http.Request {
 	rec := answerOf(w)
 	if rec == nil {

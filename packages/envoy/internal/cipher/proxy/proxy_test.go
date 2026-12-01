@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -1818,4 +1819,78 @@ func startSink(t *testing.T) (addr string, accepted chan *net.TCPConn) {
 		}
 	}()
 	return listener.Addr().String(), accepted
+}
+
+// TestNewRefusesATableWithARowOfNoCode: a way with no code is a way a binding could name and no
+// request of it would go in, and the swap row is what NoKind reads every other row as, so New
+// panics on a table with either fault, naming it, before anything is served. The controls are
+// way.New's table and a nil one, with which New builds the proxy.
+func TestNewRefusesATableWithARowOfNoCode(t *testing.T) {
+	panicOf := func(ways way.Table) (said string) {
+		t.Helper()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				said = fmt.Sprint(recovered)
+			}
+		}()
+		New(Options{Ways: ways})
+		return ""
+	}
+	noSignCode := way.New(way.Settings{})
+	for i := range noSignCode {
+		if noSignCode[i].Name == proxyrules.WaySign {
+			noSignCode[i].Code = nil
+		}
+	}
+	if said := panicOf(noSignCode); !strings.Contains(said, `"sign"`) || !strings.Contains(said, "no code") {
+		t.Errorf("New with a sign row of no code panicked %q; want a panic naming the way \"sign\" and its missing code", said)
+	}
+	var noSwap way.Table
+	for _, row := range way.New(way.Settings{}) {
+		if row.Name != proxyrules.WaySwap {
+			noSwap = append(noSwap, row)
+		}
+	}
+	if said := panicOf(noSwap); !strings.Contains(said, "no swap row") {
+		t.Errorf("New with no swap row panicked %q; want a panic naming the missing swap row", said)
+	}
+	if said := panicOf(way.New(way.Settings{})); said != "" {
+		t.Errorf("New with way.New's table panicked %q; want the proxy built", said)
+	}
+	if said := panicOf(nil); said != "" {
+		t.Errorf("New with no table panicked %q; want the proxy built with way.New's", said)
+	}
+}
+
+// TestABindingOfAWayNoRowHoldsIsRefused: a binding whose way is no row of the airlock's table is
+// refused 403 WAY_UNKNOWN with nothing sent, never carried as a swap. The control is the same name,
+// grant and request under a binding of way swap, which is carried with the real value.
+func TestABindingOfAWayNoRowHoldsIsRefused(t *testing.T) {
+	sniffing := testRules()
+	sniffing.Kinds[0].Ways = []string{"sniff"}
+	sniffing.Names[0].Way = "sniff"
+	r := newRuledRig(t, sniffing, Options{})
+	client := r.client(workerPlaceholder)
+	target := "https://" + boundHost + "/v1/things"
+
+	answer, body := r.get(client, target, "Authorization", "Bearer "+workerPlaceholder)
+	want := "airlock: the binding of " + workerName + " takes the way sniff, which no row of the airlock's table puts in, so nothing was sent"
+	if answer.StatusCode != http.StatusForbidden || !strings.HasPrefix(body, want) {
+		t.Fatalf("a call under a binding of way sniff answered %d %q; want 403 opening %q", answer.StatusCode, strings.TrimSpace(body), want)
+	}
+	if records := r.logs.refusals(); len(records) != 1 || records[0].fields["code"] != "WAY_UNKNOWN" {
+		t.Fatalf("the refusal recorded %v; want one record coded WAY_UNKNOWN", records)
+	}
+	if seen := r.requests(); len(seen) != 0 {
+		t.Fatalf("the service saw %d requests; want none", len(seen))
+	}
+
+	r.grants.setRules(testRules())
+	answer, body = r.get(client, target, "Authorization", "Bearer "+workerPlaceholder)
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("the same call under a binding of way swap answered %d %q; want it carried", answer.StatusCode, strings.TrimSpace(body))
+	}
+	if seen := r.requests(); len(seen) != 1 || seen[0].Header.Get("Authorization") != "Bearer "+workerValue {
+		t.Fatalf("the service saw %v; want one request carrying the real value", seen)
+	}
 }

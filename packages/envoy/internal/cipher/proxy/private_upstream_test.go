@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/slot"
@@ -181,7 +182,7 @@ func newPrivateRig(t *testing.T, at netip.Addr, ranges []netip.Prefix) (*rig, *d
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newRuledRig(t, privateRules(), Options{DPoPKey: key, ClusterRanges: ranges, PrivateUpstreams: []PrivateUpstream{privateDestination()}})
+	r := newRuledRig(t, privateRules(), Options{Ways: way.New(way.Settings{DPoPKey: key}), ClusterRanges: ranges, PrivateUpstreams: []PrivateUpstream{privateDestination()}})
 	r.grants.setConnection(mintedPlaceholder, mintedConnection())
 	r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
 	r.addresses[privateHost] = []netip.Addr{publicAddress}
@@ -465,7 +466,7 @@ func TestEachPrivateDestinationTakesItsOwnHostAlone(t *testing.T) {
 	rules := privateRules()
 	rules.Names = append(rules.Names, dpopBinding(secondMinted, secondHost))
 	second := PrivateUpstream{Host: secondHost, URL: &url.URL{Scheme: "http", Host: net.JoinHostPort(secondName, privatePort)}}
-	r := newRuledRig(t, rules, Options{DPoPKey: key, ClusterRanges: []netip.Prefix{serviceRange}, PrivateUpstreams: []PrivateUpstream{privateDestination(), second}})
+	r := newRuledRig(t, rules, Options{Ways: way.New(way.Settings{DPoPKey: key}), ClusterRanges: []netip.Prefix{serviceRange}, PrivateUpstreams: []PrivateUpstream{privateDestination(), second}})
 	r.grants.setConnection(mintedPlaceholder, mintedConnection())
 	r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
 	r.grants.setConnection(secondPlaceholder, requests.AirlockConnection{

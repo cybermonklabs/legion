@@ -1,0 +1,17 @@
+# proxy-options-keeps-the-hash-budget: the proxy's Options holds the sign row's hashing budget as
+# a field of its own again, set by nothing, so a shared type of the proxy holds a field of one way.
+# must fail: TestNoSharedTypeOfTheProxyHoldsAFieldOfOneWay
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/proxy.go
++++ b/packages/envoy/internal/cipher/proxy/proxy.go
+@@ -229,6 +229,9 @@
+ 	// minting of a minted grant's token). Nil is way.New(way.Settings{}). New refuses, by panic, a
+ 	// table with a row of no code or with no swap row.
+ 	Ways way.Table
++	// MUTANT: the sign row's hashing budget is a field of the proxy's Options again, set by
++	// nothing.
++	HashBudget int64
+ }
+ 
+ // Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a

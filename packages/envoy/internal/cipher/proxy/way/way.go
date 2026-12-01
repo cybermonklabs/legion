@@ -3,6 +3,12 @@
 // against (Table.Names) and the lookup from a secret's type to its way (Table.Of) are read from
 // it. It imports no package of proxy or requests; policy and proxyrules, which agent-secrets
 // links, never import it and read it through what their callers pass.
+//
+// A way a credential enters an airlock call is one row of this table (New), holding its code; a
+// profiles file's ways and a secret type's way are read from that table, so a new way is that row
+// and its file. No code outside the table branches on a way to decide how a credential enters a
+// call, and no shared type of the proxy or of requests holds a field of one way: a field one row
+// alone reads belongs in that row's Settings.
 package way
 
 import (

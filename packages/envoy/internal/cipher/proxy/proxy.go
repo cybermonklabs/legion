@@ -9,26 +9,29 @@
 // bound to is answered with a certificate this proxy's own authority signs, so each request on
 // it is read: the decision and the swap are internal/cipher/proxyrules's Decide and Rewrite, which
 // a Lean model is proved against and a differential fuzz test ties to, and nothing here decides
-// or swaps anything itself, with one check beside them that only refuses: a name whose release
-// is Limited to a private project's Slack channels is carried only on a post to one of those
-// channels (slack.go), checked after Rewrite and outside the model. A CONNECT to any other host
-// is a plain tunnel: the proxy opens no TLS, reads nothing, and copies bytes.
+// or swaps anything itself. How the decided credential goes into the request is the row of the
+// airlock's table of ways (internal/cipher/proxy/way) that the name's binding names: the header
+// swap, a signature made again with the real key, a token exchange the broker answers itself, a
+// DPoP proof of the pod's own key; and the swap row holds a name whose release is Limited to a
+// private project's Slack channels to a post to one of those channels, checked after Rewrite and
+// outside the model. A CONNECT to any other host is a plain tunnel: the proxy opens no TLS, reads
+// nothing, and copies bytes.
 //
-// What this package adds to those two functions is everything around them: who the connection
-// is (the grant), where it may dial (address.go), what the request looks like as a
+// What this package adds to those two functions and the rows is everything around them: who the
+// connection is (the grant), where it may dial (address.go), what the request looks like as a
 // proxyrules.Request, which (name, slot) pair of a grant one request is handled for, where the
-// real values come from, how long they are held and what ends them, and the line each call to a
-// bound host logs.
+// real values come from, how long they are held and what ends them, every refusal that applies to
+// every way, and the line each call to a bound host logs.
 package proxy
 
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -42,11 +45,10 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/semaphore"
-
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -149,11 +151,6 @@ type Options struct {
 	// clocktest.Fake moves it on rather than waiting the interval out, and a test on the real
 	// clock sets a short one.
 	Watch time.Duration
-	// HashBudget is how many bytes of body the proxy holds at once across every connection
-	// for the AWS calls it has to hash itself (aws.go); zero or less is hashedBodyBudget. A
-	// test sets a small one and drives two requests at it, rather than sending the hundreds
-	// of megabytes the real budget takes to fill.
-	HashBudget int64
 	// Log is where the line for each call to a bound host goes, and the line for each refusal of
 	// this port. Nil is slog.Default(), which in the broker writes through the placeholder mask
 	// (cmd/cipherd's setUpLogging, logmask.Writer): a line can name a placeholder a command wrote
@@ -218,25 +215,20 @@ type Options struct {
 	// when neither happens. BROKER_AIRLOCK_TEST_KEEP_VALUES is it, the negative control of
 	// the check that both halves belong to.
 	KeepValues bool
-	// NoKind turns off the exchange of a command's token request and the AWS signing, so a
-	// binding whose way is exchange or sign takes the plain header swap instead, and a request
-	// carrying the federated token's placeholder in a header is still refused (serveBound).
-	// BROKER_AIRLOCK_TEST_NO_KIND is it, the negative control of the check the two ways belong
-	// to.
+	// NoKind reads every binding whose row of the table is not KeptUnderNoKind as the plain
+	// header swap (Ways.Plain): the exchange of a command's token request and the AWS signing are
+	// off, so a binding whose way is exchange or sign takes the swap instead, and a request
+	// carrying the federated token's placeholder in a header is still refused (serveBound). A dpop
+	// binding keeps its way: read as a swap, it would send the grant's token on with no proof and
+	// with the command's forwarding headers. BROKER_AIRLOCK_TEST_NO_KIND is it, the negative
+	// control of the check the two ways belong to.
 	NoKind bool
-	// AzureAuthority is the host of the token authority every exchange is made at (azure.go): a
-	// host name in lower case with no port, which the host of a token request's connection,
-	// ASCII lower-cased, must equal exactly, and "" for Microsoft's, login.microsoftonline.com. A
-	// token request to any other host an azure-login name's kind binds is refused, and so is an
-	// access slot that names one, since the exchange carries the broker's federated token.
-	// BROKER_AIRLOCK_TEST_AZURE_AUTHORITY is it in the broker's local stack, whose token
-	// authority is a stand-in.
-	AzureAuthority string
-	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
-	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
-	// in this process alone, and the key every token this pod mints for a minted capability's
-	// grant is bound to. Nil refuses every request to such a host, since no proof can be made.
-	DPoPKey *ecdsa.PrivateKey
+	// Ways is the airlock's table of ways (internal/cipher/proxy/way): the row each binding's way
+	// names holds the code that puts its credential into a request, and what that code is built
+	// with (way.Settings: the hashing budget, the token authority, the pod's DPoP key and the
+	// minting of a minted grant's token). Nil is way.New(way.Settings{}). New refuses, by panic, a
+	// table with a row of no code or with no swap row.
+	Ways way.Table
 }
 
 // Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a
@@ -250,9 +242,6 @@ type Server struct {
 	log    *slog.Logger
 	dial   func(ctx context.Context, network, addr string) (net.Conn, error)
 	clock  clock.Clock
-	// dpopKey is Options.DPoPKey.
-	dpopKey *ecdsa.PrivateKey
-
 	// answers is Options.Answers, which record counts each answer a handler of the port writes
 	// on.
 	answers *metrics.Counter
@@ -265,25 +254,20 @@ type Server struct {
 	// destinations are Options.PrivateUpstreams by bound host, each with the transport every
 	// request to its host goes out on: nil for a proxy given none (destinationOf).
 	destinations map[string]*destination
-	// hashBudget is the bytes of AWS body the proxy may hold at once to hash
-	// (hashedBodyBudget, aws.go). One semaphore for the whole Server, because what it bounds
-	// is the pod's memory, which every connection shares.
-	hashBudget *semaphore.Weighted
 	// dialAllow, keepValues and noKind are the three test-only settings of Options, each
 	// refused on a production start of the broker (cmd/cipherd's
 	// refuseAirlockTestSettingsInProduction).
 	dialAllow  []string
 	keepValues bool
 	noKind     bool
-	// azureAuthority is Options.AzureAuthority, and microsoftAuthority for a proxy given none.
-	azureAuthority string
 
 	// outer serves the bound listener: CONNECT and absolute-URL proxy requests. inner serves
 	// what the outer one decrypted, through innerLn.
 	outer   *http.Server
 	inner   *http.Server
 	innerLn *chanListener
-	// upstream carries every request to a bound host's service, and the Azure token exchange.
+	// upstream carries every request to a bound host's service, and a row's own calls (the
+	// exchange row's token exchange, way.Call.Upstream).
 	// Its TLSClientConfig trusts the host's roots as any client does, or Options.UpstreamRoots
 	// when a caller named roots of its own. forward carries every plain-HTTP request the proxy
 	// forwards, a socket of its own for each (New).
@@ -316,11 +300,9 @@ type Server struct {
 	valuesMu sync.Mutex
 	values   map[string]*grantValues
 
-	// access is each access token this pod exchanged a grant's federated token for, by grant,
-	// name and slot (azure.go). It is this pod's own: the placeholder that stands for one of
-	// them is the whole grant's, and a pod holding none for a slot exchanges for itself.
-	accessMu sync.Mutex
-	access   map[accessKey]*accessHeld
+	// ways is Options.Ways, and way.New(way.Settings{}) for a proxy given none: the row of each
+	// binding's way, which holds the code that puts its credential in.
+	ways way.Table
 }
 
 // connInfo is what a decrypted connection carries into each request on it: the CONNECT target
@@ -370,8 +352,23 @@ type connKey struct{}
 // still reaches it (watchCarried, cutJoined).
 type decryptedKey struct{}
 
-// New builds the proxy. Nothing is bound and nothing is served until Serve.
+// New builds the proxy. Nothing is bound and nothing is served until Serve. It panics on a table of
+// ways (Options.Ways) with a row of no code or with no swap row, before anything is served: a way
+// with no code is a way a binding could name and no request of it would go in, and the swap row is
+// what NoKind reads every other row as.
 func New(o Options) *Server {
+	ways := o.Ways
+	if ways == nil {
+		ways = way.New(way.Settings{})
+	}
+	for _, row := range ways {
+		if row.Code == nil {
+			panic(fmt.Sprintf("proxy: the airlock's table holds the way %q with no code", row.Name))
+		}
+	}
+	if ways.Plain().Code == nil {
+		panic("proxy: the airlock's table holds no swap row")
+	}
 	s := &Server{
 		grants:        o.Grants,
 		hold:          o.Hold,
@@ -382,7 +379,6 @@ func New(o Options) *Server {
 		answers:       o.Answers,
 		dial:          o.Dial,
 		clock:         o.Clock,
-		dpopKey:       o.DPoPKey,
 		resolve:       o.Resolve,
 		clusterRanges: o.ClusterRanges,
 		dialAllow:     o.DialAllow,
@@ -391,12 +387,8 @@ func New(o Options) *Server {
 		innerLn:       newChanListener(),
 		open:          map[io.Closer]struct{}{},
 		values:        map[string]*grantValues{},
-		access:        map[accessKey]*accessHeld{},
+		ways:          ways,
 	}
-	if o.HashBudget <= 0 {
-		o.HashBudget = hashedBodyBudget
-	}
-	s.hashBudget = semaphore.NewWeighted(o.HashBudget)
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -412,10 +404,6 @@ func New(o Options) *Server {
 	}
 	if s.watch <= 0 {
 		s.watch = watchInterval
-	}
-	s.azureAuthority = o.AzureAuthority
-	if s.azureAuthority == "" {
-		s.azureAuthority = microsoftAuthority
 	}
 	s.upstream = &http.Transport{
 		// The whole check-and-dial, so that a request to a bound host reaches the address

@@ -4,18 +4,15 @@
 # must fail: TestAPlaceholderInAnAWSCallsHeaderIsRefusedOnTheSignPath
 # Applied with patch -p1 from a copy.
 
---- a/packages/envoy/internal/cipher/proxy/bound.go
-+++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -570,10 +570,8 @@
- 	// headers and Cipher-Repository leave before the service and are left out too.
- 	var scannedHeaders http.Header
- 	if way == proxyrules.WaySign {
--		scannedHeaders = headerOf(request.Headers)
--		for _, name := range signerHeaders {
--			scannedHeaders.Del(name)
--		}
-+		// MUTANT: the sign path's scan reads none of the headers the command sent.
-+		scannedHeaders = http.Header{}
- 	} else {
- 		// SwapForScan, not a second Rewrite: Rewrite decides again, and its check refuses a
- 		// request whose headers already hold the value it is given. SwapForScan takes no
+--- a/packages/envoy/internal/cipher/proxy/way/sign.go
++++ b/packages/envoy/internal/cipher/proxy/way/sign.go
+@@ -123,7 +123,8 @@
+ 		// A refusal gave back whatever of the hashing budget it took, so there is no release.
+ 		return Out{}, &Refusal{Status: http.StatusForbidden, Code: CodeAWSSignature, Reason: why}
+ 	}
+-	scan := c.Sent.Clone()
++	// MUTANT: the sign path's scan reads none of the headers the command sent.
++	scan := http.Header{}
+ 	for _, name := range signerHeaders {
+ 		scan.Del(name)
+ 	}

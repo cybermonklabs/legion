@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -34,8 +35,8 @@ import (
 )
 
 // The places the proxy port refuses a call, each one no other row drives: the eight of the
-// outer server and the 407 among them, and the refusals of a call to a bound host that bound.go,
-// azure.go and aws.go hand to refuse.
+// outer server and the 407 among them, and the refusals of a call to a bound host that bound.go
+// and the rows of the airlock's table (internal/cipher/proxy/way) hand to refuse.
 const (
 	siteNotAProxyRequest = "proxy.go serveProxy: a request that is no proxy request (400)"
 	siteCredential       = "proxy.go refuseCredential: a credential that opens nothing (407)"
@@ -50,11 +51,11 @@ const (
 	siteProtocolSwitch   = "bound.go serveBound: a CONNECT on a connection the proxy decrypted"
 	siteBoundValues      = "bound.go serveBound: a grant the release checks refuse"
 	siteBoundDecision    = "bound.go serveBound: a request the decision refuses"
-	siteAWSSignature     = "bound.go serveBound: an AWS call the airlock will not sign"
+	siteAWSSignature     = "way/sign.go Inject: an AWS call the airlock will not sign"
 	siteBoundCut         = "bound.go serveBound: a call whose grant ended before its service answered"
 	siteFederatedSwap    = "bound.go serveBound: the federated token outside an exchange"
-	siteAzureAssertion   = "azure.go exchangeToken: a token request that is not this grant's"
-	siteAzureBound       = "azure.go exchangeToken: a token request as an application the document does not name"
+	siteAzureAssertion   = "way/exchange.go Answer: a token request that is not this grant's"
+	siteAzureBound       = "way/exchange.go Answer: a token request as an application the document does not name"
 )
 
 // refusalSites is every site above, in the order the table names them.
@@ -335,13 +336,13 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				request.Header.Set("Authorization", sigV4aScheme+" Credential="+awsKeyPlaceholder+"/20260101/"+awsRegion+"/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature="+strings.Repeat("0", 96))
+				request.Header.Set("Authorization", way.SigV4aScheme+" Credential="+awsKeyPlaceholder+"/20260101/"+awsRegion+"/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature="+strings.Repeat("0", 96))
 				request.Header.Set("X-Amz-Region-Set", "*")
 				request.Header.Set("X-Amz-Date", "20260101T000000Z")
 				return answeredBy(sendAWS(t, r.client(awsKeyPlaceholder), request))
 			},
-			status: http.StatusForbidden, code: codeAWSSignature,
-			reason: "refusing Signature Version 4a (" + sigV4aScheme + "): the airlock signs again with Signature Version 4 alone",
+			status: http.StatusForbidden, code: way.CodeAWSSignature,
+			reason: "refusing Signature Version 4a (" + way.SigV4aScheme + "): the airlock signs again with Signature Version 4 alone",
 			caller: boundCaller, secrets: []string{awsName}, host: boundHost, path: "/v1/things",
 		},
 		{
@@ -389,7 +390,7 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 			drive: func(t *testing.T, r *rig) proxyAnswer {
 				return answeredBy(tokenRequest(t, r, r.client(azureFederatedPlaceholder), "an.assertion.of.its.own"))
 			},
-			status: http.StatusForbidden, code: codeTokenAssertion,
+			status: http.StatusForbidden, code: way.CodeTokenAssertion,
 			reason: "refusing a token request whose client_assertion is not this grant's placeholder",
 			caller: boundCaller, secrets: []string{azureName}, host: boundHost, path: azureTokenPath,
 		},
@@ -404,7 +405,7 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 				form.Set("client_id", azureOtherClientID)
 				return answeredBy(tokenRequestAt(t, r, r.client(azureFederatedPlaceholder), azureTokenPath, form))
 			},
-			status: http.StatusForbidden, code: codeTokenApplication,
+			status: http.StatusForbidden, code: way.CodeTokenApplication,
 			reason: "refusing an exchange of " + azureName + "'s federated token whose client_id is not the application " + azureName + "'s secret names",
 			caller: boundCaller, secrets: []string{azureName}, host: boundHost, path: azureTokenPath,
 		},
@@ -636,7 +637,7 @@ func TestEveryAnswerOfTheAirlockThatIsNoRefusalIsCountedAndWritesNoRecord(t *tes
 			drive: func(t *testing.T, r *rig) proxyAnswer {
 				return answeredBy(tokenRequest(t, r, r.client(azureFederatedPlaceholder), azureFederatedPlaceholder))
 			},
-			status: http.StatusTooManyRequests, calls: 1, counted: 1, labels: `outcome="rate_limited",code="` + codeExchangeRefused + `",caller_class="airlock"`,
+			status: http.StatusTooManyRequests, calls: 1, counted: 1, labels: `outcome="rate_limited",code="` + way.CodeExchangeRefused + `",caller_class="airlock"`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

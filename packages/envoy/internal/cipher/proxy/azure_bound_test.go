@@ -17,9 +17,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
 // The application, the tenant and the scope a row names that the document does not: another
@@ -202,7 +202,7 @@ func TestAzureExchangeIsBoundToItsDocument(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			rules, o := azureRules(), Options{}
 			if row.authority != "" {
-				rules, o = azureRulesBindingAnAuthority(), Options{AzureAuthority: row.authority}
+				rules, o = azureRulesBindingAnAuthority(), Options{Ways: way.New(way.Settings{AzureAuthority: row.authority})}
 			}
 			r, stand := newAzureRuledRig(t, rules, o)
 			form := tokenForm(azureFederatedPlaceholder)
@@ -212,7 +212,7 @@ func TestAzureExchangeIsBoundToItsDocument(t *testing.T) {
 			answer, body := tokenRequestAt(t, r, r.client(azureFederatedPlaceholder), row.path, form)
 
 			if row.field != "" {
-				boundRefusal(t, r, answer, body, codeTokenApplication, row.field, row.stored, row.sent)
+				boundRefusal(t, r, answer, body, way.CodeTokenApplication, row.field, row.stored, row.sent)
 				noExchange(t, r, stand)
 				return
 			}
@@ -334,7 +334,7 @@ func TestAnExchangeSendsTheEndpointAFormOfItsOwn(t *testing.T) {
 func TestAnAccessSlotOfAnotherApplicationOrTenantIsNotExchanged(t *testing.T) {
 	for _, row := range []struct {
 		name     string
-		exchange azureExchange
+		exchange way.Exchange
 		// authority is the token authority the proxy is given, "" for the rig's bound host; a
 		// row that names another binds both (azureRulesBindingAnAuthority).
 		authority           string
@@ -345,7 +345,7 @@ func TestAnAccessSlotOfAnotherApplicationOrTenantIsNotExchanged(t *testing.T) {
 	}{
 		{
 			name:     "the document's own application and tenant",
-			exchange: azureExchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID},
+			exchange: way.Exchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID},
 			want: url.Values{
 				"grant_type": {"client_credentials"}, "client_id": {azureClientID}, "scope": {azureScope},
 				"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
@@ -353,7 +353,7 @@ func TestAnAccessSlotOfAnotherApplicationOrTenantIsNotExchanged(t *testing.T) {
 		},
 		{
 			name:     "the document's own application and tenant at the v1 endpoint",
-			exchange: azureExchange{Endpoint: "https://" + boundHost + "/" + azureTenantID + "/oauth2/token", Resource: azureResource, ClientID: azureClientID},
+			exchange: way.Exchange{Endpoint: "https://" + boundHost + "/" + azureTenantID + "/oauth2/token", Resource: azureResource, ClientID: azureClientID},
 			want: url.Values{
 				"grant_type": {"client_credentials"}, "client_id": {azureClientID}, "resource": {azureResource},
 				"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
@@ -361,17 +361,17 @@ func TestAnAccessSlotOfAnotherApplicationOrTenantIsNotExchanged(t *testing.T) {
 		},
 		{
 			name:     "another application",
-			exchange: azureExchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureOtherClientID},
+			exchange: way.Exchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureOtherClientID},
 			field:    "client_id", stored: azureClientID, sent: azureOtherClientID,
 		},
 		{
 			name:     "another tenant",
-			exchange: azureExchange{Endpoint: "https://" + boundHost + "/" + azureOtherTenantID + "/oauth2/v2.0/token", Scope: azureScope, ClientID: azureClientID},
+			exchange: way.Exchange{Endpoint: "https://" + boundHost + "/" + azureOtherTenantID + "/oauth2/v2.0/token", Scope: azureScope, ClientID: azureClientID},
 			field:    "tenant", stored: azureTenantID, sent: azureOtherTenantID,
 		},
 		{
 			name:      "another host the kind binds",
-			exchange:  azureExchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID},
+			exchange:  way.Exchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID},
 			authority: azureAuthorityHost,
 			field:     "host", stored: azureAuthorityHost, sent: boundHost,
 		},
@@ -379,11 +379,11 @@ func TestAnAccessSlotOfAnotherApplicationOrTenantIsNotExchanged(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			rules, o := azureRules(), Options{}
 			if row.authority != "" {
-				rules, o = azureRulesBindingAnAuthority(), Options{AzureAuthority: row.authority}
+				rules, o = azureRulesBindingAnAuthority(), Options{Ways: way.New(way.Settings{AzureAuthority: row.authority})}
 			}
 			r, stand := newAzureRuledRig(t, rules, o)
 			access := placeholder.Prefix + "slotAccessSlotAccessSlotAccess01"
-			r.grants.connections[azureFederatedPlaceholder].Names[azureName].Slots[azureAccessSlot(row.exchange)] = access
+			r.grants.connections[azureFederatedPlaceholder].Names[azureName].Slots[way.AccessSlot(row.exchange)] = access
 			answer, body := r.get(r.client(azureFederatedPlaceholder), "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+access)
 
 			if row.field != "" {
@@ -419,7 +419,7 @@ func TestAnAccessSlotOfAnotherApplicationOrTenantIsNotExchanged(t *testing.T) {
 // configuration before its first token request, goes on with nothing swapped into it.
 func TestTheFederatedTokenLeavesOnlyInAnExchange(t *testing.T) {
 	access := placeholder.Prefix + "slotAccessSlotAccessSlotAccess01"
-	own := azureExchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID}
+	own := way.Exchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID}
 	federated := []string{"Authorization", "Bearer " + azureFederatedPlaceholder}
 	for _, row := range []struct {
 		name string
@@ -460,14 +460,14 @@ func TestTheFederatedTokenLeavesOnlyInAnExchange(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			rules, o := azureRules(), Options{NoKind: row.noKind}
 			if row.authority != "" {
-				rules, o = azureRulesBindingAnAuthority(), Options{AzureAuthority: row.authority}
+				rules, o = azureRulesBindingAnAuthority(), Options{Ways: way.New(way.Settings{AzureAuthority: row.authority})}
 			}
 			if row.swapped {
 				rules.Names[0].Way = proxyrules.WaySwap
 			}
 			r, stand := newAzureRuledRig(t, rules, o)
 			if row.slot {
-				r.grants.connections[azureFederatedPlaceholder].Names[azureName].Slots[azureAccessSlot(own)] = access
+				r.grants.connections[azureFederatedPlaceholder].Names[azureName].Slots[way.AccessSlot(own)] = access
 			}
 			answer, body := r.get(r.client(azureFederatedPlaceholder), "https://"+boundHost+row.path, row.headers...)
 
@@ -509,57 +509,6 @@ func TestTheFederatedTokenLeavesOnlyInAnExchange(t *testing.T) {
 			}
 			if got := seen[len(seen)-1].Header.Get("Authorization"); got != row.authorization {
 				t.Errorf("the service was sent Authorization %q; want %q", got, row.authorization)
-			}
-		})
-	}
-}
-
-// TestAzureBoundReadsTheWholePathAndTheDocumentsOwnIDs: the bound itself, on what no request
-// through the proxy reaches it with. A dot segment the decision refuses first in a command's own
-// request, but a slot's endpoint never passes the decision; a document that names no tenant or
-// no application the release refuses to split, and the bound holds an exchange to no empty id
-// all the same; and a host is the authority's only when it is that host exactly, with no port.
-func TestAzureBoundReadsTheWholePathAndTheDocumentsOwnIDs(t *testing.T) {
-	app := secrets.AzureLoginValue{TenantID: azureTenantID, ClientID: azureClientID}
-	one := []string{azureClientID}
-	for _, row := range []struct {
-		name      string
-		authority string
-		app       secrets.AzureLoginValue
-		host      string
-		clientIDs []string
-		path      string
-		// field is the field the refusal names, "" for an exchange the bound lets through.
-		field string
-	}{
-		{"the v2.0 endpoint of the document's tenant", boundHost, app, boundHost, one, azureTokenPath, ""},
-		{"the v1 endpoint of the document's tenant", boundHost, app, boundHost, one, "/" + azureTenantID + "/oauth2/token", ""},
-		{"another tenant behind the document's own and a dot segment", boundHost, app, boundHost, one, "/" + azureTenantID + "/../" + azureOtherTenantID + "/oauth2/v2.0/token", "tenant"},
-		{"a segment before the document's tenant", boundHost, app, boundHost, one, "/" + azureOtherTenantID + "/" + azureTenantID + "/oauth2/v2.0/token", "tenant"},
-		{"the document's tenant in another case", boundHost, app, boundHost, one, "/" + strings.ToUpper(azureTenantID) + "/oauth2/v2.0/token", "tenant"},
-		{"another endpoint of the document's tenant", boundHost, app, boundHost, one, "/" + azureTenantID + "/oauth2/v2.0/devicecode", "tenant"},
-		{"no client_id", boundHost, app, boundHost, nil, azureTokenPath, "client_id"},
-		{"a document that names no application", boundHost, secrets.AzureLoginValue{TenantID: azureTenantID}, boundHost, []string{""}, azureTokenPath, "client_id"},
-		{"a document that names no tenant", boundHost, secrets.AzureLoginValue{ClientID: azureClientID}, boundHost, one, "//oauth2/v2.0/token", "tenant"},
-		{"another host", azureAuthorityHost, app, boundHost, one, azureTokenPath, "host"},
-		{"the authority's host on another port", boundHost, app, boundHost + ":8443", one, azureTokenPath, "host"},
-		{"a host that ends with the authority's", boundHost, app, "login." + boundHost, one, azureTokenPath, "host"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			err := azureBound(azureName, row.authority, row.app, row.host, row.clientIDs, row.path)
-			if row.field == "" {
-				if err != nil {
-					t.Fatalf("azureBound = %v; want the exchange let through", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("azureBound let the exchange through; want a refusal naming %s", row.field)
-			}
-			if words := err.Error(); !strings.Contains(words, azureName) || !strings.Contains(words, row.field) ||
-				strings.Contains(words, azureTenantID) || strings.Contains(words, azureClientID) || strings.Contains(words, azureOtherTenantID) ||
-				strings.Contains(words, boundHost) || strings.Contains(words, azureAuthorityHost) {
-				t.Errorf("azureBound = %q; want the entry and the field named and no id or host of the document's, the authority's or the request's", words)
 			}
 		})
 	}

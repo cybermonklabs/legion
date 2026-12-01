@@ -6,7 +6,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/enrollment.go
 +++ b/packages/envoy/internal/cipher/proxy/enrollment.go
-@@ -137,7 +137,8 @@ func (s *Server) otherGrantsBinding(ctx context.Context, rules proxyrules.Rules,
+@@ -137,7 +137,8 @@
  // one-connection swap reads, and it belongs to no enrollment (its EnrollmentID is empty), so a
  // request on it is decided by its own grant alone, as on a broker without this read.
  func (s *Server) otherGrantsBinding(ctx context.Context, rules proxyrules.Rules, own requests.AirlockConnection, host string, port uint16) ([]requests.AirlockConnection, error) {
@@ -15,4 +15,4 @@
 +	if own.Minted && false {
  		return nil, nil
  	}
- 	names := boundEntries(rules, host, port)
+ 	names := boundEntries(s.ways, rules, host, port)

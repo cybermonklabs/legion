@@ -2,11 +2,12 @@
 //
 // #t-d-12's proxy half (dispatch://INFRA-3862): a private project's grant of the Legion Slack bot
 // token spends it only on POST /api/chat.postMessage, carrying channel, thread_ts and text, to a
-// channel its project's owner named (slackPostAllowed). The first test drives every request shape
-// through the rig's fake grants, and the three ways a list comes back empty through the real
-// request machine; the three after it put that machine behind the proxy, on a store and a stand-in
-// Dispatch of their own, so what they read is what the broker answers once an owner changes the
-// list, a person loses the project, or a project the session names turns private.
+// channel its project's owner named (the swap row's postAllowed, internal/cipher/proxy/way). The
+// first test drives every request shape through the rig's fake grants, and the three ways a list
+// comes back empty through the real request machine; the three after it put that machine behind
+// the proxy, on a store and a stand-in Dispatch of their own, so what they read is what the broker
+// answers once an owner changes the list, a person loses the project, or a project the session
+// names turns private.
 package proxy
 
 import (
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -56,6 +58,9 @@ const (
 	// slackJSON is the Content-Type slack-post.ts sends (packages/envoy-client/src/slack-post.ts).
 	slackJSON = "application/json; charset=utf-8"
 	slackForm = "application/x-www-form-urlencoded"
+	// slackPostPath is the one path a Limited name may be spent on, written out rather than read
+	// from the swap row's code, so a row that changed it fails here.
+	slackPostPath = "/api/chat.postMessage"
 )
 
 // The placeholders of the fake grants, in the shape the broker mints them.
@@ -164,7 +169,7 @@ func servedPosts() []slackRow {
 		{"a form post to a listed channel", formPost("channel=" + channelB + "&thread_ts=" + slackThread + "&text=the+release+notes+are+out")},
 		{"charset=UTF-8", slackPost{method: http.MethodPost, path: slackPostPath, header: [][2]string{{"Content-Type", "application/json; charset=UTF-8"}}, body: postTo(channelA)}},
 		{"a post naming no thread, as JSON.stringify leaves an undefined one out", jsonPost(`{"channel":"` + channelB + `","text":"the release notes are out"}`)},
-		{"a body of exactly 1 MiB", jsonPost(paddedTo(maxSlackPostBody))},
+		{"a body of exactly 1 MiB", jsonPost(paddedTo(way.MaxPostBody))},
 	}
 }
 
@@ -181,7 +186,7 @@ func refusedPosts(t *testing.T) []slackRow {
 		{"a GET of chat.postMessage", slackPost{method: http.MethodGet, path: slackPostPath, header: jsonType, body: postTo(channelA)}},
 		{"a query that carries channel", slackPost{method: http.MethodPost, path: slackPostPath + "?channel=" + unlisted, header: jsonType, body: postTo(channelA)}},
 		{"a path spelled with an escape", slackPost{method: http.MethodPost, path: "/api/chat%2EpostMessage", header: jsonType, body: postTo(channelA)}},
-		{"a body over 1 MiB", jsonPost(paddedTo(maxSlackPostBody + 1))},
+		{"a body over 1 MiB", jsonPost(paddedTo(way.MaxPostBody + 1))},
 		{"Content-Encoding: gzip", slackPost{method: http.MethodPost, path: slackPostPath,
 			header: [][2]string{{"Content-Type", slackJSON}, {"Content-Encoding", "gzip"}}, body: gzipped(t, postTo(channelA))}},
 		{"two Content-Type headers", slackPost{method: http.MethodPost, path: slackPostPath,
@@ -278,7 +283,7 @@ func (a slackAnswer) refused(t *testing.T, what string, p slackPost) {
 	if a.status != http.StatusForbidden || len(a.seen) != 0 {
 		t.Fatalf("%s: %s answered %d %q and reached the stand-in %d time(s); want 403 %s and no call", what, p, a.status, a.body, len(a.seen), codeChannelNotAllowed)
 	}
-	if !strings.HasPrefix(a.body, "airlock: "+channelNotAllowed) {
+	if !strings.HasPrefix(a.body, "airlock: "+way.ChannelNotAllowed) {
 		t.Errorf("%s: the refusal reads %q; want the airlock's words for %s", what, a.body, codeChannelNotAllowed)
 	}
 	if len(a.refusals) != 1 || a.refusals[0].fields["code"] != codeChannelNotAllowed || a.refusals[0].fields["status"] != int64(http.StatusForbidden) {
@@ -310,7 +315,7 @@ func TestALimitedNameOfWayMintCarriesNothing(t *testing.T) {
 
 	refused := sendSlack(t, r, r.client(limitedPlaceholder), limitedPlaceholder, post)
 	refused.refused(t, "a Limited name of way mint", post)
-	if want := "airlock: " + channelNotAllowed + ": this secret's way is mint, not a header swap"; !strings.HasPrefix(refused.body, want) {
+	if want := "airlock: " + way.ChannelNotAllowed + ": this secret's way is mint, not a header swap"; !strings.HasPrefix(refused.body, want) {
 		t.Errorf("the refusal reads %q; want it to open %q", refused.body, want)
 	}
 

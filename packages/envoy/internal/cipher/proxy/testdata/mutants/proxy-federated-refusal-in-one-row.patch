@@ -7,13 +7,44 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -390,7 +390,8 @@
- 		// so what it is handled for is the federated slot whatever choosePair read of its
- 		// headers. The exchange below checks the form itself.
- 		chosen.slot = slot.AzureFederated
--	} else if holdsPlaceholder && chosen.slot == slot.AzureFederated {
-+	} else if way == proxyrules.WayExchange && holdsPlaceholder && chosen.slot == slot.AzureFederated {
-+		// MUTANT: the federated token's refusal holds for the exchange way alone.
- 		// The federated token leaves the broker inside an exchange at the token authority and
- 		// nowhere else (exchangeToken, azureBound): Entra takes it as the assertion of every
- 		// application federated with the broker, so the header swap below would hand the host
+@@ -426,21 +426,6 @@
+ 	// federated placeholder is exchanged rather than refused.
+ 	var answers bool
+ 	chosen.slot, answers = row.Code.Claims(call)
+-	if !answers && holdsPlaceholder && chosen.slot == slot.AzureFederated {
+-		// The federated token leaves the broker inside an exchange at the token authority and
+-		// nowhere else (the exchange row's Answer): Entra takes it as the assertion of every
+-		// application federated with the broker, so the header swap below would hand the host
+-		// this request goes to - the authority or any other host the kind binds - the
+-		// assertion of each of them. The refusal follows the slot rather than the way, and holds
+-		// ahead of every row: an azure-login name's value fills this slot whatever way its
+-		// binding takes (requests.airlockSplitOf reads the policy type first), so under another
+-		// way, where no exchange is made, it is the same token. A request that carries no
+-		// placeholder of the grant is still handled for this slot while the grant holds no access
+-		// slot, and goes on with nothing swapped into it: az reads the tenant's OpenID
+-		// configuration that way before its first token request.
+-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeFederatedSwap, "refusing to swap "+chosen.name+"'s federated token into a request that is no token request: that token leaves the broker only in an exchange at the token authority")
+-		return
+-	}
+ 	// The placeholder the command sent for this slot, before accountSlot may change which
+ 	// account's token the swap puts in. The scan swaps this one out of the headers.
+ 	commandPlaceholder := info.grant.Names[chosen.name].Slots[chosen.slot]
+--- a/packages/envoy/internal/cipher/proxy/way/exchange.go
++++ b/packages/envoy/internal/cipher/proxy/way/exchange.go
+@@ -295,6 +295,16 @@
+ 	return c.Slot, false
+ }
+ 
++// Admit refuses a request carrying the federated token's placeholder that is no token request.
++// MUTANT: the federated token's refusal lives in the exchange row alone, so a binding of any other
++// way, and every binding NoKind reads as a swap, carries the token itself.
++func (*exchange) Admit(c *Call) *Refusal {
++	if c.HoldsPlaceholder && c.Slot == slot.AzureFederated && !isTokenRequest(c.Request) {
++		return &Refusal{Status: http.StatusForbidden, Code: "FEDERATED_TOKEN_SWAP_REFUSED", Reason: "refusing to swap " + c.Grant.Secret + "'s federated token into a request that is no token request: that token leaves the broker only in an exchange at the token authority"}
++	}
++	return nil
++}
++
+ // accessFor is the entry this pod holds one grant's access token of a slot in, made on the
+ // first request that asks for it.
+ func (e *exchange) accessFor(key accessKey) *accessHeld {

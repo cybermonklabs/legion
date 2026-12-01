@@ -162,9 +162,9 @@ func TestAnExchangeWhoseEndpointsCertificateNamesTheTokenWritesNoneOfIt(t *testi
 }
 
 // TestAnExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt: the command's exchange, which this pod
-// makes at the endpoint with the real federated token (exchangeToken), is answered with that
-// token as a status line. The command is refused 502, and neither that answer nor any line holds
-// the token.
+// makes at the endpoint with the real federated token (the exchange row's Answer), is answered
+// with that token as a status line. The command is refused 502, and neither that answer nor any
+// line holds the token.
 func TestAnExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 	r, _ := newAzureRig(t, Options{})
 	echo := echoingTokenEndpoint(t, r)
@@ -182,9 +182,9 @@ func TestAnExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 }
 
 // TestASecondPodsExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt: the exchange a pod makes for
-// itself, for an access placeholder another pod minted (azureAccess), is answered with the real
-// federated token as a status line. The call is refused, and neither its answer nor any line
-// holds the token.
+// itself, for an access placeholder another pod minted (the exchange row's Fill), is answered with
+// the real federated token as a status line. The call is refused, and neither its answer nor any
+// line holds the token.
 func TestASecondPodsExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 	r, _ := newAzureRig(t, Options{})
 	echo := echoingTokenEndpoint(t, r)

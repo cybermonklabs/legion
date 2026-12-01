@@ -5,10 +5,10 @@
 # must fail: TestAnAccessSlotIsTheStringMainWrites
 # Applied with patch -p1 from a copy.
 
---- a/packages/envoy/internal/cipher/proxy/azure.go
-+++ b/packages/envoy/internal/cipher/proxy/azure.go
-@@ -91,8 +91,9 @@
- type azureExchange struct {
+--- a/packages/envoy/internal/cipher/proxy/way/exchange.go
++++ b/packages/envoy/internal/cipher/proxy/way/exchange.go
+@@ -108,8 +108,9 @@
+ type Exchange struct {
  	Endpoint string `json:"endpoint"`
  	Scope    string `json:"scope"`
 -	ClientID string `json:"client_id"`
