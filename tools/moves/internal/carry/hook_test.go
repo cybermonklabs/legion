@@ -39,7 +39,7 @@ func TestAfterMergeRunsBetweenMergeAndWrite(t *testing.T) {
 	})
 
 	var stdout bytes.Buffer
-	result, err := Run(ctx, Options{Dir: dir, Target: "main"}, &stdout, io.Discard)
+	result, err := Run(ctx, Options{Dir: dir, Target: "main"}, &stdout)
 	if err != nil || result.Exit != 0 {
 		t.Fatalf("Run = %+v, %v; want the step's settled result written clean\n%s", result, err, stdout.String())
 	}

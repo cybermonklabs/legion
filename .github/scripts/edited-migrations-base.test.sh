@@ -169,14 +169,14 @@ checkout() {
   echo "$dir"
 }
 
-# pick <checkout> <event> <ref> <sha> <migration-base>: runs the script in <checkout> with those
-# four inputs and no others (the runner of this test sets GITHUB_* of its own); sets out (stdout,
-# the base), err (stderr) and status. Every case runs it under `timeout`, so a fetch loop that
-# never ended would fail its case instead of hanging the job.
+# pick <checkout> <event> <ref> <sha> <migration-base> [--require-ancestor]: sets the runner's
+# inputs and captures the script's stdout, stderr and exit code. A timeout bounds a broken loop.
 pick() {
+  local dir=$1 event=$2 ref=$3 sha=$4 base=$5
+  shift 5
   set +e
-  out=$(cd "$1" && GITHUB_EVENT_NAME=$2 GITHUB_REF=$3 GITHUB_SHA=$4 MIGRATION_BASE=$5 \
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout 120 "$script" 2> "$work/err")
+  out=$(cd "$dir" && GITHUB_EVENT_NAME=$event GITHUB_REF=$ref GITHUB_SHA=$sha MIGRATION_BASE=$base \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout 120 "$script" "$@" 2> "$work/err")
   status=$?
   set -e
   err=$(cat "$work/err")
@@ -361,6 +361,22 @@ check "the base is the commit named" "$(is "$out" "$early")"
 check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $early, the migration-base this workflow_dispatch run on refs/heads/main names\$")"
 check "the base is in the checkout" "$(holds "$dir" "$early")"
+check "file-only migration reads do not deepen HEAD" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
+
+echo "case: a main bypass dispatch connects its shallow head to the pinned base for registry checks"
+for pinned_base in "$main_parent" "$early"; do
+  dir=$(checkout main)
+  pick "$dir" workflow_dispatch refs/heads/main "$main_tip" "$pinned_base" --require-ancestor
+  check "it returns the pinned base" "$(is "$status" 0)" "$(is "$out" "$pinned_base")"
+  check "the registry check can read the merge base" \
+    "$(is "$(git -C "$dir" merge-base HEAD "$pinned_base" || true)" "$pinned_base")"
+done
+
+echo "case: a base for the registry check must be an ancestor of the dispatched head"
+dir=$(checkout unrelated)
+pick "$dir" workflow_dispatch refs/heads/unrelated "$unrelated" "$main_tip" --require-ancestor
+check "it refuses an unrelated base" "$(is "$status" 2)"
+check "it prints no base" "$(is "$out" "")"
 
 # whole_clone <branch>: a whole clone of <branch>, its every commit with its parents, as a
 # developer's clone, and each worktree that shares it, holds the history; prints the directory.

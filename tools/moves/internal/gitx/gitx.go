@@ -21,10 +21,11 @@ import (
 
 // Repo is one checkout: Dir is its root, and GitDir is git's store for it, which in a jj
 // workspace is the store jj names (`jj git root`), since jj keeps each of its commits there. JJ
-// says the checkout is a jj workspace.
+// says the checkout is a jj workspace, and Colocated that it is one git checks out too: its
+// root is git's toplevel, and its store git's own.
 type Repo struct {
-	Dir, GitDir string
-	JJ          bool
+	Dir, GitDir   string
+	JJ, Colocated bool
 }
 
 // Open finds the innermost checkout that holds dir. A jj workspace is chosen when `jj root`
@@ -53,7 +54,7 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 	}
 	if root, err := jjLine(ctx, abs, "root"); err == nil && root != "" && (gitErr != nil || within(root, lines[0])) {
 		if gitErr == nil && within(lines[0], root) {
-			return &Repo{Dir: root, GitDir: lines[1], JJ: true}, nil
+			return &Repo{Dir: root, GitDir: lines[1], JJ: true, Colocated: true}, nil
 		}
 		store, err := jjLine(ctx, root, "git", "root")
 		if err != nil {
@@ -282,6 +283,14 @@ func (r *Repo) Blobs(ctx context.Context, oids []string) (map[string][]byte, err
 		blobs[oid] = content
 	}
 	return blobs, nil
+}
+
+// Short is a commit id cut to 12 characters for a message.
+func Short(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
 }
 
 // HashBlob writes data into the store as a blob and returns its id.

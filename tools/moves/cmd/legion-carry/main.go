@@ -91,7 +91,7 @@ Exit codes: 0 clean, 1 refused or failed before anything was written, 2 conflict
 			if len(args) == 1 {
 				target = args[0]
 			}
-			result, err := carry.Run(cmd.Context(), carry.Options{Dir: dir, Target: target, Base: base, NoCommit: noCommit}, stdout, stderr)
+			result, err := carry.Run(cmd.Context(), carry.Options{Dir: dir, Target: target, Base: base, NoCommit: noCommit}, stdout)
 			if err != nil {
 				return finish(refuse.Print(stderr, err))
 			}

@@ -47,17 +47,18 @@ func apply(ctx context.Context, dir, id, onto string, stdout io.Writer) error {
 		if err := co.WriteTree(ctx, tree); err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(stdout, "legion-carry: APPLIED: map %s to %s, left uncommitted\nNext: %s\n", id, short(head), co.Next(vcs.Applied, nil))
+		_, _ = fmt.Fprintf(stdout, "legion-carry: APPLIED: map %s to %s, left uncommitted\nNext: %s\n", id, gitx.Short(head), co.Next(vcs.Applied, vcs.Merge{}))
 		return nil
 	}
 	if tree, err = withRegistryDir(ctx, r, tree, head, id); err != nil {
 		return err
 	}
-	if err := co.WriteClean(ctx, tree, head, target, true); err != nil {
+	merge := vcs.Merge{Tree: tree, Head: head, Upstream: target, Target: onto}
+	if err := co.WriteClean(ctx, merge, true); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "legion-carry: APPLIED: map %s to %s (%s), left as the merge of it into %s, parents %s then %s\nNext: %s\n",
-		id, onto, short(target), short(head), short(head), short(target), co.Next(vcs.Staged, nil))
+		id, onto, gitx.Short(target), gitx.Short(head), gitx.Short(head), gitx.Short(target), co.Next(vcs.Staged, merge))
 	return nil
 }
 
@@ -84,11 +85,4 @@ func withRegistryDir(ctx context.Context, r *gitx.Repo, tree, head, id string) (
 		}
 	}
 	return r.EditTree(ctx, tree, edits)
-}
-
-func short(id string) string {
-	if len(id) > 12 {
-		return id[:12]
-	}
-	return id
 }

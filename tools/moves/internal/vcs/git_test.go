@@ -119,8 +119,9 @@ func TestGitAdapter(t *testing.T) {
 	t.Run("WriteClean commits the merge with parents H then U", func(t *testing.T) {
 		h := gitHistory(t)
 		co, _ := vcs.Detect(ctx, h.dir)
-		tree := mergedTree(t, h)
-		if err := co.WriteClean(ctx, tree, h.head, h.upstream, false); err != nil {
+		m := cleanMerge(t, h)
+		tree := m.Tree
+		if err := co.WriteClean(ctx, m, false); err != nil {
 			t.Fatal(err)
 		}
 		if p1, p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p1 != h.head || p2 != h.upstream {
@@ -137,8 +138,9 @@ func TestGitAdapter(t *testing.T) {
 	t.Run("WriteClean with noCommit leaves the merge staged", func(t *testing.T) {
 		h := gitHistory(t)
 		co, _ := vcs.Detect(ctx, h.dir)
-		tree := mergedTree(t, h)
-		if err := co.WriteClean(ctx, tree, h.head, h.upstream, true); err != nil {
+		m := cleanMerge(t, h)
+		tree := m.Tree
+		if err := co.WriteClean(ctx, m, true); err != nil {
 			t.Fatal(err)
 		}
 		if got := testrepo.Git(t, h.dir, "rev-parse", "HEAD"); got != h.head {

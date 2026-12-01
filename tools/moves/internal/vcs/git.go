@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -15,9 +14,8 @@ import (
 
 // gitCheckout is a git checkout: a clone or a linked worktree.
 type gitCheckout struct {
-	root   string
-	repo   *gitx.Repo
-	target string
+	root string
+	repo *gitx.Repo
 }
 
 func (g *gitCheckout) Root() string          { return g.root }
@@ -116,7 +114,6 @@ func (g *gitCheckout) Head(ctx context.Context) (string, error) {
 }
 
 func (g *gitCheckout) Heads(ctx context.Context, target string) (string, string, error) {
-	g.target = target
 	head, err := g.Head(ctx)
 	if err != nil {
 		return "", "", err
@@ -146,20 +143,20 @@ func (g *gitCheckout) sameHead(ctx context.Context, head string) error {
 		return err
 	}
 	if current != head {
-		return fmt.Errorf("HEAD moved from %s to %s while the carry ran, so its merge is no longer of this branch; nothing was written", short(head), short(current))
+		return fmt.Errorf("HEAD moved from %s to %s while the carry ran, so its merge is no longer of this branch; nothing was written", gitx.Short(head), gitx.Short(current))
 	}
 	return nil
 }
 
-// mergeState records the merge for git commit to finish: MERGE_HEAD, so the commit's parents are
-// HEAD then upstream, and MERGE_MSG, its message. MERGE_HEAD is written as the file git merge
+// mergeState records m's merge for git commit to finish: MERGE_HEAD, so the commit's parents are
+// HEAD then m.Upstream, and MERGE_MSG, its message. MERGE_HEAD is written as the file git merge
 // writes: git 2.45 and later refuse `git update-ref MERGE_HEAD` ("refusing to update pseudoref").
-func (g *gitCheckout) mergeState(ctx context.Context, upstream string, conflicted []string) error {
+func (g *gitCheckout) mergeState(ctx context.Context, m Merge, conflicted []string) error {
 	head, err := g.gitPath(ctx, "MERGE_HEAD")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(head, []byte(upstream+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(head, []byte(m.Upstream+"\n"), 0o644); err != nil {
 		return err
 	}
 	branch, _ := g.git(ctx, "symbolic-ref", "--short", "-q", "HEAD")
@@ -167,12 +164,8 @@ func (g *gitCheckout) mergeState(ctx context.Context, upstream string, conflicte
 	if branch == "" {
 		branch = "HEAD"
 	}
-	target := g.target
-	if target == "" {
-		target = short(upstream)
-	}
 	var msg strings.Builder
-	fmt.Fprintf(&msg, "Merge %s into %s\n\nCarried by legion-carry: %s is %s.\n", target, branch, target, upstream)
+	fmt.Fprintf(&msg, "Merge %s into %s\n\nCarried by legion-carry: %s is %s.\n", m.Target, branch, m.Target, m.Upstream)
 	if len(conflicted) > 0 {
 		msg.WriteString("\n# Conflicts:\n")
 		for _, p := range conflicted {
@@ -193,14 +186,14 @@ func (g *gitCheckout) WriteTree(ctx context.Context, tree string) error {
 	return nil
 }
 
-func (g *gitCheckout) WriteClean(ctx context.Context, tree, head, upstream string, noCommit bool) error {
-	if err := g.sameHead(ctx, head); err != nil {
+func (g *gitCheckout) WriteClean(ctx context.Context, m Merge, noCommit bool) error {
+	if err := g.sameHead(ctx, m.Head); err != nil {
 		return err
 	}
-	if err := g.checkout(ctx, tree); err != nil {
+	if err := g.checkout(ctx, m.Tree); err != nil {
 		return &refuse.Failure{What: "write the merged tree into the index and the work tree", Err: err, Next: g.undo()}
 	}
-	if err := g.mergeState(ctx, upstream, nil); err != nil {
+	if err := g.mergeState(ctx, m, nil); err != nil {
 		return &refuse.Failure{What: "record the merge", Err: err, Next: g.undo()}
 	}
 	if noCommit {
@@ -219,25 +212,20 @@ func (g *gitCheckout) WriteClean(ctx context.Context, tree, head, upstream strin
 // stage 3 the branch; the index takes git's own order for a merge into the branch, stage 2 the
 // branch (what `git checkout --ours` reads) and stage 3 U. git commit then refuses until the
 // author resolves each path and adds it.
-func (g *gitCheckout) WriteConflict(ctx context.Context, c Conflict) error {
-	if err := g.sameHead(ctx, c.Head); err != nil {
+func (g *gitCheckout) WriteConflict(ctx context.Context, m Merge) error {
+	if err := g.sameHead(ctx, m.Head); err != nil {
 		return err
 	}
-	if err := g.checkout(ctx, c.Tree); err != nil {
+	if err := g.checkout(ctx, m.Tree); err != nil {
 		return &refuse.Failure{What: "write the merged tree into the index and the work tree", Err: err, Next: g.undo()}
 	}
-	var paths []string
-	for _, s := range c.Stages {
-		if !slices.Contains(paths, s.Path) {
-			paths = append(paths, s.Path)
-		}
-	}
-	null := strings.Repeat("0", len(c.Head))
+	paths := m.Paths()
+	null := strings.Repeat("0", len(m.Head))
 	var info bytes.Buffer
 	for _, p := range paths {
 		fmt.Fprintf(&info, "0 %s\t%s\x00", null, p)
 	}
-	for _, s := range c.Stages {
+	for _, s := range m.Stages {
 		number := s.Number
 		switch number {
 		case 2:
@@ -250,13 +238,13 @@ func (g *gitCheckout) WriteConflict(ctx context.Context, c Conflict) error {
 	if _, err := g.repo.Run(ctx, info.Bytes(), "update-index", "-z", "--index-info"); err != nil {
 		return &refuse.Failure{What: "stage the conflicted paths", Err: err, Next: g.undo()}
 	}
-	if err := g.mergeState(ctx, c.Upstream, paths); err != nil {
+	if err := g.mergeState(ctx, m, paths); err != nil {
 		return &refuse.Failure{What: "record the merge", Err: err, Next: g.undo()}
 	}
 	return nil
 }
 
-func (g *gitCheckout) Next(o Outcome, paths []string) string {
+func (g *gitCheckout) Next(o Outcome, m Merge) string {
 	root := g.quotedRoot()
 	switch o {
 	case Committed:
@@ -265,7 +253,7 @@ func (g *gitCheckout) Next(o Outcome, paths []string) string {
 		return fmt.Sprintf("the merge is staged: commit it with `git -C %s commit --no-edit`", root)
 	case Conflicted:
 		return fmt.Sprintf("in each file's markers the first side (<<<<<<<) is %s, the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied (in the index, stage 2 is your branch and stage 3 is %s); resolve the markers in %s, `git -C %s add` each path, then `git -C %s commit --no-edit`; to drop the carry, `git -C %s merge --abort`",
-			g.target, g.target, strings.Join(paths, ", "), root, root, root)
+			m.Target, m.Target, strings.Join(m.Paths(), ", "), root, root, root)
 	case Applied:
 		return fmt.Sprintf("review the moved files, then commit them with `git -C %s commit`", root)
 	}

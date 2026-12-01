@@ -160,11 +160,9 @@ func TestJJAdapter(t *testing.T) {
 			t.Run("WriteClean makes the merge with parents H then U under an empty @", func(t *testing.T) {
 				h := jjHistory(t, colocate)
 				co, _ := vcs.Detect(ctx, h.dir)
-				if _, _, err := co.Heads(ctx, "main"); err != nil {
-					t.Fatal(err)
-				}
-				tree := mergedTree(t, h)
-				if err := co.WriteClean(ctx, tree, h.head, h.upstream, false); err != nil {
+				m := cleanMerge(t, h)
+				tree := m.Tree
+				if err := co.WriteClean(ctx, m, false); err != nil {
 					t.Fatal(err)
 				}
 				if got := parentsOf(t, h.dir, "@-"); got != h.head+" "+h.upstream {
@@ -183,9 +181,6 @@ func TestJJAdapter(t *testing.T) {
 			t.Run("WriteConflict leaves a jj conflict in @ that jj git push refuses", func(t *testing.T) {
 				h := jjHistory(t, colocate)
 				co, _ := vcs.Detect(ctx, h.dir)
-				if _, _, err := co.Heads(ctx, "main"); err != nil {
-					t.Fatal(err)
-				}
 				if err := co.WriteConflict(ctx, conflictOf(t, co, h)); err != nil {
 					t.Fatal(err)
 				}
@@ -227,9 +222,6 @@ func TestJJAdapter(t *testing.T) {
 				testrepo.JJ(t, h.dir, "bookmark", "set", "main", "-r", "@")
 				testrepo.JJ(t, h.dir, "new", h.head)
 				co, _ := vcs.Detect(ctx, h.dir)
-				if _, _, err := co.Heads(ctx, "main"); err != nil {
-					t.Fatal(err)
-				}
 				c := conflictOf(t, co, h)
 				if !slices.ContainsFunc(c.Stages, func(s gitx.Stage) bool { return s.Path == "renamed.txt" }) {
 					t.Fatalf("merge-tree did not conflict at renamed.txt, so this case shows nothing: %+v", c.Stages)
@@ -261,9 +253,6 @@ func TestJJAdapter(t *testing.T) {
 				t.Run("WriteConflict holds a one-stage file-location entry as a conflict, conflicted "+strings.ReplaceAll(want, "\n", " and "), func(t *testing.T) {
 					h := dirRenameHistory(t, colocate, content)
 					co, _ := vcs.Detect(ctx, h.dir)
-					if _, _, err := co.Heads(ctx, "main"); err != nil {
-						t.Fatal(err)
-					}
 					c := conflictOf(t, co, h)
 					if i := slices.IndexFunc(c.Stages, func(s gitx.Stage) bool { return s.Path == "new/c.txt" }); i < 0 || slices.ContainsFunc(c.Stages, func(s gitx.Stage) bool { return s.Path == "new/c.txt" && s.Number != 3 }) {
 						t.Fatalf("merge-tree did not report new/c.txt at stage 3 alone, so this case shows nothing: %+v", c.Stages)
@@ -290,9 +279,6 @@ func TestJJAdapter(t *testing.T) {
 			t.Run("WriteConflict holds a one-stage empty file as a conflict", func(t *testing.T) {
 				h := dirRenameHistoryAdding(t, colocate, false, ".gitkeep", "")
 				co, _ := vcs.Detect(ctx, h.dir)
-				if _, _, err := co.Heads(ctx, "main"); err != nil {
-					t.Fatal(err)
-				}
 				c := conflictOf(t, co, h)
 				if len(c.Stages) != 1 || c.Stages[0].Path != "new/.gitkeep" {
 					t.Fatalf("merge-tree did not report new/.gitkeep alone, so this case shows nothing: %+v", c.Stages)
@@ -314,9 +300,6 @@ func TestJJAdapter(t *testing.T) {
 				testrepo.JJ(t, h.dir, "new")
 				h.head = testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
 				co, _ := vcs.Detect(ctx, h.dir)
-				if _, _, err := co.Heads(ctx, "main"); err != nil {
-					t.Fatal(err)
-				}
 				c := conflictOf(t, co, h)
 				if len(c.Stages) != 3 || c.Stages[0].Path != "f.txt" {
 					t.Fatalf("merge-tree did not report three stages of f.txt, so this case shows nothing: %+v", c.Stages)
