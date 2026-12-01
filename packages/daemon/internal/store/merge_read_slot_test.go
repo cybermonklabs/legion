@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -22,11 +23,7 @@ func TestAMergeReadHasOneDatabaseWideSlot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	first := emptyStore(t)
-	second, err := Open(ctx, first.Pool().Config().ConnString())
-	if err != nil {
-		t.Fatalf("open the second reader's store: %v", err)
-	}
-	t.Cleanup(second.Close)
+	second := secondStore(t, first, func(*pgxpool.Config) {})
 	readers := []*Pool{first.Pool(), second.Pool()}
 
 	held, ok, err := readers[0].TakeMergeReadSlot(ctx)

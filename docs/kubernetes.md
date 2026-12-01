@@ -1947,7 +1947,8 @@ Each line of the report is a name and its values:
 - `ANSWERED`, `PARTIAL`, `NONE` and `total`: `issues`, `done` (in the phase `done`), `requested` (done, and Dispatch shows `todo`) and `missing_metadata` (an `ANSWERED` merge whose base or final head is unknown).
 
 A count that the command could not read is `UNKNOWN`, never 0.
-Then the report ends with a line `unknown` and one of four codes, the error goes to stderr, and the command exits 1:
+Then the report ends with a line `unknown` and one of four codes, and the command exits 1.
+For `config`, `connect` and `read` the error goes to stderr, and `empty` writes none:
 
 - `config`: the file was refused.
 
