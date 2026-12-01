@@ -1,9 +1,9 @@
 name: Install what an agent-harness leg's agents run
 description: >-
-  The installs of each leg of ci.yaml's agent-harness job, between its checkout and
-  .github/actions/ci-postgres before them and .github/actions/agent-harness after them: a step of
-  its own before that action, because the host installs here write the job's environment
-  (LEGION_TEST_OMP, LEGION_TEST_CLAUDE, LEGION_TEST_CODEX), which the steps of that action read.
+  The installs of each leg of ci.yaml's agent-harness job: the step of .github/actions/agent-harness
+  after its .github/actions/ci-postgres step and before the leg's own steps, a step of its own
+  because the host installs here write the job's environment (LEGION_TEST_OMP, LEGION_TEST_CLAUDE,
+  LEGION_TEST_CODEX), which the later steps read.
   Each leg installs what its own tests check for and nothing more.
 
   Every leg: Bun at .bun-version and the frozen workspace install, which the plugin packs, the
@@ -22,7 +22,7 @@ inputs:
   leg:
     description: The leg of ci.yaml's agent-harness job, the part of its check-run name after `agent-harness / `.
     required: true
-# why: .github/ci-notes/ci.md#the-agent-harness-job-and-its-legs
+# why: .github/ci-notes/ci.md#the-agent-harness-job
 runs:
   using: composite
   steps:

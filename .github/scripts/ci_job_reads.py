@@ -1522,7 +1522,7 @@ DAEMON_LIVE_STEP = "Run the whole-daemon live tests"
 DAEMON_LIVE_PATTERN = names_pattern(DAEMON_LIVE_TESTS)
 # The 25-minute -timeout is under the job's timeout-minutes of 40 with the job's longest green run
 # (10.0 minutes) beside it, so a hung test prints the goroutine dump that names it before the
-# runner cancels the job (.github/ci-notes/ci.md#the-daemon-live-job).
+# runner cancels the job (.github/ci-notes/ci.md#daemon-live).
 DAEMON_LIVE_SCRIPT = under_runner(DAEMON, f"go test -count=1 -timeout 25m -run {DAEMON_LIVE_PATTERN} ./{DAEMON_LIVE_PACKAGE}/")
 # The skip belongs to the step that would otherwise run these tests, as the plugin-pack tests' does.
 if DAEMON_LIVE_PACKAGE not in DAEMON_RACE_PACKAGES:
@@ -1617,7 +1617,7 @@ hold_live_tests(LIVE_TEST_FILES, "AGENT_HARNESS_PANE_TESTS", AGENT_HARNESS_PANE_
 # AGENT_HARNESS_PANE_TESTS, the list the daemon-go race step's -skip is built from too
 # (DAEMON_RACE_SKIP), so the run and the skip cannot come to name different tests. The 20-minute
 # -timeout is under the leg's timeout-minutes of 40 with the leg's installs beside it
-# (.github/ci-notes/ci.md#the-agent-harness-job-and-its-legs).
+# (.github/ci-notes/ci.md#the-agent-harness-job).
 AGENT_HARNESS_JOB = "agent-harness"
 AGENT_HARNESS_ACTION = ".github/actions/agent-harness/action.yml"
 AGENT_HARNESS_INSTALL = ".github/actions/agent-harness/install/action.yml"

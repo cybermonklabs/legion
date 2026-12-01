@@ -1,11 +1,11 @@
 # The agent-harness job: the tests and scripts that run the pinned agent hosts against model
 # stand-ins of their own, a leg each. The job's steps are ci.yaml's own - its checkout, the
-# composite action .github/actions/ci-postgres, which starts its Postgres and reads its settings
-# back (ci_job_reads.py's ci_postgres), the composite action .github/actions/agent-harness/install,
-# which writes the hosts into the job's environment, the composite action
-# .github/actions/agent-harness, which holds every other step of each leg, and its ci-ok report -
-# so the gate names ci.yaml and cites each step of an action through the action's file
-# (ci_job_reads.py's action_step).
+# composite action .github/actions/agent-harness, which holds every other step of each leg, and
+# its ci-ok report. That action's first steps are the composite action .github/actions/ci-postgres,
+# which starts its Postgres and reads its settings back (ci_job_reads.py's ci_postgres), and the
+# composite action .github/actions/agent-harness/install, which writes the hosts into the job's
+# environment - so the gate names ci.yaml and cites each step of an action through the action's
+# file (ci_job_reads.py's action_step).
 #
 # pane-drivers' go test runs the three AGENT_HARNESS_PANE_TESTS by name and compiles the package
 # they are in to do it, so this filter is that package's whole test closure, with what the //ci:
@@ -18,7 +18,7 @@
 # builds it starts (packages/envoy/scripts/dev-stack.sh's among them), the claude-envoy build two
 # of them run, and the pins each holds its hosts to.
 AGENT_HARNESS_CALL = at(AGENT_HARNESS_JOB, "./.github/actions/agent-harness", CI)
-AGENT_HARNESS_SETUP = at(AGENT_HARNESS_JOB, "./.github/actions/agent-harness/install", CI)
+AGENT_HARNESS_SETUP = at(AGENT_HARNESS_JOB, "./.github/actions/agent-harness/install", AGENT_HARNESS_ACTION)
 AGENT_HARNESS_PANES = at(AGENT_HARNESS_JOB, AGENT_HARNESS_PANE_STEP, AGENT_HARNESS_ACTION)
 AGENT_HARNESS_PULL = at(AGENT_HARNESS_JOB, "Pull the NATS test container image", AGENT_HARNESS_ACTION)
 CLEAN_STOP = at(AGENT_HARNESS_JOB, "The daemon's clean stop of a dead role's session", AGENT_HARNESS_ACTION)
@@ -86,8 +86,8 @@ GATE = gate("agent_harness", AGENT_HARNESS_JOB, workflow=CI, runs=[
                ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dispatch", "./cmd/listener", "./cmd/cipher",
                 "./cmd/cipher-helper", "./internal/testnats/cmd/natsd", "./cmd/natsprobe"], mode="build"),
 ], reads=CI_SELF + [Read(g, PACKS) for g in PACK_READS] + reads(
-    (".github/actions/agent-harness/**", f"{AGENT_HARNESS_SETUP} and {AGENT_HARNESS_CALL} run the two actions, "
-                                         "which hold the job's other steps"),
+    (".github/actions/agent-harness/**", f"{AGENT_HARNESS_CALL} runs the action, and its step {AGENT_HARNESS_SETUP} "
+                                         "the install action, which hold the job's other steps"),
     (".github/actions/pull-test-images/**", AGENT_HARNESS_PULL),
     (f"{DAEMON}/internal/testnats/nats.go", f"{AGENT_HARNESS_PULL} const Image"),
     ("packages/envoy-client/scripts/build-dispatch-cli.sh",
@@ -142,4 +142,4 @@ GATE = gate("agent_harness", AGENT_HARNESS_JOB, workflow=CI, runs=[
   + install_omp(AGENT_HARNESS_JOB, AGENT_HARNESS_INSTALL)
   + setup_go(AGENT_HARNESS_JOB, f"{DAEMON}/go.mod", AGENT_HARNESS_ACTION)
   + go_test_runner(AGENT_HARNESS_JOB, AGENT_HARNESS_ACTION)
-  + ci_postgres(AGENT_HARNESS_JOB, CI))
+  + ci_postgres(AGENT_HARNESS_JOB, AGENT_HARNESS_ACTION))

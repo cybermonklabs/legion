@@ -1,8 +1,8 @@
 name: Run the whole-daemon live tests
 description: >-
-  The steps of ci.yaml's daemon-live job, between its checkout and .github/actions/ci-postgres,
-  which starts its Postgres and reads its settings back, before them and its ci-ok report after
-  them: the ten whole-daemon live tests of internal/daemon that .github/scripts/ci_job_reads.py's
+  The steps of ci.yaml's daemon-live job between its checkout and its ci-ok report, the first of
+  them .github/actions/ci-postgres, which starts its Postgres and reads its settings back: the ten
+  whole-daemon live tests of internal/daemon that .github/scripts/ci_job_reads.py's
   DAEMON_LIVE_TESTS names, one to a file, by name. Each boots the whole daemon through the
   function `legion start` calls, over the job's PostgreSQL and the package's test NATS server, and
   drives it through GitHub and Dispatch envelopes, its own HTTP routes and its worker stream, with
@@ -38,10 +38,13 @@ inputs:
     description: "`job.check_run_id` of the calling job, which names the artifact of its go test events."
     required: true
 
-# why: .github/ci-notes/ci.md#the-daemon-live-job
+# why: .github/ci-notes/ci.md#daemon-live
 runs:
   using: composite
   steps:
+    # The job's Postgres, started from a step rather than a service, and its settings read back.
+    - uses: ./.github/actions/ci-postgres
+
     - name: Setup Bun
       uses: ./.github/actions/setup-bun
 
@@ -89,7 +92,7 @@ runs:
     # .github/ci-gates/daemon-live.py pins it as ci_job_reads.py's DAEMON_LIVE_SCRIPT builds it from
     # DAEMON_LIVE_TESTS, the list the daemon-go race step's -skip is built from too, so the run and
     # the skip cannot come to name different tests. The 25-minute -timeout and the job's 40 minutes
-    # are the arithmetic of `.github/ci-notes/ci.md#the-daemon-live-job`.
+    # are the arithmetic of `.github/ci-notes/ci.md#daemon-live`.
     - name: Run the whole-daemon live tests
       shell: bash
       working-directory: packages/daemon
