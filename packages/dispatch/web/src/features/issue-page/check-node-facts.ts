@@ -28,8 +28,9 @@ import {
  * a picture through the bytes route the page already serves.
  *
  * These facts read the new page's word list (`page-words.ts`), so they live apart from
- * `check-facts.ts`, which today's Verification tab imports: that file holds `resultRoleWords`
- * alone, so the word list stays out of the chunks today's page loads.
+ * `check-facts.ts`, which today's Verification tab imports: that file holds `resultRoleWords` and
+ * the words both pages share, and reads no word list, so the word list stays out of the chunks
+ * today's page loads.
  */
 
 /** The four attributes of a check, in the order its body draws them, with the CI run that proves

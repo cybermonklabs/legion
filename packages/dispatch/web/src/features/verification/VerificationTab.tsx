@@ -22,7 +22,12 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
-import { resultRoleWords } from "../issue-page/check-facts";
+import {
+  NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  NOT_YET_DUE_LABEL,
+  NOT_YET_DUE_REASON,
+  resultRoleWords,
+} from "../issue-page/check-facts";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -39,8 +44,6 @@ const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = 
   unknown: "Dispatch cannot say whether a pass stands",
   yes: "A pass stands",
 };
-
-const NOT_YET_DUE_LABEL = "Not yet due";
 
 /** The pill sits on `surfaceMutedBg`, so its muted answer takes the token written for that
  *  background: `textMutedOnSurface` is slate-500, which is 4.34:1 on slate-100 and under
@@ -60,9 +63,8 @@ const REASON_WORDS: Record<
   NonNullable<CheckBlock["compared_nothing"]>,
   (repo: string | undefined) => string
 > = {
-  no_pull_request_on_branches: () => "No pull request of the issue is on a branch the check names.",
-  not_yet_due: () =>
-    "The check names no branch and part of the issue is open, so it is not yet due.",
+  no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  not_yet_due: () => NOT_YET_DUE_REASON,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
   not_merged: () => "The work has no merge that Dispatch knows.",
   read_failed: (repo) =>
