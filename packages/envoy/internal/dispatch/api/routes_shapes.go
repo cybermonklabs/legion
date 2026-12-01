@@ -133,6 +133,16 @@ type projectArtifactsQuery struct {
 	AsOf string `query:"as_of"`
 }
 
+// specComparisonQuery is GET /api/v1/projects/{key}/spec/{owner}/{repo}/comparison's query: the
+// one commit whose comparison it reads, named by its SHA or by the pull request whose head it is.
+type specComparisonQuery struct {
+	// Commit is the SHA of the pushed commit.
+	Commit string `query:"commit"`
+	// PullRequest is the number of a pull request of the repository; its head as Dispatch holds it
+	// is the commit read.
+	PullRequest int `query:"pull_request"`
+}
+
 // relatedQuery is GET /api/v1/projects/{key}/related's query: the related-item check an issue
 // create runs, over a title and a text, writing nothing.
 type relatedQuery struct {

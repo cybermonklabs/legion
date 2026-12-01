@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -460,8 +461,17 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.as(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"advances": []string{w.values["priority"]}}, http.StatusOK)
 
 	// A spec source of the drive project, named as a person names one, which the spec sources row
-	// lists.
+	// lists, and one statement of its repository's approved spec, written by specstore.Apply as an
+	// approval writes one. A push of the spec source whose files hold that statement's approved
+	// text is stored as the comparer stores one (specpush): the comparison row reads it by its
+	// commit.
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/spec-sources/"+driveSpecRepo, map[string]any{"branch": "main"}, http.StatusOK)
+	w.values["specOwner"], w.values["specRepo"], _ = strings.Cut(driveSpecRepo, "/")
+	approveSpecBlocks(t, w.raw, driveProject, driveSpecRepo,
+		"the-drive-reads-every-row|:::requirement{#the-drive-reads-every-row kind=\"behavior\"}\nThe drive reads every row.\n:::\n")
+	w.values["specCommit"] = "5555555555555555555555555555555555555555"
+	storeSpecPush(t, w.raw, driveProject, driveSpecRepo, w.values["specCommit"], "main", w.values["specCommit"],
+		approvedSpecFiles(t, w.raw, driveProject, driveSpecRepo))
 
 	// P's own state: the issue pinned, the notes read, and S's conversation pinned.
 	w.as(t, ada, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{"pinned": true}, http.StatusOK)

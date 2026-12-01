@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/specpush"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -1388,16 +1389,19 @@ func main() {
 		// intake hands each push of a branch to the architecture importer the ticker and the routes
 		// share, which imports the enabled sources on that repository and branch at once; a push it
 		// hands over once the importer's Close has begun starts nothing
-		// (architecture.Importer.Pushed). Each intake's client writes with the deadline
-		// delivery.IntakeWriteDeadline, which says how long a write to a frozen link holds the
-		// client's Close and why no fixed time bounds that Close. No other client of the server
+		// (architecture.Importer.Pushed). It hands the same push to the comparer of the spec files,
+		// which stores the spec files of the pushed commit and of its base for each project that
+		// names the repository a spec source (specpush). Each intake's client writes with the
+		// deadline delivery.IntakeWriteDeadline, which says how long a write to a frozen link holds
+		// the client's Close and why no fixed time bounds that Close. No other client of the server
 		// takes that deadline, since the publisher and the agent stream relay publish payloads a
 		// slow link can take longer than that to accept.
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(),
+			specpush.NewComparer(database, appCtx.GitHub()), attributor, boot.MergeWindowRepos)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)

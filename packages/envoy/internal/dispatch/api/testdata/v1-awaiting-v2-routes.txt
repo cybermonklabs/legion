@@ -19,3 +19,4 @@ POST /api/v1/projects/{key}/results # #4184, a CI run's token writes its project
 GET /api/v1/projects/{key}/spec-sources # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
 DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
 PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+GET /api/v1/projects/{key}/spec/{owner}/{repo}/comparison # #6379, Dispatch stores the spec files of a spec source at each push and compares them with the approved spec (post-freeze, awaiting /api/v2)
