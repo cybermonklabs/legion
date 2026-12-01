@@ -176,9 +176,11 @@ var readsWithoutAViewer = map[string]string{
 	"BlockTextAt":  nodeDetail,
 	"BlockTexts": "it reads the text of each block GET /api/v1/reference-targets has already named through TargetNames, " +
 		"which binds each block's predicate, as CurrentBlockText and CurrentItemBlockText read one, and answers nothing of any other node",
-	"CountedChanges":         serverWork + " - a write records what its own text cites, as the addresses that text already spells",
-	"CurrentBlockText":       nodeDetail,
-	"CurrentItemBlockText":   nodeDetail,
+	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
+	"CurrentBlockText":     nodeDetail,
+	"CurrentItemBlockText": nodeDetail,
+	"DocumentCopiedFrom": serverWork + " - settlement's claimCopies reads the copied_from each block node of its document holds, " +
+		"to retract it from a block that is no longer an ask copy",
 	"DocumentIsCited":        noNode,
 	"DocumentsMarkedWindows": serverWork + " - the block-index tick's window arm lists the documents a vector set is owed the windows of",
 	"DocumentsOwedWindows":   serverWork,
