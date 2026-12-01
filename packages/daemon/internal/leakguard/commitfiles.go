@@ -320,8 +320,8 @@ func (g *Guard) binaries(ctx context.Context, dir, commit, from, to string, path
 	// byte, so where no driver decides, its size gives the answer its content would, unloaded.
 	threshold := "core.bigFileThreshold=" + strconv.FormatInt(g.blobBound, 10)
 	// git refuses --literal-pathspecs beside a global glob or icase setting, which a hook inherits;
-	// GIT_NOGLOB_PATHSPECS, which git reads as literal already, is set to 0 so that the call's
-	// pathspec settings are its command line's alone. No other git of the guard names a pathspec.
+	// GIT_NOGLOB_PATHSPECS, which git accepts beside it and which changes no answer there, is set
+	// to 0 so the call's pathspec settings are its command line's. No other git names a pathspec.
 	env := []string{"GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0"}
 	binary := map[string]bool{}
 	for len(paths) > 0 {
