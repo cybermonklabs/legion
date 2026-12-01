@@ -50,6 +50,13 @@ type Authorization struct {
 	// PrivateProjects says the deployment may make a project private (R12 of
 	// dispatch://INFRA-3862): it needs Callout and no user but the auth service's.
 	PrivateProjects bool `json:"privateProjects"`
+	// StreamsOperatorMade is the hub component's streamsOperatorMade input (gcp:ClusteredNatsHub's):
+	// every program beside the hub reads its streams and makes none (bus.StreamsOperatorMadeEnvVar),
+	// so beside a callout every static user but the auth service's renders without a stream create,
+	// update, delete or restore (renderedPublish). False renders every user exactly as given, callout
+	// or not. It is never read from JSON: no input of `envoy-infra render nats-start-script`, or of
+	// aws:NatsService's authorization it mirrors, carries it.
+	StreamsOperatorMade bool `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)

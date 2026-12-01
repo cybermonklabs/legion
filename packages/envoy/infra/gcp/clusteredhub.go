@@ -137,12 +137,15 @@ type ClusteredNatsHubArgs struct {
 	// least 1. Unset, the variable is unset. Set, it sizes maxFileStoreGb, diskSizeGb and
 	// natsMemory: their defaults and the least maxFileStoreGb and natsMemory may be (hubSizing).
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
-	// Whether the session listener runs beside the NATS auth service, which answers no client but
-	// the operator with a stream create or update: true renders ENVOY_STREAMS_OPERATOR_MADE=1 on it,
-	// so its start reads its streams and makes none, and the operator's `envoy-infra streams
-	// update` makes them. Refused without a session listener, which alone takes it. Unset or false,
-	// the variable is unset and the render is as before. The deployment's apply sets it together
-	// with the callout.
+	// Whether the hub's streams are the operator's to make, as they are beside the NATS auth
+	// service, which answers no client but the operator with a stream create or update: true
+	// renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, so its start reads its streams
+	// and makes none, and the operator's `envoy-infra streams update` makes them; and beside
+	// authCallout it renders every static user but the auth service's without a stream create,
+	// update, delete or restore (core.Authorization.StreamsOperatorMade). Refused with neither a
+	// session listener nor authCallout, where nothing takes it. Unset or false, the variable is
+	// unset and every static user renders the rules it holds, callout or not: the render is as
+	// before. The deployment's apply sets it together with the callout.
 	StreamsOperatorMade *bool `pulumi:"streamsOperatorMade,optional"`
 	// JetStream's max_file_store in whole GiB, below diskSizeGb. With streamMaxBytes, at least S,
 	// the stream at that limit, the KV buckets' 1 GiB and the Raft log's 10% of the limit, in GiB,
@@ -594,6 +597,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
+	auth.StreamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}

@@ -61,8 +61,10 @@ func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListener
 // newClusteredHubListenerSettings resolves the session listener l, declared at path, and the
 // listener user the hub renders for it: both nil without one, where natsReplicas, which only the
 // listener takes, is refused, and so is tailnet, whose hosts forward the Tailscale Service's port
-// 9020 to it. The listener runs as its machine id in a pod of its own and serves on every address
-// of that pod on the listener's default port, reached through its cluster Service, which a
+// 9020 to it, and streamsOperatorMade without authCallout, since the listener takes it and, beside
+// the callout, the hub's static users do, so with neither nothing does. The listener runs as its
+// machine id in a pod of its own and serves on every address of that pod on the listener's
+// default port, reached through its cluster Service, which a
 // NetworkPolicy admits the tailnet entry's pods and the pods of clientNamespaces alone to, and
 // where each tailnet host forwards the Tailscale Service's port 9020; it reaches NATS through the
 // hub's client Service. Its machine id is tailnet.serviceName by default with tailnet and
@@ -105,8 +107,8 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		if args.NatsReplicas != nil {
 			return nil, nil, core.InputErrorf("natsReplicas", "natsReplicas is given without a session listener (listener or tailnet.listener), which alone takes it (ENVOY_NATS_REPLICAS)")
 		}
-		if args.StreamsOperatorMade != nil {
-			return nil, nil, core.InputErrorf("streamsOperatorMade", "streamsOperatorMade is given without a session listener (listener or tailnet.listener), which alone takes it (ENVOY_STREAMS_OPERATOR_MADE)")
+		if args.StreamsOperatorMade != nil && args.AuthCallout == nil {
+			return nil, nil, core.InputErrorf("streamsOperatorMade", "streamsOperatorMade is given without a session listener (listener or tailnet.listener) or authCallout: the listener takes it (ENVOY_STREAMS_OPERATOR_MADE), and beside authCallout it narrows the hub's static users")
 		}
 		return nil, nil, nil
 	}

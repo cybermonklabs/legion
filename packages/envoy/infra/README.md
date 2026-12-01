@@ -284,7 +284,7 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 | `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default, the versions the `natslive` tests run; pin those versions' digests. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
-| `streamsOperatorMade` | `false` | Only with a session listener: `true` renders `ENVOY_STREAMS_OPERATOR_MADE=1` on it, for a hub behind the NATS auth service, which answers no client but the operator with a stream create or update; the listener's start then reads its streams and makes none, and `envoy-infra streams update` makes them ([`envoy-infra streams`](#envoy-infra-streams)). `false` or unset renders nothing, the render it always had. The deployment sets it together with `authCallout`. |
+| `streamsOperatorMade` | `false` | For a hub behind the NATS auth service, which answers no client but the operator with a stream create or update: `true` renders `ENVOY_STREAMS_OPERATOR_MADE=1` on the session listener, whose start then reads its streams and makes none, and `envoy-infra streams update` makes them ([`envoy-infra streams`](#envoy-infra-streams)); and beside `authCallout` it renders every static user but the auth service's without a stream create, update, delete or restore ([NATS authorization](#nats-authorization)). Refused with neither a session listener nor `authCallout`, where nothing takes it. `false` or unset renders nothing, and every static user with the rules it holds, callout or not: the render it always had. The deployment sets it together with `authCallout`. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
 | `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
@@ -4184,11 +4184,15 @@ settings are `--replicas`, `--stream-max-bytes` and `--session-max-age`, which d
 deployment reads them. It prints one line per failure and unknown read, then `CLEAN`, `FAIL` or
 `UNKNOWN`, and exits 0, 1 or 2; a usage error exits 2.
 
-**The ordering this needs.** No hub turns its callout on before its static listener and Dispatch
-users start with `ENVOY_STREAMS_OPERATOR_MADE=1`, their streams made by `envoy-infra streams
-update`, or are removed: beside a callout those users are rendered without their stream creates
-(see [NATS authorization](#nats-authorization)), so a start that would make a stream is refused.
-`gcp:ClusteredNatsHub` and `gcp:Dispatch` render the setting with `streamsOperatorMade`.
+**The ordering this needs.** No hub sets `streamsOperatorMade` beside its callout before its static
+listener and Dispatch users start with `ENVOY_STREAMS_OPERATOR_MADE=1`, their streams made by
+`envoy-infra streams update`, or are removed: beside a callout, once that input is true, those users
+are rendered without their stream creates (see [NATS authorization](#nats-authorization)), so a
+start that would make a stream is refused. With the input unset a hub beside a callout renders
+every static user with the rules it holds, as it did before the narrowing existed, so a release
+that carries the narrowing changes no hub's users. `gcp:ClusteredNatsHub` and `gcp:Dispatch`
+render the setting with `streamsOperatorMade`, and only `gcp:ClusteredNatsHub`'s narrows a hub's
+static users.
 
 ## The listener's sender limit
 
@@ -4758,14 +4762,17 @@ unexpected first protocol response during connection initialization (`nats.go:29
 1.5 s budget is the Go client's. Without a callout the text is byte for byte what it was before callouts existed. With a
 `noAuthUser`, `no_auth_user` follows the authorization block, naming that user's key.
 
-With a callout, every keyed user but the auth service's is rendered as the auth service answers a
-client (`natsgrant.ForCallout`): an allow entry a stream create, update, delete or restore
-contains is not written, and a wider entry that reaches one, such as `$JS.API.>`, stays beside a
-`deny` of each call it reaches. A user that would then publish nothing is refused by name, since
-nats-server reads an empty allow list as every subject. So no static user beside a callout makes,
-changes or removes a stream, and every stream is the operator's to make
-([`envoy-infra streams`](#envoy-infra-streams)). Without a callout every user is written exactly
-as it is given.
+With a callout and `StreamsOperatorMade` (the field `gcp:ClusteredNatsHub` sets from its
+`streamsOperatorMade` input), every keyed user but the auth service's is rendered as the auth
+service answers a client (`natsgrant.ForCallout`): an allow entry a stream create, update, delete
+or restore contains is not written, and a wider entry that reaches one, such as `$JS.API.>`, stays
+beside a `deny` of each call it reaches. A user that would then publish nothing is refused by name,
+since nats-server reads an empty allow list as every subject. So no static user beside such a
+callout makes, changes or removes a stream, and every stream is the operator's to make
+([`envoy-infra streams`](#envoy-infra-streams)). Without a callout, or with `StreamsOperatorMade`
+false, every user is written exactly as it is given, byte for byte as before the narrowing existed.
+`envoy-infra render nats-start-script` never reads the field from its JSON input, and neither it,
+`aws:NatsService` nor `gcp:NatsHub` has such an input, so none of them narrows a user.
 
 With a callout, the text then ends with three top-level lines, after the authorization block and
 after `no_auth_user`, and beside `privateProjects` with two more after them (below). Without a
@@ -5446,8 +5453,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   (measured on 2.15.1 and 2.10.29 with a user holding exactly the measurement job's old grant), so
   it writes chosen self-keyed records and a bucket's sentinel. The streams change (#4687) removes
   stream creates and updates from every callout answer but the held operator's and narrows every
-  static user on a callout hub, so after the cutover the held operator is their only holder. Naming
-  no write subject does not keep a grant from writing:
+  static user on a callout hub whose `streamsOperatorMade` input is true, so once the cutover sets
+  that input the held operator is their only holder. Naming no write subject does not keep a grant
+  from writing:
   the boundary is one bus, a grant per connection, and every client in `$G`, and any grant that
   holds a JetStream API request can have the server store a JetStream answer on any subject a
   stream in `$G` captures, by naming it as the request's reply. The writers of a bucket by design

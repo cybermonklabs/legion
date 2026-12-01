@@ -3,6 +3,7 @@ package gcp_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func calloutNatsHub() *gcp.NatsHubArgs {
@@ -154,6 +156,84 @@ func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
 			sum := sha256.Sum256([]byte(block + calloutPingLines))
 			require.Equal(t, hex.EncodeToString(sum[:]), podAnnotations(chartValues(t, m))["envoy-infra.sjawhar.dev/auth-callout"],
 				"the pods' callout annotation is the digest of the callout's lines, the listener's key among them")
+		})
+	}
+}
+
+// renderedKeys are the nkeys of every user conf's authorization block renders, in its order.
+func renderedKeys(conf string) []string {
+	var keys []string
+	for _, line := range strings.Split(conf, "\n") {
+		if _, rest, found := strings.Cut(line, `{"nkey": "`); found {
+			key, _, _ := strings.Cut(rest, `"`)
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// Beside a callout the clustered hub narrows its static users only while streamsOperatorMade is
+// true (core.Authorization.StreamsOperatorMade), so a release that carries the narrowing changes no
+// hub whose input is unset. Unset or false, auth.conf's users are byte for byte those the same hub
+// renders without authCallout, as every hub rendered them before the narrowing existed, and
+// Dispatch's user keeps its stream creates; the VM hub, which has no such input, renders that text
+// too (TestTheHubsRenderTheCalloutBlock). True, every static user but the auth service's renders
+// natsgrant.ForCallout of its rules, and Dispatch's user holds no stream create. That holds
+// wherever the session listener is declared (clusteredListenerPlacements), and on a hub with no
+// session listener, which takes the input beside authCallout for its static users alone.
+//
+// Controls: core's renderedPublish narrowing whenever a callout is present; the unset and false
+// rows fail on the users' lines. The hub leaving the input out of its authorization
+// (newClusteredHubSettings); the true rows fail on the first narrowed user. The refusal of the input
+// without a session listener whatever authCallout is; the hub with no listener fails on it.
+func TestAClusteredHubNarrowsItsStaticUsersOnlyWithStreamsOperatorMade(t *testing.T) {
+	usersOf := func(t *testing.T, conf string) string {
+		t.Helper()
+		users, _, found := strings.Cut(conf, "\n  ]\n")
+		require.True(t, found, "no users list in %q", conf)
+		return users
+	}
+	streamCreate := func(entry string) bool { return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") }
+	placements := append(clusteredListenerPlacements(), struct {
+		name string
+		edit func(a *gcp.ClusteredNatsHubArgs)
+	}{"no session listener", func(*gcp.ClusteredNatsHubArgs) {}})
+	for _, placement := range placements {
+		t.Run(placement.name, func(t *testing.T) {
+			authConf := func(t *testing.T, callout bool, made *bool) string {
+				t.Helper()
+				args := calloutClusteredHub()
+				placement.edit(args)
+				if !callout {
+					args.AuthCallout = nil
+				}
+				args.StreamsOperatorMade = made
+				s, err := gcp.ResolveClusteredNatsHub(args)
+				require.NoError(t, err)
+				return s.AuthConf
+			}
+			unset := authConf(t, true, nil)
+			require.Equal(t, usersOf(t, authConf(t, false, nil)), usersOf(t, unset),
+				"streamsOperatorMade unset narrowed a static user beside the callout")
+			require.Equal(t, usersOf(t, unset), usersOf(t, authConf(t, true, pulumi.BoolRef(false))),
+				"streamsOperatorMade false narrowed a static user beside the callout")
+			require.True(t, slices.ContainsFunc(renderedPublish(t, unset, keyC).Allow, streamCreate),
+				"Dispatch's user holds no stream create with streamsOperatorMade unset, so the row proves nothing")
+
+			made := authConf(t, true, pulumi.BoolRef(true))
+			keys := renderedKeys(unset)
+			require.Equal(t, keys, renderedKeys(made))
+			require.Contains(t, keys, keyAuth)
+			for _, key := range keys {
+				want := renderedPublish(t, unset, key)
+				if key != keyAuth {
+					narrowed := natsgrant.ForCallout(natsgrant.Permissions{Publish: want.Allow, PublishDeny: want.Deny})
+					want = core.Rules{Allow: narrowed.Publish, Deny: narrowed.PublishDeny}
+				}
+				require.Equal(t, want, renderedPublish(t, made, key), "the user of key %s with streamsOperatorMade true", key)
+			}
+			require.False(t, slices.ContainsFunc(renderedPublish(t, made, keyC).Allow, streamCreate),
+				"Dispatch's user holds a stream create with streamsOperatorMade true")
 		})
 	}
 }

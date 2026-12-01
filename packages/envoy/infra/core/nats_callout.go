@@ -168,7 +168,9 @@ func (c AuthCallout) validate(a Authorization) error {
 	return nil
 }
 
-// validateCallout refuses the callout (AuthCallout.validate) and, with PrivateProjects, every
+// validateCallout refuses the callout (AuthCallout.validate); beside it, once StreamsOperatorMade
+// narrows the static users (renderedPublish), a static user that would then publish nothing, since
+// nats-server reads an empty publish allow list as every subject; and, with PrivateProjects, every
 // authorization that could admit a client past the auth service (R12 of dispatch://INFRA-3862): no
 // callout; a noAuthUser, whom a client presenting no credential becomes; a service user granted
 // more than the auth service's grant (serviceGrantRefusal), which nats-server admits by its seed
@@ -182,8 +184,8 @@ func (a Authorization) validateCallout() error {
 			return err
 		}
 		for i, u := range a.Users {
-			if u.NKey != "" && u.Name != a.Callout.ServiceUser && len(a.renderedPublish(u).Allow) == 0 {
-				return fmt.Errorf("%s %q: beside a callout a static user publishes no stream create, update, delete or restore, and it holds nothing else to publish; nats-server reads an empty publish allow list as every subject", u.label(i), u.Name)
+			if a.StreamsOperatorMade && u.NKey != "" && u.Name != a.Callout.ServiceUser && len(a.renderedPublish(u).Allow) == 0 {
+				return fmt.Errorf("%s %q: beside a callout, with the streams operator-made (streamsOperatorMade), a static user publishes no stream create, update, delete or restore, and it holds nothing else to publish; nats-server reads an empty publish allow list as every subject", u.label(i), u.Name)
 			}
 		}
 	}
@@ -216,18 +218,20 @@ func (a Authorization) validateCallout() error {
 	return nil
 }
 
-// renderedPublish is u's publish rules as the authorization renders them. Beside a callout every
-// static user's but the auth service's own is narrowed as the auth service narrows every answer
-// but the operator's (natsgrant.ForCallout): an entry a stream create, update, delete or restore
-// contains is not rendered, a wider entry that reaches one stays beside a deny of each call it
-// reaches, and every other entry and deny stand. A hub behind the auth
-// service has its streams made by the operator (envoy-infra streams update), and every program
-// beside it, a static user's included, reads its streams and makes none
-// (bus.StreamsOperatorMadeEnvVar): so no hub turns the callout on before its static listener and
-// Dispatch users start with ENVOY_STREAMS_OPERATOR_MADE=1, their streams made, or are removed.
-// Without a callout every user renders exactly the rules it holds (R9).
+// renderedPublish is u's publish rules as the authorization renders them. Beside a callout, once
+// StreamsOperatorMade is true (the hub component's streamsOperatorMade input), every static user's
+// but the auth service's own is narrowed as the auth service narrows every answer but the
+// operator's (natsgrant.ForCallout): an entry a stream create, update, delete or restore contains
+// is not rendered, a wider entry that reaches one stays beside a deny of each call it reaches, and
+// every other entry and deny stand. The input says the hub's streams are made by the operator
+// (envoy-infra streams update), and every program beside it, a static user's included, reads its
+// streams and makes none (bus.StreamsOperatorMadeEnvVar): so no hub sets it beside its callout
+// before its static listener and Dispatch users start with ENVOY_STREAMS_OPERATOR_MADE=1, their
+// streams made, or are removed. Without a callout, or with StreamsOperatorMade false, every user
+// renders exactly the rules it holds (R9): a hub whose input is unset renders the users it rendered
+// before the narrowing existed, so a release that carries it changes no hub's grants.
 func (a Authorization) renderedPublish(u User) *Rules {
-	if a.Callout == nil || u.Name == a.Callout.ServiceUser {
+	if a.Callout == nil || !a.StreamsOperatorMade || u.Name == a.Callout.ServiceUser {
 		return u.Publish
 	}
 	narrowed := natsgrant.ForCallout(natsgrant.Permissions{Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny})
