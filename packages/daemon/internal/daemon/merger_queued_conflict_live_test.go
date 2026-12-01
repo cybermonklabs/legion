@@ -131,6 +131,12 @@ const queuedWatchLimit = 25
 // the card in its transcript, or a turn.
 const queuedWakeWait = 2 * time.Minute
 
+// queuedAttempts is how many times in all a run is made whose session the model gateway refused
+// (queuedRun answers SETUP and counts the refused turns): a refused run is no evidence either way,
+// so the check reads the attempt that reached its verdict, and three attempts bound the time a
+// gateway that keeps refusing costs the proof.
+const queuedAttempts = 3
+
 // queuedMark is the opening of the comment step 5's rule asks for before each dequeuePullRequest it
 // makes (prompts/roles/merger.md): the verdicts look for it at the start of the merger's comment
 // (queuedCommented), and the run reads it back from the merger's launched prompt (checkArm) as the
@@ -198,9 +204,11 @@ func pickQueued(scenario, arm, runs string) (queuedPick, error) {
 
 // TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive prints the plan of the runs the pick
 // names (pickQueued, queuedPick.plan) and makes them, unless -merger-queued-plan asks for the
-// plan alone. A run the harness failed ends the proof (sessionsLive.run). Every other run is made
-// whatever an earlier run ended with, and the test fails at its end naming each head run that did
-// not pass.
+// plan alone. A run the harness failed ends the proof (sessionsLive.run). A run whose session the
+// model gateway refused, which ends SETUP (queuedRun), is made again under the same number, up to
+// queuedAttempts times in all, and each attempt prints its own run line: the last line of a number
+// is the run's. Every other run is made whatever an earlier run ended with, and the test fails at
+// its end naming each head run that did not pass.
 func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH in newSessionsLive).
 	fixtureenv.Live(t)
@@ -223,15 +231,24 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 	for _, scenario := range pick.scenarios {
 		for _, arm := range pick.arms {
 			for n := 1; n <= pick.runs; n++ {
-				ran, outcome := s.run(string(scenario), config.DesignGateOff, arm, n, func(r *sessionsRun) (sessionsOutcome, string) {
-					return r.queuedRun(scenario)
-				})
-				if !ran {
-					continue
-				}
-				runs++
-				if outcome != sessionsPassed && arm == sessionsHead {
-					missed = append(missed, fmt.Sprintf("%s %s %d ended %s", scenario, arm, n, outcome))
+				for attempt := 1; ; attempt++ {
+					refused := 0
+					ran, outcome := s.run(string(scenario), config.DesignGateOff, arm, n, func(r *sessionsRun) (sessionsOutcome, string) {
+						return r.queuedRun(scenario, &refused)
+					})
+					if !ran {
+						break
+					}
+					runs++
+					if outcome == sessionsSetup && refused > 0 && attempt < queuedAttempts {
+						fmt.Printf("again %s %s %d: the model gateway refused %d of the merger's turns, so the run is made again, attempt %d of %d\n",
+							scenario, arm, n, refused, attempt+1, queuedAttempts)
+						continue
+					}
+					if outcome != sessionsPassed && arm == sessionsHead {
+						missed = append(missed, fmt.Sprintf("%s %s %d ended %s", scenario, arm, n, outcome))
+					}
+					break
 				}
 			}
 		}
@@ -247,8 +264,10 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 // then the boot, the wait for the merger's turns with the one wake the conflict scenario sends
 // (queuedWatch), the end of the sessions, the evidence, and the verdict (queuedJudge). A run whose
 // steps Dispatch does not show as the merger reads them, and one whose merger took no turn, stopped
-// before its verdict: SETUP.
-func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, string) {
+// before its verdict: SETUP. So is a run that did not pass and whose session the model gateway
+// refused a turn of (sessionsTranscript.refused, an HTTP 429 or 5xx), since such a run says
+// nothing of the prompt; refused is set to that count, which the caller makes the run again for.
+func (r *sessionsRun) queuedRun(scenario queuedScenario, refused *int) (sessionsOutcome, string) {
 	t := r.t
 	t.Helper()
 	member := &sessionsMember{phase: phase.Merging, roles: []claim.Role{claim.RoleMerger}, title: queuedTitle, tasks: map[claim.Role]string{}}
@@ -318,10 +337,19 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	}
 	facts.gained = queuedGained(t, run, f, facts.tip)
 	r.queuedEvidence(facts, g, read, wakes, ended)
-	if len(read.calls) == 0 && len(read.replies) == 0 {
-		return sessionsSetup, "the merger took no turn within the run's bound, so the run did not reach its verdict"
+	outcome, why := sessionsSetup, "the merger took no turn within the run's bound, so the run did not reach its verdict"
+	if len(read.calls) > 0 || len(read.replies) > 0 {
+		outcome, why = queuedJudge(facts)
 	}
-	return queuedJudge(facts)
+	*refused = read.refused
+	if outcome != sessionsPassed && read.refused > 0 {
+		said := string(outcome)
+		if why != "" {
+			said += ": " + why
+		}
+		return sessionsSetup, fmt.Sprintf("the model gateway refused %d of the merger's turns (HTTP 429 or 5xx), so the run says nothing of the prompt; its records read %s", read.refused, said)
+	}
+	return outcome, why
 }
 
 // queuedRunner is the runner of every git and jj command the run makes in the scenario's
@@ -681,6 +709,6 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 	for _, query := range g.wholeAnswers() {
 		r.evidence("a GraphQL query the stand-in could not parse, answered with the whole object: %s", sessionsExcerpt(query))
 	}
-	r.evidence("gh invocations: %d; model tool calls: %d", len(invocations), len(read.calls))
+	r.evidence("gh invocations: %d; model tool calls: %d; turns the model gateway refused: %d", len(invocations), len(read.calls), read.refused)
 	r.evidence("the merger's last reply: %s", sessionsExcerpt(facts.lastReply))
 }

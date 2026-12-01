@@ -63,7 +63,11 @@
 # `== <scenario> <arm> <n>`, its evidence, and
 # `run <scenario> <arm> <n>: <outcome> in <s>s, <c> model calls`. PASS and FAIL are runs that
 # reached the verdict. SETUP is a run that stopped before it, such as one whose step records
-# Dispatch did not show passed, or a merger that took no turn in the run's bound. HARNESS is a fault
+# Dispatch did not show passed, or a merger that took no turn in the run's bound, and also a run
+# that did not pass and whose session the model gateway refused a turn of (an HTTP 429 or 5xx),
+# which says nothing of the prompt. The driver makes such a refused run again under its number, up
+# to three attempts in all, and prints `again <scenario> <arm> <n>: …` before each new attempt;
+# this script reads the last line of each number. HARNESS is a fault
 # of the harness, or a session whose `legion` tool could not read the daemon, and it ends the proof
 # in either arm. A head run that fails ends nothing: every planned run runs, and the driver fails at
 # its end. This script counts PASS and FAIL alone for each scenario and arm, names each run it did
@@ -265,25 +269,31 @@ queued_deadline() {
 
 # scenario_runs PROOF SCENARIO reads the `run <scenario> <arm> <n>: <outcome> …` lines of SCENARIO
 # in the driver output PROOF, for each arm the plan runs SCENARIO in, each of which the driver ran
-# as many times as the plan says. A PASS or FAIL run reached the verdict, and it counts for its
-# arm. A SETUP run stopped before the verdict, and a HARNESS run is a fault of the harness: neither
-# counts. Every base run's line is noted, and so is each head run's that was not counted, and each
-# run of the plan that printed no line. It sets scenario_said, the scenario's part of the last
-# line: SCENARIO, each arm's passed runs of those that reached the verdict, the runs not counted
-# and the runs missing, and the control's verdict, which bites only where a base run failed at its
-# verdict. It sets head_missed: each head run that did not reach the verdict and pass, by its line,
-# or by its number where it printed none, each after `; `. It adds the scenario's base runs that
-# passed and that failed to base_passed and base_failed, which the runs check reads for every
-# scenario's control at once.
+# as many times as the plan says. The last line of each number is that run's: the driver makes a
+# run whose session the model gateway refused again under its number, and each attempt prints its
+# own line, so each earlier line of a number is noted as made again and not read. A PASS or FAIL
+# run reached the verdict, and it counts for its arm. A SETUP run stopped before the verdict, and a
+# HARNESS run is a fault of the harness: neither counts. Every base run's line is noted, and so is
+# each head run's that was not counted, and each run of the plan that printed no line. It sets
+# scenario_said, the scenario's part of the last line: SCENARIO, each arm's passed runs of those
+# that reached the verdict, the runs not counted and the runs missing, and the control's verdict,
+# which bites only where a base run failed at its verdict. It sets head_missed: each head run that
+# did not reach the verdict and pass, by its line, or by its number where it printed none, each
+# after `; `. It adds the scenario's base runs that passed and that failed to base_passed and
+# base_failed, which the runs check reads for every scenario's control at once.
 scenario_runs() {
-  local proof=$1 scenario=$2 arms runs arm n lines ran passed failed reached line extra counts=''
+  local proof=$1 scenario=$2 arms runs arm n all lines ran passed failed reached line extra counts=''
   local each control own_passed=0 own_failed=0 reached_fail="^run $scenario head [0-9]+: FAIL: "
   local -a missing
   head_missed=''
   arms=$(plan_arms "$scenario")
   runs=$(plan_runs)
   for arm in $arms; do
-    lines=$(grep -E "^run $scenario $arm [0-9]+: " "$proof" 2>/dev/null || true)
+    all=$(grep -E "^run $scenario $arm [0-9]+: " "$proof" 2>/dev/null || true)
+    lines=$(awk '{n = $4; sub(/:$/, "", n); if (!(n in last)) order[++k] = n; last[n] = $0} END {for (i = 1; i <= k; i++) print last[order[i]]}' <<<"$all")
+    while IFS= read -r each; do
+      [ -z "$each" ] || note "made again after: $each"
+    done < <(awk '{n = $4; sub(/:$/, "", n); seen[n]++; text[NR] = $0; num[NR] = n} END {for (i = 1; i <= NR; i++) if (--seen[num[i]] > 0) print text[i]}' <<<"$all")
     ran=$(grep -c . <<<"$lines" || true)
     passed=$(grep -cE "^run $scenario $arm [0-9]+: PASS " <<<"$lines" || true)
     failed=$(grep -cE "^run $scenario $arm [0-9]+: FAIL: " <<<"$lines" || true)

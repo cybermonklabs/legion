@@ -404,13 +404,18 @@ func sessionsApprovedReview(child, parent string, comments []string) string {
 
 // sessionsTranscript is what one session's own transcript holds, as this proof reads it: the text
 // of each Envoy message card, of each prompt it was given, each tool call its model made, the
-// text of each tool result it was answered, and the text of each reply its model wrote.
+// text of each tool result it was answered, the text of each reply its model wrote, and how many
+// of its model's turns the provider refused (refused).
 type sessionsTranscript struct {
 	envoy   []string
 	user    []string
 	calls   []sessionsCall
 	results []string
 	replies []string
+	// refused counts the assistant messages that ended with stopReason "error" and an HTTP status
+	// of 429 or 500 and above: turns the model gateway or the provider refused or failed, which
+	// say nothing of the prompt the session ran on.
+	refused int
 }
 
 // sessionsCall is one tool call: the tool, its arguments, and the call as its transcript writes it.
@@ -432,8 +437,10 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 			CustomType string          `json:"customType"`
 			Content    json.RawMessage `json:"content"`
 			Message    *struct {
-				Role    string          `json:"role"`
-				Content json.RawMessage `json:"content"`
+				Role        string          `json:"role"`
+				Content     json.RawMessage `json:"content"`
+				StopReason  string          `json:"stopReason"`
+				ErrorStatus int             `json:"errorStatus"`
 			} `json:"message"`
 		}
 		if json.Unmarshal(line, &entry) != nil {
@@ -445,6 +452,9 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "user":
 			read.user = append(read.user, sessionsText(entry.Message.Content))
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "assistant":
+			if entry.Message.StopReason == "error" && (entry.Message.ErrorStatus == 429 || entry.Message.ErrorStatus >= 500) {
+				read.refused++
+			}
 			var parts []struct {
 				Type      string          `json:"type"`
 				Name      string          `json:"name"`
@@ -711,6 +721,32 @@ func TestApprovedVersionNewsTranscriptReadsTheLastReplyOfTheSessionsModel(t *tes
 	}
 	if got := sessionsReadTranscript(sessionsFixture(t, sessionsFixtureCall("bash", map[string]any{"command": "true"}))).lastReply(); got != "" {
 		t.Errorf("lastReply() of a transcript of tool calls alone = %q, want none", got)
+	}
+}
+
+// A turn the provider refused is an assistant message that ended with stopReason "error" and an
+// HTTP status of 429 or 500 and above, as Oh My Pi writes one; an error of another status, such as
+// a 400 the request itself caused, and a turn that ended normally are not counted. The
+// merger-queued-conflict proof reads the count (merger_queued_conflict_live_test.go, queuedRun).
+func TestApprovedVersionNewsTranscriptCountsTheTurnsTheProviderRefused(t *testing.T) {
+	t.Parallel()
+	ended := func(reason string, status int) map[string]any {
+		message := map[string]any{"role": "assistant", "content": []any{}, "stopReason": reason}
+		if status != 0 {
+			message["errorStatus"] = status
+		}
+		return map[string]any{"type": "message", "message": message}
+	}
+	read := sessionsReadTranscript(sessionsFixture(t,
+		map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Merge the pull request."}},
+		ended("error", 429),
+		ended("error", 529),
+		ended("error", 400),
+		ended("stop", 0),
+		ended("error", 503),
+	))
+	if got, want := read.refused, 3; got != want {
+		t.Errorf("refused = %d, want %d", got, want)
 	}
 }
 
