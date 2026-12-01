@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +48,10 @@ const (
 	precheckRelatedProject = "RELA"
 	// driveRepo is the repository the drive project's issues name, on driveGitHub.
 	driveRepo = "acme/widgets"
+	// driveSpecRepo is the repository the drive project names a spec source: the architecture
+	// repository, the one whose branches driveGitHub answers for, since a save proves its branch
+	// (checkSourceAccess).
+	driveSpecRepo = "legion/arch"
 	// driveSessionsJSON is every session the listener stand-in lists: S alone, live, seen at a
 	// fixed moment, so two reads of the roster answer alike.
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
@@ -454,6 +459,19 @@ func (w *driveWorld) seed(t *testing.T) {
 		"id": "drive-every-row", "title": "Drive every row", "description": "Every read row is driven.", "owner": alice,
 	}, alice).ID
 	w.as(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"advances": []string{w.values["priority"]}}, http.StatusOK)
+
+	// A spec source of the drive project, named as a person names one, which the spec sources row
+	// lists, and one statement of its repository's approved spec, written by specstore.Apply as an
+	// approval writes one. A push of the spec source whose files hold that statement's approved
+	// text is stored as the comparer stores one (specpush): the comparison row reads it by its
+	// commit.
+	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/spec-sources/"+driveSpecRepo, map[string]any{"branch": "main"}, http.StatusOK)
+	w.values["specOwner"], w.values["specRepo"], _ = strings.Cut(driveSpecRepo, "/")
+	approveSpecBlocks(t, w.raw, driveProject, driveSpecRepo,
+		"the-drive-reads-every-row|:::requirement{#the-drive-reads-every-row kind=\"behavior\"}\nThe drive reads every row.\n:::\n")
+	w.values["specCommit"] = "5555555555555555555555555555555555555555"
+	storeSpecPush(t, w.raw, driveProject, driveSpecRepo, w.values["specCommit"], "main", w.values["specCommit"],
+		approvedSpecFiles(t, w.raw, driveProject, driveSpecRepo))
 
 	// P's own state: the issue pinned, the notes read, and S's conversation pinned.
 	w.as(t, ada, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{"pinned": true}, http.StatusOK)
