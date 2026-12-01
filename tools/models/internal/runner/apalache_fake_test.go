@@ -13,12 +13,14 @@ import (
 )
 
 // fakeServer stands in for an Apalache server: no process, no socket and no channel, so a test
-// may start it in a synctest bubble and stop it outside. kill ends it as a crash would.
+// may start it in a synctest bubble and stop it outside. kill ends it as a crash would; hang makes
+// its probe wait for the probe's context, as a dial to a server that answers nothing does.
 type fakeServer struct {
 	pid, port int
 	mu        sync.Mutex
 	exit      string // Set once it has exited.
 	refusing  bool
+	hanging   bool
 	stopped   bool
 }
 
@@ -37,10 +39,23 @@ func (f *fakeServer) Exit() string {
 	return f.exit
 }
 
-func (f *fakeServer) Accepts() bool {
+func (f *fakeServer) Accepts(ctx context.Context) bool {
+	f.mu.Lock()
+	hanging := f.hanging
+	f.mu.Unlock()
+	if hanging {
+		<-ctx.Done()
+		return false
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return !f.refusing && f.exit == ""
+}
+
+func (f *fakeServer) hang() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hanging = true
 }
 
 func (f *fakeServer) refuse() {

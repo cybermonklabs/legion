@@ -128,8 +128,6 @@ func Capture(ctx context.Context, command Command) Output {
 	end := command.Deadline
 	if end.IsZero() {
 		end = time.Now().Add(timeout)
-	} else if !time.Now().Before(end) {
-		return Output{Code: -1, Problem: TimedOutAfter(timeout), Timeout: timeout}
 	}
 	deadline, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
@@ -163,8 +161,11 @@ func Capture(ctx context.Context, command Command) Output {
 	}
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			return Output{Code: -1, Problem: stopReason(ctx)}
+		case errors.Is(err, context.DeadlineExceeded): // Start refuses a command whose deadline has passed.
+			return Output{Code: -1, Problem: TimedOutAfter(timeout), Timeout: timeout}
 		}
 		return Output{Code: -1, Problem: err.Error()}
 	}

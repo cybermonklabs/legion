@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -41,6 +42,28 @@ func TestCaptureStopsACommandAtItsDeadline(t *testing.T) {
 	if out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.TimedOut() || out.Started.IsZero() {
 		t.Fatalf("a deadline ahead: %+v", out)
 	}
+}
+
+// slowDeadline is a context whose Deadline takes a second: context.WithDeadline asks for it when
+// Capture makes the command's context, so on the fake clock the command's own deadline passes
+// after Capture took it and before exec's Start, which then refuses the command.
+type slowDeadline struct{ context.Context }
+
+func (c slowDeadline) Deadline() (time.Time, bool) {
+	time.Sleep(time.Second)
+	return c.Context.Deadline()
+}
+
+// A command whose deadline passes while Capture prepares its start, so that exec's Start refuses
+// it, reports the deadline as a command whose deadline had already passed does: its Timeout, the
+// bound the deadline closes, and no start.
+func TestCaptureReportsADeadlineThatPassedBeforeTheStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out := Capture(slowDeadline{context.Background()}, Command{Args: []string{"true"}, Timeout: time.Hour, Deadline: time.Now().Add(500 * time.Millisecond)})
+		if out.Code != -1 || out.Problem != "timed out after 3600s" || !out.TimedOut() || out.Timeout != time.Hour || !out.Started.IsZero() || out.Elapsed != nil {
+			t.Fatalf("a deadline that passed before the start: %+v", out)
+		}
+	})
 }
 
 // waitedFor is a shell that runs its first argument as a child, waits for it, and prints from /proc

@@ -31,11 +31,11 @@ import (
 // Server is the run's Apalache server as the runner sees it.
 type Server interface {
 	Pid() int
-	Exited() bool         // Whether the process has exited.
-	Exit() string         // How it exited, once it has.
-	Tail() string         // Its last line of output.
-	Accepts() bool        // Whether a connection to its port succeeds now.
-	Stop() *time.Duration // Ends it and returns its CPU time, or nil where that is unknown.
+	Exited() bool                     // Whether the process has exited.
+	Exit() string                     // How it exited, once it has.
+	Tail() string                     // Its last line of output.
+	Accepts(ctx context.Context) bool // Whether a connection to its port succeeds now, within ctx.
+	Stop() *time.Duration             // Ends it and returns its CPU time, or nil where that is unknown.
 }
 
 // StartServer starts command, an Apalache server on localhost:port, and returns it once it
@@ -47,8 +47,10 @@ type apalacheProcess struct {
 	addr string
 }
 
-func (p apalacheProcess) Accepts() bool {
-	conn, err := net.DialTimeout("tcp", p.addr, time.Second)
+// Accepts dials the server within ctx, and within a second, so a wait for its start still sees it
+// exit.
+func (p apalacheProcess) Accepts(ctx context.Context) bool {
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", p.addr)
 	if err == nil {
 		conn.Close()
 	}
@@ -59,7 +61,7 @@ func (p apalacheProcess) Accepts() bool {
 // until it accepts one, it exits, or ctx ends.
 func startApalache(ctx context.Context, command checker.Command, port int) (Server, error) {
 	addr := "localhost:" + strconv.Itoa(port)
-	if (apalacheProcess{addr: addr}).Accepts() {
+	if (apalacheProcess{addr: addr}).Accepts(ctx) {
 		return nil, errors.New("another process accepts connections there")
 	}
 	started, err := checker.Start(command)
@@ -68,7 +70,7 @@ func startApalache(ctx context.Context, command checker.Command, port int) (Serv
 	}
 	proc := apalacheProcess{started, addr}
 	for {
-		if proc.Accepts() && !proc.Exited() {
+		if proc.Accepts(ctx) && !proc.Exited() {
 			return proc, nil
 		}
 		select {
@@ -227,25 +229,34 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 
 // gone names proc, the server on port that a failed transpile used, where it is no longer the
 // run's server: it exited, or it no longer accepts a connection, and then it is stopped. It
-// returns "" for a server that still serves, where the failure is the transpile's own.
-func (a *apalacheServer) gone(port int, proc Server) string {
-	_ = a.lock(context.Background()) // No context ends this wait.
+// returns "" for a server that still serves, where the failure is the transpile's own. The wait
+// for the server's lock and the probe end with ctx and at deadline, the end of the transpile's
+// bound; where either ends first, gone returns the error of that end and decides nothing.
+func (a *apalacheServer) gone(ctx context.Context, deadline time.Time, port int, proc Server) (string, error) {
+	waited, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if err := a.lock(waited); err != nil {
+		return "", err
+	}
 	defer a.unlock()
 	name := serverName(port, proc)
 	if proc == a.proc && !proc.Exited() {
-		if proc.Accepts() {
-			return ""
+		if proc.Accepts(waited) {
+			return "", nil
+		}
+		if err := waited.Err(); err != nil { // The probe ended with the bound, not with the server.
+			return "", err
 		}
 		logf(a.log, "models: %s no longer accepts a connection; stopping it\n", name)
 		a.discard()
-		return name + " stopped accepting connections"
+		return name + " stopped accepting connections", nil
 	}
 	detail := fmt.Sprintf("%s exited (%s): %s", name, proc.Exit(), proc.Tail())
 	if proc == a.proc {
 		logf(a.log, "models: %s\n", detail)
 		a.discard()
 	}
-	return detail
+	return detail, nil
 }
 
 // discard stops the run's server, says what it served, and frees its port.

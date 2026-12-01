@@ -149,14 +149,15 @@ func (s *session) removeTree(tree string) {
 // transpile runs `quint compile --target=tlaplus` against the run's one Apalache server, which it
 // starts first where none runs. The transpile holds one slot of the --jobs pool throughout, and its
 // one deadline, limit from when it holds that slot, covers all that follows: the wait for the
-// server's lock, the server's start, and the command, which ends at the deadline. So a transpile
-// takes at most one `transpile` bound, also the first of a run and the first after a restart, as
-// the deep budget and the Job deadline count it; a deadline passed gives that bound and its field.
-// The wait for the slot is outside the bound: it is time other checks spend inside their own
-// bounds, so counting it would make a verdict depend on the machine's load without making the
-// budget any tighter. While a checker waits for slots another holds them, and every holder is
-// bounded, so the sum of the bounds still bounds the run. The TLA+ is stdout, which begins with its
-// `---- MODULE` line; `--out` would write quint's JSON.
+// server's lock, the server's start and its probes, the command, which ends at the deadline, and
+// after a failed command the wait for the lock and the probe that tell whether the server still
+// serves. So a transpile takes at most one `transpile` bound, also the first of a run and the first
+// after a restart, as the deep budget and the Job deadline count it; a deadline passed gives that
+// bound and its field. The wait for the slot is outside the bound: it is time other checks spend
+// inside their own bounds, so counting it would make a verdict depend on the machine's load without
+// making the budget any tighter. While a checker waits for slots another holds them, and every
+// holder is bounded, so the sum of the bounds still bounds the run. The TLA+ is stdout, which
+// begins with its `---- MODULE` line; `--out` would write quint's JSON.
 func (q *search) transpile(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, error) {
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
@@ -193,8 +194,16 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 			detail = manifest.OneLine(cmp.Or(strings.TrimSpace(out.Stderr), strings.TrimSpace(out.Text), "no TLA+ on stdout"))
 		}
 		// A command that failed while the server went away failed for the server, not the model.
+		// Learning which waits for the server's lock and probes it, both within the bound.
 		if out.Problem == "" {
-			if gone := server.gone(port, proc); gone != "" {
+			gone, err := server.gone(ctx, deadline, port, proc)
+			if err != nil {
+				gone = limitDetail(ctx, "interrupted")
+				if ctx.Err() == nil { // The bound ended before the server could be checked.
+					gone, out.Timeout = fmt.Sprintf("%s waiting to check %s", checker.TimedOutAfter(limit), serverName(port, proc)), limit
+				}
+			}
+			if gone != "" {
 				out.Code, out.Problem = -1, manifest.OneLine(gone+"; quint: "+detail)
 				detail = out.Problem
 			}
