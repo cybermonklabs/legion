@@ -37,16 +37,20 @@ export interface PhoneMore {
 
 /** The open item's title on a phone's strip: the issue, document or session it belongs to, as
  *  the list's row names it, on one line that ends in an ellipsis. Its flex basis of 0 gives it
- *  only the room the strip leaves beside the mark, so it gives way first, and its minimum of
- *  0.75em at the link's 14 px type (10.5 px) keeps about one letter of the key drawn before the
- *  mark starts to give way. That is less than the key's ellipsis takes, so at the narrowest widths the
- *  key is cut to its first letter with no ellipsis (a preview of 5dadf638 at 320 px draws "P"):
- *  at 360 px a ten-character key beside a whole "Verification v12" leaves the title 12.4 px
- *  (builds Job e2e-rows-99kzk), and a larger minimum cuts the mark there, as 24 px and 1em did
- *  (e2e-rows-w8lhw, e2e-rows-x757f). */
+ *  only the room the strip leaves beside the mark, so it gives way first. An ask's title keeps,
+ *  as its minimum, the width of its key's first three characters and an ellipsis in the key's
+ *  own type ("INF…", `AskOwnerLink`'s `StripTitle`), and only then does the mark give way
+ *  (dispatch://INFRA-6757/comment/d2a302b4-10de-4a13-b033-d65b36882f83). Beside a whole
+ *  "Verification v12" a ten-character key has 42.4 px at 390 px, 12.4 px at 360 px and none at
+ *  320 px (builds Job e2e-rows-99kzk), so the mark stays whole at 390 px and gives way below it.
+ *  A thread's title draws no mark beside it, so it keeps `min-w-0`: its own text would otherwise
+ *  be its minimum. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
-    <div className="flex min-w-[0.75em] flex-1 items-center text-sm" data-inbox-reading-title="">
+    <div
+      className={`flex flex-1 items-center text-sm${row.kind === "thread" ? " min-w-0" : ""}`}
+      data-inbox-reading-title=""
+    >
       {row.kind === "ask" ? (
         <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
       ) : (

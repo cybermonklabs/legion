@@ -10,6 +10,36 @@ import { buildIssuePath, buildProjectPath } from "../refs/routes";
 import { askIssueKey } from "./ask-name";
 import { threadOwner } from "./list-row";
 
+// A zero width keeps the full label out of the grid's min-content width.
+// The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.
+const stripTitleWidth = "w-0 min-w-full!";
+
+/** The strip's owner in a grid of one cell, beside a ghost of its label's first three characters
+ *  and "…" in the label's own type: the label takes no width of its own (`stripTitleWidth`), so
+ *  the ghost's width is the strip title's minimum. The ghost comes after the label, so the
+ *  label's text stays the title's first text, where a reader of the strip starts. */
+function StripTitle({
+  children,
+  label,
+  weight = "font-semibold",
+}: {
+  children: ReactNode;
+  label: string;
+  weight?: string;
+}): ReactNode {
+  return (
+    <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
+      {children}
+      <span
+        aria-hidden="true"
+        className={`invisible h-0 whitespace-nowrap pe-px text-sm ${weight}`}
+      >
+        {`${label.slice(0, 3)}…`}
+      </span>
+    </span>
+  );
+}
+
 /** The issue or project document an ask belongs to, as one truncating link: the issue's key and
  *  title, or the document's project and name. Its hover card is always the owner's. With `askId`
  *  the link opens that ask inside its owner (an Inbox row, whose own card is the ask); without it,
@@ -21,11 +51,10 @@ import { threadOwner } from "./list-row";
  *
  *  `fitStrip` is the phone reading view's strip (`PhoneReadingView.tsx`), where the link shares
  *  one line with the item's mark and four 44 px controls: the issue's title gives up its width
- *  first, down to nothing, and then the key ends in an ellipsis, so no part of the link is drawn
- *  under the mark; the strip keeps the title a minimum (`ReadingViewTitle`), about one letter of
- *  the key, before the mark gives way
- *  (dispatch://INFRA-6757/comment/d30eb92c-bc8b-4839-9173-00cb6c0b2766). There the link carries
- *  its whole text as a native title, as INFRA-6757's architect decided
+ *  first, down to nothing, and then the key ends in an ellipsis, down to its first three
+ *  characters and the ellipsis ("INF…"), which `StripTitle` keeps as the title's minimum before
+ *  the mark gives way (dispatch://INFRA-6757/comment/d2a302b4-10de-4a13-b033-d65b36882f83).
+ *  There the link carries its whole text as a native title, as INFRA-6757's architect decided
  *  (dispatch://INFRA-6757/comment/f20c9d77-1261-4b24-a9d5-a69069e5f815): a touch press opens no
  *  hover card, and a mouse or keyboard reader of a window below 768 px gets the card and the
  *  title both. */
@@ -46,12 +75,11 @@ export function AskOwnerLink({
   owner: OpenAskOwner;
 }): ReactNode {
   const marker = inboxOwner ? "" : undefined;
-  // The strip sets its own title width, so the link can shrink below the 44 px touch floor.
-  const minWidth = fitStrip ? "min-w-0!" : "min-w-0";
+  const minWidth = fitStrip ? stripTitleWidth : "min-w-0";
   const issue = owner.issue;
   if (issue !== undefined) {
     const { key, title } = issue;
-    return (
+    const link = (
       <Link
         className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${fitStrip ? "overflow-hidden " : ""}${className}`}
         data-inbox-owner={marker}
@@ -67,13 +95,14 @@ export function AskOwnerLink({
         <TruncatedText>{title}</TruncatedText>
       </Link>
     );
+    return fitStrip ? <StripTitle label={key}>{link}</StripTitle> : link;
   }
   const document = owner.document;
   // An owner with neither arm names nothing to link to; the Inbox list draws no link for it.
   if (document === undefined) return null;
   const { name, project, slug } = document;
   const label = `${project} · ${name}`;
-  return (
+  const link = (
     <Link
       className={`${minWidth} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
       data-inbox-owner={marker}
@@ -89,6 +118,7 @@ export function AskOwnerLink({
       <TruncatedText>{label}</TruncatedText>
     </Link>
   );
+  return fitStrip ? <StripTitle label={label}>{link}</StripTitle> : link;
 }
 
 /** An Inbox row's owner, which opens the row's ask. A row read without its issue object names
@@ -111,12 +141,21 @@ export function InboxOwnerLink({
         ? null
         : { issue: { key, title: ask.issue?.title ?? key } };
   if (owner === null) {
-    return <p className={`truncate text-sm ${textMutedOnCanvas}`}>Document ask</p>;
+    const label = "Document ask";
+    return fitStrip ? (
+      <StripTitle label={label} weight="font-normal">
+        <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
+          {label}
+        </TruncatedText>
+      </StripTitle>
+    ) : (
+      <p className={`truncate text-sm ${textMutedOnCanvas}`}>{label}</p>
+    );
   }
   return (
     <AskOwnerLink
       askId={ask.id}
-      className="grow"
+      className={fitStrip ? undefined : "grow"}
       fitStrip={fitStrip}
       inboxOwner={rowOwner}
       owner={owner}

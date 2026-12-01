@@ -3,7 +3,8 @@ import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { plannerAgentRow } from "../threads/replies-fixture";
-import { AskOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { issueAsk } from "./inbox-fixture";
 
 const LONG_TITLE =
   "The sandbox tree checkpoint fences and the node release that follows them on the cluster";
@@ -35,7 +36,7 @@ test("an issue owner opens the issue's hover card, carries no title, and cuts on
   }
 });
 
-test("a phone strip's issue owner keeps the whole key and title in its accessible name and native title", () => {
+test("a phone strip's issue owner sizes to a hidden prefix and keeps the whole accessible name and native title", () => {
   const key = "INFRAXYZ-1";
   const fullName = `${key} ${LONG_TITLE}`;
   const view = render(
@@ -47,6 +48,43 @@ test("a phone strip's issue owner keeps the whole key and title in its accessibl
     const link = view.getByRole("link", { name: fullName });
     expect(link.textContent).toBe(`${key}${LONG_TITLE}`);
     expect(link.getAttribute("title")).toBe(fullName);
+    expect(view.getByText("INF…").getAttribute("aria-hidden")).toBe("true");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a phone strip's document owner sizes to a hidden prefix and keeps the whole label", () => {
+  const fullName = "CORE · Nightly ledger replay";
+  const view = render(
+    <MemoryRouter>
+      <AskOwnerLink
+        fitStrip
+        owner={{ document: { name: "Nightly ledger replay", project: "CORE", slug: "runbook" } }}
+      />
+    </MemoryRouter>
+  );
+  try {
+    const link = view.getByRole("link", { name: fullName });
+    expect(link.getAttribute("title")).toBe(fullName);
+    expect(view.getByText("COR…").getAttribute("aria-hidden")).toBe("true");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a phone strip with no owner sizes to a hidden prefix of Document ask", () => {
+  const view = render(
+    <InboxOwnerLink
+      ask={issueAsk({ issue: undefined, issue_key: null })}
+      fitStrip
+      rowOwner={false}
+    />
+  );
+  try {
+    expect(view.getByText("Document ask").getAttribute("title")).toBe("Document ask");
+    expect(view.getByText("Doc…").getAttribute("aria-hidden")).toBe("true");
+    expect(view.queryByRole("link")).toBeNull();
   } finally {
     view.unmount();
   }
