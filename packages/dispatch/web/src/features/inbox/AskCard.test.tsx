@@ -1153,6 +1153,7 @@ async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefi
 // list delivers, and the box lists the session a pick names, as each box that delivers does.
 test("the answer box lists the session a pick names, and Answer sends the reference in its text", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   // The shared picker reads the issue's people, stopped roles and architecture components.
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
@@ -1184,6 +1185,7 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   } finally {
     view.unmount();
     listAgents.mockRestore();
+    listUsers.mockRestore();
     getArchitecture.mockRestore();
     getIssueCollaborators.mockRestore();
   }
