@@ -1760,15 +1760,18 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     let holdReconnect = false;
     let held: WebSocketRoute | undefined;
     const reconnectReleased = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
-      if (holdReconnect) {
-        held = route;
-        await reconnectReleased.promise;
+    await page.routeWebSocket(
+      (url) => url.pathname === "/ws/live",
+      async (route) => {
+        if (holdReconnect) {
+          held = route;
+          await reconnectReleased.promise;
+          connect(route);
+          return;
+        }
         connect(route);
-        return;
       }
-      connect(route);
-    });
+    );
     const first = page.waitForEvent("websocket", isLiveSocket);
     await page.goto(`/issues/${issue.key}/activity`);
     await expect(page.getByRole("heading", { exact: true, name: "Rotation target" })).toBeVisible();
@@ -1815,11 +1818,14 @@ test("a change committed while the page loads is shown without a reload", async 
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
     const loaded = trackDocumentLoads(page);
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
-      held = route;
-      await firstSocketReleased.promise;
-      connect(route);
-    });
+    await page.routeWebSocket(
+      (url) => url.pathname === "/ws/live",
+      async (route) => {
+        held = route;
+        await firstSocketReleased.promise;
+        connect(route);
+      }
+    );
 
     await page.goto(`/issues/${issue.key}/conversation`);
     // The title is the page's heading; the focused node's facts draw it a second time.
@@ -1862,11 +1868,14 @@ test("a first live socket opening without a change makes no API request", async 
     const sockets = watchLiveSockets(page);
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
-      held = route;
-      await firstSocketReleased.promise;
-      connect(route);
-    });
+    await page.routeWebSocket(
+      (url) => url.pathname === "/ws/live",
+      async (route) => {
+        held = route;
+        await firstSocketReleased.promise;
+        connect(route);
+      }
+    );
     // Nothing writes the reader's state on this load: a mark written here would be a change.
     const stateWrites: string[] = [];
     page.on("request", (request) => {
