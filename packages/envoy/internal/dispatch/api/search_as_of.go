@@ -667,7 +667,7 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
 // searchAsksAtTheCut names what a search at a cut leaves out of each ask hit of results, which the
-// answer lists at the array hits names (/results on /api/v1, /items on /api/v2), from one reading
+// answer lists at the array prefix names (/results on /api/v1, /items on /api/v2), from one reading
 // of the hits' asks:
 //   - the href, where the ask's typed block is in a document that changed after the cut
 //     (searchAskBlocksMovedStatement), with reason G. Such a hit's href links the block only while
@@ -685,7 +685,7 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 //     back. The snippet is left out whichever arm found the hit.
 //
 // A request at no cut leaves out nothing and sends no statement.
-func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchResult, hits string, trees bool) error {
+func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchResult, prefix string, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
@@ -711,7 +711,7 @@ func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchR
 	if err != nil {
 		return fmt.Errorf("read which asks of a search have no wording at the cut: %w", err)
 	}
-	at := elementsOf(hits)
+	at := elementsOf(prefix)
 	for index, result := range results {
 		if result.Kind != "ask" {
 			continue

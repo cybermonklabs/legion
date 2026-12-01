@@ -221,14 +221,8 @@ func TestTheV2SpecFormReadRefusesAsTheV1ReadRefuses(t *testing.T) {
 	if err := tree.deps.Docs.Quiesce(context.Background()); err != nil {
 		t.Fatalf("quiesce the documents: %v", err)
 	}
-	for _, statement := range []string{
-		`delete from artifact_versions where artifact_id = $1`,
-		`delete from doc_updates where artifact_id = $1`,
-	} {
-		if _, err := tree.database.Pool.Exec(context.Background(), statement, unversioned.ID); err != nil {
-			t.Fatalf("take the versions of the notes out (%s): %v", statement, err)
-		}
-	}
+	seedExec(t, tree.database, "the notes' versions out", `delete from artifact_versions where artifact_id = $1`, unversioned.ID)
+	seedExec(t, tree.database, "the notes' updates out", `delete from doc_updates where artifact_id = $1`, unversioned.ID)
 	reader := mintPersonalToken(t, tree.handler, "alice", "spec-form reader", []string{model.ScopeRead}).Token
 	contract := newTourContract(t)
 	route := mountedV2Route(t, http.MethodGet, specFormPattern)

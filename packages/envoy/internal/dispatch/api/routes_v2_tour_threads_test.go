@@ -312,15 +312,9 @@ func (tour *routeTour) resolvedComment(t *testing.T, issue tourIssue) string {
 // followers routes refuse (409 ASK_THREAD).
 func (tour *routeTour) askThreadComment(t *testing.T, issue tourIssue) string {
 	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	return createThreadComment(t, tour.handler, issue.Key, map[string]any{
 		"body": "Which pool size?", "ask_id": tour.ask(t, issue),
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create a reply in an ask's thread: %d %s", created.Code, created.Body.String())
-	}
-	return decodeBody[struct {
-		ID string `json:"id"`
-	}](t, created).ID
+	}, "alice").ID
 }
 
 // suggestion makes a suggestion on issue by alice, answering its id once the spec owes no

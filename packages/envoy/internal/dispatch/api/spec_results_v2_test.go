@@ -10,6 +10,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,12 +34,7 @@ type v2ResultAnswer struct {
 }
 
 // v2ResultsPage is the page GET /api/v2/projects/{key}/spec-check-results answers.
-type v2ResultsPage struct {
-	Items  []v2ResultAnswer `json:"items"`
-	Total  int              `json:"total"`
-	Limit  int              `json:"limit"`
-	Offset int              `json:"offset"`
-}
+type v2ResultsPage = page[v2ResultAnswer]
 
 // v2ResultsPath is the /api/v2 path of project's spec check results.
 func v2ResultsPath(project string) string {
@@ -96,8 +92,8 @@ func stored201V2(t *testing.T, response *httptest.ResponseRecorder) v2ResultAnsw
 // the /api/v1 write of that same run's result stores - every column but the row's own id, record
 // number and recorded_at, and the same in-toto statement - and answers 201 with {id, seq, commit,
 // check, kind, attestation}, the commit and the check beside what /api/v1 answers. A body member
-// the route does not declare is ignored, as it is on every /api/v2 write (root R4), where /api/v1
-// refuses it 400 RESULT_INPUT.
+// the route does not declare is ignored, as it is on every /api/v2 write
+// (dispatch://INFRA-2946/spec R4), where /api/v1 refuses it 400 RESULT_INPUT.
 func TestAV2ResultWriteStoresWhatTheV1WriteStores(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -138,19 +134,18 @@ func TestAV2ResultWriteStoresWhatTheV1WriteStores(t *testing.T) {
 }
 
 // TestAV2ResultWriteAnswersGitHubUnreadable: a read of GitHub that did not answer is one
-// condition on /api/v2 (root R7), so the check run's, the spec files' and the workflow file's
-// each answer 502 GITHUB_UNREADABLE, where /api/v1 answers 503 under a code of its own, and
-// nothing is stored.
+// condition on /api/v2 (dispatch://INFRA-2946/spec R7), so the check run's, the spec files' and
+// the workflow file's each answer 502 GITHUB_UNREADABLE, where /api/v1 answers 503 under a code of
+// its own (TestGitHubUnreadableIsAServiceError), and nothing is stored.
 func TestAV2ResultWriteAnswersGitHubUnreadable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		setUp func(*specGitHub)
-		v1    string
 	}{
-		{"the check run", func(g *specGitHub) { g.checkRunStatus = http.StatusBadGateway }, "CHECK_RUN_UNREADABLE"},
-		{"the spec files", func(g *specGitHub) { g.filesStatus = http.StatusBadGateway }, "FILES_UNREADABLE"},
-		{"the workflow file", func(g *specGitHub) { g.workflowStatus = http.StatusInternalServerError }, "WORKFLOW_UNREADABLE"},
+		{"the check run", func(g *specGitHub) { g.checkRunStatus = http.StatusBadGateway }},
+		{"the spec files", func(g *specGitHub) { g.filesStatus = http.StatusBadGateway }},
+		{"the workflow file", func(g *specGitHub) { g.workflowStatus = http.StatusInternalServerError }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -158,16 +153,7 @@ func TestAV2ResultWriteAnswersGitHubUnreadable(t *testing.T) {
 			row.setUp(rig.github)
 			// The build check run is a leg of a matrix job, so the write reads the workflow file.
 			refused := rig.postV2(t, specResultsProject, rig.checkRunNamed(61, "build (linux)"), passOf(buildCheck))
-			refusal := decodeBody[refusalAnswer](t, refused)
-			if refused.Code != http.StatusBadGateway || refusal.Code != apicode.GitHubUnreadable.Name() {
-				t.Fatalf("status=%d body=%s, want 502 %s", refused.Code, refused.Body.String(), apicode.GitHubUnreadable.Name())
-			}
-			if held := rig.stored(t); held != 0 {
-				t.Fatalf("the refused write left %d results, want none", held)
-			}
-			if strings.Contains(refusal.Error, row.v1) {
-				t.Fatalf("the refusal %q names %s, the code only /api/v1 answers", refusal.Error, row.v1)
-			}
+			rig.refusedWith(t, refused, http.StatusBadGateway, apicode.GitHubUnreadable.Name())
 		})
 	}
 }
@@ -181,10 +167,7 @@ func TestEachV2ResultWriteRefusalKeepsItsV1Status(t *testing.T) {
 	t.Parallel()
 	brokenSpecFile := func(t *testing.T, rig *specResultsRig) {
 		t.Helper()
-		files := map[string]string{}
-		for name, content := range specResultsFiles {
-			files[name] = content
-		}
+		files := maps.Clone(specResultsFiles)
 		files["broken.yaml"] = "---\ntype: requirement\nid: broken\nkind: behavior\ntext:\n  - No check serves this statement.\n"
 		rig.github.files[specResultsCommit] = files
 	}
@@ -251,15 +234,9 @@ func TestEachV2ResultWriteRefusalKeepsItsV1Status(t *testing.T) {
 				return rig.serve(rig.caller.presenting(t, http.MethodPost, path, rig.token(nil), body))
 			}
 			v2 := send(v2ResultsPath(project))
-			refusal := decodeBody[refusalAnswer](t, v2)
-			if v2.Code != row.status || refusal.Code != row.code.Name() {
-				t.Fatalf("/api/v2 answered %d %s, want %d %s", v2.Code, v2.Body.String(), row.status, row.code.Name())
-			}
+			rig.refusedWith(t, v2, row.status, row.code.Name())
 			if !declaredV2Refusal(t, row.code) {
 				t.Fatalf("%s is no declared refusal of POST /api/v2/projects/{key}/spec-check-results", row.code.Name())
-			}
-			if held := rig.stored(t); held != 0 {
-				t.Fatalf("the refused write left %d results, want none", held)
 			}
 			if !row.v1 {
 				return
@@ -277,15 +254,8 @@ func TestEachV2ResultWriteRefusalKeepsItsV1Status(t *testing.T) {
 // operation (openAPIOperationCodes).
 func declaredV2Refusal(t *testing.T, code apicode.Code) bool {
 	t.Helper()
-	for _, route := range servedAt(apiV2, (&server{}).routes()) {
-		if route.Method != http.MethodPost || route.Pattern != "/api/v2/projects/{key}/spec-check-results" {
-			continue
-		}
-		_, declared := openAPIOperationCodes(route)[code.Name()]
-		return declared
-	}
-	t.Fatal("the table mounts no POST /api/v2/projects/{key}/spec-check-results")
-	return false
+	_, declared := openAPIOperationCodes(mountedV2Route(t, http.MethodPost, "/api/v2/projects/{key}/spec-check-results"))[code.Name()]
+	return declared
 }
 
 // TestTheV2ResultsReadPagesNewestFirst: the read answers the commit's results newest first by

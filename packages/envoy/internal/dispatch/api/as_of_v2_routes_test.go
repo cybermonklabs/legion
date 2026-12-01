@@ -125,8 +125,9 @@ var theInventorysV2Cuts = map[string]map[string]bool{
 // theV2RoutesThatKeepTheirKind are the /api/v2 GET routes whose read class takes a /api/v1 route's,
 // or whose kind the plan names, and that do not answer at a cut, each with the kind it keeps: GET
 // /api/v2/projects/{key}/issues holds no history though its read class is GET /api/v1/issues's, GET
-// /api/v2/me names the cut a token carries as GET /api/v1/whoami does, and the routes of steps 1, 4
-// and 6 hold no history, as their /api/v1 rows do.
+// /api/v2/me names the cut a token carries as GET /api/v1/whoami does, and GET
+// /api/v2/issues/{key}/handoffs/bodies, GET /api/v2/artifacts/{id}/spec-form and GET
+// /api/v2/projects/{key}/spec-check-results hold no history, as their /api/v1 rows do.
 var theV2RoutesThatKeepTheirKind = map[string]asOfKind{
 	"GET /api/v2/projects/{key}/issues":             asOfNoHistory,
 	asOfCallerV2Row:                                 asOfCaller,
@@ -187,7 +188,7 @@ func queryElementsOf(t *testing.T, name string, query any, formKeys []string) []
 	for _, field := range schema.fields {
 		switch {
 		case field.kind == queryFilterValue:
-			elements = append(elements, field.key+"="+queryNone, field.key+"=<value>")
+			elements = append(elements, field.key+"="+queryNone, field.key+"="+cutAnyValue)
 		case len(field.enum) > 0 && field.kind != querySortValue:
 			for _, value := range field.enum {
 				elements = append(elements, field.key+"="+value)
@@ -771,30 +772,9 @@ func TestEachMemberACutCanLeaveOutIsOptionalInTheV2Document(t *testing.T) {
 // array, by its pointer with each index written out. A member on the way that the answer leaves
 // out, or holds as null, holds nothing.
 func absentHolders(answer any, pointer string) map[string]map[string]any {
-	segments := strings.Split(strings.TrimPrefix(pointer, "/"), "/")
+	tokens := pointerTokens(pointer)
 	holders := map[string]map[string]any{}
-	var walk func(value any, at string, rest []string)
-	walk = func(value any, at string, rest []string) {
-		if len(rest) == 0 {
-			if object, isObject := value.(map[string]any); isObject {
-				holders[at] = object
-			}
-			return
-		}
-		switch held := value.(type) {
-		case []any:
-			if rest[0] == "*" {
-				for index, element := range held {
-					walk(element, fmt.Sprintf("%s/%d", at, index), rest[1:])
-				}
-			}
-		case map[string]any:
-			if member, holds := held[rest[0]]; holds && rest[0] != "*" {
-				walk(member, at+"/"+rest[0], rest[1:])
-			}
-		}
-	}
-	walk(answer, "", segments[:len(segments)-1])
+	eachParent(answer, tokens[:len(tokens)-1], "", func(path string, parent map[string]any) { holders[path] = parent })
 	return holders
 }
 
@@ -1291,8 +1271,7 @@ func TestAV2SearchAtACutAnswersOneProjectAndRefusesSeveralAndAWindowEnd(t *testi
 		{"q": {"lighthouse"}, "keywords_only": {"true"}, "to": {time.Now().UTC().Format(time.RFC3339)}},
 	} {
 		response := search(refused)
-		var refusal refusalAnswer
-		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+		refusal := gateRefusalOf(response)
 		if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, asOfParameter+": ") ||
 			response.Header().Get(contracts.DispatchAsOfHeader) != "" {
 			t.Errorf("GET /api/v2/search-results?%s as of the cut answered %d %s naming the cut %q, want 400 %s naming as_of and no cut",
@@ -1343,8 +1322,7 @@ func TestAV2AskMadeAfterTheCutIsNotFoundAtTheCut(t *testing.T) {
 			t.Fatalf("GET %s at the present answered %d %s, want 200", target, present.Code, abbreviateAnswer(present.Body.Bytes()))
 		}
 		past := read(withAsOf(t, target, cut))
-		var refusal refusalAnswer
-		_ = json.Unmarshal(past.Body.Bytes(), &refusal)
+		refusal := gateRefusalOf(past)
 		if past.Code != http.StatusNotFound || refusal.Code != "ASK_NOT_FOUND" || past.Header().Get(contracts.DispatchAsOfHeader) != "" {
 			t.Errorf("GET %s, an ask made after the cut, as of the cut answered %d %s naming the cut %q, want 404 ASK_NOT_FOUND naming no cut",
 				target, past.Code, abbreviateAnswer(past.Body.Bytes()), past.Header().Get(contracts.DispatchAsOfHeader))

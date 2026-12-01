@@ -173,8 +173,8 @@ func (c *specResultReads) init() {
 // specCheckReadCodes are what a version calls a read of GitHub that did not answer, one code per
 // read the write makes: /api/v1 names the read that failed, each a 503 that asks for the write
 // again (CHECK_RUN_UNREADABLE, FILES_UNREADABLE, WORKFLOW_UNREADABLE), and /api/v2 answers the
-// one condition GitHubReadFailed, 502 GITHUB_UNREADABLE (root R7). Both versions make the same
-// reads and differ in nothing else.
+// one condition GitHubReadFailed, 502 GITHUB_UNREADABLE (dispatch://INFRA-2946/spec R7). Both
+// versions make the same reads and differ in nothing else.
 type specCheckReadCodes struct {
 	checkRun, files, workflow apicode.Code
 }
@@ -240,11 +240,11 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 
 // recordSpecCheckResultV2 is POST /api/v2/projects/{key}/spec-check-results: the write
 // recordSpecCheckResult makes, from the body the decoder read - a member the route does not
-// declare ignored, as on every /api/v2 write (root R4) - answered 201 with {id, seq, commit,
-// check, kind, attestation} (R1). A credential that is no results token, and a project that does
-// not exist, were refused before the body was read (gateResultsScope), so the run is read off the
-// credential here as /api/v1 reads it; a results token of another project's path was refused 403
-// PROJECT_SCOPE further out (withinProjectScope).
+// declare ignored, as on every /api/v2 write (dispatch://INFRA-2946/spec R4) - answered 201 with
+// {id, seq, commit, check, kind, attestation} (R1). A credential that is no results token, and a
+// project that does not exist, were refused before the body was read (gateResultsScope), so the
+// run is read off the credential here as /api/v1 reads it; a results token of another project's
+// path was refused 403 PROJECT_SCOPE further out (withinProjectScope).
 func (s *server) recordSpecCheckResultV2(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -371,7 +371,7 @@ func (s *server) writeSpecCheckResult(
 // undeclaredResultInput refuses a body that names a member other than the four, 400 RESULT_INPUT
 // naming it. Only /api/v1 refuses one: the identity on a result is never a field the caller set,
 // and a body that names one is a caller that thinks it sets it, where /api/v2 ignores every member
-// its route does not declare, as it does on every write (root R4).
+// its route does not declare, as it does on every write (dispatch://INFRA-2946/spec R4).
 func undeclaredResultInput(input specCheckResultInput, body []byte) error {
 	if undeclared := undeclaredMembers(&input, body); len(undeclared) > 0 {
 		return errorf(apicode.ResultInput,
@@ -565,10 +565,12 @@ func githubReadRefusal(err error, what, why string, notShown, unreadable apicode
 	return githubUnanswered(what, unreadable, err)
 }
 
-// githubUnanswered is the 503 under code of a result whose read of what, GitHub's, failed with err
-// and was not answered: the result was not judged, so the 503 asks for the write again. Every 503
-// the route answers of a read of GitHub is this one; the 503s of the broker's token and of the
-// database (BROKER_UNAVAILABLE, DATABASE_UNAVAILABLE) are answered by the layers that read them.
+// githubUnanswered is the refusal under code, at code's status, of a result whose read of what,
+// GitHub's, failed with err and was not answered: the result was not judged, so the refusal asks
+// for the write again. Its code is the request's version's (specCheckReadCodes): a 503 on
+// /api/v1, 502 GITHUB_UNREADABLE on /api/v2. Every refusal the route answers of a read of GitHub
+// that did not answer is this one; the 503s of the broker's token and of the database
+// (BROKER_UNAVAILABLE, DATABASE_UNAVAILABLE) are answered by the layers that read them.
 func githubUnanswered(what string, code apicode.Code, err error) *apiError {
 	return errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again: %v", what, err)
 }
@@ -975,7 +977,9 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 // listSpecCheckResultsV2 is GET /api/v2/projects/{key}/spec-check-results: the rows GET
 // /api/v1/projects/{key}/results answers at ?commit=, in the envelope, paged by limit and offset
 // (R1.4) and newest first by record number, as the /api/v1 read answers them. The project must
-// exist (404 PROJECT_NOT_FOUND, root R7) and the commit is required, 40 lowercase hex characters.
+// exist (404 PROJECT_NOT_FOUND, dispatch://INFRA-2946/spec R7) and the commit is required, 40
+// lowercase hex characters. A page that holds no row, none at the commit or an offset at or past
+// the last, is answered without the page's read.
 func (s *server) listSpecCheckResultsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1001,14 +1005,17 @@ func (s *server) listSpecCheckResultsV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, fmt.Errorf("count spec check results: %w", err))
 		return
 	}
-	results, err := s.readSpecCheckResults(r.Context(), pool, key, query.Commit, query.Check, query.Limit, query.Offset)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	page := make([]specCheckResultV2, 0, len(results))
-	for _, result := range results {
-		page = append(page, result.answerV2())
+	page := []specCheckResultV2{}
+	if query.Offset < total {
+		results, err := s.readSpecCheckResults(r.Context(), pool, key, query.Commit, query.Check, query.Limit, query.Offset)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		page = make([]specCheckResultV2, 0, len(results))
+		for _, result := range results {
+			page = append(page, result.answerV2())
+		}
 	}
 	WriteJSON(w, http.StatusOK, newPage(page, total, query.pageQuery))
 }

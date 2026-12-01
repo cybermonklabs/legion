@@ -569,18 +569,8 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if !p.Processed {
 		return nil
 	}
-	if e.version == apiV2 {
-		if parent := openAPIStructOf(p.ParentSchema.ReflectType); parent != nil {
-			if written, shadowed := openAPIShadowed(parent, p.Name, p.Field); shadowed {
-				// A name both fields require keeps the place in required the first of them gives it.
-				if written != nil && !e.requestBodies[parent] && !openAPIOmitsEmpty(p.Field.Tag.Get("json")) &&
-					!openAPIOmitsEmpty(written.Tag.Get("json")) && !openAPIThroughPointer(parent, *written) &&
-					!slices.Contains(p.ParentSchema.Required, p.Name) {
-					p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
-				}
-				return jsonschema.ErrSkipProperty
-			}
-		}
+	if e.skipShadowed(p) {
+		return jsonschema.ErrSkipProperty
 	}
 	if named, key := e.rawFieldKey(p); named {
 		e.rawFieldsSeen[key] = true
@@ -622,6 +612,30 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		p.PropertySchema.RemoveType(jsonschema.Null)
 	}
 	return nil
+}
+
+// skipShadowed reports whether interceptProp skips p in the /api/v2 document: a field whose
+// parent's object writes another field under its json name (openAPIShadowed). Before it is
+// skipped, it adds the name to required where both it and the field written are required, once
+// (interceptProp). The /api/v1 document skips none.
+func (e *openAPIEmitter) skipShadowed(p jsonschema.InterceptPropParams) bool {
+	if e.version != apiV2 {
+		return false
+	}
+	parent := openAPIStructOf(p.ParentSchema.ReflectType)
+	if parent == nil {
+		return false
+	}
+	written, shadowed := openAPIShadowed(parent, p.Name, p.Field)
+	if !shadowed {
+		return false
+	}
+	if written != nil && !e.requestBodies[parent] && !openAPIOmitsEmpty(p.Field.Tag.Get("json")) &&
+		!openAPIOmitsEmpty(written.Tag.Get("json")) && !openAPIThroughPointer(parent, *written) &&
+		!slices.Contains(p.ParentSchema.Required, p.Name) {
+		p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
+	}
+	return true
 }
 
 // openAPIThroughPointer reports whether parent holds field only through an embedded pointer to a

@@ -639,8 +639,7 @@ func patternThenMethod(leftPattern, leftMethod, rightPattern, rightMethod string
 }
 
 // byPatternThenMethod is the one order (patternThenMethod) for the declarations. routes() sorts
-// what it mounts with it, and so does the results refusal, whose message promises the order
-// routes() mounts them in (resultsOnlyRefusalFor).
+// what it mounts with it.
 func byPatternThenMethod(left, right routeDecl) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)
 }

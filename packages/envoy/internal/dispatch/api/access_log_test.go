@@ -302,6 +302,14 @@ func searchNormalizedRequest(t *testing.T, query url.Values) []byte {
 		}
 		asOf = cut.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 	}
+	until := ""
+	if query.Has("to") {
+		to, err := time.Parse(time.RFC3339Nano, query.Get("to"))
+		if err != nil {
+			t.Fatalf("read the search's to %q: %v", query.Get("to"), err)
+		}
+		until = to.UTC().Format(time.RFC3339Nano)
+	}
 	projects := []string{}
 	for _, project := range query["project"] {
 		if !slices.Contains(projects, project) {
@@ -315,14 +323,6 @@ func searchNormalizedRequest(t *testing.T, query url.Values) []byte {
 	members := []any{strings.TrimSpace(query.Get("q")), project, query.Get("number_project"), query.Get("status"),
 		query.Get("author"), "", 0, searchDefaultLimit, 0, query.Get("keywords_only") == "true", false, asOf}
 	if len(projects) > 0 || query.Has("to") {
-		until := ""
-		if query.Has("to") {
-			to, err := time.Parse(time.RFC3339Nano, query.Get("to"))
-			if err != nil {
-				t.Fatalf("read the search's to %q: %v", query.Get("to"), err)
-			}
-			until = to.UTC().Format(time.RFC3339Nano)
-		}
 		members = append(members, projects, until)
 	}
 	normalized, _ := json.Marshal(members)

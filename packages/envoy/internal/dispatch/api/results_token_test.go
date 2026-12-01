@@ -97,7 +97,8 @@ func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token strin
 // (withinProjectScope) and the /api/v2 row's project check (gateResultsScope) find the project
 // the token names. Each listed row answers the mounted walk's probe body, which names actor,
 // 400 RESULT_INPUT: the handler's own answer. /api/v1 refuses the body for the member it names,
-// and /api/v2 ignores that member and refuses the four fields it leaves unset (root R4).
+// and /api/v2 ignores that member and refuses the four fields it leaves unset
+// (dispatch://INFRA-2946/spec R4).
 func resultsLimitedToken() limitedToken {
 	return limitedToken{
 		kind:    "a results token",
@@ -214,7 +215,7 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 }
 
 // walkTheMountedServerWith walks the server register mounted, test hooks in, with the token:
-// every row the list does not name, every /api/v2 row among them, and GET /ws/live answer 403
+// every row the list does not name, of either version, and GET /ws/live answer 403
 // with its refusal; GET /ws/doc/{room}, which reads no broker token at all, answers 401; and each
 // listed row answers its handler's own answer (listAnswers). A row is counted once its assertions
 // have run, and the count is held to the rows the registered server mounts in both versions, as
@@ -261,14 +262,16 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 }
 
 // TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler: a results token
-// reaches the handler of the one row the results list names and of no other row, and no socket.
+// reaches the handlers of the two rows the results list names, the /api/v1 route and its /api/v2
+// successor, and of no other row, and no socket.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	walkEveryChainWith(t, resultsLimitedToken())
 }
 
 // TestTheMountedServerServesAResultsTokenOnTheResultsListAlone: the mounted server answers a
-// results token 403 RESULTS_ONLY_TOKEN on every row but the listed one, whose handler answers it.
+// results token 403 RESULTS_ONLY_TOKEN on every row but the two listed ones, the /api/v1 route and
+// its /api/v2 successor, whose handlers answer it.
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
 	walkTheMountedServerWith(t, resultsLimitedToken())
@@ -276,7 +279,7 @@ func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) 
 
 // keyed is request under the Idempotency-Key key.
 func keyed(request *http.Request, key string) *http.Request {
-	request.Header.Set("Idempotency-Key", key)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	return request
 }
 
@@ -290,13 +293,7 @@ func TestANonResultsCredentialIsRefusedBeforeTheV2BodyIsRead(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, v2ResultsPath(specResultsProject), strings.NewReader(`{"commit": `))
 	request.Header.Set("Content-Type", "application/json")
 	response := rig.serve(withPerson(request, brokerTestPerson))
-	if refusal := decodeBody[refusalAnswer](t, response); response.Code != http.StatusForbidden ||
-		refusal.Code != apicode.ResultsScopeRequired.Name() {
-		t.Fatalf("a person's malformed body answered %d %s, want 403 %s", response.Code, response.Body.String(), apicode.ResultsScopeRequired.Name())
-	}
-	if held := rig.stored(t); held != 0 {
-		t.Fatalf("the refused write left %d results, want none", held)
-	}
+	rig.refusedWith(t, response, http.StatusForbidden, apicode.ResultsScopeRequired.Name())
 }
 
 // TestAResultsTokensKeyOnAnotherV2WriteIsRefusedNotReplayed: the results checks of both versions

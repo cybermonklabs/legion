@@ -166,12 +166,14 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 // with none of the handler's body, with no Dispatch-As-Of and no Dispatch-As-Of-Absent, and with
 // no ETag of the refused answer: a member that AbsentFields does not hold for the route
 // (asof.WriteHeaders), a body that the members cannot be taken out of (asof.OmitAbsent), and a
-// member named after the status was decided, while the status is held. A /api/v2 answer that
-// names a member AbsentFields does not hold for its route, the /api/v1 pointer of a member the
-// /api/v2 answer holds elsewhere, is refused alike, in the /api/v2 error shape: the 500 is
-// written under the version the request's route is mounted at. A member named after the
-// status went out cannot be answered 500: the writer sends none of the body written after it,
-// and aborts the response (http.ErrAbortHandler), so that net/http drops the connection.
+// member named after the status was decided, while the status is held. A /api/v2 route's answer
+// that names a member AbsentFields does not hold for that route, the /api/v1 pointer of a member
+// the /api/v2 answer holds elsewhere, is refused alike: 500 INTERNAL with none of the handler's
+// body. INTERNAL's refusal is the same bytes under either version, so that row checks the /api/v2
+// route against its own entry of AbsentFields, not which version the refusal is written under. A
+// member named after the status went out cannot be answered 500: the writer sends none of the
+// body written after it, and aborts the response (http.ErrAbortHandler), so that net/http drops
+// the connection.
 func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	t.Parallel()
 	const (

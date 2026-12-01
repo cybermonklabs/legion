@@ -325,9 +325,7 @@ func TestV2RouteTour(t *testing.T) {
 					}
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
-					if (missing.As != tourCaller{}) {
-						request.As = missing.As
-					}
+					request.As = cmp.Or(missing.As, request.As)
 					response := tour.send(t, route, request, "")
 					if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
 						t.Fatalf("naming {%s} %q: answered %d %s, want 404 %s", missing.Param, missing.Value,

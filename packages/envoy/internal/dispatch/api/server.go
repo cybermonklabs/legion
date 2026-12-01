@@ -1910,8 +1910,9 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (model.Credential.ApproveOnly) to the routes the approve list names. register wraps every route
 // of the table in it, both versions' alike, with the mounted route, which carries all three: its
 // read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
-// a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
-// which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
+// a results token may call it (apiRoute.ResultsScope, which applyResultsPolicy stamps on each
+// /api/v1 route whose file states routeDecl.ResultsScope and on the /api/v2 route each has as its
+// Successor) and whether an approve-only token may (apiRoute.ApproveOnly, which
 // applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
 // /ws/live (liveSocketRoute) and which classes nothing as a read and states neither. It reads
 // every credential that can be limited:

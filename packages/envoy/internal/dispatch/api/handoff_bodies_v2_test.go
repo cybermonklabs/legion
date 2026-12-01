@@ -145,7 +145,6 @@ func TestTheV2HandoffBodiesReadRefusesAsTheV1ReadRefuses(t *testing.T) {
 			if test.v2.Status() != test.v1.V1Status() {
 				t.Fatalf("the case wants %s on /api/v2 and %s on /api/v1, two statuses", test.v2, test.v1)
 			}
-			refused(tour.send(t, route, request, ""), route, test.v2.Status(), test.v2.Name())
 			contract.holdRefusal(t, route, tour, request, test.v2)
 		})
 	}

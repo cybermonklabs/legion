@@ -87,32 +87,12 @@ func (s *server) unfollowCommentThreadV2(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// changeThreadFollowerV2 is /api/v2's front of a follow and a leave, in the order of the ask
-// followers' (changeAskFollowerV2): the credential, a {id} no comment has (404 COMMENT_NOT_FOUND),
-// a blank session, and who the credential acts for, from the body the decoder read; then the core.
+// changeThreadFollowerV2 is /api/v2's front of a follow and a leave, the ask followers' front
+// (followerFrontV2), its {id} one a comment has (404 COMMENT_NOT_FOUND); then the core.
 func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, follow bool) (model.ThreadFollower, bool) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, commentID, sessionID, ok := s.followerFrontV2(w, r, s.requireCommentV2)
+	if !ok {
 		return model.ThreadFollower{}, false
-	}
-	commentID := r.PathValue("id")
-	if !s.requireCommentV2(w, r, commentID) {
-		return model.ThreadFollower{}, false
-	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
-		return model.ThreadFollower{}, false
-	}
-	// A person at a browser writes as themselves (followerActor); every other credential acts
-	// as the addressed session, or as a person on another, as its body and scopes say.
-	actor = actor.Recorded()
-	if !human {
-		var ok bool
-		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
-			return model.ThreadFollower{}, false
-		}
 	}
 	return s.writeThreadFollower(w, r, actor, commentID, sessionID, follow)
 }

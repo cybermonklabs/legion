@@ -176,9 +176,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: page[sessionAnswerV2]{
-		Items: newSessionAnswersV2(listed.Items), Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset,
-	}}
+	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: mapPage(listed, newSessionAnswersV2(listed.Items))}
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -376,11 +374,8 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	if parameters.until != nil {
 		filters.To = parameters.until.Format(time.RFC3339Nano)
 	}
-	results := newPage(response.Results, response.Total, query.pageQuery)
 	WriteJSON(w, http.StatusOK, searchResultsV2{
-		page: page[searchResultV2]{
-			Items: newSearchResultsV2(results.Items), Total: results.Total, Limit: results.Limit, Offset: results.Offset,
-		},
+		page:      newPage(newSearchResultsV2(response.Results), response.Total, query.pageQuery),
 		Reachable: response.Reachable, TookMS: response.TookMS, Degraded: response.Degraded,
 		Query: newSearchQueryReadingV2(response.Query), Filters: filters,
 	})

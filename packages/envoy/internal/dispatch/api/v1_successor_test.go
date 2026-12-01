@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // successorLinkOf is a Link value naming target as the successor-version.
@@ -71,8 +70,7 @@ func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "FORMER", "Formerly awaiting", "spec")
-	comment := decodeBody[model.Comment](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-		map[string]any{"body": "Which day do we cut the release?"}, "alice")).ID
+	comment := createReferenceAPIComment(t, handler, issue.Key, "Which day do we cut the release?").ID
 	missing, handoff := uuid.NewString(), uuid.NewString()
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	followers := "/comments/" + comment + "/followers/ses-former-awaiting"

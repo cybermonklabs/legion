@@ -66,29 +66,13 @@ func resultsList(declared []routeDecl) []string {
 // though both versions served the token alike when they do not, so routes refuses to build a
 // table it names any of rather than mount it.
 func applyResultsPolicy(table []apiRoute, list []string) []string {
-	position := make(map[string]int, len(table))
-	for at, route := range table {
-		position[route.Method+" "+route.Pattern] = at
-	}
+	resolver := newTokenListResolver(table)
 	var faults []string
-	listed := map[string]bool{}
 	var admitted []int
 	for _, entry := range list {
-		at, mounted := position[entry]
-		switch {
-		case listed[entry]:
-			faults = append(faults, entry+" is listed twice")
-			continue
-		case !mounted || table[at].Version != apiV1:
-			faults = append(faults, entry+" is no /api/v1 route the table mounts")
-			continue
-		}
-		listed[entry] = true
-		next := table[at].Successor
-		target := next.Method + " " + versionPrefix(apiV2) + next.Pattern
-		row, served := position[target]
-		if next.Method == "" || next.Deleted || !served {
-			faults = append(faults, entry+" has no /api/v2 route of its own for the token to call ("+target+")")
+		at, row, _, fault := resolver.resolve(entry)
+		if fault != "" {
+			faults = append(faults, fault)
 			continue
 		}
 		admitted = append(admitted, at, row)
@@ -105,7 +89,7 @@ func applyResultsPolicy(table []apiRoute, list []string) []string {
 
 // resultsOnlyRefusalFor is the message of a 403 RESULTS_ONLY_TOKEN the route check answers
 // (refuseLimitedToken, server.resultsRefusal): the results list in words, the /api/v1 routes it
-// names and the /api/v2 routes each has as its successor, in the order routes() mounts them. It
+// names and the /api/v2 routes each has as its successor, each version's sorted by name. It
 // reads the rows applyResultsPolicy stamped and derives nothing, so it names exactly the routes
 // the running server serves the token.
 func resultsOnlyRefusalFor(routes []apiRoute) string {
@@ -133,10 +117,10 @@ func resultsOnlyRefusalFor(routes []apiRoute) string {
 // 403 RESULTS_SCOPE_REQUIRED (R2). register wraps it just inside the project check and outside the
 // decoder, so it runs before the body is read and before the keyed layer: a credential that may
 // not write a result is never handed another request's answer under its Idempotency-Key, claims
-// no key, and is told it may not write rather than that its JSON is malformed (root R1.8). A
-// results token of another project's path has already been answered 403 PROJECT_SCOPE by the
-// project check outside it (withinProjectScope). Every other row is returned unwrapped: /api/v1
-// keeps its check inside its handler, where it has always been (R4).
+// no key, and is told it may not write rather than that its JSON is malformed
+// (dispatch://INFRA-2946/spec R1.8). A results token of another project's path has already been
+// answered 403 PROJECT_SCOPE by the project check outside it (withinProjectScope). Every other row
+// is returned unwrapped: /api/v1 keeps its check inside its handler, where it has always been (R4).
 //
 // The project it reads is the path's {key}, the project a ResultsScope row's write belongs to
 // (projectPathProject, which such a row names as its ProjectOf). A row whose path names none

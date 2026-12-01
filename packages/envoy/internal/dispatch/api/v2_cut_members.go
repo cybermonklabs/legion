@@ -125,7 +125,8 @@ func newCommentDeliveriesV2(attempts []model.CommentDelivery) []commentDeliveryV
 		return nil
 	}
 	answered := make([]commentDeliveryV2, len(attempts))
-	for index, attempt := range attempts {
+	for index := range attempts {
+		attempt := &attempts[index]
 		answered[index] = commentDeliveryV2{
 			CommentID: attempt.CommentID, Target: attempt.Target, Attempt: attempt.Attempt, Delivery: &attempt.Delivery,
 			DeliverySessionV2:      &DeliverySessionV2{SessionID: attempt.SessionID},
@@ -165,7 +166,8 @@ func newMessageDeliveriesV2(attempts []model.MessageDelivery) []messageDeliveryV
 		return nil
 	}
 	answered := make([]messageDeliveryV2, len(attempts))
-	for index, attempt := range attempts {
+	for index := range attempts {
+		attempt := &attempts[index]
 		answered[index] = messageDeliveryV2{
 			MessageID: attempt.MessageID, Attempt: attempt.Attempt, Delivery: &attempt.Delivery, SessionID: &attempt.SessionID,
 			DeliveryEnvelopeV2:  &DeliveryEnvelopeV2{EnvelopeID: attempt.EnvelopeID},
@@ -408,7 +410,8 @@ func newArtifactBlocksV2(blocks *[]model.ArtifactBlock) *[]artifactBlockV2 {
 	if *blocks != nil {
 		answered = make([]artifactBlockV2, len(*blocks))
 	}
-	for index, block := range *blocks {
+	for index := range *blocks {
+		block := &(*blocks)[index]
 		answered[index] = artifactBlockV2{
 			ID: &block.ID, Type: block.Type, From: block.From, To: block.To, Token: &block.Token, References: &block.References,
 			Attributes: block.Attributes, Table: newBlockTableV2(block.Table), Embedding: block.Embedding,
@@ -426,12 +429,14 @@ func newBlockTableV2(table *model.BlockTable) *blockTableV2 {
 	if table.Rows != nil {
 		answered.Rows = make([]blockTableRowV2, len(table.Rows))
 	}
-	for index, row := range table.Rows {
+	for index := range table.Rows {
+		row := &table.Rows[index]
 		answered.Rows[index] = blockTableRowV2{ID: &row.ID, Index: row.Index}
 		if row.Cells != nil {
 			answered.Rows[index].Cells = make([]blockTableCellV2, len(row.Cells))
 		}
-		for column, cell := range row.Cells {
+		for column := range row.Cells {
+			cell := &row.Cells[column]
 			answered.Rows[index].Cells[column] = blockTableCellV2{ID: &cell.ID, Row: cell.Row, Column: cell.Column, Header: cell.Header, Text: cell.Text}
 		}
 	}

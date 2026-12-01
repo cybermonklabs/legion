@@ -388,20 +388,42 @@ const (
 // cutAnyValue is the placeholder of a filter's element that names a value, not none.
 const cutAnyValue = "<value>"
 
+// cutElementKey is the key text, an element as cutElement writes one, names and the way it is
+// written, as far as the text alone tells: cutFormBare for "no <key>, <key>...", key the keys as
+// written; cutFormRepeated for "<key> twice"; and cutFormKey for "<key>" and "<key>=<value>"
+// alike, key the text before any "=", whose form compileCutElement reads off the row's query.
+func cutElementKey(text string) (key string, form cutElementForm) {
+	if rest, bare := strings.CutPrefix(text, "no "); bare {
+		return rest, cutFormBare
+	}
+	if key, repeated := strings.CutSuffix(text, " twice"); repeated {
+		return key, cutFormRepeated
+	}
+	key, _, _ = strings.Cut(text, "=")
+	return key, cutFormKey
+}
+
+// takesEnumValues reports whether the key's elements are the values of its enum (cutElement): a
+// key with an enum that is no sort.
+func (field queryField) takesEnumValues() bool {
+	return len(field.enum) > 0 && field.kind != querySortValue
+}
+
 // compileCutElement reads text, an element as cutElement writes one, against schema, the row's
 // query, and refuses one the query does not take.
 func compileCutElement(schema v2QuerySchema, text string) (cutElement, error) {
 	element := cutElement{text: text}
-	if rest, bare := strings.CutPrefix(text, "no "); bare {
-		element.form, element.keys = cutFormBare, strings.Split(rest, ", ")
+	key, form := cutElementKey(text)
+	switch form {
+	case cutFormBare:
+		element.form, element.keys = cutFormBare, strings.Split(key, ", ")
 		for _, key := range element.keys {
 			if _, declared := schema.field(key); !declared {
 				return cutElement{}, fmt.Errorf("%q names the key %q, which the query does not declare", text, key)
 			}
 		}
 		return element, nil
-	}
-	if key, repeated := strings.CutSuffix(text, " twice"); repeated {
+	case cutFormRepeated:
 		field, declared := schema.field(key)
 		if !declared || field.kind != queryList || field.comma {
 			return cutElement{}, fmt.Errorf("%q names %q, which is no key the query repeats (a list that is no comma list)", text, key)
@@ -409,9 +431,9 @@ func compileCutElement(schema v2QuerySchema, text string) (cutElement, error) {
 		element.form, element.field = cutFormRepeated, field
 		return element, nil
 	}
-	key, value, valued := strings.Cut(text, "=")
+	_, value, valued := strings.Cut(text, "=")
 	field, declared := schema.field(key)
-	takesValues := field.kind == queryFilterValue || (len(field.enum) > 0 && field.kind != querySortValue)
+	takesValues := field.kind == queryFilterValue || field.takesEnumValues()
 	switch {
 	case !declared:
 		return cutElement{}, fmt.Errorf("%q names the key %q, which the query does not declare", text, key)
@@ -588,7 +610,7 @@ func deriveV2Cuts(declared []routeDecl, rows []routeRow) (map[string]v2Cut, []st
 				elementsOf[name] = append(elementsOf[name], element)
 				members, byMembers := cutMembersAnsweredBy[name][element]
 				if byMembers && kinds[members] != asOfAnswers {
-					faults = append(faults, "GET /api/v2"+row.Pattern+": "+element+" answers at a cut as "+members+
+					faults = append(faults, row.Method+" "+versionPrefix(apiV2)+row.Pattern+": "+element+" answers at a cut as "+members+
 						" answers its members (cutMembersAnsweredBy), and "+members+" is not of kind asOfAnswers")
 				}
 				if !answered[element] && !(byMembers && kinds[members] == asOfAnswers) {
@@ -636,7 +658,7 @@ func successorElements(schema v2QuerySchema, query string) ([]string, []string, 
 			elements = append(elements, key+"="+queryNone)
 		case field.kind == queryFilterValue:
 			elements = append(elements, key+"="+cutAnyValue)
-		case len(field.enum) > 0 && field.kind != querySortValue:
+		case field.takesEnumValues():
 			for member := range strings.SplitSeq(value, ",") {
 				if !slices.Contains(field.enum, member) {
 					return nil, nil, fmt.Errorf("%s takes no value %q", key, member)
@@ -656,7 +678,7 @@ func fieldElements(field queryField) []string {
 	switch {
 	case field.kind == queryFilterValue:
 		return []string{field.key + "=" + queryNone, field.key + "=" + cutAnyValue}
-	case len(field.enum) > 0 && field.kind != querySortValue:
+	case field.takesEnumValues():
 		elements := make([]string, len(field.enum))
 		for index, value := range field.enum {
 			elements[index] = field.key + "=" + value
@@ -701,8 +723,8 @@ func applyAsOfPolicy(table []apiRoute, declared []routeDecl) []string {
 		}
 		var refused []string
 		for _, element := range row.Read.Refuses {
-			key, _, _ := strings.Cut(element, "=")
-			if strings.HasPrefix(element, "no ") || (!strings.HasSuffix(element, " twice") && slices.Contains(cut.formKeys, key)) {
+			key, form := cutElementKey(element)
+			if form == cutFormBare || (form != cutFormRepeated && slices.Contains(cut.formKeys, key)) {
 				refused = append(refused, element)
 			}
 		}

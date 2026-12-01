@@ -716,7 +716,9 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		WriteJSON(w, http.StatusOK, newPage(newIssueSummariesV2(issues), total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(newIssueSummariesV2(issues), filters.pageQuery))
+	// The page is cut from the rows first, so only its own rows are converted.
+	listed := pageOf(issues, filters.pageQuery)
+	WriteJSON(w, http.StatusOK, mapPage(listed, newIssueSummariesV2(listed.Items)))
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
@@ -1134,7 +1136,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		checks[index] = newCheckV2(check, comparedNothingV2(r.Context(), reader, check))
 	}
 	WriteJSON(w, http.StatusOK, issueChecksV2{
-		page:  page[checkV2]{Items: checks, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset},
+		page:  mapPage(listed, checks),
 		Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
 }
