@@ -18,8 +18,8 @@
 // where the key found it (`readThePage` in progressive-build.ts). The row holds the build to
 // leaving the stored text and the caret where the same keys leave them with no build running.
 //
-// The rows read the text from the markdown the server holds and from nothing else: the store is
-// what the reader loses.
+// The rows read the text from the markdown the server holds: the store is what the reader loses.
+// The first row also reads the editor's text, but only to wait for the typed word to reach it.
 import { expect, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject, getArtifactText } from "./api";
@@ -365,7 +365,8 @@ function theCaretIn(page: Page, id: string): Promise<Caret> {
 // it. The row presses the same keys in two paragraphs of the same shape: in one while the build
 // runs, the document long enough and the renderer slowed so that it runs on through every key,
 // and in the other once the build has ended. The server must store both paragraphs changed
-// alike, and the caret must stand at the same place in each.
+// alike, as the keys leave a paragraph (`afterTheKeys`), and the caret must stand at the same
+// place in each.
 //
 // The throttle is Chromium's (`Emulation.setCPUThrottlingRate`), and no other engine the suite
 // runs has one.
@@ -439,6 +440,9 @@ test("keys pressed through the build of a long document leave its text and caret
       throughTheBuild,
       "the keys left the caret through the build other than where they leave it with no build"
     ).toEqual(withNoBuild);
+    // Read from the store, both paragraphs at once: a write of the build that dropped or moved a
+    // typed character could still leave the caret three characters in.
+    await theServerHolds(issue.primary_artifact_id, ledger(DURING_THE_BUILD, WITH_NO_BUILD));
   } finally {
     await alice.close();
   }
