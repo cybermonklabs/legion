@@ -737,17 +737,18 @@ func TestARepeatOfTheOwnersTakenReportIsAlreadyRecorded(t *testing.T) {
 }
 
 // A report the owner corrects in its commit, or sends again after its tree's generation moved, is a
-// report of its own, which the workflow judges, never one answered HANDOFF_ALREADY_RECORDED: on
-// `implementer:owner reviewer`, with GitHub's list of the branch's open pull requests failing, the
-// owner's report of step 1 is taken with no pull request recorded, so run 1 of step 1 stays open.
+// report of its own, which the workflow judges, never one answered HANDOFF_ALREADY_RECORDED by the
+// key of the report before it: on `implementer:owner reviewer`, with GitHub's list of the branch's
+// open pull requests failing, the owner's report of step 1 is taken with no pull request recorded,
+// so run 1 of step 1 stays open, and its record is spent.
 //
-//  1. The same record at the same version with another commit is taken, and only that report sent
-//     again is answered HANDOFF_ALREADY_RECORDED.
+//  1. The same record at the same version with another commit reaches the workflow, which refuses
+//     the spent record HANDOFF_NOT_NEW.
 //  2. On a child, the same report sent again after its root's generation rose, as a re-admission
-//     raises it while the child keeps its own, is taken.
+//     raises it while the child keeps its own, reaches the workflow the same way.
 //
-// The controls: the key without the commit fails row 1 at the corrected report, and the key without
-// the tree's generation fails row 2 at the report after the rise.
+// The controls: the key without the commit answers row 1 HANDOFF_ALREADY_RECORDED, and the key
+// without the tree's generation answers row 2 so.
 func TestACorrectedOwnersReportIsAReportOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const other = "c0de0000000000000000000000000000000000aa"
@@ -774,8 +775,7 @@ func TestACorrectedOwnersReportIsAReportOfItsOwn(t *testing.T) {
 		}
 		answered(t, completeStep(h, report(headSHA)))
 		assertRunOpen(t, h, key, taskStep("a", 1), 1)
-		answered(t, completeStep(h, report(other)))
-		refused(t, completeStep(h, report(other)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+		refused(t, completeStep(h, report(other)), http.StatusConflict, "HANDOFF_NOT_NEW")
 		assertRunOpen(t, h, key, taskStep("a", 1), 1)
 	})
 	t.Run("2 the tree's generation rose", func(t *testing.T) {
@@ -799,7 +799,7 @@ func TestACorrectedOwnersReportIsAReportOfItsOwn(t *testing.T) {
 		answered(t, completeStep(h, report()))
 		assertRunOpen(t, h, child, taskStep("a", 1), 1)
 		setIssue(t, h, root, func(issue *record.Issue) { issue.Generation = 2 })
-		answered(t, completeStep(h, report()))
+		refused(t, completeStep(h, report()), http.StatusConflict, "HANDOFF_NOT_NEW")
 		assertRunOpen(t, h, child, taskStep("a", 1), 1)
 	})
 }

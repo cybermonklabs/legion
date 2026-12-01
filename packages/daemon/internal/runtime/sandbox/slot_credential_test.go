@@ -368,13 +368,16 @@ func TestACheckThatReachesNoAnswerWaits(t *testing.T) {
 // The App a slot is written for on request is the App of the step's role on the slot's own issue:
 // on the rig's issue, whose plan defines coder of the type implementation and prober of the type
 // testing, WriteSlotCredential of the architect while it does coder writes the implement App's
-// lease and while it does prober the review App's, read on the issue the slot's Secret records.
+// lease and while it does prober the review App's, read on the issue the slot's Secret records. The
+// architect's slot has a launcher that answers a credential check: on one that cannot, the slot
+// keeps the owner's own App (slotActsAs).
 func TestASlotCredentialIsTheAppOfTheStepsRoleOnItsIssue(t *testing.T) {
 	t.Parallel()
 	var acting atomic.Value
 	g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue), actingOwner(&acting))
 	g.spawn(rootSpec(t))
 	storeOwner(g)
+	connectChecking(t, g, rootToken, true, "")
 	sandbox := SandboxName(rootToken)
 	for _, tc := range []struct {
 		role   claim.Role

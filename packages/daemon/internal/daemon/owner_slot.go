@@ -115,7 +115,7 @@ func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner c
 	}
 	if !own {
 		if r.slotCannotCheck(row.Issue, owner) {
-			r.supervisor.slotChecks.asked(owner, true, r.now())
+			r.supervisor.slotChecks.asked(owner, true, r.at())
 			return fmt.Errorf("%w: %s's %s %d waits for its slot to hold the App of %s: %w", waits, owner, what, row.ID, role, runtime.ErrAwaitsPodUpdate)
 		}
 		if err := slots.WriteSlotCredential(ctx, owner); errors.Is(err, wait.ErrWaiting) {
@@ -126,7 +126,7 @@ func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner c
 	}
 	err = slots.SlotHoldsCredential(ctx, owner, role)
 	checkless := errors.Is(err, runtime.ErrAwaitsPodUpdate)
-	r.supervisor.slotChecks.asked(owner, checkless && !own, r.now())
+	r.supervisor.slotChecks.asked(owner, checkless && !own, r.at())
 	switch {
 	case err == nil || own && checkless:
 		return nil

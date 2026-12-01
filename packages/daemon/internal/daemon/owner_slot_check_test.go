@@ -46,6 +46,7 @@ func ownerCheckBootReading(t *testing.T, r *ownerHoldRig) runtime.DriftReasons {
 	s := &supervision{cfg: config.Config{Project: "LEGION"}, plan: plan{project: "legion"}, log: quietLogger(), runtime: sup.deps.Runtime, supervisor: sup}
 	group := []supervise.Claim{{Token: r.owner, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
 		State: supervise.StateWorking, Locator: podUpdateLocator(r.owner, "LEGION-1", "pod-1")}}
+	r.rt.ScriptIssuePod("LEGION-1", "pod-1")
 	reader, ok := sup.deps.Runtime.(runtime.IssuePodDriftReader)
 	if !ok {
 		t.Fatal("the runtime reads no pod's drift by its issue")

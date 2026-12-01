@@ -88,6 +88,15 @@ func (s *supervision) clockNow() time.Time {
 	return s.plan.clock.Now()
 }
 
+// at is the moment of the outbox's own clock (now), which the waits it records and reads are dated
+// by, and the wall clock where a test that builds the outbox by hand leaves it unset.
+func (r *outbox) at() time.Time {
+	if r.now == nil {
+		return time.Now()
+	}
+	return r.now()
+}
+
 // ownerCheckWait is one owner's wait that stands, as slotCheckWaits.of answers it.
 type ownerCheckWait struct {
 	owner claim.Token
