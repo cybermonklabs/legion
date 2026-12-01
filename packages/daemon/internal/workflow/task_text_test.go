@@ -410,72 +410,39 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	}
 }
 
-// laterTextTasks composes, with the writers' own code, the start tasks the tests of a later text
-// in a stored task read (WithTaskText): the tasks of LEGION-208, whose task a runs an
-// implementer's, a tester's and a reviewer's step, each working copy at /work, with the
-// implementer's handoff recorded and a reviewer who reviewed a head in an earlier round.
-type laterTextTasks struct{ t *testing.T }
-
-// dir places every working copy of the tasks at /work.
-func (laterTextTasks) dir(string, ghrepo.Repository, claim.Role) string { return "/work" }
-
-// composed is the task compose writes for a start in phase p whose task's block holds text, before
-// any sentence a send or a return adds to it.
-func (f laterTextTasks) composed(p phase.Phase, text string, compose func(record.Issue, Standing) string) string {
-	f.t.Helper()
-	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: p}
-	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "tester"},
-		{Task: "a", Position: 3, Role: "reviewer"}}
-	line := []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Retro, phase.Merging}
-	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
-	at, err := standingText(issue, f.dir, Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: line}, rows)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return compose(issue, at)
-}
-
-// unplanned is the task compose writes for a start in phase p of LEGION-208 with no plan rows, a
-// task that names no task's text.
-func (f laterTextTasks) unplanned(p phase.Phase, compose func(record.Issue, Standing) string) string {
-	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: p}
-	return compose(issue, WorkingCopy(issue, f.dir))
-}
-
-// start is the composer of a start's task with reason, as a transition composes it (task), on the
-// implementer's handoff and pull request #42.
-func (laterTextTasks) start(reason string) func(record.Issue, Standing) string {
-	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
-	return func(issue record.Issue, at Standing) string {
-		return task(issue, at, handoff, &record.PullRequest{Number: 42}, reason)
-	}
-}
-
-// round is work, a start's task in phase p, with the reviewer's round where p is the reviewer's
-// (namingTheReviewRound), and as it is in every other phase.
-func (laterTextTasks) round(p phase.Phase, work string) string {
-	reviewer := record.PhaseRow{Role: claim.RoleReviewer, ReviewedHead: "1111111111111111111111111111111111111111", Entry: 3, EntryTask: "the entry's task"}
-	return namingTheReviewRound(work, RoleFor(p), p, reviewer)
-}
-
-// A start's task a store keeps takes a later version's text of its task in place of its owner's
-// part, and nothing else of it moves (WithTaskText): the daemon's lines before the part, a reason
-// that quotes the sentence that opens the owner's part and a fence as long as the owner's, and a
-// reviewer's round after the part stay as they were, so the task is the one the start would
-// compose with the later text. A start, a resume and the retro's task each take it. A task that
-// holds the later text already is answered as it is, and so is a task with no owner's part: the
-// merger's, and one of an issue with no plan rows.
+// A start's task a store keeps takes a later version's text of its task in place of the owner's
+// part it ends with, and nothing else of it moves (WithTaskText): the daemon's lines before it, a
+// reason that quotes the sentence that opens the owner's part and a fence as long as the owner's,
+// and a reviewer's round after it stay as they were, so the task is the one the start would compose
+// with the later text. A start, a resume and the retro's task each take it. A task that holds the
+// later text already is answered as it is, and so is a task with no owner's part: the merger's,
+// and one of an issue with no plan rows.
 func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	t.Parallel()
 	const was = "Build the widget.\n````\nThe owner's own fence.\n````"
 	const now = "Build the widget, and its manual."
-	tasks := laterTextTasks{t}
+	dir := func(string, ghrepo.Repository, claim.Role) string { return "/work" }
+	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
+	walk := func(text string) Walk {
+		return Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}}
+	}
+	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
+	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
+	reviewer := record.PhaseRow{Role: claim.RoleReviewer, ReviewedHead: "1111111111111111111111111111111111111111", Entry: 3, EntryTask: "the entry's task"}
 	// The fence of was's text is five backticks long, and the reason quotes the opening sentence
 	// before a fence of the same length, which only the owner's own part may be read as.
-	start := tasks.start("the owner quoted" + ownersSentence + "`````\nnot the owner's part\n`````\nin its reason")
+	reason := "the owner quoted" + ownersSentence + "`````\nnot the owner's part\n`````\nin its reason"
 	composed := func(p phase.Phase, text string, compose func(record.Issue, Standing) string) string {
 		t.Helper()
-		return tasks.round(p, tasks.composed(p, text, compose))
+		issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: p}
+		at, err := standingText(issue, dir, walk(text), rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, reviewer)
+	}
+	start := func(issue record.Issue, at Standing) string {
+		return task(issue, at, handoff, &record.PullRequest{Number: 42}, reason)
 	}
 	for _, tc := range []struct {
 		name    string
@@ -518,139 +485,10 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	if got := WithTaskText(unlabelled, now); got != unlabelled || HoldsTaskText(unlabelled) {
 		t.Fatalf("WithTaskText of a task whose fenced text has no label = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(unlabelled))
 	}
-	today := tasks.unplanned(phase.Implementing, start)
+	unplanned := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Implementing}
+	today := task(unplanned, WorkingCopy(unplanned, dir), handoff, nil, reason)
 	if got := WithTaskText(today, now); got != today || HoldsTaskText(today) {
 		t.Fatalf("WithTaskText of the task of an issue with no plan rows = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(today))
-	}
-}
-
-// A start's task takes a later version's text in place of its owners part whatever the daemon's
-// own sentences follow that part, each as its one writer adds it and in any order and number: the
-// reviewer's round (namingTheReviewRound), the base-merge sentence of a parent's testing task
-// (withBaseMergeRun, baseMergeSentence), and the sentence that names the children that merged
-// during a wait (returnTask, withMergedChildren). A worker stopped in its phase twice comes back
-// with two merged-children sentences, and a parent's testing start after a return adds the
-// base-merge sentence after the return's; the base-merge sentence before a merged-children
-// sentence is no task a path writes, and stands here as a guard of any order. The rewrite keeps
-// each sentence after the new part as it was, so the task is the one its composers write with the
-// later text, a text that holds a run of three backticks among them, which takes a fence of four.
-// A task whose words after the closing fence are no such sentence holds no owners part and is
-// answered as it is: a base-merge sentence in other words, as an earlier release could have
-// written it, words that open as the merged-children sentence does but are not its form, and a
-// merger's task whose reason quotes a labelled fenced block and goes on after it. So is a task
-// with no owners part that ends with the base-merge sentence, and a task that holds the later text
-// already, the same string.
-func TestAStoredTaskTakesALaterTextPastTheDaemonsSentencesAfterItsOwnersPart(t *testing.T) {
-	t.Parallel()
-	const (
-		was    = "Build the widget."
-		now    = "Build the widget, and its manual."
-		fenced = "Build the widget, and its manual:\n```\nwidget --help\n```"
-	)
-	tasks := laterTextTasks{t}
-	start := tasks.start("the reviewer asked again")
-	// started and resumed are a step's task of the phase p as a start and a resume compose it with
-	// text, before any sentence a send adds.
-	started := func(p phase.Phase, text string) string { return tasks.composed(p, text, start) }
-	resumed := func(p phase.Phase, text string) string { return tasks.composed(p, text, resumeText) }
-	// The daemon's sentences, each as its writer adds it to work: a return's for each of three
-	// waits, the start's of a parent's testing, and the reviewer's round.
-	first := mergedChildrenSentence("LEGION-208", []mergedChild{{key: "LEGION-301", pullRequest: 51}, {key: "LEGION-302", pullRequest: 52}})
-	second := mergedChildrenSentence("LEGION-208", []mergedChild{{key: "LEGION-303", pullRequest: 53}})
-	third := mergedChildrenSentence("LEGION-208", []mergedChild{{key: "LEGION-304", pullRequest: 54}})
-	returned := func(merged string) func(string) string {
-		return func(work string) string { return withMergedChildren(work, merged) }
-	}
-	baseMerge := func(work string) string { return work + baseMergeSentence }
-	round := func(work string) string { return tasks.round(phase.Reviewing, work) }
-
-	// Rows 1 to 9: each task, composed with the held text, takes the later one.
-	retold := []struct {
-		name    string
-		compose func(text string) string
-	}{
-		{"1 nothing after the fence", func(text string) string { return started(phase.Implementing, text) }},
-		{"2 the round", func(text string) string { return round(started(phase.Reviewing, text)) }},
-		{"3 the base-merge sentence", func(text string) string { return baseMerge(resumed(phase.Testing, text)) }},
-		{"4 the merged-children sentence", func(text string) string { return returned(first)(started(phase.Implementing, text)) }},
-		{"5 the merged-children sentence, then the base-merge sentence", func(text string) string {
-			return baseMerge(returned(first)(started(phase.Testing, text)))
-		}},
-		{"6 the merged-children sentence, then the round", func(text string) string {
-			return round(returned(first)(started(phase.Reviewing, text)))
-		}},
-		{"7 two merged-children sentences", func(text string) string {
-			return returned(second)(returned(first)(started(phase.Implementing, text)))
-		}},
-		{"8 three merged-children sentences", func(text string) string {
-			return returned(third)(returned(second)(returned(first)(started(phase.Implementing, text))))
-		}},
-		{"9 the base-merge sentence, a merged-children sentence, then the base-merge sentence", func(text string) string {
-			return baseMerge(returned(first)(baseMerge(started(phase.Testing, text))))
-		}},
-	}
-	for _, tc := range retold {
-		t.Run(tc.name, func(t *testing.T) {
-			before, want := tc.compose(was), tc.compose(now)
-			if before == want {
-				t.Fatalf("the task composed with each text = %q, want them to differ", before)
-			}
-			if got := WithTaskText(before, now); got != want || !HoldsTaskText(before) {
-				t.Fatalf("WithTaskText(%q) = %q, holding an owner's part %v,\nwant the task composed with the later text %q, true", before, got, HoldsTaskText(before), want)
-			}
-		})
-	}
-	five := retold[4].compose
-	t.Run("14 row 5 with the text it holds", func(t *testing.T) {
-		held := five(was)
-		if got := WithTaskText(held, was); got != held || unsafe.StringData(got) != unsafe.StringData(held) || !HoldsTaskText(held) {
-			t.Fatalf("WithTaskText(%q) with the text it holds = %q, holding an owner's part %v, want the same string, true", held, got, HoldsTaskText(held))
-		}
-	})
-	t.Run("15 row 5 with a later text that holds a run of three backticks", func(t *testing.T) {
-		before, want := five(was), five(fenced)
-		if !strings.HasSuffix(want, baseMerge(returned(first)("\n````\n"+fenced+"\n````\n"))) {
-			t.Fatalf("the task composed with %q = %q, want the text inside a fence of four backticks and both sentences after it", fenced, want)
-		}
-		if got := WithTaskText(before, fenced); got != want || !HoldsTaskText(before) {
-			t.Fatalf("WithTaskText(%q) = %q, holding an owner's part %v,\nwant the task composed with the later text %q, true", before, got, HoldsTaskText(before), want)
-		}
-	})
-
-	// Rows 10 to 13: no owners part, the task answered as it is.
-	earlier := baseMergeRun[:strings.Index(baseMergeRun, ";")] + "."
-	// The merger is told no text of the task's block, and its reason quotes a labelled block in a
-	// fence of three backticks, then goes on after the closing fence line.
-	merger := tasks.composed(phase.Merging, was, tasks.start("the operator quoted"+ownersSentence+"```\nthe quoted block\n```\n and asked for the merge after it"))
-	if strings.Contains(merger, "\n"+was+"\n") || !strings.Contains(merger, "\n```\n and asked for the merge after it.") {
-		t.Fatalf("the merger's task = %q, want no text of the task's block and a reason that goes on after its quoted fence", merger)
-	}
-	// The testing task of a parent with no plan rows names no task's text.
-	today := tasks.unplanned(phase.Testing, start)
-	for _, tc := range []struct {
-		name string
-		task string
-	}{
-		{"10 a base-merge sentence in other words", started(phase.Testing, was) + " " + earlier},
-		{"10 a merged-children sentence, then a base-merge sentence in other words", returned(first)(started(phase.Testing, was)) + " " + earlier},
-		{"11 a child that is no issue key", returned(mergedChildrenSentence("LEGION-208", []mergedChild{{key: "the widget", pullRequest: 51}}))(started(phase.Implementing, was))},
-		{"11 a parent that is no issue key", returned(mergedChildrenSentence("the root", []mergedChild{{key: "LEGION-301", pullRequest: 51}}))(started(phase.Implementing, was))},
-		{"11 a pull request numbered 0", returned(mergedChildrenSentence("LEGION-208", []mergedChild{{key: "LEGION-301", pullRequest: 0}}))(started(phase.Implementing, was))},
-		{"11 a pull request number with a leading zero", returned(strings.Replace(first, "#51", "#051", 1))(started(phase.Implementing, was))},
-		{"11 an item that names no pull request", returned(first + ", and the widget")(started(phase.Implementing, was))},
-		{"11 no closing period", started(phase.Implementing, was) + " " + first},
-		{"11 no closing period, then the base-merge sentence", baseMerge(started(phase.Testing, was) + " " + first)},
-		{"11 a merged-children sentence, then one with no closing period", returned(first)(started(phase.Implementing, was)) + " " + second},
-		{"11 a line break", returned(strings.Replace(first, ", ", ",\n", 1))(started(phase.Implementing, was))},
-		{"12 a merger's task whose reason quotes a labelled fenced block, then more text", merger},
-		{"13 a task with no owners part that ends with the base-merge sentence", baseMerge(today)},
-		{"13 a task with no owners part that ends with a merged-children sentence, then the base-merge sentence", baseMerge(returned(first)(today))},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := WithTaskText(tc.task, now); got != tc.task || HoldsTaskText(tc.task) {
-				t.Fatalf("WithTaskText(%q) = %q, holding an owner's part %v, want it whole, false", tc.task, got, HoldsTaskText(tc.task))
-			}
-		})
 	}
 }
 
@@ -829,6 +667,96 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Rows a to f of BET-2171's table (plan.md version 5), beside the rows of
+// TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine: the task's last line after the
+// closing fence is the daemon's, whatever its words, and the rewrite keeps it as it stands. A
+// parent's implementer start holds "Text one", composed by the daemon's own code. (a) A worker
+// stopped in its phase twice comes back on the task its first return gave it, so its last line
+// holds two merged-children sentences (returnTask twice); it takes the later text. (b) A last line
+// that holds a base-merge sentence in other words, as another release wrote it, takes the later
+// text and stays as it is. (c) Two lines after the closing fence are no owners part, and the task
+// is answered as it is. (d) A parent's testing task with no plan rows, which ends with the
+// base-merge sentence (withBaseMergeRun), holds no owners part. (e) The return's task as a testing
+// start sends it, a merged-children then a base-merge sentence on its last line, given the text it
+// holds, is the same string, no copy made. (f) The same task given a later text that holds a run
+// of three backticks takes it in a fence of four, its last line kept.
+func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
+	t.Parallel()
+	const one, two = "Text one", "Text two"
+	const fenced = "Text two:\n```\nwidget --help\n```"
+	pool := migratedPool(t)
+	engine, _ := loggedEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "version 1", apply(planID(key, gen, 1),
+		ownersPlan(t, key, gen, 1, givenTask(t, one, "implementer", "tester", "reviewer"))))
+	mirrorChild(t, pool, cwChild, key, "done", 1)
+	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+	start := lastStart(t, pool, key, claim.RoleImplementer)
+	if !strings.HasSuffix(start, "\n"+one+"\n```\n") {
+		t.Fatalf("the implementer's start = %q, want it to end with its owner's part holding %q", start, one)
+	}
+	stepChild(t, pool, cwChild, phase.Done, nil)
+	seedChildPR(t, pool, record.PullRequestMerged)
+	var twice, sent, unplanned string
+	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
+		once, err := engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false)
+		if err != nil {
+			return err
+		}
+		held.Task = once
+		if twice, err = engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false); err != nil {
+			return err
+		}
+		inTesting := issue
+		inTesting.Phase = phase.Testing
+		if sent, err = engine.withBaseMergeRun(ctx, tx, inTesting, once); err != nil {
+			return err
+		}
+		bare := record.Issue{Key: key, Title: "root", Phase: phase.Testing}
+		unplanned, err = engine.withBaseMergeRun(ctx, tx, inTesting, task(bare, WorkingCopy(bare, nil), record.PhaseRow{}, nil, "the reviewer asked again"))
+		return err
+	})
+	// retold is task with text in place of "Text one" in its owner's part, in the fence the
+	// daemon's own writer gives it (ownersText), and every other byte as it stood.
+	retold := func(task, text string) string {
+		return strings.Replace(task, "\n```\n"+one+"\n```\n", "\n"+ownersText(text)[len(ownersSentence):], 1)
+	}
+	if _, after, _ := strings.Cut(twice, "\n"+one+"\n```\n"); strings.Count(after, " merged during the wait: ") != 2 || strings.Contains(after, "\n") {
+		t.Fatalf("the task of a worker stopped twice = %q, want its last line to hold two merged-children sentences", twice)
+	}
+	if _, after, _ := strings.Cut(sent, "\n"+one+"\n```\n"); !strings.HasSuffix(after, " "+baseMergeRun) || !strings.Contains(after, " merged during the wait: ") {
+		t.Fatalf("the return's task as a testing start sends it = %q, want a merged-children then a base-merge sentence on its last line", sent)
+	}
+	if !strings.HasSuffix(unplanned, " "+baseMergeRun) {
+		t.Fatalf("the testing task of a parent with no plan rows = %q, want it to end with the base-merge sentence", unplanned)
+	}
+	earlier := baseMergeRun[:strings.Index(baseMergeRun, ";")] + "."
+	for _, tc := range []struct {
+		name, task, text, want string
+		holds                  bool
+	}{
+		{"a two merged-children sentences", twice, two, retold(twice, two), true},
+		{"b a base-merge sentence in other words", start + " " + earlier, two, retold(start+" "+earlier, two), true},
+		{"c two lines after the closing fence", start + "one line\nand another", two, start + "one line\nand another", false},
+		{"d no owners part, ending with the base-merge sentence", unplanned, two, unplanned, false},
+		{"f a later text that holds a run of three backticks", sent, fenced, retold(sent, fenced), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := WithTaskText(tc.task, tc.text); got != tc.want || HoldsTaskText(tc.task) != tc.holds {
+				t.Fatalf("WithTaskText(%q) = %q, holding an owner's part %v,\nwant %q, %v", tc.task, got, HoldsTaskText(tc.task), tc.want, tc.holds)
+			}
+		})
+	}
+	t.Run("e the text the task holds", func(t *testing.T) {
+		if got := WithTaskText(sent, one); got != sent || unsafe.StringData(got) != unsafe.StringData(sent) || !HoldsTaskText(sent) {
+			t.Fatalf("WithTaskText(%q) with the text it holds = %q, holding an owner's part %v, want the same string, true", sent, got, HoldsTaskText(sent))
+		}
+	})
 }
 
 // loggedLine is the line of logged that holds each of parts, "" where none does.

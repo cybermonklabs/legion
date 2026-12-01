@@ -1501,11 +1501,6 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, issue record.Issue
 // the parent on.
 const baseMergeRun = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference."
 
-// baseMergeSentence is the base-merge sentence (baseMergeRun) in the one form a start adds it at
-// the end of a task, after a space (withBaseMergeRun), and the one form the send-time rewrite of a
-// task's text cuts off the task's end to find its owners part (ownersPart).
-const baseMergeSentence = " " + baseMergeRun
-
 // withBaseMergeRun is work, the task composed for a start of a phase worker on issue, as the start
 // sends it: with the base-merge sentence (baseMergeRun) added at its end where issue is a parent in
 // testing, and as it stands otherwise. A parent is an issue with a Dispatch child of any status in
@@ -1524,10 +1519,6 @@ const baseMergeSentence = " " + baseMergeRun
 // earlier one in either. An architect's task takes no sentence: enter calls this for a phase
 // worker alone, restart starts no architect, and the phases an architect works, admitted and
 // accepting, are not testing.
-//
-// The sentence stands after the owners part where work holds one (ownersText), and the send-time
-// rewrite of the task's text reads past it by its exact words (baseMergeSentence, ownersPart), so
-// a task whose sentence after that part is worded otherwise is sent as it was kept.
 func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, work string) (string, error) {
 	if issue.Phase != phase.Testing {
 		return work, nil
@@ -1539,7 +1530,7 @@ func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.I
 	if !parent {
 		return work, nil
 	}
-	return work + baseMergeSentence, nil
+	return work + " " + baseMergeRun, nil
 }
 
 // HeldNotice is the notice of issue's hold as its architect answers one, with a retry or an

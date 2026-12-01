@@ -19,10 +19,10 @@ import (
 // the claim of the step that runs then holds the start task it was given: waiting for its send, or
 // taken back from a turn its process could not finish and sent again to the relaunched agent, a
 // fresh session among them. That send carries the text the plan holds now, by the one rewrite of a
-// start's task for a later text (workflow.WithTaskText), which finds the task's owner's part at its
-// end or followed by the daemon's own sentences alone (the merged-children, base-merge and review
-// round sentences). The version writes no stored start task, and the send of a stored one (an owed
-// entry's, record.PhaseRow.EntryTask) is a start the claim's machine sends through here as well.
+// start's task for a later text (workflow.WithTaskText), which keeps the daemon's line after the
+// task's owner's part as it stands. The version writes no stored start task, and the send of a
+// stored one (an owed entry's, record.PhaseRow.EntryTask) is a start the claim's machine sends
+// through here as well.
 // The other send of a task that takes the text is the outbox's publish of an owner-step notice
 // (deliverNotice), which takes it by the same read and rewrite (withTextInForce).
 //
