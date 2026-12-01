@@ -971,7 +971,7 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
 // returns nil when the list fails, and each relay then reads its own consumer; a list the NATS
 // user may not make is logged once.
 func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
-	ctx, cancel := m.clk().WithTimeout(m.ctx, sessionConsumerCallTimeout)
+	ctx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
 	switch {
@@ -1097,7 +1097,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if listed := run.listed; listed != nil {
 		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
-		callCtx, cancel := m.clk().WithTimeout(ctx, sessionConsumerCallTimeout)
+		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 		defer cancel()
 		filter, _, ok := m.storedFilter(callCtx, sessionID)
 		if !ok {
@@ -1132,7 +1132,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
 	at := m.delivery.mark()
-	callCtx, cancel := m.clk().WithTimeout(ctx, sessionConsumerCallTimeout)
+	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	filter, revision, ok := m.storedFilter(callCtx, sessionID)
 	if !ok {
@@ -1517,7 +1517,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 // alone kept would be lost with a move.
 func (m *sessionRelays) noteRepositoryGap(ctx context.Context, sessionID string) (string, error) {
 	mark := id.New()
-	writeCtx, cancel := m.clk().WithTimeout(ctx, repositoryGapWriteTimeout)
+	writeCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, repositoryGapWriteTimeout)
 	defer cancel()
 	if err := m.sessions.SetRepositoryGap(writeCtx, sessionID, mark); err != nil {
 		return "", err
@@ -1574,7 +1574,7 @@ func (m *sessionRelays) repositoryGapSent(ctx context.Context, sessionID, mark s
 	if entry, _ := m.sessions.Lookup(sessionID); entry.RepositoryGap == "" {
 		return
 	}
-	writeCtx, cancel := m.clk().WithTimeout(ctx, repositoryGapWriteTimeout)
+	writeCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, repositoryGapWriteTimeout)
 	defer cancel()
 	if err := m.sessions.ClearRepositoryGap(writeCtx, sessionID, mark); err != nil {
 		m.logger.Warn("edge listener could not clear the session's repository gap on its entry; its next relay run sends the mark again",

@@ -1762,7 +1762,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, answeredClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}

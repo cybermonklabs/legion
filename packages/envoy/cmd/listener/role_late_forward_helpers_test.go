@@ -63,7 +63,7 @@ func newLateForwardRig(t *testing.T) (*crashRig, string) {
 // listener reads the stream's own time for each (crashRig.storedAt).
 func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(rig.t, bus.WithReplicas(1))...)
 	if err != nil {
 		rig.t.Fatalf("connect listener %s: %v", machine, err)
 	}
@@ -311,7 +311,7 @@ func countStoredMatching(t *testing.T, rig *crashRig, subject string, matches fu
 	t.Helper()
 	count := 0
 	for next := uint64(1); ; {
-		stored, err := rig.harness.client.NextStoredMessage(t.Context(), subject, next)
+		stored, err := rig.harness.client.NextStoredMessage(testwait.Context(t), subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return count
 		}
