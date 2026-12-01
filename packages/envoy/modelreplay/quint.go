@@ -4,8 +4,11 @@ package modelreplay
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +28,7 @@ const installHint = "Install with `bash .github/actions/install-model-tools/inst
 type QuintRunner struct {
 	root, binary, home, version, evaluator string
 	env                                    []string
+	binaryDigest, evaluatorDigest          string
 }
 
 // Quint finds and checks the pinned CLI and evaluator. Missing tools are test failures.
@@ -70,7 +74,32 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if _, err := exec.LookPath(path); err != nil {
 		return QuintRunner{}, fmt.Errorf("QUINT_HOME lacks the executable pinned evaluator %s: %w", path, err)
 	}
-	return QuintRunner{root: root, binary: binary, home: home, version: version, evaluator: evaluator}, nil
+	binaryDigest, err := executableDigest(binary)
+	if err != nil {
+		return QuintRunner{}, err
+	}
+	evaluatorDigest, err := executableDigest(path)
+	if err != nil {
+		return QuintRunner{}, err
+	}
+	return QuintRunner{
+		root: root, binary: binary, home: home, version: version, evaluator: evaluator,
+		binaryDigest: binaryDigest, evaluatorDigest: evaluatorDigest,
+	}, nil
+}
+
+// Executables are hashed once per runner and must remain unchanged while it is in use.
+func executableDigest(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("hash executable %s: %w", path, err)
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return "", fmt.Errorf("hash executable %s: %w", path, err)
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 func repoRoot() (string, error) {
