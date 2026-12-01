@@ -37,8 +37,8 @@ import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
 
 /** The seeded issue the fixtures were read from, and its project. */
-export const KEY = "PDFD720CB-1";
-export const ISSUE = { ...issueDetails(), key: KEY, project: "PDFD720CB" };
+export const KEY = "P45649706-1";
+export const ISSUE = { ...issueDetails(), key: KEY, project: "P45649706" };
 
 /** The address of Threads, and of the record `id`. */
 export function threadsAt(id?: string): string {
@@ -64,22 +64,22 @@ export interface SentReads {
 export function answerThreads(pages: PageAnswers = {}): SentReads {
   const sent: SentReads = { agents: 0, asks: 0, comments: 0, limited: 0, messages: 0, unread: 0 };
   answerRequests(
-    http.get("/api/v1/issues/:key/comments", ({ request }) => {
+    http.get("/api/v2/issues/:key/comment-threads", ({ request }) => {
       sent.comments += 1;
       if (new URL(request.url).searchParams.has("before")) {
         return Response.json(commentsInBeforeBody);
       }
       return Response.json(pages.comments?.() ?? commentsInBody);
     }),
-    http.get("/api/v1/issues/:key/messages", ({ request }) => {
-      if (new URL(request.url).searchParams.get("person") === "none") {
+    http.get("/api/v2/issues/:key/message-threads", ({ request }) => {
+      if (new URL(request.url).searchParams.get("with_person") === "false") {
         sent.agents += 1;
         return Response.json(messagesNoneAuthorBody);
       }
       sent.messages += 1;
       return Response.json(pages.messages?.() ?? messagesInBody);
     }),
-    http.get("/api/v1/issues/:key/asks", () => {
+    http.get("/api/v2/issues/:key/ask-threads", () => {
       sent.asks += 1;
       return Response.json(pages.asks?.() ?? asksThreadBody);
     }),

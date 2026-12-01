@@ -66,7 +66,7 @@ async function awaitWaitingDecision(key: string, decisionsAreNodes: boolean): Pr
     const read = await getIssueDecisions(key);
     const waits = decisionsAreNodes
       ? "entries" in read && Array.isArray(read.entries) && read.entries.some(nodeEntryWaits)
-      : (read.decisions ?? []).some(
+      : (read.items ?? []).some(
           (decision) => decision.waiting_review && (decision.links ?? []).length > 0
         );
     if (waits) return;

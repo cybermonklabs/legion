@@ -7,7 +7,7 @@ import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { CollaboratorV2, Message } from "../../../api/types";
+import type { CollaboratorV2, MessageWithTrees } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
@@ -38,7 +38,7 @@ const REVIEWER: CollaboratorV2 = {
     replaced_by: null,
     role: "reviewer",
     role_token: REVIEWER_TOKEN,
-    started_at: "2026-11-26T11:00:00Z",
+    started_at: "2026-12-01T02:00:00Z",
   },
   reasons: ["claimed"],
   session_id: "reviewer-session",
@@ -46,7 +46,7 @@ const REVIEWER: CollaboratorV2 = {
 };
 
 /** Dispatch's `201` to New thread's send. */
-const CREATED = messageCreatedBody as unknown as Message;
+const CREATED = messageCreatedBody as unknown as MessageWithTrees;
 
 const WORDS = "A new thread to the planner.";
 
@@ -87,13 +87,11 @@ function drawWithParties() {
   let recording = false;
   // Answered last, so it runs first: it notes the read and answers nothing, and the read goes on
   // to the handler that answers it.
-  for (const version of ["v1", "v2"]) {
-    answerRequests(
-      http.get(`/api/${version}/*`, ({ request }) => {
-        if (recording) reads.push(new URL(request.url).pathname);
-      })
-    );
-  }
+  answerRequests(
+    http.get("/api/v2/*", ({ request }) => {
+      if (recording) reads.push(new URL(request.url).pathname);
+    })
+  );
   const drawn = drawThreads(threadsAt());
   const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   return {
@@ -219,7 +217,7 @@ describe("New thread (R10, R11, R15)", () => {
   test("sending: a live party's message goes as its session takes a plain message, and the box holds the words with Send busy", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const answered = Promise.withResolvers<Message>();
+    const answered = Promise.withResolvers<MessageWithTrees>();
     const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
     try {
       await openNewThread(user);
@@ -293,12 +291,7 @@ describe("New thread (R10, R11, R15)", () => {
     const at = drawWithParties();
     const user = userEvent.setup();
     const create = spyOn(api, "createMessage").mockResolvedValue(CREATED as never);
-    const lookups = [
-      spyOn(api, "getMessageThread"),
-      spyOn(api, "getMessage"),
-      spyOn(api, "getComment"),
-      spyOn(api, "getAsk"),
-    ];
+    const lookups = [spyOn(api, "getMessage"), spyOn(api, "getComment"), spyOn(api, "getAsk")];
     try {
       await openNewThread(user);
       await user.click(option(STOPPED_ROLE) as HTMLElement);

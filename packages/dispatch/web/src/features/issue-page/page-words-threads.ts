@@ -80,9 +80,8 @@ export default {
       /** A choice's read that failed, beside its Retry (choice 7 of the plan): the comments', the
        *  messages' or the questions' page. */
       threads_unreadable: "Could not load the threads.",
-      /** A build that answers a thread page with the route's bare list, as one from before the
-       *  pages does while a release rolls out (`threadPageNotOffered`), which is not read
-       *  again. */
+      /** A build that answers a thread route `404 NO_ROUTE`, as one from before the thread routes
+       *  does while a release rolls out (`isOlderBuild`), which is not read again. */
       threads_older_build:
         "The server that answered cannot list threads yet, because a new release is in progress.",
       /** What the main column says for `/threads/<id>` whose id names no record of the issue

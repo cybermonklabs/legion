@@ -673,19 +673,21 @@ test("API client sends comment edits to their endpoint, and the reopen as the co
 });
 
 test("API client sends project default repository requests to their route", async () => {
-  const stub = stubFetch(() => Response.json({ project: "CORE", repo: "owner/repo" }));
+  const stub = stubFetch(() => Response.json({ default_repository: "owner/repo", key: "CORE" }));
   const settingsApi = createApiClient(stub.fetch);
 
-  await settingsApi.putProjectDefaultRepository("CORE", { repo: "owner/repo" }, keyed("put-1"));
-  await settingsApi.putProjectDefaultRepository("CORE", { repo: null }, keyed("put-2"));
+  await settingsApi.putProjectDefaultRepository("CORE", "owner/repo", keyed("put-1"));
+  await settingsApi.putProjectDefaultRepository("CORE", null, keyed("put-2"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["PUT", "/api/v1/projects/CORE/default-repository"],
-    ["PUT", "/api/v1/projects/CORE/default-repository"],
+    ["PATCH", "/api/v2/projects/CORE"],
+    ["PATCH", "/api/v2/projects/CORE"],
   ]);
   // A set names the repository, and a clear sends null rather than leaving the member out.
-  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({ repo: "owner/repo" });
-  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ repo: null });
+  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
+    default_repository: "owner/repo",
+  });
+  expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ default_repository: null });
 });
 
 test("API client sends architecture source requests to their routes", async () => {
@@ -1638,6 +1640,18 @@ const PAGED_BY_ITS_VIEW: Record<string, string> = {
   listMyAnswers:
     "takes its page from its caller: the Answers page (features/answers/AnswersPage.tsx) pages it " +
     "by `offset`",
+  listCommentThreads:
+    "takes its page from its caller: commentThreadsQuery (features/issue-page/threads/" +
+    "thread-reads.ts) pages it by `before`, the position of the last thread of the page above",
+  listMessageThreads:
+    "takes its page from its caller: messageThreadsQuery (features/issue-page/threads/" +
+    "thread-reads.ts) pages it by `before`, the position of the last thread of the page above",
+  listAskThreads:
+    "takes its page from its caller: askThreadsQuery (features/issue-page/threads/" +
+    "thread-reads.ts) pages it by `before`, the position of the last thread of the page above",
+  listPersonNodes:
+    "takes its page from its caller: the person page (features/people/PersonPage.tsx) pages it " +
+    "with `nextOffsetPage`",
   listMyThreads:
     "takes its page from its caller: dismissedThreadsQuery, myRepliesCountQuery and " +
     "myRepliesOwnerQuery (api/queries.ts)",

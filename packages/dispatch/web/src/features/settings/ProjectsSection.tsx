@@ -752,13 +752,15 @@ function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string 
       repo === null
         ? `${project}'s default repository cleared`
         : `${project}'s default repository ${repo}`,
-    method: "PUT",
+    method: "PATCH",
     project,
     queryKey: projectsQuery().queryKey,
-    save: (repo, bounds) => api.putProjectDefaultRepository(project, { repo }, bounds),
+    save: (repo, bounds) => api.putProjectDefaultRepository(project, repo, bounds),
     setting: "default-repository",
     store: (rows: ProjectV2[] | undefined, saved) =>
-      rows?.map((row) => (row.key === saved.project ? withDefaultRepo(row, saved.repo) : row)),
+      rows?.map((row) =>
+        row.key === saved.key ? withDefaultRepo(row, saved.default_repository ?? null) : row
+      ),
     what: "the default repository",
   });
 }

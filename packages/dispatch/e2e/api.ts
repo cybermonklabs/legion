@@ -1,5 +1,6 @@
-import { AGENT_STREAM_LIMITS, type paths as V1Paths } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import type {
+  DeclineAskStateInput,
   paths,
   ResolveAskStateInput,
   RetractResultStateInput,
@@ -367,46 +368,6 @@ function del<P extends PathsOf<"delete">>(
   return send(pattern, "DELETE", args, options);
 }
 
-// The routes main added to `/api/v1` after the `/api/v2` split, which the functions below that
-// name an `/api/v1` pattern still call there: the same projections of the `/api/v1` document
-// (`@legion/contracts`'s `paths`) as the ones above of the `/api/v2` document, so a route that
-// document no longer holds is an error at its wrapper here too.
-
-/** Every route pattern the `/api/v1` document holds an `M` operation for. */
-type V1PathsOf<M extends string> = {
-  [P in keyof V1Paths]: V1Paths[P] extends { [K in M]: infer O }
-    ? O extends never
-      ? never
-      : P
-    : never;
-}[keyof V1Paths];
-
-/** The `/api/v1` document's operation for one route's `M`. */
-type V1Op<P extends keyof V1Paths, M extends string> = V1Paths[P] extends { [K in M]: infer O }
-  ? O
-  : never;
-
-/** One `/api/v1` route's JSON request body, named by the route and the verb. */
-type V1Body<P extends keyof V1Paths, M extends string> = RequestBody<V1Op<P, M>>;
-
-/** One `/api/v1` call's own arguments, as `CallArgs` are one `/api/v2` call's. */
-type V1CallArgs<P extends keyof V1Paths, M extends string> = {
-  body?: RequestBody<V1Op<P, M>> & object;
-  query?: QueryParams<V1Op<P, M>> & object;
-} & ([keyof PathParams<V1Op<P, M>>] extends [never]
-  ? { params?: Record<never, never> }
-  : { params: PathParams<V1Op<P, M>> & object });
-
-/** One `/api/v1` call, sent as every other call is (`send`). */
-function v1<M extends "get" | "post" | "put" | "patch" | "delete", P extends V1PathsOf<M>>(
-  method: M,
-  pattern: P,
-  args: V1CallArgs<P, M>,
-  options: ApiOptions = {}
-): Promise<Answer<V1Op<P, M>>> {
-  return send(pattern, method.toUpperCase(), args, options);
-}
-
 /** Every GET route whose answer is a page of a list: `{items, total, limit, offset}`, with what
  *  stands beside them. */
 type ListPattern = {
@@ -475,7 +436,7 @@ export function setGatedSteps(
   );
 }
 
-/** `PUT /api/v1/projects/{key}/default-repository`: sets `project`'s default repository
+/** `PATCH /api/v2/projects/{key}` with `default_repository`: sets `project`'s default repository
  *  (`owner/name`), as the Settings page's Projects table does, or clears it with `null`. An issue
  *  of the project resolves to it when neither the issue nor an issue above it names a repository.
  *  The call is a person's by default; the route refuses a project-scoped credential. */
@@ -484,10 +445,9 @@ export function putProjectDefaultRepository(
   repo: string | null,
   options: ApiOptions = {}
 ) {
-  return v1(
-    "put",
-    "/api/v1/projects/{key}/default-repository",
-    { body: { repo }, params: { key: project } },
+  return patch(
+    "/api/v2/projects/{key}",
+    { body: { default_repository: repo }, params: { key: project } },
     options
   );
 }
@@ -521,16 +481,25 @@ export async function getIssue(key: string, options: ApiOptions = {}): Promise<I
   )) as IssueDetails;
 }
 
-/** `GET /api/v1/issues/{key}/decisions`: the issue's decision records, each with whether it
- *  waits for the reader's review and the Keep a person recorded. */
+/** `GET /api/v2/issues/{key}/decisions`, every page: the issue's decision records, each with
+ *  whether it waits for the reader's review and the Keep a person recorded. */
 export function getIssueDecisions(key: string, options: ApiOptions = {}) {
-  return v1("get", "/api/v1/issues/{key}/decisions", { params: { key } }, options);
+  return getWholeList("/api/v2/issues/{key}/decisions", { params: { key } }, options);
 }
 
-/** `GET /api/v1/issues/{key}/legion`: the issue's Legion state as the sampler recorded the daemon
- *  of its project, which Dashboard's track and agents part draw from. */
-export function getIssueLegion(key: string, options: ApiOptions = {}) {
-  return v1("get", "/api/v1/issues/{key}/legion", { params: { key } }, options);
+/** `GET /api/v2/issues/{key}?include=legion`: the issue's Legion state as the sampler recorded
+ *  the daemon of its project, which Dashboard's track and agents part draw from. The route
+ *  answers the member only as `include` asks for it. */
+export async function getIssueLegion(key: string, options: ApiOptions = {}) {
+  const issue = await get(
+    "/api/v2/issues/{key}",
+    { params: { key }, query: { include: ["legion"] } },
+    options
+  );
+  if (issue.legion === undefined) {
+    throw new Error(`GET /api/v2/issues/${key}?include=legion answered no legion member`);
+  }
+  return issue.legion;
 }
 
 /** `GET /api/v2/issues/{key}/events`: the issue's events in the server's order, every page of
@@ -572,16 +541,21 @@ export async function patchIssue(
   return answer;
 }
 
-/** `POST /api/v1/issues/{key}/status-change`: the issue's status, with what happens to the open
- *  issues under it or the issues above it (`include_children`, `unlink_children`,
- *  `include_parent`) so that each parent's status stays in line with its children's. With
- *  `dry_run` it writes nothing and answers what the call would change. */
-export function changeIssueStatus(
+/** `PATCH /api/v2/issues/{key}` with a status-change option: the issue's status, with what
+ *  happens to the open issues under it or the issues above it (`include_children`,
+ *  `unlink_children`, `include_parent`) so that each parent's status stays in line with its
+ *  children's. With `dry_run` it writes nothing and answers what the call would change. The
+ *  answer is the plan `{changed, issue}`; a body that names no such option is `patchIssue`'s. */
+export async function changeIssueStatus(
   key: string,
-  input: V1Body<"/api/v1/issues/{key}/status-change", "post">,
+  input: Body<"/api/v2/issues/{key}", "patch">,
   options: ApiOptions = {}
 ) {
-  return v1("post", "/api/v1/issues/{key}/status-change", { body: input, params: { key } }, options);
+  const answer = await patch("/api/v2/issues/{key}", { body: input, params: { key } }, options);
+  if (!("changed" in answer)) {
+    throw new Error(`PATCH /api/v2/issues/${key} answered the issue, not a status change's plan`);
+  }
+  return answer;
 }
 
 /** `POST /api/v2/issues/{key}/results`: one result of one check, recorded on `issue`, which
@@ -813,12 +787,12 @@ interface FileUpload {
 /** Posts `input` to the route `pattern` names, as `login`, as the multipart form the dashboard
  *  sends a file in. The route's path parameters and its answer are the generated document's, as
  *  `post`'s are; `request` sends JSON alone, so the form goes out as its own fetch. */
-async function postFile<P extends V1PathsOf<"post">>(
+async function postFile<P extends PathsOf<"post">>(
   pattern: P,
-  params: PathParams<V1Op<P, "post">> & object,
+  params: PathParams<Op<P, "post">> & object,
   input: FileUpload,
   login: string
-): Promise<Answer<V1Op<P, "post">>> {
+): Promise<Answer<Op<P, "post">>> {
   const address = routeUrl(pattern, params);
   const form = new FormData();
   form.append("name", input.name);
@@ -832,19 +806,19 @@ async function postFile<P extends V1PathsOf<"post">>(
     const text = await response.text();
     throw new Error(`upload ${input.name} to ${address} failed: ${response.status} ${text}`);
   }
-  return (await response.json()) as Answer<V1Op<P, "post">>;
+  return (await response.json()) as Answer<Op<P, "post">>;
 }
 
 /** Uploads bytes as an issue artifact through the multipart form the file picker posts. The JSON
  *  body `createIssueArtifact` sends carries text only, so an image can only be seeded this way. */
 export function uploadIssueFile(issue: string, input: FileUpload, login = "alice") {
-  return postFile("/api/v1/issues/{key}/artifacts", { key: issue }, input, login);
+  return postFile("/api/v2/issues/{key}/artifacts", { key: issue }, input, login);
 }
 
 /** Uploads bytes to an agent session's conversation through the multipart form a paste on the
  *  Agents page posts; answers the server's upload answer. */
 export function uploadAgentFile(sessionID: string, input: FileUpload, login = "alice") {
-  return postFile("/api/v1/agents/{session_id}/artifacts", { session_id: sessionID }, input, login);
+  return postFile("/api/v2/agents/{session_id}/artifacts", { session_id: sessionID }, input, login);
 }
 
 /** Uploads `ONE_PIXEL_PNG` to an agent session's conversation as alice, named `name`, as a paste
@@ -934,48 +908,54 @@ export function answerAsk(
   );
 }
 
-/** `PUT /api/v1/asks/{id}/asked-of`: hands the open ask `id` to `login`, as alice does from its
- *  card. */
+/** `PATCH /api/v2/asks/{id}` with `asked_of`: hands the open ask `id` to `login`, as alice does
+ *  from its card. */
 export async function handAskOn(id: string, login: string): Promise<void> {
   // The person it is handed to has signed in, which the route requires of them.
   await userHeaders(login);
-  await v1("put", "/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } });
+  await patch("/api/v2/asks/{id}", { body: { asked_of: login }, params: { id } });
 }
 
-/** A person declining to answer an ask, with the note they leave (c-decisions). */
+/** A person declining to answer an ask, with the note they leave (c-decisions): `PUT
+ *  /api/v2/asks/{id}/state` to `declined`. */
 export function declineAsk(
   id: string,
-  input: V1Body<"/api/v1/asks/{id}/decline", "post">,
+  input: Omit<DeclineAskStateInput, "state">,
   options: ApiOptions = {}
 ) {
-  return v1("post", "/api/v1/asks/{id}/decline", { body: input, params: { id } }, options);
-}
-
-/** A person keeping one decision as its text reads now (`getIssueDecisions`'s `text_sha256`). */
-export function keepDecision(
-  artifact: string,
-  block: string,
-  textSha256: string,
-  options: ApiOptions = {}
-) {
-  return v1(
-    "post",
-    "/api/v1/artifacts/{id}/blocks/{block_id}/keep",
-    { body: { text_sha256: textSha256 }, params: { block_id: block, id: artifact } },
+  return put(
+    "/api/v2/asks/{id}/state",
+    { body: { ...input, state: "declined" }, params: { id } },
     options
   );
 }
 
-/** `DELETE /api/v1/comments/{id}`: the comment's author withdraws it. The row keeps its place in
- *  its thread, its body is cleared, and every read of it carries `deleted_at` and `deleted_by`. */
-export function deleteComment(id: string, options: ApiOptions = {}) {
-  return v1("delete", "/api/v1/comments/{id}", { body: {}, params: { id } }, options);
+/** A person keeping one decision as its text reads now (`getIssueDecisions`'s `text_sha256`):
+ *  `PUT /api/v2/issues/{key}/decisions/{block_id}/state` to `kept`. */
+export function keepDecision(
+  issue: string,
+  block: string,
+  textSha256: string,
+  options: ApiOptions = {}
+) {
+  return put(
+    "/api/v2/issues/{key}/decisions/{block_id}/state",
+    { body: { state: "kept", text_sha256: textSha256 }, params: { block_id: block, key: issue } },
+    options
+  );
 }
 
-/** `GET /api/v1/comments/{id}/history`: every body an edit or a delete of the comment replaced,
- *  newest first, each with the actor that replaced it and the time, beside the deletion mark. */
+/** `DELETE /api/v2/comments/{id}`: the comment's author withdraws it. The row keeps its place in
+ *  its thread, its body is cleared, and every read of it carries `deleted_at` and `deleted_by`. */
+export function deleteComment(id: string, options: ApiOptions = {}) {
+  return del("/api/v2/comments/{id}", { body: {}, params: { id } }, options);
+}
+
+/** `GET /api/v2/comments/{id}/corrections`, every page: every body an edit or a delete of the
+ *  comment replaced, newest first, each with the actor that replaced it and the time, beside the
+ *  deletion mark. */
 export function getCommentHistory(id: string, options: ApiOptions = {}) {
-  return v1("get", "/api/v1/comments/{id}/history", { params: { id } }, options);
+  return getWholeList("/api/v2/comments/{id}/corrections", { params: { id } }, options);
 }
 
 /** `PUT /api/v2/asks/{id}/state` to `resolved`: the ask closed with the reason it needs no
@@ -1135,26 +1115,21 @@ export async function documentBase(
   return { document: token };
 }
 
-/** `POST /api/v1/markdown/round-trip`: the markdown Dispatch would store for `input.markdown`,
+/** `POST /api/v2/markdown-round-trips`: the markdown Dispatch would store for `input.markdown`,
  *  asked as an agent asks it, the most permissive replacement's answer unless `new_document` asks
  *  for a new document's refusals. It writes nothing. */
 export function markdownRoundTrip(
-  input: V1Body<"/api/v1/markdown/round-trip", "post">,
+  input: Body<"/api/v2/markdown-round-trips", "post">,
   options: ApiOptions = { as: "agent" }
 ) {
-  return v1("post", "/api/v1/markdown/round-trip", { body: input }, options);
+  return post("/api/v2/markdown-round-trips", { body: input }, options);
 }
 
-/** `GET /api/v1/references/questions` for a document's own text: each question block the
- *  document's latest version declares, with the ask the server settled for it and that ask's
- *  address, which is what a `#id` in a text of that document's scope names. */
+/** `GET /api/v2/asks?source=artifact:<id>`, every page: each question block a document's latest
+ *  version declares, with the ask the server settled for it and that ask's address, which is what
+ *  a `#id` in a text of that document's scope names. */
 export function getDocumentQuestions(artifactID: string, options: ApiOptions = {}) {
-  return v1(
-    "get",
-    "/api/v1/references/questions",
-    { query: { id: artifactID, kind: "artifact" } },
-    options
-  );
+  return getWholeList("/api/v2/asks", { query: { source: `artifact:${artifactID}` } }, options);
 }
 
 /** The blocks of the document's current version, each with the span of markdown it covers
@@ -1336,27 +1311,28 @@ export function getMessage(messageID: string, options: ApiOptions = {}) {
   return get("/api/v2/messages/{id}", { params: { id: messageID } }, options);
 }
 
-/** `PATCH /api/v1/messages/{id}`: the author of an issue message replaces its body. Every read
+/** `PATCH /api/v2/messages/{id}`: the author of an issue message replaces its body. Every read
  *  of the message then carries `edited_at`. */
 export function editMessage(
   id: string,
-  input: V1Body<"/api/v1/messages/{id}", "patch">,
+  input: Body<"/api/v2/messages/{id}", "patch">,
   options: ApiOptions = {}
 ) {
-  return v1("patch", "/api/v1/messages/{id}", { body: input, params: { id } }, options);
+  return patch("/api/v2/messages/{id}", { body: input, params: { id } }, options);
 }
 
-/** `DELETE /api/v1/messages/{id}`: the author of an issue message withdraws it. The row keeps
+/** `DELETE /api/v2/messages/{id}`: the author of an issue message withdraws it. The row keeps
  *  its place in its thread, its body is cleared, and every read carries `deleted_at` and
  *  `deleted_by`. */
 export function deleteMessage(id: string, options: ApiOptions = {}) {
-  return v1("delete", "/api/v1/messages/{id}", { body: {}, params: { id } }, options);
+  return del("/api/v2/messages/{id}", { body: {}, params: { id } }, options);
 }
 
-/** `GET /api/v1/messages/{id}/history`: every body an edit or a delete of the message replaced,
- *  newest first, each with the actor that replaced it and the time, beside the deletion mark. */
+/** `GET /api/v2/messages/{id}/corrections`, every page: every body an edit or a delete of the
+ *  message replaced, newest first, each with the actor that replaced it and the time, beside the
+ *  deletion mark. */
 export function getMessageHistory(id: string, options: ApiOptions = {}) {
-  return v1("get", "/api/v1/messages/{id}/history", { params: { id } }, options);
+  return getWholeList("/api/v2/messages/{id}/corrections", { params: { id } }, options);
 }
 
 /** `GET /api/v2/messages/{id}?include=blocks`: the message with its blocks in body order, each
@@ -1475,21 +1451,21 @@ export function putStep(
   );
 }
 
-/** `PUT /api/v1/issues/{key}/role-holders`: the session that holds each Legion role of `key`, the
- *  issue's whole set, published as the Legion daemon of its project publishes it - over the agent
- *  bearer, naming the session `legion-daemon:<PROJECT>`. The harness runs the server without
- *  `DISPATCH_LEGION_STATUS_SCOPE`, so the shared bearer may name that session in the body, and a
- *  project of the harness has `proven_sessions` off, so the session it names is taken at its word
- *  (the route's comment in `issue_role_holders.go`). The server reads the set where a role decides
- *  a write, such as the architect of a P0 issue filing a child under it with no p0, and for the role
- *  a recorded result stores: the role its recording session holds on the issue. */
+/** `PUT /api/v2/issues/{key}/role-holder-set`: the session that holds each Legion role of `key`,
+ *  the issue's whole set, published as the Legion daemon of its project publishes it - over the
+ *  agent bearer, naming the session `legion-daemon:<PROJECT>`. The harness runs the server
+ *  without `DISPATCH_LEGION_STATUS_SCOPE`, so the shared bearer may name that session in the
+ *  body, and a project of the harness has `proven_sessions` off, so the session it names is taken
+ *  at its word (the route's comment in `issue_role_holders.go`). The server reads the set where a
+ *  role decides a write, such as the architect of a P0 issue filing a child under it with no p0,
+ *  and for the role a recorded result stores: the role its recording session holds on the
+ *  issue. */
 export function putIssueRoleHolders(
   key: string,
-  holders: NonNullable<V1Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>
+  holders: NonNullable<Body<"/api/v2/issues/{key}/role-holder-set", "put">["holders"]>
 ) {
-  return v1(
-    "put",
-    "/api/v1/issues/{key}/role-holders",
+  return put(
+    "/api/v2/issues/{key}/role-holder-set",
     { body: { holders }, params: { key } },
     { actor: legionDaemonOf(key), as: "agent" }
   );

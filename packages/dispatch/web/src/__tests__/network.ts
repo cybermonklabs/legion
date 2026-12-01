@@ -22,7 +22,6 @@
  * node build, which intercepts neither `fetch` nor `XMLHttpRequest` here.
  */
 
-import type { WhoamiUser } from "@legion/contracts";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";
@@ -66,12 +65,18 @@ const shellHandlers: RequestHandler[] = [
   // server's own for a person at a browser, who holds every scope of a person's own credential,
   // p0 among them. A test about another answer - a build before p0, a read still out, a failed
   // read - answers this route itself.
-  http.get("/api/v1/whoami", () =>
+  http.get("/api/v2/me", () =>
     Response.json({
+      cut: null,
       kind: "user",
-      login: "alice",
+      person: "alice",
+      project: null,
+      project_scope: null,
       scopes: ["person", "approve", "p0"],
-    } satisfies WhoamiUser)
+      service: null,
+      session: null,
+      sign_in_required: false,
+    } satisfies Result<"/api/v2/me", "get">)
   ),
   http.get("/api/v2/agents", () =>
     Response.json(emptyPage satisfies Result<"/api/v2/agents", "get">)

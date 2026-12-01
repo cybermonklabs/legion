@@ -52,7 +52,6 @@ export type {
   GraphEdge,
   IDCandidate,
   InboxListState,
-  IssueAskThreadRow,
   IssueClaimEventPayload,
   IssuePriority,
   LiveAgentFrame,
@@ -73,7 +72,6 @@ export type {
   MessageEventPayload,
   MyReplyAgentRow,
   MyReplyThreadRow,
-  PersonNodes,
   SearchOperator,
   SearchResultKind,
   SearchResultsPage,
@@ -273,11 +271,13 @@ import type {
   AskListV2 as AskListV2Document,
   AskMarkV2,
   AskThreadV2 as AskThreadDocument,
+  AskThreadItemV2 as AskThreadItemV2Document,
   AskV2 as AskV2Document,
   AskWriteV2 as AskWriteV2Document,
   CheckV2 as CheckV2Document,
   CollaboratorV2,
   CommentReadV2 as CommentReadV2Document,
+  CommentThreadV2 as CommentThreadV2Document,
   IssueChecksV2 as IssueChecksV2Document,
   IssueCollaboratorLegion,
   IssueDecisionsV2 as IssueDecisionsV2Document,
@@ -286,7 +286,12 @@ import type {
   IssueSummaryV2 as IssueSummaryDocument,
   MarkV2,
   MessageReadV2 as MessageReadV2Document,
+  MessageThreadItemV2 as MessageThreadItemV2Document,
   MessageThreadV2 as MessageThreadV2Document,
+  PageOfAskThreadItemV2 as PageOfAskThreadItemV2Document,
+  PageOfCommentThreadV2 as PageOfCommentThreadV2Document,
+  PageOfMessageThreadItemV2 as PageOfMessageThreadItemV2Document,
+  PageOfPersonNode as PageOfPersonNodeDocument,
   ReferenceRowV2 as ReferenceRowV2Document,
   SearchResultV2 as SearchResultDocument,
   SearchResultsV2 as SearchResultsV2Document,
@@ -301,18 +306,22 @@ export type AgentMessageV2 = Live<AgentMessageV2Document>;
 export type ArtifactUploadV2 = Live<ArtifactUploadV2Document>;
 export type ArtifactV2 = Live<ArtifactV2Document>;
 export type AskListV2 = Live<AskListV2Document>;
+export type AskThreadItemV2 = Live<AskThreadItemV2Document>;
 export type AskThread = Live<AskThreadDocument>;
 export type AskV2 = Live<AskV2Document>;
 export type AskWriteV2 = Live<AskWriteV2Document>;
 export type CheckV2 = Live<CheckV2Document>;
 export type CommentReadV2 = Live<CommentReadV2Document>;
+export type CommentThreadV2 = Live<CommentThreadV2Document>;
 export type IssueChecksV2 = Live<IssueChecksV2Document>;
 export type IssueDecisionsV2 = Live<IssueDecisionsV2Document>;
 export type IssueReachV2 = Live<IssueReachV2Document>;
 export type IssueReadV2 = Live<IssueReadV2Document>;
 export type IssueSummary = Live<IssueSummaryDocument>;
 export type MessageReadV2 = Live<MessageReadV2Document>;
+export type MessageThreadItemV2 = Live<MessageThreadItemV2Document>;
 export type MessageThreadV2 = Live<MessageThreadV2Document>;
+export type PageOfPersonNode = Live<PageOfPersonNodeDocument>;
 export type ReferenceRowV2 = Live<ReferenceRowV2Document>;
 export type SearchResult = Live<SearchResultDocument>;
 export type SearchResultsV2 = Live<SearchResultsV2Document>;
@@ -337,6 +346,25 @@ export type AskWithThread = AskV2 & { readonly thread: AskThread };
 /** One ask as the Inbox lists it (`api.getInbox`): with its thread and the viewer's own mark on
  *  it, which holds their snooze (`include=thread,mark`). */
 export type InboxRow = AskWithThread & { readonly mark: AskMarkV2 };
+
+/** One ask thread of the Threads page's ask log, with the thread it carries under
+ *  `include=thread`: the route answers the thread only as it is asked for, so the document marks
+ *  it optional; this names the read that asked for it. */
+export type AskThreadWithThread = AskThreadItemV2 & { readonly thread: AskThread };
+
+/** One page of the issue's comment threads, newest last activity first
+ *  (`GET /api/v2/issues/{key}/comment-threads`): each item the thread's first comment with its
+ *  replies, and its `last_activity_at`. */
+export type CommentThreadPage = Live<PageOfCommentThreadV2Document>;
+
+/** One page of the issue's message threads (`GET /api/v2/issues/{key}/message-threads`). */
+export type MessageThreadPage = Live<PageOfMessageThreadItemV2Document>;
+
+/** One page of the issue's ask threads with each ask's thread
+ *  (`GET /api/v2/issues/{key}/ask-threads?include=thread`). */
+export type AskThreadPage = Omit<Live<PageOfAskThreadItemV2Document>, "items"> & {
+  readonly items: AskThreadWithThread[] | null;
+};
 
 /** One document read with its text (`include=text`): its markdown, the token a write of it goes
  *  under and whether that markdown is a version's. `version` is the version it stands on, absent

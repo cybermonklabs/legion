@@ -20,7 +20,7 @@ import { threadRow } from "./thread-row";
  * the stack base (`fixtures/README.md`).
  */
 
-const KEY = "PDFD720CB-1";
+const KEY = "P45649706-1";
 
 /** Renders one row of `shown` under the page's providers. */
 function drawRow(shown: ThreadRecord, published?: PublishedReferences) {
@@ -36,7 +36,7 @@ function drawRow(shown: ThreadRecord, published?: PublishedReferences) {
               issueKey={KEY}
               mark={undefined}
               record={shown}
-              text={threadRow(shown, { author: (actor) => actor.id, project: "PDFD720CB" })}
+              text={threadRow(shown, { author: (actor) => actor.id, project: "P45649706" })}
             />
           </ol>
         </NoTooltips>
@@ -62,18 +62,18 @@ beforeAll(async () => {
 });
 
 test("a row's first line is its root's first block of words, to its sentence's end", async () => {
-  expect(await firstLineOf(record("18ddeb81"))).toBe("The list reads three routes.");
-  expect(await firstLineOf(record("0d7bfef6"))).toBe("The row draws its first line.");
-  expect(await firstLineOf(record("b5979723"))).toBe("Filler comment 38 on the list.");
-  expect(await firstLineOf(record("4b7efdcf"))).toBe(
+  expect(await firstLineOf(record("e16887a3"))).toBe("The list reads three routes.");
+  expect(await firstLineOf(record("4debe278"))).toBe("The row draws its first line.");
+  expect(await firstLineOf(record("98a93a5d"))).toBe("Filler comment 38 on the list.");
+  expect(await firstLineOf(record("6e895e6e"))).toBe(
     "Should Waiting on me leave out the daemon's threads?"
   );
 });
 
 test("a first line longer than the row is cut at a word with an ellipsis", async () => {
-  const root = record("a59f2ee7").root;
+  const root = record("af5d94aa").root;
   const whole = "body" in root ? (root.body.split("\n")[0] ?? "") : "";
-  const drawn = await firstLineOf(record("a59f2ee7"));
+  const drawn = await firstLineOf(record("af5d94aa"));
   expect(drawn.endsWith("…")).toBe(true);
   const stem = drawn.slice(0, -1);
   expect(stem.length).toBeLessThanOrEqual(100);
@@ -85,7 +85,7 @@ test("a row's first line reads a reference in its root's words as its target's n
   const cited = "dispatch://CORE-2/spec#b-r1";
   const name = "the queue's drain";
   const references = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
-  const base = record("b5979723");
+  const base = record("98a93a5d");
   const shown = {
     ...base,
     root: {
@@ -104,7 +104,7 @@ test("a row's first line reads a reference in its root's words as its target's n
 });
 
 test("a row draws its last activity in one time element with no nested time", () => {
-  const shown = record("18ddeb81");
+  const shown = record("e16887a3");
   const view = drawRow(shown);
   try {
     const times = view.container.querySelectorAll("time");

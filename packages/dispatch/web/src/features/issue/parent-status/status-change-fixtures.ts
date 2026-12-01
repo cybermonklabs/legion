@@ -2,13 +2,13 @@ import type { Mock } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { answerRoute } from "../../../__tests__/send-answers";
+import { answerRoute, isStatusChangeBody } from "../../../__tests__/send-answers";
 import { ApiError, type WriteBounds } from "../../../api/client";
 import type { StatusChangeAnswer } from "../../../api/types";
 import type { StatusChangeInput } from "./useParentStatusMove";
 
-/** One answer of `POST /api/v1/issues/{key}/status-change` as the real server wrote it: its status
- *  and its body. */
+/** One answer of `PATCH /api/v2/issues/{key}` with a status-change option as the real server
+ *  wrote it: its status and its body. */
 interface Recorded {
   readonly status: number;
   readonly body: Record<string, unknown>;
@@ -82,7 +82,8 @@ export type StatusChangeAnswerer = (
   bounds: WriteBounds
 ) => Promise<StatusChangeAnswer>;
 
-/** Every request of the route a test makes - each dry run and each status change - answered by
- *  one mock. */
+/** Every request of the route a test makes - each dry run and each status change, the `PATCH`
+ *  of an issue whose body names a status-change option (`isStatusChangeBody`) - answered by one
+ *  mock. */
 export const answerStatusChanges = (): Mock<StatusChangeAnswerer> =>
-  answerRoute<StatusChangeAnswerer>("POST", "/api/v1/issues/*/status-change");
+  answerRoute<StatusChangeAnswerer>("PATCH", "/api/v2/issues/*", isStatusChangeBody);

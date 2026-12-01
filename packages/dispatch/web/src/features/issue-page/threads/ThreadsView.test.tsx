@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import { describe, expect, spyOn, test } from "bun:test";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,10 +7,11 @@ import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
+import { ApiError, api } from "../../../api/client";
+import type { CommentThreadPage } from "../../../api/types";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
-import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
@@ -23,7 +24,7 @@ import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./thread
  */
 
 /** The newest thread of All's first pages, the reader's comment: a record a page holds. */
-const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
+const FIRST = (commentsInBody as unknown as CommentThreadPage).items?.[0]?.id ?? "";
 
 /** The widths the cases read: a desktop's, past R2's 1024 px, and a phone's, below it. */
 const DESKTOP_WIDTH = 1440;
@@ -126,7 +127,7 @@ describe("load, failure, an older build and empty", () => {
     const asks = Promise.withResolvers<void>();
     answerThreads();
     answerRequests(
-      http.get("/api/v1/issues/:key/asks", async () => {
+      http.get("/api/v2/issues/:key/ask-threads", async () => {
         await asks.promise;
         return Response.json(asksThreadBody);
       })
@@ -161,8 +162,8 @@ describe("load, failure, an older build and empty", () => {
     let messageReads = 0;
     answerThreads();
     answerRequests(
-      http.get("/api/v1/issues/:key/messages", ({ request }) => {
-        if (new URL(request.url).searchParams.get("person") === "none") {
+      http.get("/api/v2/issues/:key/message-threads", ({ request }) => {
+        if (new URL(request.url).searchParams.get("with_person") === "false") {
           return Response.json(messagesNoneAuthorBody);
         }
         messageReads += 1;
@@ -193,9 +194,14 @@ describe("load, failure, an older build and empty", () => {
     }
   });
 
-  test("a build that answers a route's bare list draws the older-build sentence, and that route is read once", async () => {
+  test("a build that answers a thread route no route draws the older-build sentence, and that route is read once", async () => {
     const window = stubWindow(DESKTOP_WIDTH);
-    const sent = answerThreads({ comments: () => commentsBareBody });
+    answerThreads();
+    // The client has sent the read again as often as it does (`isNoRoute`), and rejects with
+    // the rolling-release refusal once its attempts are spent (`api/client.ts`).
+    const comments = spyOn(api, "listCommentThreads").mockRejectedValue(
+      new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE })
+    );
     const drawn = drawThreads(listPath);
     try {
       await screen.findByText(ANSWER_LINES.threads_older_build);
@@ -206,8 +212,9 @@ describe("load, failure, an older build and empty", () => {
         "the older build's answer draws a Retry"
       ).toBeNull();
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
-      expect(sent.comments, "the older build's route was read again").toBe(1);
+      expect(comments, "the older build's route was read again").toHaveBeenCalledTimes(1);
     } finally {
+      comments.mockRestore();
       drawn.done();
       window.restore();
     }

@@ -394,7 +394,7 @@ function renderMintForm(listed: AgentToken[] = []): () => void {
   };
 }
 
-/** What `GET /api/v1/whoami` answers a row: the scopes Dispatch names for the person at the
+/** What `GET /api/v2/me` answers a row: the scopes Dispatch names for the person at the
  *  browser, or a failure. */
 type WhoamiAnswer = { readonly scopes: readonly string[] } | "failed";
 
@@ -406,7 +406,7 @@ const NAMES_P0: WhoamiAnswer = { scopes: ["person", "approve", "p0"] };
 const NAMES_NO_P0: WhoamiAnswer = { scopes: ["person", "approve"] };
 
 /**
- * Answers the row's `GET /api/v1/whoami` with `answer` at the test network layer, and counts the
+ * Answers the row's `GET /api/v2/me` with `answer` at the test network layer, and counts the
  * reads that reached it. A `held` answer is given only once `release` is called, so the page reads
  * it as a read still out until then; a row that holds it releases it in its `finally`, given or
  * not.
@@ -419,12 +419,22 @@ function answerWhoami(
   const gate = Promise.withResolvers<void>();
   if (!held) gate.resolve();
   answerRequests(
-    http.get("/api/v1/whoami", async () => {
+    http.get("/api/v2/me", async () => {
       asked += 1;
       await gate.promise;
       return answer === "failed"
         ? Response.json({ code: "INTERNAL", error: "the server failed" }, { status: 500 })
-        : Response.json({ kind: "user", login: "alice", scopes: [...answer.scopes] });
+        : Response.json({
+            cut: null,
+            kind: "user",
+            person: "alice",
+            project: null,
+            project_scope: null,
+            scopes: [...answer.scopes],
+            service: null,
+            session: null,
+            sign_in_required: false,
+          });
     })
   );
   return { asked: () => asked, release: () => gate.resolve() };
@@ -648,7 +658,7 @@ test("the token table's box takes tabindex -1 while a token is live, and none wh
 });
 
 // Settings offers Set P0, the scope a priority of 0 needs, only where Dispatch says the person at
-// the browser holds it: the section reads `GET /api/v1/whoami` and draws the box, on the mint form
+// the browser holds it: the section reads `GET /api/v2/me` and draws the box, on the mint form
 // and on the row of each token that writes, once its scopes name p0. While that read has not
 // answered, has failed, or was answered by a build before p0, no box is drawn and the form still
 // mints. Each test below answers that read itself, in the state its name says.
@@ -745,9 +755,7 @@ for (const [state, answer] of [
 
     try {
       await screen.findByRole("cell", { name: "dsp_AbCdEf12…" });
-      await waitFor(() =>
-        expect(whoami.asked(), "the reads of GET /api/v1/whoami").toBeGreaterThan(0)
-      );
+      await waitFor(() => expect(whoami.asked(), "the reads of GET /api/v2/me").toBeGreaterThan(0));
       expect(setP0Box("new token")).toBeNull();
       expect(setP0Box("architect")).toBeNull();
       expect(box("Act as you", "architect").checked).toBe(true);
@@ -848,9 +856,7 @@ for (const [state, answer, held] of [
     try {
       await screen.findByRole("cell", { name: "dsp_PlNr5678…" });
       // The read is in the state the test names: asked, and held, answered or failed.
-      await waitFor(() =>
-        expect(whoami.asked(), "the reads of GET /api/v1/whoami").toBeGreaterThan(0)
-      );
+      await waitFor(() => expect(whoami.asked(), "the reads of GET /api/v2/me").toBeGreaterThan(0));
       expect(setP0Box("planner")).toBeNull();
       expect(box("Approve and control credentials", "planner").checked).toBe(true);
 

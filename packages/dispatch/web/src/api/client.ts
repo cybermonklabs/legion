@@ -1,9 +1,6 @@
 import {
-  type AskThreadPage,
-  type AskThreadRow,
   AUTH_NO_IDENTITY,
   answerNotKept,
-  type CommentThreadPage,
   DISPATCH_LOGIN_HEADER,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -12,14 +9,12 @@ import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
   type IdempotencyLandedCode,
-  type MessageThreadPage,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
   retryNoRoute,
   type Sleep,
   sleep,
-  type paths as V1Paths,
 } from "@legion/contracts";
 
 import { setDispatchOrigins } from "./origins";
@@ -46,6 +41,7 @@ import type {
   ArtifactText,
   ArtifactVersionContent,
   ArtifactVersionText,
+  AskThreadPage,
   AskWithThread,
   AuthenticatedUser,
   CreateArtifactInput,
@@ -55,13 +51,14 @@ import type {
   DuplicateCandidate,
   IDCandidate,
   InboxRow,
-  IssueAskThreadRow,
   IssueDetails,
   IssueMarkV2Input,
   Marks,
   MarkV2,
   ParentStatusConflictIssue,
+  PatchIssueV2Input,
   RecordResponse,
+  StatusChangeAnswer,
   StatusChangeEntry,
   TargetCandidate,
 } from "./types";
@@ -174,9 +171,9 @@ export class ApiError extends Error {
    *  out of line with its parent's or its children's, with its status and whether it is the
    *  parent or a child. Undefined for every other refusal. */
   readonly issues: readonly ParentStatusConflictIssue[] | undefined;
-  /** What a refused `POST /api/v1/issues/{key}/status-change` changed before the refusal: the
-   *  entry of each step that committed, in the order the steps ran. Empty when no step did, and
-   *  undefined for a refusal of any other route. */
+  /** What a refused status change (`PATCH /api/v2/issues/{key}` with a status-change option)
+   *  changed before the refusal: the entry of each step that committed, in the order the steps
+   *  ran. Empty when no step did, and undefined for a refusal of any other route. */
   readonly changed: readonly StatusChangeEntry[] | undefined;
   /** How long the server asked the caller to wait before trying again (`Retry-After` in
    *  delta-seconds, as Dispatch sends with a 503 refusing excess load), in milliseconds;
@@ -563,34 +560,6 @@ export function isNoRoute(error: unknown): boolean {
   );
 }
 
-/** What a page read of an issue's comments, messages or asks rejects with where the build that
- *  answered serves no page: a build from before the pages answers `order=activity` with the
- *  route's bare list, as one does while a release rolls out, so the read says what a route no
- *  build answering it serves says once its attempts are spent (`answered`): the read is not
- *  offered yet. */
-function threadPageNotOffered(): ApiError {
-  return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
-}
-
-/** Projections of the `/api/v1` document for the post-split routes that task t2 (and t10) still
- *  reads on `/api/v1`. */
-type V1Op<P extends keyof V1Paths, M extends string> = V1Paths[P] extends { [K in M]: infer O }
-  ? O
-  : never;
-type V1Query<P extends keyof V1Paths> = QueryParams<V1Op<P, "get">>;
-type V1Body<P extends keyof V1Paths, M extends string> = RequestBody<V1Op<P, M>>;
-type V1Answer<P extends keyof V1Paths, M extends string> = Answer<V1Op<P, M>>;
-
-/** The query a page read of one of an issue's three thread lists takes: the route's own, from
- *  the document, but `order`, which the read sends itself as `activity`. */
-type ThreadPageQuery<P extends keyof V1Paths> = Omit<V1Query<P>, "order">;
-
-/** The ask page as `thread=1` answers it: each row carries its ask's thread, which the document
- *  leaves optional since asking for it is what makes it present (`IssueAskThreadRow`). */
-type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
-  threads: (AskThreadRow & IssueAskThreadRow)[] | null;
-};
-
 /** What every view says while Envoy's agent list refills: the server's own `ENVOY_REFILLING`
  *  message, shown wherever a view would otherwise say an agent is absent. */
 export const AGENT_LIST_REFILLING = "The agent list is refilling. Try again in a moment.";
@@ -716,18 +685,26 @@ export function priorityPatchRequest(id: string, input: Body<"/api/v2/priorities
   return writeRequest("patch", "/api/v2/priorities/{id}", { id }, input);
 }
 
-/** `POST /api/v1/issues/{key}/status-change`: an issue's status with what happens to the issues
- *  under it or above it (`include_children`, `unlink_children`, `include_parent`), so that each
- *  parent's status stays in line with its children's. With `dry_run` it writes nothing and
- *  answers what the call would change, or the refusal the call would get. */
+/** `PATCH /api/v2/issues/{key}` with a status-change option: an issue's status with what happens
+ *  to the issues under it or above it (`include_children`, `unlink_children`, `include_parent`),
+ *  so that each parent's status stays in line with its children's. With `dry_run` it writes
+ *  nothing and answers what the call would change, or the refusal the call would get. */
 export function statusChangeRequest(
   key: string,
-  input: V1Body<"/api/v1/issues/{key}/status-change", "post">
-): WriteRequest<V1Answer<"/api/v1/issues/{key}/status-change", "post">> {
+  input: { readonly status: string } & Pick<
+    PatchIssueV2Input,
+    | "actor"
+    | "dry_run"
+    | "expected_sequence"
+    | "include_children"
+    | "include_parent"
+    | "unlink_children"
+  >
+): WriteRequest<StatusChangeAnswer> {
   return {
     body: input,
-    method: "POST",
-    path: routeUrl("/api/v1/issues/{key}/status-change", { key }),
+    method: "PATCH",
+    path: routeUrl("/api/v2/issues/{key}", { key }),
   };
 }
 
@@ -1268,21 +1245,16 @@ export class DispatchApiClient {
   }
 
   /** Sets the repository an issue of the project resolves to when neither the issue nor an issue
-   *  above it names one, `owner/name`. `{ repo: null }` clears it. The server stores the name in
-   *  lower case with no `.git`, and its answer holds the stored value. A name GitHub could hold no
-   *  repository at is refused `400 INVALID_PROJECT`. The write belongs to the deployment: it needs
-   *  no `person` scope, and a credential of one project is refused. */
-  putProjectDefaultRepository(
-    project: string,
-    input: V1Body<"/api/v1/projects/{key}/default-repository", "put">,
-    bounds: WriteBounds
-  ) {
-    return this.send<V1Answer<"/api/v1/projects/{key}/default-repository", "put">>(
-      {
-        body: input,
-        method: "PUT",
-        path: routeUrl("/api/v1/projects/{key}/default-repository", { key: project }),
-      },
+   *  above it names one, `owner/name` (`PATCH /api/v2/projects/{key}`, `default_repository`).
+   *  `null` clears it. The server stores the name in lower case with no `.git`, and its answer
+   *  holds the stored value. A name GitHub could hold no repository at is refused
+   *  `400 INVALID_PROJECT`. The write belongs to the deployment: it needs no `person` scope, and a
+   *  credential of one project is refused. */
+  putProjectDefaultRepository(project: string, repo: string | null, bounds: WriteBounds) {
+    return this.patch(
+      "/api/v2/projects/{key}",
+      { key: project },
+      { default_repository: repo },
       bounds
     );
   }
@@ -1576,16 +1548,15 @@ export class DispatchApiClient {
     return (await this.readWholeList("/api/v2/agents", {})).items;
   }
 
-  /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its
-   *  registry copy, or named by an event, a message, a delivery, an artifact or an ask it follows
-   *  - each with its registry title when listed, one `id=` per session. At most
-   *  `KNOWN_SESSIONS_MAX` ids per call, none longer than a `dispatch://agent/<session id>`
-   *  reference's target may be (`MAX_REFERENCE_TARGET_BYTES`); `known-sessions.ts` batches a
-   *  page's ids into one. */
-  getKnownSessions(sessions: readonly string[]) {
-    return this.json<Json200<V1Op<"/api/v1/agents/known", "get">>>(
-      routeUrl("/api/v1/agents/known", {}, { id: [...sessions] })
-    );
+  /** `GET /api/v2/known-sessions`: which of `sessions` Dispatch holds any record of - listed in
+   *  its registry copy, or named by an event, a message, a delivery, an artifact or an ask it
+   *  follows - each with its registry title when listed, one `id=` per session, in the order
+   *  asked. At most `KNOWN_SESSIONS_MAX` ids per call, none longer than a
+   *  `dispatch://agent/<session id>` reference's target may be (`MAX_REFERENCE_TARGET_BYTES`);
+   *  `known-sessions.ts` batches a page's ids into one, which the route's first page holds
+   *  whole. */
+  async getKnownSessions(sessions: readonly string[]) {
+    return (await this.readWholeList("/api/v2/known-sessions", {}, { id: [...sessions] })).items;
   }
 
   createAsk(key: string, input: Body<"/api/v2/issues/{key}/asks", "post">, bounds: WriteBounds) {
@@ -1613,29 +1584,21 @@ export class DispatchApiClient {
     return asks.items as AskWithThread[];
   }
 
-  /** `GET /api/v1/issues/{key}/asks?order=activity`: one page of the issue's ask threads, the
-   *  newest last activity first, from `query.before` when it names the last page's position;
-   *  `state`, `thread`, `limit`, `before` and `author` as the route takes them. Under
-   *  `thread: "1"` each row carries its thread, typed as `listIssueAskThreads` types its rows. A
-   *  build from before the page answers the bare list, and the read rejects
-   *  (`threadPageNotOffered`). */
-  listAskThreads(
-    key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> & { thread: "1" }
-  ): Promise<AskThreadPageWithThreads>;
-  listAskThreads(
-    key: string,
-    query?: ThreadPageQuery<"/api/v1/issues/{key}/asks">
-  ): Promise<AskThreadPage>;
+  /** `GET /api/v2/issues/{key}/ask-threads`: one page of the issue's ask threads, each ask with
+   *  its thread (`include=thread`), the newest last activity first, from `query.before` when it
+   *  names the last page's position; `state`, `limit`, `before` and `author` as the route takes
+   *  them. A build from before the route answers `404 NO_ROUTE` until its attempts are spent,
+   *  and the read then rejects as every read of a route no build serves does
+   *  (`isNoRoute`). */
   async listAskThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> = {}
+    query: Omit<Query<"/api/v2/issues/{key}/ask-threads", "get">, "include"> = {}
   ): Promise<AskThreadPage> {
-    const answer = await this.json<Json200<V1Op<"/api/v1/issues/{key}/asks", "get">>>(
-      routeUrl("/api/v1/issues/{key}/asks", { key }, { ...query, order: "activity" })
-    );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
-    return answer;
+    return (await this.read(
+      "/api/v2/issues/{key}/ask-threads",
+      { key },
+      { ...query, include: ["thread"] }
+    )) as AskThreadPage;
   }
 
   /** `PUT /api/v2/asks/{id}/state` to `answered`: the options picked and the text, under the
@@ -1664,12 +1627,10 @@ export class DispatchApiClient {
     return this.read("/api/v2/me/answers", {}, page);
   }
 
-  /** `GET /api/v1/people/{login}/nodes`: one person's page — what they wrote and what reached
+  /** `GET /api/v2/nodes?person=<login>`: one person's page — what they wrote and what reached
    *  them, newest first, one page at a time. Needs the `person` scope. */
-  listPersonNodes(login: string, page: V1Query<"/api/v1/people/{login}/nodes">) {
-    return this.json<Json200<V1Op<"/api/v1/people/{login}/nodes", "get">>>(
-      routeUrl("/api/v1/people/{login}/nodes", { login }, page)
-    );
+  listPersonNodes(login: string, page: Pick<Query<"/api/v2/nodes", "get">, "limit" | "offset">) {
+    return this.read("/api/v2/nodes", {}, { ...page, person: login });
   }
 
   /** `GET /api/v2/me/threads`, one page: the threads the signed-in person is reading, newest
@@ -1712,20 +1673,16 @@ export class DispatchApiClient {
     ).items;
   }
 
-  /** `GET /api/v1/issues/{key}/comments?order=activity`: one page of the issue's comment threads,
-   *  the newest last activity first, from `query.before` when it names the last page's position;
-   *  `artifact`, `limit`, `before`, `author` and `person` (`in` alone) as the route takes them.
-   *  A build from before the page answers the bare list, and the read rejects
-   *  (`threadPageNotOffered`). */
-  async listCommentThreads(
+  /** `GET /api/v2/issues/{key}/comment-threads`: one page of the issue's comment threads, the
+   *  newest last activity first, from `query.before` when it names the last page's position;
+   *  `artifact`, `limit`, `before`, `author` and `with_person` as the route takes them. A build
+   *  from before the route answers `404 NO_ROUTE` until its attempts are spent, and the read then
+   *  rejects as every read of a route no build serves does (`isNoRoute`). */
+  listCommentThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {}
-  ): Promise<CommentThreadPage> {
-    const answer = await this.json<Json200<V1Op<"/api/v1/issues/{key}/comments", "get">>>(
-      routeUrl("/api/v1/issues/{key}/comments", { key }, { ...query, order: "activity" })
-    );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
-    return answer;
+    query: Query<"/api/v2/issues/{key}/comment-threads", "get"> = {}
+  ) {
+    return this.read("/api/v2/issues/{key}/comment-threads", { key }, query);
   }
 
   createComment(
@@ -1831,18 +1788,10 @@ export class DispatchApiClient {
     return this.post("/api/v2/messages/{id}/deliveries", { id }, { delivery }, bounds);
   }
 
-  /** One message, its own fields at the top level, with its thread's replies. */
+  /** The conversation a message belongs to, read by the id of any message in it: the thread's
+   *  root, its own fields at the top level, with every reply. */
   getMessage(id: string) {
     return this.read("/api/v2/messages/{id}", { id });
-  }
-
-  /** `GET /api/v1/messages/{id}`: the whole conversation a message belongs to, read by any
-   *  message id in it, its root with every reply. Threads reads it for a record that no page it
-   *  holds has (dispatch://INFRA-5704/spec#b-r-addresses); nothing on today's page calls it. */
-  getMessageThread(id: string) {
-    return this.json<Json200<V1Op<"/api/v1/messages/{id}", "get">>>(
-      routeUrl("/api/v1/messages/{id}", { id })
-    );
   }
 
   /** `GET /api/v2/issues/{key}/messages`, every page: every root message of the issue, oldest
@@ -1851,19 +1800,16 @@ export class DispatchApiClient {
     return (await this.readWholeList("/api/v2/issues/{key}/messages", { key })).items;
   }
 
-  /** `GET /api/v1/issues/{key}/messages?order=activity`: one page of the issue's message threads,
-   *  the newest last activity first, from `query.before` when it names the last page's position;
-   *  `limit`, `before`, `author` and `person` (`in` or `none`) as the route takes them. A build
-   *  from before the page answers the bare list, and the read rejects (`threadPageNotOffered`). */
-  async listMessageThreads(
+  /** `GET /api/v2/issues/{key}/message-threads`: one page of the issue's message threads, the
+   *  newest last activity first, from `query.before` when it names the last page's position;
+   *  `limit`, `before`, `author` and `with_person` (`true`, `false` or `none`) as the route takes
+   *  them. A build from before the route answers `404 NO_ROUTE` until its attempts are spent, and
+   *  the read then rejects as every read of a route no build serves does (`isNoRoute`). */
+  listMessageThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/messages"> = {}
-  ): Promise<MessageThreadPage> {
-    const answer = await this.json<Json200<V1Op<"/api/v1/issues/{key}/messages", "get">>>(
-      routeUrl("/api/v1/issues/{key}/messages", { key }, { ...query, order: "activity" })
-    );
-    if (Array.isArray(answer)) throw threadPageNotOffered();
-    return answer;
+    query: Query<"/api/v2/issues/{key}/message-threads", "get"> = {}
+  ) {
+    return this.read("/api/v2/issues/{key}/message-threads", { key }, query);
   }
 
   /** `GET /api/v2/issues/{key}/handoffs`, every page: every phase handoff of the issue, newest
@@ -1979,13 +1925,14 @@ export class DispatchApiClient {
     return artifact;
   }
 
-  /** `GET /api/v1/agents/{session_id}/artifacts`: the newest 100 files and images of an agent's
-   *  conversation, newest first, each with its versions. It needs the `person` scope, as the
-   *  conversation it belongs to does. */
-  listAgentArtifacts(sessionId: string) {
-    return this.json<Json200<V1Op<"/api/v1/agents/{session_id}/artifacts", "get">>>(
-      routeUrl("/api/v1/agents/{session_id}/artifacts", { session_id: sessionId })
-    );
+  /** `GET /api/v2/agents/{session_id}/artifacts`, every page: the files and images of an agent's
+   *  conversation, newest first (the route lists them oldest first). It needs the `person` scope,
+   *  as the conversation it belongs to does. */
+  async listAgentArtifacts(sessionId: string) {
+    const { items } = await this.readWholeList("/api/v2/agents/{session_id}/artifacts", {
+      session_id: sessionId,
+    });
+    return items.reverse();
   }
 
   /** A document's live text: its markdown, the token a write of it goes under and the version
@@ -2329,15 +2276,13 @@ export class DispatchApiClient {
     return user;
   }
 
-  /** The scopes the caller's own credential holds, as `GET /api/v1/whoami` names them: for a
-   *  person at a browser, every scope of a person's own credential. `/auth/whoami` names none.
-   *  Settings offers Set P0 only where they name `p0`, which a build before it never does. A
-   *  list the answer leaves null holds none. */
+  /** The scopes the caller's own credential holds, as `GET /api/v2/me` names them: for a person
+   *  at a browser, every scope of a person's own credential. `/auth/whoami` names none. Settings
+   *  offers Set P0 only where they name `p0`, which a build before it never does. A list the
+   *  answer leaves null holds none. */
   async whoAmIScopes(): Promise<string[]> {
-    const whoami = await this.json<Json200<V1Op<"/api/v1/whoami", "get">>>(
-      routeUrl("/api/v1/whoami", {})
-    );
-    return whoami.scopes ?? [];
+    const me = await this.read("/api/v2/me", {});
+    return me.scopes ?? [];
   }
 
   /** Ends this browser's session. `/auth/logout` sits outside Dispatch's keyed layer and is the

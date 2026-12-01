@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
-import type { Message } from "../../../api/types";
+import type { MessageWithTrees } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/classes";
 import { EVENT_FRESH } from "../../refs/reference-target";
@@ -79,13 +79,13 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   }
   // The thread New thread just sent, drawn from Dispatch's answer at its address until a page
   // of the list holds it, so it opens with no lookup (R10, R12).
-  const [sent, setSent] = useState<Message>();
+  const [sent, setSent] = useState<MessageWithTrees>();
   const listPath = buildIssuePath({ key: issue.key, kind: "threads" });
   const held =
     record === undefined
       ? undefined
       : (lists.records.get(record) ??
-        (sent?.id === record ? threadRecords({ message: sent, replies: null })[0] : undefined));
+        (sent?.id === record ? threadRecords({ ...sent, replies: null })[0] : undefined));
   // While a route's pages are out, one of them may hold the record, so the lookups wait for it:
   // a write that moves the thread to another route leaves it on no page the view holds until
   // that route's read answers (R14).

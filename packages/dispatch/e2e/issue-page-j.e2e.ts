@@ -953,7 +953,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     const decisionsSlug = (await getArtifact(seeded.decisionsArtifactId)).slug;
     const decisionNode = (index: number) =>
       blockNodeId(decisionsSlug, seeded.decisions[index] ?? "");
-    const stored = (await getIssueDecisions(seeded.key)).decisions ?? [];
+    const stored = (await getIssueDecisions(seeded.key)).items ?? [];
     expect(
       stored.some((one) => one.kind === "person"),
       "the seed holds no decision the server reads as a person's"
@@ -1165,7 +1165,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     });
     /** The tie of the row's own decision to statement 7, as today's decisions read holds it. */
     const seventhTie = async () => {
-      const decisions = (await getIssueDecisions(seeded.key)).decisions ?? [];
+      const decisions = (await getIssueDecisions(seeded.key)).items ?? [];
       const made = decisions.find((one) => one.heading === LONG_DECISION);
       return made?.links?.find((link) => link.to.block_id === requirementBlockId(7));
     };

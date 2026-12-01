@@ -855,7 +855,7 @@ function changePost(page: Page, key: string) {
 async function readKept(seed: AskTodaySeed): Promise<boolean> {
   const read = await getIssueDecisions(seed.key);
   if (!seed.holds.decisionsAreNodes) {
-    return (read.decisions ?? []).some(
+    return (read.items ?? []).some(
       (item) =>
         item.block_id === seed.decisions.first.id &&
         item.kept?.kept_by === READER &&

@@ -519,7 +519,7 @@ interface DecisionRead {
 async function readDecisions(key: string, holds: MainHolds): Promise<readonly DecisionRead[]> {
   const read = await getIssueDecisions(key);
   if (!holds.decisionsAreNodes) {
-    return (read.decisions ?? []).map((decision) => ({
+    return (read.items ?? []).map((decision) => ({
       heading: decision.heading,
       id: decision.block_id,
       kept: decision.kept !== null,
@@ -758,7 +758,7 @@ export async function seedDashboard(
   const written = await writeDecisions(key, specArtifactId, holds, words);
   const keptId = written.ids.kept;
   const kept = written.read.find((decision) => decision.id === keptId);
-  await keepDecision(written.documentId, keptId, kept?.textSha256 ?? "");
+  await keepDecision(key, keptId, kept?.textSha256 ?? "");
   await awaitDecisions(key, holds, "the first waiting and one kept", (decisions) =>
     decisions.some((one) => one.id === keptId && one.kept && !one.waiting)
   );
@@ -1243,7 +1243,7 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
     text: ASK_TODAY.changeAnswer,
   });
   const declined = await createAsk(key, { question: ASK_TODAY.declined }, asPlanner);
-  await declineAsk(declined.id, { note: "The release owner decides this one." });
+  await declineAsk(declined.id, { reason: "The release owner decides this one." });
   const questionShaped = await createAsk(key, { question: ASK_TODAY.questionShaped }, asPlanner);
 
   // The second decision already shapes r4, which seedDashboard edited after the tie.
@@ -1265,7 +1265,7 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
   if (!holds.decisionsAreNodes) {
     const deadline = Date.now() + 20_000;
     for (;;) {
-      const changed = (await getIssueDecisions(key)).decisions?.find(
+      const changed = (await getIssueDecisions(key)).items?.find(
         (decision) => decision.heading === words.second.heading
       );
       const tie = changed?.links?.find(({ to }) => to.block_id === "r4");

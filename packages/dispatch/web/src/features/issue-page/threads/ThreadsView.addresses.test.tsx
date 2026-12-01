@@ -1,11 +1,11 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
+import type { CommentThreadPage, MessageThreadPage } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";
@@ -25,14 +25,14 @@ import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./thread
  */
 
 /** The newest thread of All's first pages, the reader's comment: a record a page holds. */
-const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
+const FIRST = (commentsInBody as unknown as CommentThreadPage).items?.[0]?.id ?? "";
 /** The roots of All's message threads. */
 const MESSAGE_ROOTS = new Set(
-  ((messagesInBody as unknown as MessageThreadPage).threads ?? []).map((row) => row.message.id)
+  ((messagesInBody as unknown as MessageThreadPage).items ?? []).map((row) => row.id)
 );
 /** The thread between agents, Agents' one row, which no page of All holds. */
-const AGENTS_ROW = (messagesNoneBody as unknown as MessageThreadPage).threads?.[0];
-const AGENTS = AGENTS_ROW?.message.id ?? "";
+const AGENTS_ROW = (messagesNoneBody as unknown as MessageThreadPage).items?.[0];
+const AGENTS = AGENTS_ROW?.id ?? "";
 /** An id that names nothing on the server. */
 const NOBODY = "00000000-0000-4000-8000-000000000000";
 
@@ -55,7 +55,7 @@ interface Lookups {
 
 /**
  * Answers R12's three lookups: the ask and the comment route each with its `404`, and the message
- * route with the thread between agents read by its root, as `GET /api/v1/messages/{id}` answers
+ * route with the thread between agents read by its root, as `GET /api/v2/messages/{id}` answers
  * a thread (its root and its replies), and its `404` for every other id. Agents' page is the
  * server's own, the thread between agents. Every other read is Threads' own (`answerThreads`).
  */
@@ -70,14 +70,14 @@ function answerLookups(): Lookups {
       sent.comments += 1;
       return Response.json(comment404Body, { status: 404 });
     }),
-    http.get("/api/v1/messages/:id", ({ params }) => {
+    http.get("/api/v2/messages/:id", ({ params }) => {
       sent.messages += 1;
       return params.id === AGENTS && AGENTS_ROW !== undefined
-        ? Response.json({ message: AGENTS_ROW.message, replies: AGENTS_ROW.replies })
+        ? Response.json(AGENTS_ROW)
         : Response.json(message404Body, { status: 404 });
     }),
-    http.get("/api/v1/issues/:key/messages", ({ request }) =>
-      new URL(request.url).searchParams.get("person") === "none"
+    http.get("/api/v2/issues/:key/message-threads", ({ request }) =>
+      new URL(request.url).searchParams.get("with_person") === "false"
         ? Response.json(messagesNoneBody)
         : undefined
     )
@@ -180,11 +180,7 @@ describe("open, Back and Escape (R12)", () => {
   });
 
   test("a cold load of /threads/<id> that All's first pages hold opens the record with its row drawn, and sends no lookup", async () => {
-    const lookups = [
-      spyOn(api, "getAsk"),
-      spyOn(api, "getComment"),
-      spyOn(api, "getMessageThread"),
-    ];
+    const lookups = [spyOn(api, "getAsk"), spyOn(api, "getComment"), spyOn(api, "getMessage")];
     const drawn = drawAt(threadsAt(FIRST));
     try {
       await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", FIRST));
@@ -208,7 +204,7 @@ describe("lookups in the view: record and line (R12, R15)", () => {
     answerThreads();
     const sent = answerLookups();
     answerRequests(
-      http.get("/api/v1/issues/:key/asks", async () => {
+      http.get("/api/v2/issues/:key/ask-threads", async () => {
         await asks.promise;
         return Response.json(asksThreadBody);
       })
@@ -269,7 +265,7 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       // The asks' pages read again are held until the case answers them.
       let asksRead = 0;
       answerRequests(
-        http.get("/api/v1/issues/:key/asks", async () => {
+        http.get("/api/v2/issues/:key/ask-threads", async () => {
           asksRead += 1;
           await asks.promise;
           return Response.json(asksThreadBody);

@@ -125,9 +125,9 @@ export function readingQuestionBlock(): string {
  *  written, and a page opened before that reads a `#id` that names nothing yet. */
 async function settledQuestion(artifactId: string): Promise<string> {
   const read = async () =>
-    ((await getDocumentQuestions(artifactId)).questions ?? []).find(
+    ((await getDocumentQuestions(artifactId)).items ?? []).find(
       (question) => question.block_id === READING_QUESTION_ID
-    )?.reference ?? "";
+    )?.ref ?? "";
   await expect
     .poll(read, { message: `the question block of ${artifactId} settles`, timeout: 60_000 })
     .not.toBe("");

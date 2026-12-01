@@ -1,10 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
 
 import type { WholeList } from "../../../api/client";
-import type { MessageThreadV2 } from "../../../api/types";
-import messagesBareBody from "./fixtures/messages-bare.json";
+import type { MessageThreadPage, MessageThreadV2 } from "../../../api/types";
 import messagesInBody from "./fixtures/messages-in.json";
+import messagesListBody from "./fixtures/messages-list.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import { focusedEntry, messageRecord, recordChoice } from "./thread-address";
 import { threadRecords } from "./thread-records";
@@ -15,10 +14,10 @@ import { threadRecords } from "./thread-records";
  * opens under, and the record `/messages/<id>` opens in Threads.
  */
 
-const PROJECT = "PDFD720CB";
+const PROJECT = "P45649706";
 /** The issue's conversation as the outline reads it: every root with its replies, the rows of
  *  `GET /api/v2/issues/{key}/messages` (`api.listIssueMessages`). */
-const CONVERSATION = (messagesBareBody as unknown as WholeList<"/api/v2/issues/{key}/messages">)
+const CONVERSATION = (messagesListBody as unknown as WholeList<"/api/v2/issues/{key}/messages">)
   .items;
 const AGENTS_PAGE = messagesNoneBody as unknown as MessageThreadPage;
 const IN_PAGE = messagesInBody as unknown as MessageThreadPage;
@@ -67,20 +66,20 @@ function answeredByPerson(thread: MessageThreadV2): MessageThreadV2 {
 
 describe("the choice a record opens under", () => {
   test("a thread between agents opens under Agents", () => {
-    const row = AGENTS_PAGE.threads?.[0];
-    expect(row?.message.id).toBe(BETWEEN_AGENTS.id);
+    const row = AGENTS_PAGE.items?.[0];
+    expect(row?.id).toBe(BETWEEN_AGENTS.id);
     const records = row === undefined ? [] : threadRecords(row);
     expect(records.map((record) => recordChoice(record, PROJECT))).toEqual(["agents"]);
   });
 
   test("an agent's note and a thread a person wrote in open under All", () => {
-    for (const row of IN_PAGE.threads ?? []) {
+    for (const row of IN_PAGE.items ?? []) {
       for (const record of threadRecords(row)) {
         expect(recordChoice(record, PROJECT), `${record.id} opens under Agents`).toBe("all");
       }
     }
     expect(
-      (IN_PAGE.threads ?? []).some((row) => row.message.id === NOTE.id),
+      (IN_PAGE.items ?? []).some((row) => row.id === NOTE.id),
       "All's page holds no agent's note"
     ).toBe(true);
   });

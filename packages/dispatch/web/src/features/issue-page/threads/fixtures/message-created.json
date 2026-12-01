@@ -1,18 +1,18 @@
 {
-  "id": "1f901036-a35f-4856-9c10-d660506f2d59",
-  "issue_key": "PDFD720CB-1",
+  "id": "9ccd653b-0583-42e1-9cb5-8833c8d24e50",
+  "issue_key": "P45649706-1",
   "author": { "kind": "user", "id": "alice", "proven": true },
   "body": "A new thread to the planner.",
   "target": "role:planner",
   "in_reply_to": null,
   "broadcast_id": null,
-  "created_at": "2026-11-26T11:39:08.43874Z",
+  "created_at": "2026-12-01T02:34:44.015746Z",
   "edited_at": null,
   "deleted_at": null,
   "deleted_by": null,
   "deliveries": [
     {
-      "message_id": "1f901036-a35f-4856-9c10-d660506f2d59",
+      "message_id": "9ccd653b-0583-42e1-9cb5-8833c8d24e50",
       "attempt": 1,
       "delivery": "aside",
       "session_id": "",
@@ -21,7 +21,7 @@
       "state": "failed",
       "error": "no holder for role planner",
       "reply_id": null,
-      "created_at": "2026-11-26T11:39:08.43874Z",
+      "created_at": "2026-12-01T02:34:44.015746Z",
       "requested_by": { "kind": "user", "id": "alice", "proven": true },
       "accepted_at": null,
       "accepted_as": null

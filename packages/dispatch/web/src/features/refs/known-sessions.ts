@@ -22,7 +22,7 @@ let batch: Map<string, Waiting[]> | undefined;
  * Asks Dispatch which of the session ids read since the last task are ones it holds a record of,
  * in one request per `KNOWN_SESSIONS_MAX` of them, each id in an `id` parameter of its own. Every
  * reference a page draws mounts in one commit, so the reads of every unlisted session it names
- * start in one task and are answered by one request (`GET /api/v1/agents/known`), whatever their
+ * start in one task and are answered by one request (`GET /api/v2/known-sessions`), whatever their
  * number: a page naming many ended sessions costs the read budget one read, not one each
  * (`e2e/refetch-budget.e2e.ts`).
  */
@@ -37,9 +37,7 @@ function flush(): void {
     const chunk = ids.slice(at, at + KNOWN_SESSIONS_MAX);
     api.getKnownSessions(chunk).then(
       (answer) => {
-        const found = new Map(
-          (answer.sessions ?? []).map((session) => [session.session_id, session])
-        );
+        const found = new Map(answer.map((session) => [session.session_id, session]));
         for (const id of chunk) {
           const session = found.get(id);
           const reply = { known: session !== undefined, title: session?.title ?? undefined };

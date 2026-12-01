@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
-import type { MessageRead } from "@legion/contracts";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -8,7 +7,7 @@ import { jump, realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api, NetworkError } from "../../../api/client";
 import { routeUrl } from "../../../api/paths";
 import { queryRetry, queryRetryDelay } from "../../../api/query-client";
-import type { AskWithThread, CommentReadV2 } from "../../../api/types";
+import type { AskWithThread, CommentReadV2, MessageReadV2 } from "../../../api/types";
 import { askQuery, useReferenceQuery } from "../../refs/reference-target";
 import askBody from "./fixtures/ask.json";
 import ask404Body from "./fixtures/ask-404.json";
@@ -22,20 +21,19 @@ import { type ThreadLookup, useThreadLookup } from "./thread-lookup";
 
 // The answers the server gave at the stack base (fixtures/README.md), and the ids it read them
 // by.
-const KEY = "PDFD720CB-1";
-const SECOND_KEY = "PDFD720CB-2";
+const KEY = "P45649706-1";
+const SECOND_KEY = "P45649706-2";
 const ASK = askBody as unknown as AskWithThread;
 const HEAD = commentHeadBody as unknown as CommentReadV2;
 const QUOTE_REPLY = commentQuoteReplyBody as unknown as CommentReadV2;
 const REPLY_TO = commentReplyToBody as unknown as CommentReadV2;
-/** The conversation of a message is still the `/api/v1` read (`getMessageThread`): the root
- *  beside its replies. */
-const ROOT = messageRootBody as unknown as MessageRead;
+/** The conversation of a message (`getMessage`): the root beside its replies. */
+const ROOT = messageRootBody as unknown as MessageReadV2;
 const ASK_ID = ASK.id;
 const HEAD_ID = HEAD.id;
 const QUOTE_REPLY_ID = QUOTE_REPLY.id;
 const REPLY_TO_ID = QUOTE_REPLY.reply_to ?? "";
-const ROOT_ID = ROOT.message.id;
+const ROOT_ID = ROOT.id;
 
 const ASK_404 = () => new ApiError(404, ask404Body);
 const COMMENT_404 = () => new ApiError(404, comment404Body);
@@ -75,10 +73,10 @@ function routes(): Routes {
     asked.comment.push(id);
     return id === REPLY_TO_ID ? Promise.resolve(REPLY_TO) : held.comment.promise;
   }) as unknown as typeof api.getComment);
-  const getMessageThread = spyOn(api, "getMessageThread").mockImplementation(((id: string) => {
+  const getMessage = spyOn(api, "getMessage").mockImplementation(((id: string) => {
     asked.message.push(id);
     return held.message.promise;
-  }) as unknown as typeof api.getMessageThread);
+  }) as unknown as typeof api.getMessage);
   return {
     again: (route) => {
       held[route] = Promise.withResolvers();
@@ -92,7 +90,7 @@ function routes(): Routes {
     restore: () => {
       getAsk.mockRestore();
       getComment.mockRestore();
-      getMessageThread.mockRestore();
+      getMessage.mockRestore();
     },
   };
 }
@@ -253,7 +251,7 @@ test("a comment reply with a quote is read once more by its reply_to, whose thre
   expect(recordOf(lookup)).toBe(QUOTE_REPLY_ID);
   expect(
     lookup.kind === "found" ? lookup.record.replies.map((reply) => reply.id.slice(0, 8)) : []
-  ).toEqual(["fa70efe5"]);
+  ).toEqual(["3bc324c8"]);
   expect(reads.asked.comment).toEqual([QUOTE_REPLY_ID, REPLY_TO_ID]);
 });
 
@@ -267,7 +265,7 @@ test("a quoting reply on an ask is read once more by its ask_id, whose thread gi
     ...quoteReply,
     answers: null,
     ask_id: ASK_ID,
-    created_at: "2026-11-26T11:38:07.000000Z",
+    created_at: "2026-12-01T02:34:24.000000Z",
     id: askQuoteId,
     reply_to: null,
   };
@@ -275,7 +273,7 @@ test("a quoting reply on an ask is read once more by its ask_id, whose thread gi
     ...(ASK.thread.replies?.[0] ?? quoteReply),
     answers: askQuoteId,
     ask_id: ASK_ID,
-    created_at: "2026-11-26T11:38:08.000000Z",
+    created_at: "2026-12-01T02:34:25.000000Z",
     id: followUpId,
     reply_to: null,
   };
@@ -620,7 +618,7 @@ test("a route that loses its connection draws the failed read with Retry", async
   await reads.answer("comment", { error: COMMENT_404() });
   await reads.answer("message", {
     error: new NetworkError(
-      routeUrl("/api/v1/messages/{id}", { id: ASK_ID }),
+      routeUrl("/api/v2/messages/{id}", { id: ASK_ID }),
       new TypeError("lost")
     ),
   });

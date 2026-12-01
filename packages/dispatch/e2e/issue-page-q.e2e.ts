@@ -615,7 +615,7 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
       state: "kept",
       stateWord: `${NODE_STATE_WORDS.decision.kept} alice`,
     });
-    const kept = ((await getIssueDecisions(seeded.key)).decisions ?? []).find(
+    const kept = ((await getIssueDecisions(seeded.key)).items ?? []).find(
       (decision) => decision.block_id === seeded.tiedNewer
     )?.kept;
     expect(kept?.kept_by, "the server holds no Keep by alice of the newer decision").toBe("alice");

@@ -6,20 +6,19 @@ import { http } from "msw";
 import { answerRequests } from "../../__tests__/network";
 import { knownSessionQuery } from "./known-sessions";
 
-/** Answers `GET /api/v1/agents/known` as Dispatch would for a registry listing `s-listed` alone,
+/** Answers `GET /api/v2/known-sessions` as Dispatch would for a registry listing `s-listed` alone,
  *  and records each request's query. */
 function answerKnownSessions(): URLSearchParams[] {
   const asked: URLSearchParams[] = [];
   answerRequests(
-    http.get("/api/v1/agents/known", ({ request }) => {
+    http.get("/api/v2/known-sessions", ({ request }) => {
       const query = new URL(request.url).searchParams;
       asked.push(query);
-      return Response.json({
-        sessions: query
-          .getAll("id")
-          .filter((id) => id === "s-listed")
-          .map((id) => ({ session_id: id, title: "Planner" })),
-      });
+      const items = query
+        .getAll("id")
+        .filter((id) => id === "s-listed")
+        .map((id) => ({ session_id: id, title: "Planner" }));
+      return Response.json({ items, limit: 100, offset: 0, total: items.length });
     })
   );
   return asked;

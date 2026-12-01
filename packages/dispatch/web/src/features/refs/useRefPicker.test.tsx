@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
-import type { ArtifactWithTrees } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -13,6 +12,7 @@ import { AGENT_LIST_REFILLING, ApiError, api, type WholeList } from "../../api/c
 import type {
   Agent,
   ArchitectureTree,
+  ArtifactV2,
   DisplayTree,
   SearchResult,
   SearchResultsV2,
@@ -154,21 +154,25 @@ const blocks = referencesRead(graphNode({ id: "comment-1", kind: "comment" }), [
   },
 ]);
 
-/** The one file the planner's conversation holds, as `GET /api/v1/agents/{session_id}/artifacts`
+/** The one file the planner's conversation holds, as `GET /api/v2/agents/{session_id}/artifacts`
  *  lists it. */
-const shot: ArtifactWithTrees = {
+const shot: ArtifactV2 = {
   created_at: "2026-11-01T00:00:00Z",
   created_by: { id: "alice@example.com", kind: "user" },
   id: "artifact-shot",
   issue_key: null,
   kind: "image",
+  latest_version: 1,
+  latest_version_at: "2026-11-01T00:00:00Z",
+  latest_version_size: 68,
   name: "shot.png",
   primary: false,
   project: "",
   ref_key: "agent/planner-session/shot-png",
   session_id: "planner-session",
   slug: "shot-png",
-  versions: [],
+  unsettled: null,
+  version_count: 1,
 };
 
 interface Pane {

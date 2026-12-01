@@ -1,11 +1,3 @@
-import type {
-  AskThreadPage,
-  AskThreadRow,
-  CommentRead,
-  CommentThreadPage,
-  MessageRead,
-  MessageThreadPage,
-} from "@legion/contracts";
 import {
   type InfiniteData,
   type Mutation,
@@ -26,9 +18,11 @@ import type {
   Actor,
   ArtifactVersionContent,
   AskThread,
+  AskThreadPage,
   AskWithThread,
   CommentEventPayload,
   CommentReadV2,
+  CommentThreadPage,
   CommentWithTrees,
   DispatchEvent,
   DisplayTree,
@@ -38,13 +32,14 @@ import type {
   IssueReferencesRead,
   MessageEventPayload,
   MessageReadV2,
+  MessageThreadPage,
   MessageWithTrees,
   MyAnswerRow,
   MyReplyRow,
   MyThreadsV2,
   PageOfMyAnswerRow,
+  PageOfPersonNode,
   PersonNode,
-  PersonNodes,
   ReferenceRowV2,
   ReferenceTarget,
   ReplyBlockWithTrees,
@@ -162,11 +157,9 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       : undefined,
   /** A message's read (`["issue-message", key, id]`): the message, its own fields at the top
    *  level, and its replies; and a thread lookup's (`["issue-message", key, "thread", id]`),
-   *  which holds the `/api/v1` read's `{ message, replies }` (`useThreadLookup`). */
-  "issue-message": ofKind("message", (answer, post, queryKey) =>
-    queryKey[2] === "thread"
-      ? markedMessageThread(answer as MessageRead, post)
-      : markedMessageRead(answer as MessageReadV2, post)
+   *  which is the same read (`useThreadLookup`). */
+  "issue-message": ofKind("message", (answer, post) =>
+    markedMessageRead(answer as MessageReadV2, post)
   ),
   /** An issue's messages (`["issue-messages", key]`) and the margin's pinned ones
    *  (`["issue-messages", key, "margin-pinned", …]`). */
@@ -188,7 +181,7 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   /** A person's page (`["people", login, "nodes"]`, pages): each row of the post, which the page
    *  names by the first line of its words (`PersonPage`). */
   people: (answer, post) =>
-    isPages<PersonNodes>(answer)
+    isPages<PageOfPersonNode>(answer)
       ? markedPages(answer, (page) => markedPersonPage(page, post))
       : undefined,
   /** Each names read (`referenceTargetsQuery`): every member naming the post or a block of it. */
@@ -208,7 +201,7 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
 /**
  * The families of `CORRECTED_POST_FAMILIES` that Threads' reads stand under too
  * (`features/issue-page/threads/thread-reads.ts`), with what a correction writes into the
- * pages of such a read, each `{ threads, before, remaining }`: each thread's root and replies, or
+ * pages of such a read, each `{items, total, limit, offset}`: each thread's root and replies, or
  * the replies of an ask's thread, with the quote a reply holds of a block of the post, as the
  * family's writer writes a row of its flat list; every other field of a thread and of a page,
  * `last_activity_at` among them, stays as it was. Every other answer of the family is written by
@@ -970,28 +963,19 @@ function markedCommentRead(read: CommentReadV2, post: CorrectedPost): CommentRea
     : { ...(root ?? read), replies: replies ?? read.replies };
 }
 
-/** A comment's read as `GET /api/v1` threads answer it, the comment as `comment` beside its
- *  replies, once `post` is corrected; undefined where it holds no copy of the post. */
-function markedCommentThread(read: CommentRead, post: CorrectedPost): CommentRead | undefined {
-  const root = markedComment(read.comment, post);
-  const replies = markEach(read.replies, (reply) => markedComment(reply, post));
-  return root === undefined && replies === undefined
-    ? undefined
-    : { ...read, comment: root ?? read.comment, replies: replies ?? read.replies };
-}
-
 /** One page of Threads' comment threads (`commentThreadsQuery`) once `post` is corrected: each
- *  thread's root and replies, as a thread's read is written (`markedCommentThread`), with its
- *  `last_activity_at` as it was; undefined where no thread holds a copy of the post. */
+ *  thread as a comment's read is written (`markedCommentRead`), with every other member of the
+ *  thread, its `last_activity_at` among them, as it was; undefined where no thread holds a copy
+ *  of the post. */
 function markedCommentThreadPage(
   page: CommentThreadPage,
   post: CorrectedPost
 ): CommentThreadPage | undefined {
-  const threads = markEach(page.threads, (thread) => {
-    const read = markedCommentThread(thread, post);
+  const items = markEach(page.items, (thread) => {
+    const read = markedCommentRead(thread, post);
     return read === undefined ? undefined : { ...thread, ...read };
   });
-  return threads === undefined ? undefined : { ...page, threads };
+  return items === undefined ? undefined : { ...page, items };
 }
 
 /** An ask's thread - an ask's own read, or the thread an ask row carries - once `post`, a
@@ -1029,8 +1013,8 @@ function markedAskRows(answer: unknown, post: CorrectedPost): unknown[] | undefi
 /** One page of Threads' asks (`askThreadsQuery`) once `post` is corrected: each ask's thread, as
  *  a list of ask rows is written (`markedAskRows`); undefined where no thread holds a copy. */
 function markedAskThreadPage(page: AskThreadPage, post: CorrectedPost): AskThreadPage | undefined {
-  const threads = markedAskRows(page.threads, post) as AskThreadRow[] | undefined;
-  return threads === undefined ? undefined : { ...page, threads };
+  const items = markedAskRows(page.items, post) as AskThreadPage["items"] | undefined;
+  return items === undefined ? undefined : { ...page, items };
 }
 
 /** One page of the reader's answers and ask replies once `post`, a comment, is corrected: each
@@ -1089,16 +1073,6 @@ function markedMessageRead(read: MessageReadV2, post: CorrectedPost): MessageRea
     : { ...(root ?? read), replies: replies ?? read.replies };
 }
 
-/** A message's read as `GET /api/v1` threads answer it, the message as `message` beside its
- *  replies, once `post` is corrected; undefined where it holds no copy of the post. */
-function markedMessageThread(read: MessageRead, post: CorrectedPost): MessageRead | undefined {
-  const root = markedMessage(read.message, post);
-  const replies = markEach(read.replies, (reply) => markedMessage(reply, post));
-  return root === undefined && replies === undefined
-    ? undefined
-    : { ...read, message: root ?? read.message, replies: replies ?? read.replies };
-}
-
 /** A list of message reads - an issue's messages, or a session's conversation - once `post`, a
  *  message, is corrected; undefined where none holds a copy of the post. */
 function markedMessageReads(answer: unknown, post: CorrectedPost): MessageReadV2[] | undefined {
@@ -1106,17 +1080,18 @@ function markedMessageReads(answer: unknown, post: CorrectedPost): MessageReadV2
 }
 
 /** One page of Threads' message threads (`messageThreadsQuery`) once `post` is corrected: each
- *  thread's root and replies, as a thread's read is written (`markedMessageThread`), with its
- *  `last_activity_at` as it was; undefined where no thread holds a copy of the post. */
+ *  thread as a message's read is written (`markedMessageRead`), with every other member of the
+ *  thread, its `last_activity_at` among them, as it was; undefined where no thread holds a copy
+ *  of the post. */
 function markedMessageThreadPage(
   page: MessageThreadPage,
   post: CorrectedPost
 ): MessageThreadPage | undefined {
-  const threads = markEach(page.threads, (thread) => {
-    const read = markedMessageThread(thread, post);
+  const items = markEach(page.items, (thread) => {
+    const read = markedMessageRead(thread, post);
     return read === undefined ? undefined : { ...thread, ...read };
   });
-  return threads === undefined ? undefined : { ...page, threads };
+  return items === undefined ? undefined : { ...page, items };
 }
 
 /** The events whose payload is a post of each kind with its body, which the server's read of the
@@ -1250,11 +1225,14 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
 
 /** One page of a person's nodes once `post` is corrected: each row of the post; undefined where
  *  none is. */
-function markedPersonPage(page: PersonNodes, post: CorrectedPost): PersonNodes | undefined {
-  const rows = markEach(page.rows, (row) =>
+function markedPersonPage(
+  page: PageOfPersonNode,
+  post: CorrectedPost
+): PageOfPersonNode | undefined {
+  const items = markEach(page.items, (row) =>
     row.kind === post.kind && row.id === post.id ? markedPersonNode(row, post.mark) : undefined
   );
-  return rows === undefined ? undefined : { ...page, rows };
+  return items === undefined ? undefined : { ...page, items };
 }
 
 /** A row of a person's page that is the post, once `mark` is written: the edit's time, or the

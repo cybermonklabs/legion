@@ -12,22 +12,22 @@ import { createElement, type ReactNode } from "react";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { api, type WholeList } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactText,
-  AskRead,
-  CommentRead,
+  AskWithThread,
+  CommentReadV2,
   DispatchEvent,
   EventType,
-  GraphReferences,
-  IssueReferenceSummary,
+  IssueReadV2,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { issueSummary } from "./reference-fixture";
 import {
   askQuery,
   blockQuery,
@@ -76,7 +76,9 @@ function issueNode(key: string) {
   return graphNode({ id: key, issue_key: key, kind: "issue", project: issueProject(key) });
 }
 
-type GraphEdge = NonNullable<GraphReferences["edges"]>[number];
+/** `GET /api/v2/references`, read whole: the node and its edges as the page's items. */
+type GraphReferences = WholeList<"/api/v2/references">;
+type GraphEdge = GraphReferences["items"][number];
 
 /** One inbound edge of `kind` from `node`, as a backlink panel lists it. */
 function edgeFrom(kind: string, node: GraphReferences["node"]): GraphEdge {
@@ -112,8 +114,19 @@ const DRAFT = graphNode({
   project: "CORE",
 });
 
+/** One graph read of the page, as the test writes it: the node and its edges. */
+interface GraphRead {
+  readonly edges: GraphEdge[];
+  readonly node: GraphReferences["node"];
+}
+
+/** `read` as `GET /api/v2/references` answers it: the edges are the page's items. */
+function pageOf({ edges, node }: GraphRead): GraphReferences {
+  return { items: edges, limit: 50, node, offset: 0, total: edges.length };
+}
+
 /** What every graph read of the page answers, by the reference it asks for. */
-const GRAPH: Readonly<Record<string, GraphReferences>> = {
+const GRAPH: Readonly<Record<string, GraphRead>> = {
   "dispatch://CORE-1": { edges: [], node: issueNode("CORE-1") },
   // CORE-1 is CORE-0's child: CORE-0's panel lists the edge, under CORE-1's title.
   "dispatch://CORE-0": {
@@ -186,7 +199,9 @@ const COMMENTS: Readonly<
 };
 
 /** CORE-1's documents, as its summary lists them. */
-const CORE_1_DOCUMENTS: IssueReferenceSummary["documents"] = [
+// The summary lists the documents as an `/api/v2` issue read does; the fixture holds the members
+// the page reads of each (a cast, since the read carries many more).
+const CORE_1_DOCUMENTS = [
   {
     id: "artifact-3",
     kind: "doc",
@@ -211,46 +226,50 @@ const CORE_1_DOCUMENTS: IssueReferenceSummary["documents"] = [
     primary: false,
     slug: "draft-md",
   },
-];
+] as unknown as IssueReadV2["artifacts"];
 
-function summaryOf(key: string): IssueReferenceSummary {
+function summaryOf(key: string): IssueReadV2 {
   const documents = key === "CORE-1" ? CORE_1_DOCUMENTS : [];
-  return { documents, key, project: issueProject(key), status: "in_progress", title: `${key}` };
+  return issueSummary({
+    artifacts: documents,
+    key,
+    project: issueProject(key),
+    status: "in_progress",
+    title: `${key}`,
+  });
 }
 
-function askReadOf(id: string): AskRead {
+function askReadOf(id: string): AskWithThread {
   return {
-    answers: [],
-    ask: {
-      ...anchoredAsk,
-      anchor: null,
-      id,
-      issue_key: ASKS[id] ?? null,
-      referenced_by_count: CITED_ASKS[id] ?? 0,
+    ...anchoredAsk,
+    anchor: null,
+    id,
+    issue_key: ASKS[id] ?? null,
+    referenced_by_count: CITED_ASKS[id] ?? 0,
+    thread: {
+      answers: [],
+      claimant: null,
+      edits: [],
+      followers: [],
+      replies: [],
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
     },
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  } as unknown as AskRead;
+  } as unknown as AskWithThread;
 }
 
-function commentReadOf(id: string): CommentRead {
+function commentReadOf(id: string): CommentReadV2 {
   const owner = COMMENTS[id];
   return {
-    comment: {
-      ...commentFixture,
-      anchor: null,
-      id,
-      issue_key: owner?.issue ?? null,
-      reply_to: owner?.reply_to ?? null,
-    },
+    ...commentFixture,
+    anchor: null,
+    id,
+    issue_key: owner?.issue ?? null,
     replies: [],
-  } as unknown as CommentRead;
+    reply_to: owner?.reply_to ?? null,
+  } as unknown as CommentReadV2;
 }
 
 /** Every request a read of the four families sends, spied, in the order sent: `summary CORE-1`,
@@ -276,7 +295,7 @@ function stubReads(): string[] {
       const answer = GRAPH[reference];
       return answer === undefined
         ? Promise.reject(new Error(`no graph read of ${reference} in this page`))
-        : Promise.resolve(answer);
+        : Promise.resolve(pageOf(answer));
     }),
     spyOn(api, "getArtifactText").mockImplementation((id) => {
       sent.push(`text ${id}`);

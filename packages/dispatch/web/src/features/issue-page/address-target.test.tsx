@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { http } from "msw";
@@ -8,7 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { answerRequests } from "../../__tests__/network";
 import { api, type WholeList } from "../../api/client";
-import type { MessageThreadV2 } from "../../api/types";
+import type { MessageThreadPage, MessageThreadV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { KEY_REPORTS } from "./page-structure";
@@ -18,7 +17,7 @@ import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
 import ask404Body from "./threads/fixtures/ask-404.json";
 import comment404Body from "./threads/fixtures/comment-404.json";
-import messagesBareBody from "./threads/fixtures/messages-bare.json";
+import messagesListBody from "./threads/fixtures/messages-list.json";
 import messagesNoneBody from "./threads/fixtures/messages-none.json";
 import { answerThreads, ISSUE, KEY, stubWindow } from "./threads/threads-view-fixture";
 
@@ -34,7 +33,7 @@ import { answerThreads, ISSUE, KEY, stubWindow } from "./threads/threads-view-fi
 
 /** The issue's conversation as the outline reads it: every root with its replies, the rows of
  *  `GET /api/v2/issues/{key}/messages` (`api.listIssueMessages`). */
-const CONVERSATION = (messagesBareBody as unknown as WholeList<"/api/v2/issues/{key}/messages">)
+const CONVERSATION = (messagesListBody as unknown as WholeList<"/api/v2/issues/{key}/messages">)
   .items;
 
 function threadOf(test: (thread: MessageThreadV2) => boolean, what: string): MessageThreadV2 {
@@ -118,14 +117,13 @@ function drawMessage(
   answerRequests(
     http.get("/api/v2/asks/:id", () => Response.json(ask404Body, { status: 404 })),
     http.get("/api/v2/comments/:id", () => Response.json(comment404Body, { status: 404 })),
-    // The whole conversation of a message is still the `/api/v1` read (`getMessageThread`), which
-    // answers the root beside its replies.
-    http.get("/api/v1/messages/:id", () => {
-      const { replies, ...message } = BETWEEN_AGENTS;
-      return Response.json({ message, replies });
-    }),
-    http.get("/api/v1/issues/:key/messages", ({ request }) =>
-      new URL(request.url).searchParams.get("person") === "none" ? Response.json(agents) : undefined
+    // The whole conversation of a message is `GET /api/v2/messages/{id}`: the root's own members
+    // beside its replies.
+    http.get("/api/v2/messages/:id", () => Response.json(BETWEEN_AGENTS)),
+    http.get("/api/v2/issues/:key/message-threads", ({ request }) =>
+      new URL(request.url).searchParams.get("with_person") === "false"
+        ? Response.json(agents)
+        : undefined
     )
   );
   const held: Held = {};

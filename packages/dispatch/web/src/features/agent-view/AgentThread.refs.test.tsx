@@ -4,7 +4,7 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand, ArtifactWithTrees } from "@legion/contracts";
+import type { AgentStreamCommand } from "@legion/contracts";
 // biome-ignore lint/style/noRestrictedImports: the keys of an IME composition, and Safari's key code 229, which user-event has no form for
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -15,7 +15,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { SearchResult } from "../../api/types";
+import type { ArtifactV2, SearchResult } from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { REF_PICKER_INSTRUCTION, REF_PICKER_PARTS_WORDS } from "../refs/ref-picker";
@@ -76,21 +76,25 @@ const messageBlocks = referencesRead(graphNode({ id: "message-1", kind: "message
   },
 ]);
 
-/** The one file the planner's conversation holds, as `GET /api/v1/agents/{session_id}/artifacts`
+/** The one file the planner's conversation holds, as `GET /api/v2/agents/{session_id}/artifacts`
  *  lists it. */
-const shot: ArtifactWithTrees = {
+const shot: ArtifactV2 = {
   created_at: "2026-11-01T00:00:00Z",
   created_by: { id: "alice@example.com", kind: "user" },
   id: "artifact-shot",
   issue_key: null,
   kind: "image",
+  latest_version: 1,
+  latest_version_at: "2026-11-01T00:00:00Z",
+  latest_version_size: 68,
   name: "shot.png",
   primary: false,
   project: "",
   ref_key: "agent/planner-session/shot-png",
   session_id: "planner-session",
   slug: "shot-png",
-  versions: [],
+  unsettled: null,
+  version_count: 1,
 };
 
 interface Pane {

@@ -15,20 +15,18 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type {
-  AskThreadPage,
-  CommentThreadPage,
-  DispatchEvent,
-  MessageThreadPage,
-} from "@legion/contracts";
+import type { DispatchEvent } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
 import type {
   Actor,
   Agent,
+  AskThreadPage,
+  CommentThreadPage,
   CommentWithTrees,
   IssueCollaboratorsV2,
+  MessageThreadPage,
   MessageWithTrees,
   MyReplyRow,
 } from "../web/src/api/types";
@@ -1107,38 +1105,61 @@ function messageEntry(message: MessageWithTrees): Entry {
   };
 }
 
-/** The query a page read of the comments or messages route takes. */
+/** The query a page read of a thread route takes: `person` is the spec's own word for the choice
+ *  (`in` the threads with a person in them, `none` those between agents alone), which the route
+ *  takes as `with_person` `true` and `false`. */
 interface PageQuery {
   readonly author?: string;
   readonly before?: string;
   readonly person?: "in" | "none";
 }
 
-/** One page of `route` of `key`, as All, Mine and Agents read it: `order=activity`, `limit=20`,
- *  and for comments and messages `person` (R3 to R5); asks carry `thread=1`. */
+/** The `before` and the number left that a page of a thread route gives the view: its `total`
+ *  counts the threads that the filters and the page's own `before` select, so what is left below
+ *  the page is `total` less its threads, and the next page starts at the position
+ *  `<last_activity_at>,<id>` of its last thread. */
+function pageEnd(
+  items: readonly { readonly id: string; readonly last_activity_at: string }[],
+  total: number
+): { readonly before: string | null; readonly remaining: number } {
+  const remaining = Math.max(0, total - items.length);
+  const last = items.at(-1);
+  return {
+    before: last === undefined || remaining === 0 ? null : `${last.last_activity_at},${last.id}`,
+    remaining,
+  };
+}
+
+/** One page of `route` of `key`, as All, Mine and Agents read it: `limit=20`, and for comments
+ *  and messages `with_person` (R3 to R5); asks carry `include=thread`. */
 export async function readRoutePage(
   key: string,
   route: Route,
   query: PageQuery,
   reader: string = READER
 ): Promise<RoutePage> {
-  const shared = { author: query.author, before: query.before, limit: 20, order: "activity" };
+  const shared = { author: query.author, before: query.before, limit: 20 };
+  const withPerson = query.person === undefined ? undefined : query.person === "in";
   if (route === "comments") {
     const page = await readAs<CommentThreadPage>(
-      routeUrl("/api/v1/issues/{key}/comments", { key }, { ...shared, person: query.person }),
+      routeUrl(
+        "/api/v2/issues/{key}/comment-threads",
+        { key },
+        { ...shared, with_person: withPerson }
+      ),
       reader
     );
+    const items = page.items ?? [];
     return {
-      before: page.before,
-      remaining: page.remaining,
-      threads: (page.threads ?? []).map((row) => {
-        const thread = { id: row.comment.id, lastActivity: row.last_activity_at, route };
+      ...pageEnd(items, page.total),
+      threads: items.map((row) => {
+        const thread = { id: row.id, lastActivity: row.last_activity_at, route };
         const built = recordsOf(
           thread,
           "comment",
-          commentEntry(row.comment, null),
-          (row.replies ?? []).map((reply) => commentEntry(reply, row.comment.id)),
-          row.comment.anchor?.quote ?? null
+          commentEntry(row, null),
+          (row.replies ?? []).map((reply) => commentEntry(reply, row.id)),
+          row.anchor?.quote ?? null
         );
         return { ...thread, ...built, waitsOnReader: false };
       }),
@@ -1146,18 +1167,22 @@ export async function readRoutePage(
   }
   if (route === "messages") {
     const page = await readAs<MessageThreadPage>(
-      routeUrl("/api/v1/issues/{key}/messages", { key }, { ...shared, person: query.person }),
+      routeUrl(
+        "/api/v2/issues/{key}/message-threads",
+        { key },
+        { ...shared, with_person: withPerson }
+      ),
       reader
     );
+    const items = page.items ?? [];
     return {
-      before: page.before,
-      remaining: page.remaining,
-      threads: (page.threads ?? []).map((row) => {
-        const thread = { id: row.message.id, lastActivity: row.last_activity_at, route };
+      ...pageEnd(items, page.total),
+      threads: items.map((row) => {
+        const thread = { id: row.id, lastActivity: row.last_activity_at, route };
         const built = recordsOf(
           thread,
           "message",
-          messageEntry(row.message),
+          messageEntry(row),
           (row.replies ?? []).map(messageEntry),
           null
         );
@@ -1166,13 +1191,13 @@ export async function readRoutePage(
     };
   }
   const page = await readAs<AskThreadPage>(
-    routeUrl("/api/v1/issues/{key}/asks", { key }, { ...shared, thread: "1" }),
+    routeUrl("/api/v2/issues/{key}/ask-threads", { key }, { ...shared, include: ["thread"] }),
     reader
   );
+  const items = page.items ?? [];
   return {
-    before: page.before,
-    remaining: page.remaining,
-    threads: (page.threads ?? []).map((row) => {
+    ...pageEnd(items, page.total),
+    threads: items.map((row) => {
       const thread = { id: row.id, lastActivity: row.last_activity_at, route };
       const root: Entry = {
         answers: null,

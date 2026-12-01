@@ -731,12 +731,12 @@ export async function seedDecisionsFilter(): Promise<DecisionsFilterSeed> {
     { question: "On a phone, where does the box you write in sit?", urgency: "med" },
     asPlanner
   );
-  await declineAsk(declined.id, { note: "The release owner decides this one." });
+  await declineAsk(declined.id, { reason: "The release owner decides this one." });
   const keptBlock = seeded.decisions[4] ?? "";
-  const row = ((await getIssueDecisions(seeded.key)).decisions ?? []).find(
+  const row = ((await getIssueDecisions(seeded.key)).items ?? []).find(
     (one) => one.block_id === keptBlock
   );
-  await keepDecision(seeded.decisionsArtifactId, keptBlock, row?.text_sha256 ?? "");
+  await keepDecision(seeded.key, keptBlock, row?.text_sha256 ?? "");
   await editArtifact(seeded.decisionsArtifactId, {
     ops: [
       {

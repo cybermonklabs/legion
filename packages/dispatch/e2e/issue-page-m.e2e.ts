@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { HANDOFF_BODIES_MAX_IDS, type LegionRole, roleToken } from "@legion/contracts";
 
-import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
+import type { AskWithThread, DispatchEvent } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -5939,7 +5939,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       const askReads: string[] = [];
       page.on("request", (request) => {
         const url = new URL(request.url());
-        if (request.method() === "GET" && url.pathname === `/api/v1/asks/${seeded.ask}`) {
+        if (request.method() === "GET" && url.pathname === `/api/v2/asks/${seeded.ask}`) {
           askReads.push(url.pathname);
         }
       });
@@ -5950,14 +5950,14 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
         const url = new URL(response.url());
         if (
           response.request().method() === "GET" &&
-          url.pathname === `/api/v1/issues/${seeded.key}/asks` &&
-          url.searchParams.get("thread") === "1"
+          url.pathname === `/api/v2/issues/${seeded.key}/asks` &&
+          url.searchParams.getAll("include").join(",").split(",").includes("thread")
         ) {
           threadReads.push(
             response
               .json()
-              .then((rows: IssueAskThreadRow[]) =>
-                rows.some((row) => row.id === seeded.ask && row.thread != null)
+              .then((list: { items: AskWithThread[] | null }) =>
+                (list.items ?? []).some((row) => row.id === seeded.ask && row.thread != null)
               )
           );
         }

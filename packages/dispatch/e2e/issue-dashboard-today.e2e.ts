@@ -471,7 +471,7 @@ test("each item is acted on in place and leaves the list and the count", async (
   if (!thisMain().decisionsAreNodes) {
     await expect
       .poll(async () => {
-        const decision = ((await getIssueDecisions(seed.key)).decisions ?? []).find(
+        const decision = ((await getIssueDecisions(seed.key)).items ?? []).find(
           (one) => one.block_id === seed.decisions.first.id
         );
         return [decision?.kept?.kept_by, decision?.waiting_review];

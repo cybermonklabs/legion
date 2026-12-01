@@ -3,7 +3,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
-import type { Agent, DeliveryCapability, Message } from "../../../api/types";
+import type { Agent, DeliveryCapability, MessageWithTrees } from "../../../api/types";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
 import {
@@ -107,7 +107,7 @@ export function MessageBox({
   /** The reader leaves the box with Escape; a box that stays, as the one at a record's foot
    *  does, takes none. */
   readonly onLeave?: () => void;
-  readonly onSent?: (message: Message) => void;
+  readonly onSent?: (message: MessageWithTrees) => void;
   /** The box's send name: its words and its send are kept under it. */
   readonly sendKey: MutationKey;
 }): ReactNode {
@@ -122,7 +122,7 @@ export function MessageBox({
   const recipient = current && target !== undefined ? listedRecipient(agents, target) : undefined;
   const takesNoMessage =
     recipient !== undefined && deliveryModesOf(recipient.capabilities ?? []).length === 0;
-  const write = useKeyedWrite<Message, MessagePress, unknown, ThreadMessage>({
+  const write = useKeyedWrite<MessageWithTrees, MessagePress, unknown, ThreadMessage>({
     detail: (press) => ({ body: press.body, issueKey }),
     inline: true,
     kind: threadMessageWrite,

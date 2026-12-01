@@ -69,10 +69,12 @@ type RouteAnswer = (...args: never[]) => Promise<unknown>;
 /** The same answer as the router calls it, with what one request carries. */
 type RouteCall = (...args: unknown[]) => Promise<unknown>;
 
-/** One route a test answers: its method, its path with each `*` one segment, and the answer. */
+/** One route a test answers: its method, its path with each `*` one segment, the bodies it takes
+ *  (all where it names no predicate), and the answer. */
 interface Route {
   readonly method: WriteMethod;
   readonly path: RegExp;
+  readonly accepts: ((body: unknown) => boolean) | undefined;
   readonly answer: RouteCall;
 }
 
@@ -89,9 +91,15 @@ let routing: { restore: () => void } | undefined;
  * answered on and its body and key by the call (`toHaveBeenCalledWith("CORE-1", { priority: 2 },
  * keyedAttempt)`). The newest route that matches answers; any other request goes to the real
  * `api.send`. A route answers until its test ends (`resetRouteAnswers`); `mockRestore` only
- * takes its answers back.
+ * takes its answers back. A route that names `accepts` answers only the requests whose body it
+ * accepts, so two routes of one method and path - a status change and a plain patch of an
+ * issue - are told apart by their bodies.
  */
-export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: string): Mock<F> {
+export function answerRoute<F extends RouteAnswer>(
+  method: WriteMethod,
+  path: string,
+  accepts?: (body: unknown) => boolean
+): Mock<F> {
   const pattern = new RegExp(
     `^${path
       .split("*")
@@ -104,7 +112,7 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
   const answer = mock<F>(unanswered);
   // The router hands each answer what one request carries, whatever the route's own signature.
   const call = answer as unknown as RouteCall;
-  const route: Route = { answer: call, method, path: pattern };
+  const route: Route = { accepts, answer: call, method, path: pattern };
   routes.unshift(route);
   if (routing === undefined) {
     const real = api.send.bind(api);
@@ -112,8 +120,9 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
       request: WriteRequest,
       bounds: WriteBounds
     ) => {
-      for (const { answer: answered, method: on, path: at } of routes) {
-        const matched = request.method === on ? at.exec(request.path) : null;
+      for (const { accepts: takes, answer: answered, method: on, path: at } of routes) {
+        const matched =
+          request.method === on && (takes?.(request.body) ?? true) ? at.exec(request.path) : null;
         if (matched === null) continue;
         bounds.sent?.(request);
         return answered(...matched.slice(1).map(decodeURIComponent), request.body, bounds);
@@ -125,8 +134,21 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
   return answer;
 }
 
-/** `PATCH /api/v2/issues/{key}` (`issuePatchRequest`): called with the key, the change and the
- *  bounds. */
+/** Whether `body` is a status change of `PATCH /api/v2/issues/{key}`: it names an option that
+ *  makes the route answer `{changed, issue}` (`include_children`, `include_parent`,
+ *  `unlink_children` or `dry_run`), each taken as absent when false (`statusChangeRequest`). */
+export function isStatusChangeBody(body: unknown): boolean {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    ["dry_run", "include_children", "include_parent", "unlink_children"].some(
+      (option) => Reflect.get(body, option) === true
+    )
+  );
+}
+
+/** `PATCH /api/v2/issues/{key}` (`issuePatchRequest`) that is no status change: called with the
+ *  key, the change and the bounds. */
 export const answerIssuePatches = () =>
   answerRoute<
     (
@@ -134,7 +156,7 @@ export const answerIssuePatches = () =>
       input: PatchIssueV2Input,
       bounds: WriteBounds
     ) => Promise<Result<"/api/v2/issues/{key}", "patch">>
-  >("PATCH", "/api/v2/issues/*");
+  >("PATCH", "/api/v2/issues/*", (body) => !isStatusChangeBody(body));
 
 /** `PATCH /api/v2/me/marks/issue/{key}` (`issueStateRequest`): the person's mark of one issue. */
 export const answerIssueStates = () =>

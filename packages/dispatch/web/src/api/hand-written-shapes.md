@@ -38,23 +38,23 @@ generated.
 - **`client.ts`'s projections of generated types** — `CreateArtifactReviewInput` is
   `Body<"/api/v2/artifacts/{id}/reviews", "post">`, `DeclineAskInput` and `AnswerAskInput` are
   the ask's state write without its `state`, `MarkInput` is `Body<"/api/v2/me/marks/{kind}/{id}",
-  "patch">`, `ErrorCandidate` is the union of the candidate shapes a refusal carries, and `V1Op`,
-  `V1Query`, `V1Body`, `V1Answer`, `ThreadPageQuery` and `AskThreadPageWithThreads` are
-  projections of the `/api/v1` document for the post-split routes that task t2 still reads on
-  `/api/v1`. Each is derived from the document rather than declared beside it.
+  "patch">`, and `ErrorCandidate` is the union of the candidate shapes a refusal carries. Each is
+  derived from the document rather than declared beside it.
 - **`client.ts`'s `ReferenceSourceKind`** — the four kinds a reference source is read as
   (`artifact`, `ask`, `comment`, `message`). `GET /api/v2/asks` takes the source as one string
   (`source=<kind>:<id>`), so the document holds no member these could be read from; the client
   builds that string from this.
 - **`types.ts`'s reads of a route that `include=` adds members to** — `IssueDetails` (the issue
-  read with every member its `include` asks for), `AskWithThread` (`include=thread`), `InboxRow`
-  (`include=thread,mark`) and `ArtifactText` (`include=text`). The document marks each added
+  read with every member its `include` asks for), `AskWithThread` (`include=thread`),
+  `AskThreadWithThread` and `AskThreadPage` (the ask-threads page with `include=thread`),
+  `InboxRow` (`include=thread,mark`) and `ArtifactText` (`include=text`). The document marks each added
   member optional, because the route answers it only as a read asks for it; each of these names
   the read that asked for it, and declares no field the generated row does not.
 - **`types.ts`'s live reads** — `AgentMessageV2`, `ArtifactUploadV2`, `ArtifactV2`, `AskListV2`,
-  `AskThread`, `AskV2`, `AskWriteV2`, `CheckV2`, `CommentReadV2`, `IssueChecksV2`,
-  `IssueDecisionsV2`, `IssueReachV2`, `IssueReadV2`, `IssueSummary`, `MessageReadV2`,
-  `MessageThreadV2`, `ReferenceRowV2`, `SearchResult` and `SearchResultsV2`, each `Live<…>` of the
+  `AskThread`, `AskThreadItemV2`, `AskV2`, `AskWriteV2`, `CheckV2`, `CommentReadV2`,
+  `CommentThreadV2`, `IssueChecksV2`, `IssueDecisionsV2`, `IssueReachV2`, `IssueReadV2`,
+  `IssueSummary`, `MessageReadV2`, `MessageThreadItemV2`, `MessageThreadV2`, `PageOfPersonNode`,
+  `ReferenceRowV2`, `SearchResult` and `SearchResultsV2`, each `Live<…>` of the
   document's schema of that name (`AskThread`, `IssueSummary` and `SearchResult` of its `…V2`).
   A read at a past time (`as_of`) can leave out some members, so the document marks them optional;
   the page never names `as_of`, so none is ever absent from what it reads, and each of these

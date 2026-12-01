@@ -113,7 +113,7 @@ export interface ChoiceView {
   readonly busy: boolean;
   /** The reads that failed, in the order the choice gives its reads. */
   readonly failed: readonly FailedRead[];
-  /** Whether a build from before the thread pages answered a route's bare list
+  /** Whether a build from before the thread routes answered a route `404 NO_ROUTE`
    *  (`isOlderBuild`), which is not read again. */
   readonly olderBuild: boolean;
 }
@@ -217,7 +217,7 @@ function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly
   const held = new Map<string, readonly ThreadRecord[]>();
   for (const route of routes) {
     for (const page of route.pages ?? []) {
-      for (const source of page.threads ?? []) {
+      for (const source of page.items ?? []) {
         const records = threadRecords(source);
         const thread = records[0]?.thread;
         if (thread !== undefined && !held.has(thread)) held.set(thread, records);

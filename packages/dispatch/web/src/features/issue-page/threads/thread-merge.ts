@@ -1,25 +1,23 @@
 /**
  * R3's and R4's merge (dispatch://INFRA-5704/spec#b-r-all, #b-r-mine): the pages of the three
- * routes, `comments`, `messages` and `asks` with `order=activity`, merged into the rows of All or
- * of Mine, 20 at a time. This is a k-way merge of sorted runs (the spec's Design): each route
- * keeps its own position, its `before`, and before each next 20 rows the merge names each route
- * that holds fewer rows than the page needs, whose next page the view reads first.
+ * thread routes, `comment-threads`, `message-threads` and `ask-threads`, merged into the rows of
+ * All or of Mine, 20 at a time. This is a k-way merge of sorted runs (the spec's Design): each
+ * route keeps its own position, its `before`, and before each next 20 rows the merge names each
+ * route that holds fewer rows than the page needs, whose next page the view reads first.
  *
  * It makes no request and holds no state: the view hands in the pages its reads hold and how
  * many rows the reader has shown, and draws what it answers.
  */
-import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
-
+import type { AskThreadWithThread, CommentThreadV2, MessageThreadItemV2 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isViewer } from "../../refs/actor";
-import { THREADS_PAGE } from "./thread-reads";
+import { positionBelow, remainingAfter, THREADS_PAGE } from "./thread-reads";
 import { type ThreadRecord, threadRecords } from "./thread-records";
 
-/** One page of a route, as INFRA-5703's page reads answer it. */
+/** One page of a route, as the thread routes answer it. */
 export interface ThreadPage {
-  readonly threads: readonly (AskThreadRow | CommentThreadRow | MessageThreadRow)[] | null;
-  readonly before: string | null;
-  readonly remaining: number;
+  readonly items: readonly (AskThreadWithThread | CommentThreadV2 | MessageThreadItemV2)[] | null;
+  readonly total: number;
 }
 
 /** What a choice that merges routes draws. */
@@ -29,7 +27,8 @@ export interface MergedRows {
    *  first. */
   readonly rows: readonly ThreadRecord[];
   /** The number the control under the rows says is left: the rows read and not drawn, and the
-   *  threads each route's `remaining` counts, each of which gives at least one row. */
+   *  threads each route holds past its last page (`remainingAfter`), each of which gives at least
+   *  one row. */
   readonly left: number;
   /** The routes, by their place in `routes`, whose next page is read before the rows that
    *  `shown` asks for past the pages drawn are drawn. While one is named, those rows wait. */
@@ -67,7 +66,7 @@ export function mergeThreads({
   if (routes.some((pages) => pages.length === 0)) return { left: 0, refill: [], rows: [] };
   const rows: Row[] = [];
   for (const [route, pages] of routes.entries()) {
-    for (const source of pages.flatMap((page) => page.threads ?? [])) {
+    for (const source of pages.flatMap((page) => page.items ?? [])) {
       for (const record of threadRecords(source)) {
         if (mine === undefined || record.writes.some((write) => isViewer(write.author, mine))) {
           rows.push({ at: source.last_activity_at, record, route });
@@ -92,7 +91,9 @@ export function mergeThreads({
   const before = read.slice(0, Math.max(0, shown - THREADS_PAGE));
   const refill = routes.flatMap((pages, route) => {
     const last = pages.at(-1);
-    if (shown <= THREADS_PAGE || last === undefined || last.before === null) return [];
+    if (shown <= THREADS_PAGE || last === undefined || positionBelow(last) === undefined) {
+      return [];
+    }
     const waiting =
       read.filter((row) => row.route === route).length -
       before.filter((row) => row.route === route).length;
@@ -103,7 +104,10 @@ export function mergeThreads({
     left:
       read.length -
       drawn.length +
-      routes.reduce((sum, pages) => sum + (pages.at(-1)?.remaining ?? 0), 0),
+      routes.reduce((sum, pages) => {
+        const last = pages.at(-1);
+        return sum + (last === undefined ? 0 : remainingAfter(last));
+      }, 0),
     refill,
     rows: drawn.map((row) => row.record),
   };

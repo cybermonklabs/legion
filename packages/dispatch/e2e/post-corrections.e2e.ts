@@ -117,10 +117,10 @@ test("the issue page and the document margin mark an edited message and a delete
   // The record behind the two marks: the message's earlier body is kept, and the deleted
   // comment's is given to no read, so the page has nothing of it to print.
   const edits = await getMessageHistory(message.id);
-  expect(edits.entries?.map((entry) => entry.body)).toEqual(["The export runs at 02:00 local."]);
+  expect(edits.items?.map((entry) => entry.body)).toEqual(["The export runs at 02:00 local."]);
   const withdrawn = await getCommentHistory(comment.id);
   expect(withdrawn.deleted_at).not.toBeNull();
-  expect(withdrawn.entries?.map((entry) => entry.body)).toEqual([""]);
+  expect(withdrawn.items?.map((entry) => entry.body)).toEqual([""]);
 
   const alice = await asUser(browser, "alice");
   try {

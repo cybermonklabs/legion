@@ -570,7 +570,7 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
     add(id, requirement.text);
     if (requirement.checks === 0) frontier.add(id);
   }
-  for (const decision of (await getIssueDecisions(seeded.key)).decisions ?? []) {
+  for (const decision of (await getIssueDecisions(seeded.key)).items ?? []) {
     const id = blockNodeId(slug(seeded.decisionsArtifactId), decision.block_id);
     add(id, decision.text);
     if (decision.waiting_review) frontier.add(id);
@@ -1091,7 +1091,7 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     const check = blockNodeId(verificationSlug, SPINE_CHECK_BLOCK_ID);
 
     // The decision sits under the ask it answers: the question its block names.
-    const stored = ((await getIssueDecisions(seeded.key)).decisions ?? []).find(
+    const stored = ((await getIssueDecisions(seeded.key)).items ?? []).find(
       (one) => one.block_id === seeded.decisionBlockId
     );
     expect(stored?.asks, "the server holds no ask the decision answers").toEqual([

@@ -1,69 +1,69 @@
 {
-  "threads": [
+  "items": [
     {
-      "message": {
-        "id": "a92a5f53-93cf-41d1-adc0-76b5ad7eb56c",
-        "issue_key": "PDFD720CB-1",
-        "author": {
-          "kind": "session",
-          "id": "threads-reviewer",
-          "origin": { "session_title": "Reviewer (threads)" }
-        },
-        "body": "Which reads does the list send?",
-        "target": "session:threads-planner",
-        "in_reply_to": null,
-        "broadcast_id": null,
-        "created_at": "2026-11-26T11:38:05.270071Z",
-        "edited_at": null,
-        "deleted_at": null,
-        "deleted_by": null,
-        "deliveries": [
-          {
-            "message_id": "a92a5f53-93cf-41d1-adc0-76b5ad7eb56c",
-            "attempt": 1,
-            "delivery": "aside",
-            "session_id": "threads-planner",
-            "envelope_id": "f6e957266ce7623c52e6fe208eeae170",
-            "duplicate": false,
-            "state": "queued",
-            "error": null,
-            "reply_id": null,
-            "created_at": "2026-11-26T11:38:05.270071Z",
-            "requested_by": {
-              "kind": "session",
-              "id": "threads-reviewer",
-              "origin": { "session_title": "Reviewer (threads)" }
-            },
-            "accepted_at": null,
-            "accepted_as": null
-          }
-        ],
-        "reply_block": null
+      "id": "0b32853d-29ea-4911-8fe4-ce437653edf7",
+      "issue_key": "P45649706-1",
+      "author": {
+        "kind": "session",
+        "id": "threads-reviewer",
+        "origin": { "session_title": "Reviewer (threads)" }
       },
+      "target": "session:threads-planner",
+      "in_reply_to": null,
+      "broadcast_id": null,
+      "created_at": "2026-12-01T02:34:22.226287Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "body": "Which reads does the list send?",
+      "deliveries": [
+        {
+          "message_id": "0b32853d-29ea-4911-8fe4-ce437653edf7",
+          "attempt": 1,
+          "delivery": "aside",
+          "session_id": "threads-planner",
+          "envelope_id": "754ed977f2dfcba95d3ee11ac6456224",
+          "duplicate": false,
+          "state": "queued",
+          "error": null,
+          "reply_id": null,
+          "created_at": "2026-12-01T02:34:22.226287Z",
+          "requested_by": {
+            "kind": "session",
+            "id": "threads-reviewer",
+            "origin": { "session_title": "Reviewer (threads)" }
+          },
+          "accepted_at": null,
+          "accepted_as": null
+        }
+      ],
+      "reply_block": null,
       "replies": [
         {
-          "id": "ed74283e-8dfb-4b18-a90d-c2a42d4c330c",
-          "issue_key": "PDFD720CB-1",
+          "id": "997eab31-dbd6-40ed-9408-248d85697eaf",
+          "issue_key": "P45649706-1",
           "author": {
             "kind": "session",
             "id": "threads-planner",
             "origin": { "session_title": "Planner (threads)" }
           },
-          "body": "Three pages and the events.",
           "target": null,
-          "in_reply_to": "a92a5f53-93cf-41d1-adc0-76b5ad7eb56c",
+          "in_reply_to": "0b32853d-29ea-4911-8fe4-ce437653edf7",
           "broadcast_id": null,
-          "created_at": "2026-11-26T11:38:05.54449Z",
+          "created_at": "2026-12-01T02:34:22.492721Z",
           "edited_at": null,
           "deleted_at": null,
           "deleted_by": null,
+          "body": "Three pages and the events.",
           "deliveries": [],
           "reply_block": null
         }
       ],
-      "last_activity_at": "2026-11-26T11:38:05.544490Z"
+      "last_activity_at": "2026-12-01T02:34:22.492721Z",
+      "with_person": false
     }
   ],
-  "before": null,
-  "remaining": 0
+  "total": 1,
+  "limit": 20,
+  "offset": 0
 }

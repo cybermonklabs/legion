@@ -323,7 +323,7 @@ function projectServer(initial: ProjectV2[]): ProjectServer {
   let rows = initial.map((row) => ({ ...row }));
   return {
     list: async () => rows.map((row) => ({ ...row })),
-    put: async (project, { repo }) => {
+    put: async (project, repo) => {
       const stored = repo === null ? null : repo.toLowerCase();
       rows = rows.map((row) => {
         if (row.key !== project) {
@@ -332,7 +332,11 @@ function projectServer(initial: ProjectV2[]): ProjectServer {
         const { default_repository: _previous, ...rest } = row;
         return stored === null ? rest : { ...rest, default_repository: stored };
       });
-      return { project, repo: stored };
+      const saved = rows.find((row) => row.key === project);
+      if (saved === undefined) {
+        throw new Error(`the project ${project} is unknown`);
+      }
+      return { ...saved };
     },
   };
 }
@@ -421,9 +425,7 @@ test("Save sends the typed owner/name to the project's default repository, and t
     await user.paste("Acme/Gadgets");
     const reads = listProjects.mock.calls.length;
     await user.click(screen.getByRole("button", { name: "Save the default repository of OPS" }));
-    await waitFor(() =>
-      expect(put).toHaveBeenCalledWith("OPS", { repo: "Acme/Gadgets" }, keyedAttempt)
-    );
+    await waitFor(() => expect(put).toHaveBeenCalledWith("OPS", "Acme/Gadgets", keyedAttempt));
     // The answer is the stored value, in lower case, and the project list is read again.
     await waitFor(() => expect(opsBox.value).toBe("acme/gadgets"));
     await waitFor(() => expect(listProjects.mock.calls.length).toBeGreaterThan(reads));
@@ -447,7 +449,7 @@ test("Clear sends null, and the cell reads None", async () => {
     await waitFor(() => expect(coreBox.value).toBe("acme/widgets"));
     const reads = listProjects.mock.calls.length;
     await user.click(screen.getByRole("button", { name: "Clear the default repository of CORE" }));
-    await waitFor(() => expect(put).toHaveBeenCalledWith("CORE", { repo: null }, keyedAttempt));
+    await waitFor(() => expect(put).toHaveBeenCalledWith("CORE", null, keyedAttempt));
     await waitFor(() => expect(coreBox.value).toBe(""));
     expect(coreBox.placeholder).toBe("None");
     await waitFor(() => expect(listProjects.mock.calls.length).toBeGreaterThan(reads));
@@ -522,8 +524,8 @@ test("a default repository the server refuses shows the server's reason under th
     await waitFor(() => expect(cell.queryByRole("alert")).not.toBeInTheDocument());
     await waitFor(() => expect(coreBox.value).toBe("-acme/gadgets"));
     expect(put.mock.calls).toEqual([
-      ["CORE", { repo: "-acme/gadgets" }, keyedAttempt],
-      ["CORE", { repo: "-acme/gadgets" }, keyedAttempt],
+      ["CORE", "-acme/gadgets", keyedAttempt],
+      ["CORE", "-acme/gadgets", keyedAttempt],
     ]);
   } finally {
     done();

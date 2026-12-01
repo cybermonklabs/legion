@@ -407,7 +407,7 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
-    spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] }),
+    spyOn(api, "getKnownSessions").mockResolvedValue([]),
     spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
       blocks: [],
       indexed: false,

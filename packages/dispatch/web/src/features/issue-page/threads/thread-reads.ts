@@ -30,10 +30,11 @@ export const THREADS_PAGE = 20;
  *  (R7's newest 200). */
 export const EVENTS_PAGE = 200;
 
-/** Whether `error` is what a page read rejects with where the build that answered serves no page:
- *  one from before the pages answers the route's bare list while a release rolls out
- *  (`threadPageNotOffered` in `api/client.ts`), and a read again would reach the same build as
- *  likely as not. Threads draws its older-build sentence for it. */
+/** Whether `error` is what a page read rejects with where the build that answered serves no page
+ *  route: one from before the thread routes answers `404 NO_ROUTE` while a release rolls out, and
+ *  the client has sent the read again as often as it does (`isNoRoute` in `api/client.ts`), so a
+ *  read again would reach the same build as likely as not. Threads draws its older-build sentence
+ *  for it. */
 export function isOlderBuild(error: unknown): boolean {
   return (
     error instanceof ApiError &&
@@ -43,10 +44,35 @@ export function isOlderBuild(error: unknown): boolean {
   );
 }
 
-/** A page read is retried as every read of the page is (`queryRetry`), but an older build's bare
- *  list, which `queryRetry` would read twice more as a `404`. */
+/** A page read is retried as every read of the page is (`queryRetry`), but an older build's
+ *  refusal, which `queryRetry` would read twice more as a `404`. */
 function pageRetry(failureCount: number, error: unknown): boolean {
   return !isOlderBuild(error) && queryRetry(failureCount, error);
+}
+
+/** The page a thread route answers, as the paging below reads it: its threads, each named by its
+ *  first entry's `id` and its `last_activity_at`, and the `total` of the threads that the
+ *  route's filters and the page's own `before` select. */
+interface ThreadLogPage {
+  readonly items: readonly { readonly id: string; readonly last_activity_at: string }[] | null;
+  readonly total: number;
+}
+
+/** How many threads the route holds past `page`, which is read from its first thread (`offset`
+ *  0): `total` counts the threads that the filters and the page's own `before` select, so it
+ *  already leaves out the pages above it. */
+export function remainingAfter(page: ThreadLogPage): number {
+  return Math.max(0, page.total - (page.items?.length ?? 0));
+}
+
+/** The `before` that reads the page below `page`: the position of its last thread, its
+ *  `last_activity_at` and its `id` as the thread itself writes them (`<last_activity_at>,<id>`,
+ *  the one form the route takes back); undefined where no thread is left. */
+export function positionBelow(page: ThreadLogPage): string | undefined {
+  const last = page.items?.at(-1);
+  return last === undefined || remainingAfter(page) === 0
+    ? undefined
+    : `${last.last_activity_at},${last.id}`;
 }
 
 /** The comment pages of All, or of Mine with `author` the reader's login (R3, R4): each page's
@@ -61,14 +87,15 @@ export const commentThreadsQuery = (key: string, author?: string) =>
         author,
         before: pageParam ?? undefined,
         limit: THREADS_PAGE,
-        person: "in",
+        with_person: true,
       }),
-    getNextPageParam: (page) => page.before ?? undefined,
+    getNextPageParam: positionBelow,
     retry: pageRetry,
   });
 
-/** The message pages of All and Mine (`person=in`), or Agents' one route (`person=none`, R5),
- *  with `author` the reader's login for Mine (R3, R4). */
+/** The message pages of All and Mine (`person=in`, read as `with_person=true`), or Agents' one
+ *  route (`person=none`, `with_person=false`, R5), with `author` the reader's login for Mine
+ *  (R3, R4). */
 export const messageThreadsQuery = (key: string, person: "in" | "none", author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
@@ -79,14 +106,14 @@ export const messageThreadsQuery = (key: string, person: "in" | "none", author?:
         author,
         before: pageParam ?? undefined,
         limit: THREADS_PAGE,
-        person,
+        with_person: person === "in",
       }),
-    getNextPageParam: (page) => page.before ?? undefined,
+    getNextPageParam: positionBelow,
     retry: pageRetry,
   });
 
 /** The ask pages of All, or of Mine with `author` the reader's login, each row with its thread
- *  (`thread=1`, R3, R4). No ask read carries `person` (R5). */
+ *  (`include=thread`, R3, R4). No ask read carries `person` (R5). */
 export const askThreadsQuery = (key: string, author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
@@ -97,9 +124,8 @@ export const askThreadsQuery = (key: string, author?: string) =>
         author,
         before: pageParam ?? undefined,
         limit: THREADS_PAGE,
-        thread: "1",
       }),
-    getNextPageParam: (page) => page.before ?? undefined,
+    getNextPageParam: positionBelow,
     retry: pageRetry,
   });
 

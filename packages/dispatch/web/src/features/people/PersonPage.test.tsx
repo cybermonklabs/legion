@@ -1,10 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
-import type { PersonNode, PersonNodes } from "../../api/types";
+import type { PageOfPersonNode, PersonNode } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { issueSummary } from "../refs/reference-fixture";
 import { ReferenceNamesProvider } from "../refs/reference-names";
@@ -36,10 +38,9 @@ const node: PersonNode = {
 // reads as its target's key and title, a link to that issue.
 test("a node's line is drawn through the renderer, its marks drawn and a reference read as its target", async () => {
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
+    items: [node],
     limit: 50,
     offset: 0,
-    person: "alice",
-    rows: [node],
     total: 1,
   });
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(named);
@@ -77,10 +78,9 @@ test("a node's line is drawn through the renderer, its marks drawn and a referen
 // the issue its comment is on records, read by that issue.
 test("a role the line's issue records reads as that role, read by the issue its comment is on", async () => {
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
+    items: [{ ...node, title: "Ask dispatch://role/legion-p-core-1-reviewer first." }],
     limit: 50,
     offset: 0,
-    person: "alice",
-    rows: [{ ...node, title: "Ask dispatch://role/legion-p-core-1-reviewer first." }],
     total: 1,
   });
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
@@ -146,7 +146,7 @@ function commentNode(id: string, overrides: Partial<PersonNode> = {}): PersonNod
 }
 
 function renderPage(rows: PersonNode[]) {
-  const answer: PersonNodes = { limit: 50, offset: 0, person: "alice", rows, total: rows.length };
+  const answer: PageOfPersonNode = { items: rows, limit: 50, offset: 0, total: rows.length };
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue(answer);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
@@ -226,5 +226,60 @@ test("a row whose comment its author deleted keeps its place as the deleted line
     expect(row?.textContent).toContain("Open");
   } finally {
     page.restore();
+  }
+});
+
+/** Renders the page at the address `/people/<address>`, over the real client: the network layer
+ *  answers what the test set up, so the request the page makes is the one asserted. */
+function renderAt(address: string) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <MemoryRouter initialEntries={[`/people/${address}`]}>
+      <QueryClientProvider client={queryClient}>
+        <Routes>
+          <Route element={<PersonPage />} path={PERSON_PATH} />
+        </Routes>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+// `GET /api/v2/nodes` names no person in its page, so the page heads itself with the login of its
+// address, folded as the server folds a login (`fold.Login`: trim, then lower-case A to Z alone),
+// and the read names the address's login as written, which the server folds the same way.
+test("the page reads GET /api/v2/nodes for its person and heads the page with the login folded as the server folds it", async () => {
+  await warmMarkdownRenderer();
+  const asked: URL[] = [];
+  answerRequests(
+    http.get("/api/v2/nodes", ({ request }) => {
+      asked.push(new URL(request.url));
+      return Response.json({ items: [commentNode("comment-1")], limit: 50, offset: 0, total: 1 });
+    })
+  );
+  const view = renderAt(encodeURIComponent(" Alice "));
+  try {
+    const heading = await view.findByRole("heading", { level: 1 });
+    expect(heading.textContent).toBe("alice");
+    expect(asked.map(({ pathname }) => pathname)).toEqual(["/api/v2/nodes"]);
+    expect(asked.map(({ searchParams }) => searchParams.get("person"))).toEqual([" Alice "]);
+    expect(asked.map(({ searchParams }) => searchParams.get("limit"))).toEqual(["50"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A person whom the reader may not open answers an empty page on `/api/v2`, where `/api/v1`
+// answered `404`: the page draws its empty state, not "Could not load this page".
+test("a person the reader may not open draws the empty state", async () => {
+  answerRequests(
+    http.get("/api/v2/nodes", () => Response.json({ items: [], limit: 50, offset: 0, total: 0 }))
+  );
+  const view = renderAt("bob");
+  try {
+    expect(await view.findByRole("region", { name: "Person empty state" })).toBeTruthy();
+    expect(view.queryByText(/Could not load this page/u)).toBeNull();
+    expect(view.getByRole("heading", { level: 1 }).textContent).toBe("bob");
+  } finally {
+    view.unmount();
   }
 });

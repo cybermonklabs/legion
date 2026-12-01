@@ -19,7 +19,6 @@
  * `draft-matrix.threads.coverage.ts` ties the census to these cells and its numbered reasons.
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
@@ -31,7 +30,7 @@ import {
 } from "../../../__tests__/draft-matrix-fixture";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import type { CommentThreadPage, MessageThreadPage, MessageWithTrees } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
@@ -41,17 +40,17 @@ import messagesInBody from "./fixtures/messages-in.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const HOST = "Threads record";
-const COMMENTS = (commentsInBody as unknown as CommentThreadPage).threads ?? [];
+const COMMENTS = (commentsInBody as unknown as CommentThreadPage).items ?? [];
 
 /** The reader's remark and the reader's comment on the spec's text: two records whose roots
  *  are the reader's own, each with replies. */
-const REMARK = COMMENTS.find((row) => row.comment.body.startsWith("The list should name"));
-const TEXT = COMMENTS.find((row) => row.comment.body.startsWith("Is a tie broken"));
-const REMARK_ID = REMARK?.comment.id ?? "";
-const TEXT_ID = TEXT?.comment.id ?? "";
+const REMARK = COMMENTS.find((row) => row.body.startsWith("The list should name"));
+const TEXT = COMMENTS.find((row) => row.body.startsWith("Is a tie broken"));
+const REMARK_ID = REMARK?.id ?? "";
+const TEXT_ID = TEXT?.id ?? "";
 const REPLY_ID = REMARK?.replies?.[0]?.id ?? "";
 /** The settled question with replies. */
-const SETTLED = asksThreadBody.threads.find((row) => row.question.startsWith("Does the list keep"));
+const SETTLED = asksThreadBody.items.find((row) => row.question.startsWith("Does the list keep"));
 const SETTLED_ID = SETTLED?.id ?? "";
 const SETTLED_REPLY_ID = SETTLED?.thread?.replies?.[0]?.id ?? "";
 
@@ -226,7 +225,7 @@ test(`${HOST} · New thread opens, then the record again · typed`, async () => 
 
 test(`${HOST} · the thread New thread sent, then a page holds it · typed`, async () => {
   const window = stubWindow(1440);
-  const created = messageCreatedBody as unknown as Message;
+  const created = messageCreatedBody as unknown as MessageWithTrees;
   const page = messagesInBody as unknown as MessageThreadPage;
   // Once the case says the page holds the new thread, the messages' first page answers it first,
   // as the server orders a page by last activity.
@@ -236,9 +235,9 @@ test(`${HOST} · the thread New thread sent, then a page holds it · typed`, asy
       held
         ? {
             ...page,
-            threads: [
-              { last_activity_at: created.created_at, message: created, replies: [] },
-              ...(page.threads ?? []),
+            items: [
+              { ...created, last_activity_at: created.created_at, replies: [], with_person: true },
+              ...(page.items ?? []),
             ],
           }
         : page,

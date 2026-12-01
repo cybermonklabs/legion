@@ -1703,7 +1703,7 @@ test("a comment's Reply names its session author's mention as the picker does", 
     ],
   });
   // The prefilled mention's pill asks once about the session the registry does not list.
-  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue([]);
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   const turn = (id: string) => {
