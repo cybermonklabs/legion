@@ -110,7 +110,7 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		Flags: []string{"-ldflags", "-X main.relaySocketCheckBuild=" + relayLiveCheck.String()},
 	})}
 
-	grants := map[string]natsgrant.Permissions{relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch)}
+	grants := map[string]natsgrant.Permissions{relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch, natsgrant.DispatchIntake{})}
 	for _, machineID := range []string{relayLiveA, relayLiveB} {
 		grant, err := natsgrant.Edge(machineID, strings.Split(options.edgeProjects, ","))
 		if err != nil {

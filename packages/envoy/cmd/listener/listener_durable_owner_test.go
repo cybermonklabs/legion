@@ -188,7 +188,7 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
 			}
-			current, err := ensureFreshDurable(ctx, r.client, r.durable, bus.StreamSubjects())
+			current, _, err := ensureFreshDurable(ctx, r.client, r.durable, bus.StreamSubjects())
 			if tc.adopted {
 				if err != nil || current != name || r.current(t) != name {
 					t.Fatalf("ensureFreshDurable over its own candidate delivering to %s = %q, %v, record current %q; want %s adopted", made.DeliverSubject, current, err, r.current(t), name)

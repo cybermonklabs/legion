@@ -135,7 +135,7 @@ func admittedServiceGrant(kind config.NATSServiceKind) (natsgrant.Permissions, b
 	if kind == config.NATSEdgeListener {
 		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
 	}
-	grant, err := scopeGrant(entry, serviceGrant(entry))
+	grant, err := scopeGrant(entry, serviceGrant(entry, ""))
 	if err != nil || guard(grant) != nil {
 		return natsgrant.Permissions{}, false
 	}
