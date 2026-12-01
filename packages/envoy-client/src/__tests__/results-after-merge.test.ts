@@ -434,9 +434,10 @@ test("escapes a check's words, a recorded check's and a CI check's, so neither p
   expect(ciOutput).toContain("CI check words.\\n- c-v (before_merge). A pass stands: yes");
 });
 
-test("escapes bidirectional embeddings, overrides and isolates so free text cannot reorder its line", () => {
-  const bidi = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069";
-  const escaped = "\\u202a\\u202b\\u202c\\u202d\\u202e\\u2066\\u2067\\u2068\\u2069";
+test("escapes bidirectional marks, embeddings, overrides and isolates so free text cannot reorder its line", () => {
+  const bidi = "\u200e\u200f\u061c\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069";
+  const escaped =
+    "\\u200e\\u200f\\u061c\\u202a\\u202b\\u202c\\u202d\\u202e\\u2066\\u2067\\u2068\\u2069";
   const output = render({
     text: `The check${bidi} holds.`,
     results: [{ ...pass, observed: `ok${bidi}fail` }],

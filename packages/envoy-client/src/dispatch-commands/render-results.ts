@@ -14,15 +14,18 @@ import { actorText } from "../actor-text";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
-/** Escapes every control character (`\p{Cc}`: C0, DEL and C1), Unicode line/paragraph separator
- *  and bidirectional embedding, override and isolate (U+202A-U+202E, U+2066-U+2069) of one
- *  printed line, `\n` as `\n` and others as `\uXXXX`. `formatCheckResults` runs it over each line
- *  it assembles and the issue key it names, `formatNoVerificationDocument` over the issue key it
- *  names, and the fixed wording holds no such character, so no stored field can start a line, emit
- *  terminal escapes or reorder how the rest of its line shows. */
+/** Escapes every control character (`\p{Cc}`: C0, DEL and C1), Unicode line/paragraph separator,
+ *  bidirectional mark (U+200E, U+200F, U+061C) and bidirectional embedding, override and isolate
+ *  (U+202A-U+202E, U+2066-U+2069) of one printed line, `\n` as `\n` and others as `\uXXXX`.
+ *  `formatCheckResults` runs it over each line it assembles and the issue key it names,
+ *  `formatNoVerificationDocument` over the issue key it names, and the fixed wording holds no such
+ *  character, so no stored field can start a line, emit terminal escapes or reorder how the rest
+ *  of its line shows. */
 function escapeLineText(text: string): string {
-  return text.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, (character) =>
-    character === "\n" ? "\\n" : `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
+  return text.replace(
+    /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,
+    (character) =>
+      character === "\n" ? "\\n" : `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
   );
 }
 
