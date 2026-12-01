@@ -676,6 +676,31 @@ step skips them by name (`BACKEND_COUNT_TESTS` in `.github/scripts/ci_job_reads.
 On CI the counter also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`,
 one file per run for the job's artifact. Locally it deletes the temporary report on exit.
 
+## test-census.sh
+
+Says whether every test name of a base revision is still a test name of the working tree,
+for the packages named: the census a refactor that moves tests between packages runs, so a
+test of the base that exists nowhere any more is named rather than lost in a green run.
+
+```bash
+packages/envoy/scripts/test-census.sh BASE-REVISION PATTERN...
+```
+
+Run from `packages/envoy`.
+It extracts the repository at `BASE-REVISION` with `git archive` into a `mktemp -d`
+directory and runs `GOWORK=off go test -vet=off -list '.*' PATTERN...` there and in the
+working tree.
+Each `Test`, `Fuzz`, `Example` or `Benchmark` name the base lists that no named package of
+the working tree lists prints `missing: <Test> (in <package> at <revision>)`;
+a name that moved between two of the named packages is no loss.
+It exits 0 when no name is missing, 1 when one is, 3 with `UNKNOWN: <side> listed no test`
+when either side lists none or its listing fails, and 2 on a usage error or a revision git
+cannot read.
+`test-census.test.sh` holds it to three rows in a repository it builds, which
+`envoy-go-checks` runs as "Census test for test-census.sh": a deleted test is missing and a
+moved one is not, the head as the base passes, and a pattern that matches no package is
+`UNKNOWN`.
+
 ## database-skips.sh
 
 The one skip counter of the module's database-backed packages: it runs `go test -json` and

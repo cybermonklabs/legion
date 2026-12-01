@@ -1,0 +1,20 @@
+# proxy-access-slot-fields-reordered: the exchange's fields are written resource before client_id,
+# their tags unchanged, so a v1 exchange's access slot is another string than main writes: a key
+# of airlock_placeholders and of every pod's access cache that a pod of the other release never
+# finds. A round trip of the encoder with itself still passes.
+# must fail: TestAnAccessSlotIsTheStringMainWrites
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/azure.go
++++ b/packages/envoy/internal/cipher/proxy/azure.go
+@@ -91,8 +91,9 @@
+ type azureExchange struct {
+ 	Endpoint string `json:"endpoint"`
+ 	Scope    string `json:"scope"`
+-	ClientID string `json:"client_id"`
++	// MUTANT: the resource is written before the application, the tags unchanged.
+ 	Resource string `json:"resource,omitempty"`
++	ClientID string `json:"client_id"`
+ }
+ 
+ // form is the whole form of the exchange x names, with federated as its assertion: the

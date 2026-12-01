@@ -319,6 +319,9 @@ jobs:
       - name: Count test for backend-count.sh (a stub go; no Go test runs)
         run: ../../.github/scripts/harness-pool.sh start scripts/backend-count.test.sh bash scripts/backend-count.test.sh
         working-directory: packages/envoy
+      - name: Census test for test-census.sh (a module of its own in a temporary repository; no test of this one runs)
+        run: ../../.github/scripts/harness-pool.sh start scripts/test-census.test.sh bash scripts/test-census.test.sh
+        working-directory: packages/envoy
       - name: Isolation test for store-forms-check.sh (stand-ins for dev-broker.sh and agent-secrets; no stack)
         run: ../../.github/scripts/harness-pool.sh start scripts/store-forms-check.test.sh bash scripts/store-forms-check.test.sh
         working-directory: packages/envoy

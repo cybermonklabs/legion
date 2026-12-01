@@ -489,6 +489,37 @@ func TestAPlaceholderInAnAWSCallsQueryIsRefusedOnTheSignPath(t *testing.T) {
 	}
 }
 
+// TestAPlaceholderInAnAWSCallsHeaderIsRefusedOnTheSignPath: the leftover scan of the sign path
+// reads every header the command sent but the three the signer writes, so a whole placeholder in
+// a header of its own, which the signature covers and the swap never touches, is refused 403
+// PLACEHOLDER_NOT_SWAPPED with nothing sent. The control is the same call without that header,
+// which reaches the service signed with the real key, so the refusal is the header's.
+func TestAPlaceholderInAnAWSCallsHeaderIsRefusedOnTheSignPath(t *testing.T) {
+	r := newAWSRig(t, true)
+	verifyingStandIn(r, true)
+	target := "https://" + boundHost + "/v1/things"
+	request := awsRequest(t, "GET", target, "", "execute-api", true, "X-Extra", awsKeyPlaceholder)
+	answer, body := sendAWS(t, r.client(awsKeyPlaceholder), request)
+	if answer.StatusCode != http.StatusForbidden {
+		t.Fatalf("a signed AWS call with a placeholder in X-Extra answered %d %q; want 403", answer.StatusCode, body)
+	}
+	lines := r.logs.refusals()
+	if len(lines) != 1 || lines[0].fields["code"] != codePlaceholderLeft {
+		t.Fatalf("the refusal logged %v; want one line coded %s", lines, codePlaceholderLeft)
+	}
+	if seen := r.requests(); len(seen) != 0 {
+		t.Fatalf("the service saw %d requests; want none", len(seen))
+	}
+
+	answer, body = sendAWS(t, r.client(awsKeyPlaceholder), awsRequest(t, "GET", target, "", "execute-api", true))
+	if answer.StatusCode != http.StatusOK || body != awsStandInAnswer {
+		t.Fatalf("the same call without X-Extra answered %d %q; want 200 %q, signed with the real key", answer.StatusCode, body, awsStandInAnswer)
+	}
+	if seen := r.requests(); len(seen) != 1 {
+		t.Fatalf("the service saw %d requests; want the one call without X-Extra", len(seen))
+	}
+}
+
 // sendAWS sends a request a row built itself through the proxy and reads the answer, bounded by
 // the shared wait (testwait.Context) whatever context the row built the request with.
 func sendAWS(t *testing.T, client *http.Client, request *http.Request) (*http.Response, string) {

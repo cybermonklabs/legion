@@ -295,6 +295,29 @@ func grantSlack(r *rig, placeholder, grantID string, secret requests.AirlockSecr
 	r.grants.setValues(grantID, map[string]requests.AirlockSecret{slackName: secret})
 }
 
+// TestALimitedNameOfWayMintCarriesNothing: a Limited name is spent only on a Slack post, which is
+// a header swap, and a binding of way mint puts a minted token in by the same header swap, so the
+// one rule that tells them apart is the way's: a Limited name under a mint binding is refused 403
+// CHANNEL_NOT_ALLOWED, naming the way, and nothing reaches Slack. The control is the same post by
+// the same grant under slackRules()'s swap binding, which is served.
+func TestALimitedNameOfWayMintCarriesNothing(t *testing.T) {
+	minted := slackRules()
+	minted.Kinds[0].Ways = []string{proxyrules.WayMint}
+	minted.Names[0].Way = proxyrules.WayMint
+	r := newRuledRig(t, minted, Options{})
+	grantSlack(r, limitedPlaceholder, "grant-slack-limited", requests.AirlockSecret{Slots: map[string]string{slot.Value: slackValue}, Limited: true, Channels: []string{channelA}})
+	post := jsonPost(postTo(channelA))
+
+	refused := sendSlack(t, r, r.client(limitedPlaceholder), limitedPlaceholder, post)
+	refused.refused(t, "a Limited name of way mint", post)
+	if want := "airlock: " + channelNotAllowed + ": this secret's way is mint, not a header swap"; !strings.HasPrefix(refused.body, want) {
+		t.Errorf("the refusal reads %q; want it to open %q", refused.body, want)
+	}
+
+	r.grants.setRules(slackRules())
+	sendSlack(t, r, r.client(limitedPlaceholder), limitedPlaceholder, post).served(t, "the same post under the swap binding", post, slackValue)
+}
+
 // TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels: a Limited grant of the token carries
 // slack-post.ts's post to a channel on its list and refuses every other request 403
 // CHANNEL_NOT_ALLOWED before any of it reaches Slack; a Limited grant whose list is empty or
