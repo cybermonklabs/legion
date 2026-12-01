@@ -151,8 +151,12 @@ func RemoveStaleGitLocks(workspace Workspace, now time.Time, log func(string)) e
 // no shell to read, and it keeps every tag and every other ref loose as well: an --include
 // precludes the tags pack-refs packs by default, and the refs outside refs/jj are few and the ones
 // the roles move, each move a write of packed-refs.lock a pack would wait beside. env is
-// isolatedGitConfig, so neither the launcher's global configuration nor the system's is read; it
-// is a copy, the caller's to append to.
+// isolatedGitConfig, so neither the launcher's global configuration nor the system's is read, and
+// GIT_NO_LAZY_FETCH=1, so git fetches no object the clone lacks: the clone's own configuration is
+// on the issue's volume, which every role writes, and a lazy fetch through a promisor remote it
+// names would run a program that configuration names (an ssh command, a credential helper, an
+// upload-pack, a transport helper) in the launcher's namespaces. It is a fresh slice on each call,
+// the caller's to append to.
 //
 // It answers only once the layout guard has held the workspace and its clone to the directories
 // Location names (guardWorkspace, refuseSymlinkedLayout) and found the clone's .git a directory
@@ -180,7 +184,7 @@ func PackRefsCommand(workspace Workspace) (args, env []string, dir string, err e
 		return nil, nil, "", fmt.Errorf("refusing to pack the refs of %s: %s is no directory", workspace.Clone, gitDir)
 	}
 	args = []string{"--git-dir=" + gitDir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
-	return args, slices.Clone(isolatedGitConfig), workspace.Clone, nil
+	return args, slices.Concat(isolatedGitConfig, []string{"GIT_NO_LAZY_FETCH=1"}), workspace.Clone, nil
 }
 
 // PackLeftoversOf is each file of workspace's clone that a pack of the refs under refs/jj

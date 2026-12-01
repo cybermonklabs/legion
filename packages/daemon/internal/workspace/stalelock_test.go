@@ -9,7 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // The init container's sweep (RemoveStaleGitLocks) reads the clone through the same walk as the
@@ -295,7 +299,8 @@ func linkedAside(t *testing.T, path string) string {
 // once the layout guard holds the workspace and its clone to the layout, and a clone's .git to a
 // directory git made: a symlink at any of them is refused before anything is answered, so no pack
 // runs in a directory a role pointed it at. A sound layout answers the arguments after the
-// program, the configuration git reads (none of the system's or the user's), and the clone.
+// program, the environment git runs in (no configuration of the system's or the user's, and no
+// lazy fetch), and the clone.
 func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 	t.Parallel()
 
@@ -307,7 +312,7 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantArgs := []string{"--git-dir=" + filepath.Join(ws.Clone, ".git"), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
-		wantEnv := []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+		wantEnv := []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1"}
 		if !slices.Equal(args, wantArgs) || !slices.Equal(env, wantEnv) || dir != ws.Clone {
 			t.Fatalf("PackRefsCommand = %q, %q, %q; want %q, %q, %q", args, env, dir, wantArgs, wantEnv, ws.Clone)
 		}
@@ -343,6 +348,85 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 			t.Fatal("PackRefsCommand answered a command for no workspace, which no guard held")
 		}
 	})
+}
+
+// The launcher packs as PID 1 of the roles container, while the clone's own .git/config is on the
+// issue's volume, which every role writes. A remote that configuration marks as a promisor turns a
+// read of an object the clone lacks into a fetch through that remote, and the pack reads the
+// object each ref it packs names. So in each row the configuration points a promisor remote at a
+// program, through a setting of its own, and a ref under refs/jj names an object the clone does
+// not hold. The row runs git with exactly the arguments, environment and directory
+// PackRefsCommand answers, over the fixture's isolated environment less its GIT_ALLOW_PROTOCOL,
+// which the roles container does not set, so git's default lets ssh and https through and the
+// clone's own protocol.ext.allow lets ext, and requires that the program did not run. git 2.47.3
+// fetches nothing there: it writes that the ref does not point to a valid object, leaves it loose
+// and exits 0, and the row judges the program alone. A read of that object under the same
+// environment without the pack's then runs the program, so no row passes on a fixture that no
+// longer reaches it.
+func TestPackRefsCommandRunsNoProgramOfTheClone(t *testing.T) {
+	t.Parallel()
+	git := fixturegit.CompiledGit(t)
+	// The program writes the arguments it was given to a file beside itself.
+	const script = "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$0.ran\"\nexit 1\n"
+	for _, row := range []struct {
+		name string
+		// config is the settings, each a key and its value, that point the promisor remote at
+		// program.
+		config func(t *testing.T, program string) []string
+	}{
+		{"the ssh command of an ssh URL", func(t *testing.T, program string) []string {
+			return []string{"remote.promisor.url", "ssh://example.invalid/repo", "core.sshCommand", program}
+		}},
+		{"the credential helper of a proxy that names a user", func(t *testing.T, program string) []string {
+			return []string{"remote.promisor.url", "https://example.invalid/repo", "http.proxy", "http://user@" + testport.Refused(t), "credential.helper", program}
+		}},
+		{"the upload-pack of a local URL", func(t *testing.T, program string) []string {
+			return []string{"remote.promisor.url", "file://" + filepath.Join(t.TempDir(), "promisor"), "remote.promisor.uploadpack", program}
+		}},
+		{"the command of an ext URL the clone allows", func(t *testing.T, program string) []string {
+			return []string{"remote.promisor.url", "ext::" + program, "protocol.ext.allow", "always"}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ws, home := packLayout(t), t.TempDir()
+			setup := fixturegit.Isolated(t, home)
+			setup.Run(ws.Clone, fixturegit.InitWorkTree(ws.Clone, "")...)
+			program := filepath.Join(t.TempDir(), "program")
+			if err := execfile.Write(program, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			config := append([]string{"extensions.partialClone", "promisor", "remote.promisor.promisor", "true"}, row.config(t, program)...)
+			for i := 0; i < len(config); i += 2 {
+				setup.Run(ws.Clone, "git", "config", config[i], config[i+1])
+			}
+			missing := strings.Repeat("1", 40)
+			keep := filepath.Join(ws.Clone, ".git", "refs", "jj", "keep")
+			if err := os.MkdirAll(keep, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(keep, missing), []byte(missing+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			args, env, dir, err := PackRefsCommand(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			launcher := fixturegit.Runner{TB: t, Env: slices.DeleteFunc(fixtureenv.Isolated(home), func(entry string) bool {
+				return strings.HasPrefix(entry, "GIT_ALLOW_PROTOCOL=")
+			})}
+			said, _ := launcher.With(env...).Try(dir, append([]string{git}, args...)...)
+			if ran, err := os.ReadFile(program + ".ran"); !os.IsNotExist(err) {
+				t.Fatalf("the pack ran the program the clone's configuration names (given %q, %v); git printed:\n%s", ran, err, said)
+			}
+
+			read, _ := launcher.Try(dir, git, "cat-file", "-e", missing)
+			if _, err := os.Stat(program + ".ran"); err != nil {
+				t.Fatalf("a read of the missing object without the pack's environment ran no program either (%v), so the fixture reaches none; git printed:\n%s", err, read)
+			}
+		})
+	}
 }
 
 // PackLeftoversOf, where the launcher reads the files a stopped pack can have left, answers the
