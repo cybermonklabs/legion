@@ -284,8 +284,11 @@ func (r *reviewRangeLive) entryNamedIn(task string) int64 {
 
 // roundTwo walks issue's second round from implementing: the implementer pushes the second head,
 // which GitHub's synchronize moves the pull request to, writes its handoff and completes at that
-// head; the tester passes; and the reviewer is prompted again. It returns that task, held to be the
-// reviewing task naming the tester's handoff of round 2.
+// head; the tester passes; and the reviewer is prompted again. The reviewer's process was launched
+// at the first head, so the daemon starts the reviewer again at the record's head before it hands
+// it the round (supervise's reviewHeadHolds), on the session its claim recorded, and the round's
+// task reaches that launch (relaunched). It returns that task, held to be the reviewing task naming
+// the tester's handoff of round 2.
 func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue) string {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, issue.key, "ses_"+issue.name+"_implementer")
@@ -307,8 +310,9 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue) string {
 	r.note("the implementer completed at %s naming %s; read back: %s is in testing", issue.second, implement.line, issue.key)
 	issue.tester.awaitPrompt("Phase: testing.", handoffLine(issue.key, "implement", implement.version))
 	test := r.pass(issue, 2)
+	issue.reviewer = r.relaunched(issue.reviewer)
 	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.version)).Message
-	r.note("round 2: the reviewer's shim was prompted: %q", issue.task)
+	r.note("round 2: the relaunched reviewer's shim was prompted: %q", issue.task)
 	return issue.task
 }
 
