@@ -6,33 +6,50 @@
 # Inputs: DISPATCH_URL (the deployed Dispatch), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent
 # bearer, read here and never printed), MERGE_SHA (the merge commit the fleet must carry) and
 # LOGGING_PROJECT (the project that holds the deployment's container logs). An earlier look's
-# values, each printed on the line that ends that look: FLEET_SINCE and FLEET_COMMIT; and PROBE_ID,
-# PROBE_AT and PROBE_STOPPED, all three or none, with which the look sends nothing and reads back
-# that probe's lines. BEFORE_DEPLOY=1, which only the check's negative control sets, turns each test
-# of a commit around and skips the three-hour wait.
+# values, each printed on the line that ends that look: FLEET_SINCE and FLEET_COMMIT, which a look
+# counts from only where the log does not say when the fleet began to serve its commit; and
+# PROBE_ID, PROBE_AT and PROBE_STOPPED, all three or none, with which the look sends nothing and
+# reads back that probe's lines. BEFORE_DEPLOY=1, which only the check's negative control sets,
+# turns each test of a commit around and skips the three-hour wait.
 #
 # A look: /healthz's `fleet_commit` must carry MERGE_SHA by GitHub's compare (`identical` or
 # `ahead`), or with PROBE_ID the commit inside the probe id must; the fleet must have served that
-# commit for three hours; then 200 reads of each form, one at a time, of the priority with the most
-# open issues - the page of 50 (`page`), `&open=true` (`open`), the whole list (`whole`) - each with
-# the User-Agent `priority-list-production/<probe id>/<form>`, until 21 reads of one form took over
-# 1,000 ms by curl's `time_total`; then the probe's lines from `gcloud logging read`, read again
-# every 30 s for at most 10 minutes; and each form's p90, the value at rank ceil(0.9 n).
+# commit for three hours since FLEET_SINCE; then 200 reads of each form, one at a time, of the
+# priority with the most open issues - the page of 50 (`page`), `&open=true` (`open`), the whole
+# list (`whole`) - each with the User-Agent `priority-list-production/<probe id>/<form>`, until 21
+# reads of one form took over 1,000 ms by curl's `time_total`; then the probe's lines from `gcloud
+# logging read`, read again every 30 s for at most 10 minutes; and each form's p90, the value at
+# rank ceil(0.9 n).
+#
+# FLEET_SINCE is the start of a look's three hours, which this look waits out before it sends its
+# probe. The server writes the line
+# `msg="dispatch: every live server process serves one build; announced it"` once, when every live
+# server process serves one build (packages/envoy/internal/dispatch/startup/started.go), and the
+# look reads the newest such line of the deployment's container logs over the 7 days before now.
+# Where that line's `commit` field names the fleet's commit, a look's three hours start at the
+# moment the fleet began to serve it: FLEET_SINCE is the time of that log entry, a fraction of a
+# second counted as a whole one. Where it names another commit, or the log holds no such line,
+# FLEET_SINCE is the earlier look's value where FLEET_COMMIT is the fleet's commit, and now
+# otherwise.
 #
 # Output: `priority <id>: <n> open issues`, a line per form with curl's p90, `PROBE_ID=<id>
 # PROBE_AT=<time> PROBE_STOPPED=<none or form:reads>`, and a line per form from the log: `<form>:
 # p90 N ms over M reads, at most 200 ms` (only with all 200 lines) or `..., over 200 ms`, `<form>:
 # not read`, or `<form>: stopped after M reads, K of them over 200 ms on the server`. A look that
-# waits for the fleet's three hours or for the probe's lines ends on `read again at or after <time>
-# with ...`, naming what the next look takes. A look that waits for the fleet to carry the merge
-# ends on a line of its own that says which: the fleet serves no one commit, it does not (or, with
-# BEFORE_DEPLOY=1, it does) carry MERGE_SHA, GitHub did not answer, or GitHub's compare says neither
-# way. That line names no value: the next look takes the inputs this one took.
+# waits for the fleet's three hours ends on `production's fleet serves <commit>, and its three
+# hours start at <FLEET_SINCE>: read again at or after <FLEET_SINCE + 3 h> with
+# FLEET_SINCE=<FLEET_SINCE> FLEET_COMMIT=<commit>`, and one that waits for the probe's lines on
+# `read again at or after <time> with ...`, each naming what the next look takes. A look that
+# waits for the fleet to carry the merge ends on a line of its own that says which: the fleet
+# serves no one commit, it does not (or, with BEFORE_DEPLOY=1, it does) carry MERGE_SHA, GitHub
+# did not answer, or GitHub's compare says neither way. That line names no value: the next look
+# takes the inputs this one took.
 #
 # Exit codes: 0 every form at most 200 ms; 1 a form over 200 ms, a line whose status is not 200,
 # or a first answer that holds no issue; 2 the look cannot measure (an input unset or malformed, a
-# first answer that is not 200, no line of the probe after 10 minutes, a probe id of another build);
-# 3 a look that waits. Exit 1 comes before exit 3.
+# first answer that is not 200, a `gcloud logging read` that fails, an announcement of the fleet's
+# commit whose entry holds no time as Logging writes one, no line of the probe after 10 minutes, a
+# probe id of another build); 3 a look that waits. Exit 1 comes before exit 3.
 
 set -euo pipefail
 set +x
@@ -146,19 +163,9 @@ else
     printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s): BEFORE_DEPLOY=1 measures it\n" \
       "$fleet" "$merge" "$compared"
   else
-    # The wait starts at FLEET_SINCE where FLEET_COMMIT is the fleet's commit, and now otherwise.
     now_s="$(now)"
-    if [[ -n "${FLEET_SINCE:-}" && "${FLEET_COMMIT:-}" == "$fleet" ]]; then
-      epoch FLEET_SINCE
-      since_s="$epoch_s" since="$FLEET_SINCE"
-    else
-      since_s="$now_s" since="$(stamp "$now_s")"
-    fi
-    if ((now_s < since_s + fleet_wait_s)); then
-      printf "production's fleet serves %s, which carries the merge: read again at or after %s with FLEET_SINCE=%s FLEET_COMMIT=%s\n" \
-        "$fleet" "$(stamp $((since_s + fleet_wait_s)))" "$since" "$fleet"
-      exit 3
-    fi
+    fleet_since "$now_s"
+    fleet_waits "$now_s" "$fleet_wait_s"
   fi
 
   # Third: the priority with the most open issues, and the probe's reads of it.
