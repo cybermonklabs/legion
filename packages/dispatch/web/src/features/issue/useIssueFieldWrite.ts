@@ -1,15 +1,10 @@
 import { notifyManager, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { WriteMethod } from "../../api/client";
 import { newSendKey } from "../../lib/send-key";
-import {
-  retriesUnderItsKey,
-  SendStoppedError,
-  stoppedWriteNote,
-  WriteDiscardedError,
-} from "../writes/keyed-write";
-import { waitingToSend } from "../writes/PendingWritesIndicator";
+import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { waitingToSend } from "../writes/shown-writes";
 import { ofKind, useWrites, type Write, type Writes } from "../writes/write-store";
 import {
   fieldWritesOf,
@@ -25,13 +20,10 @@ import {
 } from "./issue-field-writes";
 
 export interface IssueFieldWrite<Value> {
-  /** The server's reason after a refused save, or what a save the reader stopped may have done
-   *  and what pressing the picker does now (`stopped`), until the next pick here; a refusal
-   *  reported with no Retry also ends once a newer write of the field lands or the field is
-   *  picked again in another picker. */
+  /** The server's reason for a refused pick, or what a stopped pick may have done (`stopped`),
+   *  while this picker shows the refusal. */
   error: string | undefined;
-  /** True after a save failed, until the next pick here; a refusal reported with no Retry also
-   *  ends once a newer write of the field lands or the field is picked again in another picker. */
+  /** Whether this picker shows a refusal of the issue and field it draws. */
   failed: boolean;
   /** True while a pick made here is in the store, not yet landed, refused or taken out. */
   pending: boolean;
@@ -46,7 +38,7 @@ export interface IssueFieldWrite<Value> {
    *  made while a board move of its field still waits its turn on its board is never drawn: the
    *  move is newer than it (`fieldWritesOf`), and `host` draws the move's lane. Nor is a pick of
    *  another issue than the one the picker is drawn for: a pick whose host draws the picker for
-   *  another issue before it is told, and a Retry of a pick made before the host did (`retry`). */
+   *  another issue before it is told. */
   shown: Value;
   /** What a save the reader stopped may have done and what pressing the picker does now, while
    *  `error` reports it; undefined after any other end. */
@@ -120,23 +112,24 @@ function stoppedPickNote(refused: Refused<unknown>, stopped: SendStoppedError): 
  * field, or else the value Dispatch last answered for it and reads the issue again
  * (`issue-field-writes.ts`).
  *
- * The picker shows its own refusal (`inline`), so the shell's indicator shows the write only
- * while it is out. A refused pick with no newer live write of its field - a pick, a board move to
- * another lane, out or still waiting its turn on its board (`newerWriteOf`) - shows the server's
- * reason with Retry; one with a newer live write shows the reason with no Retry, since the screen
- * shows that newer write and a Retry would join behind it and be stored last. That report ends
- * once a newer write of the field lands or the reader picks the field again, in this picker or
- * any other, and offers Retry once every newer write of the field has ended without landing -
- * refused or discarded - since the refused pick then has no newer live write of its field. A pick
- * the reader stopped is reported in the words of a write that may have landed (`stoppedPickNote`),
- * never the stop's own, which are a composer's. A pick of the value the reader stopped, on the
- * issue it was of, is that press made again under its key, so Dispatch answers it with what it
- * did.
+ * The picker claims a refusal if it is still drawn for that issue and field (`inline`).
+ * While the picker holds it, Pending changes does not show it. A new pick of the field or
+ * the landing of a newer write settles the report; the picker's Retry makes the pick again
+ * in its place. If the picker leaves, it hands the refusal to Pending changes. A refusal
+ * received after the picker leaves, or taken up on reload, goes straight to Pending changes,
+ * as does a refusal of the shell's Retry.
+ *
+ * When the refusal arrives, the picker offers Retry only if no newer write of the field is
+ * live (`newerWriteOf`): the screen shows the newer write and Retry would go after it.
+ * If every newer write ends without landing, Retry is available again. A stopped pick is
+ * reported in the words of a write that may have landed (`stoppedPickNote`), never the stop's
+ * own, which are a composer's.
+ * Picking that same value again while the report stands uses the stopped pick's key, so
+ * Dispatch answers with what it did.
  *
  * Every byte a pick sends rides in it: its issue, its field and its value (`IssueFieldPick`),
- * which its request, its line and its label are made from, and Retry makes the refused pick
- * itself again, so a picker the host has drawn for another issue since still retries the issue
- * the refused pick was of, and says so.
+ * which its request, its line and its label are made from. Retry makes the refused pick
+ * itself again.
  *
  * The picker draws `shown`. A pick reaches the issue's caches in a microtask of its press
  * (`join`), and the picker's host hears of it only when TanStack Query tells the caches'
@@ -148,9 +141,8 @@ function stoppedPickNote(refused: Refused<unknown>, stopped: SendStoppedError): 
  * and the picker draws what the write put back. A newer pick here holds the picker in its place,
  * from its press. A pick made while a board move of its field still waits its turn on its board
  * holds nothing: the move is newer than it, and the caches and the picker keep showing its lane.
- * A hold is drawn only while the picker is drawn for the issue its pick is of, since the host
- * passes the field of the issue it draws: a host that draws the picker for another issue before
- * the flush, and a Retry of a pick made before the host drew it for another issue, draw `host`.
+ * A hold is drawn only while the picker draws the issue the pick was of. A host that draws
+ * another issue before the flush passes `host` from that point on.
  */
 export function useIssueFieldWrite<F extends IssueField>(
   issueKey: string,
@@ -165,19 +157,32 @@ export function useIssueFieldWrite<F extends IssueField>(
   const [held, setHeld] = useState<Held<Value> | undefined>(undefined);
   /** The report shown, for the listener of the issue's line below, which outlives a render. */
   const reported = useRef<Refused<Value> | undefined>(undefined);
-  /** Notes the writes of the field while a refusal reported with no Retry stands (the listener
-   *  below); undefined while no picker listens. */
+  /** Notes the writes of the field while a refusal stands; undefined while no picker listens. */
   const noting = useRef<(() => void) | undefined>(undefined);
-  const report = (next: Refused<Value> | undefined): void => {
-    reported.current = next;
-    setRefused(next);
-    noting.current?.();
-  };
-  /** The last pick here the reader stopped, which a pick of the same value of the same issue
-   *  makes again. */
-  const stopped = useRef<{ readonly key: string; readonly pick: IssueFieldPick } | undefined>(
-    undefined
+  const report = useCallback(
+    (next: Refused<Value> | undefined): void => {
+      const previous = reported.current;
+      reported.current = next;
+      setRefused(next);
+      if (previous !== undefined && previous.write.id !== next?.write.id) {
+        writes.settle(previous.write.id);
+      }
+      noting.current?.();
+    },
+    [writes]
   );
+  // A layout effect tracks the committed picker, including a removal before passive effects run.
+  const picker = useRef<Pick<IssueFieldPick, "field" | "issueKey"> | undefined>(undefined);
+  useLayoutEffect(() => {
+    picker.current = { field, issueKey };
+    setRefused(undefined);
+    return () => {
+      picker.current = undefined;
+      const previous = reported.current;
+      reported.current = undefined;
+      if (previous !== undefined) writes.unclaim(previous.write.id);
+    };
+  }, [field, issueKey, writes]);
   /** Joins `pick` to its line under `key`, takes out the picks of its field it replaces, and
    *  reports what becomes of it, and of `hold`, which draws it. */
   const join = (pick: IssueFieldPick, key: string, hold: Held<Value>): void => {
@@ -186,7 +191,10 @@ export function useIssueFieldWrite<F extends IssueField>(
     const request = pickRequest(pick);
     const press = writes.run({
       detail: pick,
-      inline: true,
+      inline: () => {
+        const current = picker.current;
+        return current !== undefined && sameField(current, pick) ? "claim" : false;
+      },
       key,
       kind: issueFieldWrite,
       label: pickLabel(pick),
@@ -208,19 +216,22 @@ export function useIssueFieldWrite<F extends IssueField>(
     }
     press.then(
       () => setOut((count) => count - 1),
-      (error: unknown) => {
+      () => {
         setOut((count) => count - 1);
         release();
-        // Taken out - by a newer pick here, or by the reader's Discard in the Pending changes
-        // list: no refusal of Dispatch's.
-        if (error instanceof WriteDiscardedError) return;
-        const refusal = error instanceof Error ? error : new Error(String(error));
-        if (retriesUnderItsKey(refusal)) stopped.current = { key, pick };
+        const claimed = writes.rows().find((row) => row.id === joined.id);
+        if (claimed?.status !== "refused" || !claimed.claimed) return;
+        const current = picker.current;
+        // The store may have claimed it just before the picker left, before this promise ran.
+        if (current === undefined || !sameField(current, pick)) {
+          writes.unclaim(joined.id);
+          return;
+        }
         // Where a newer live write of the field is left in the line, the screen shows it, and the
         // refusal is reported with no Retry to join behind it.
         report({
           method: request.method,
-          refusal,
+          refusal: claimed.refusal,
           retryable: !newerWriteOf(client, joined),
           value: hold.value,
           write: joined,
@@ -230,11 +241,13 @@ export function useIssueFieldWrite<F extends IssueField>(
   };
   /** Makes `pick`, under the key of the pick the reader stopped where it is that pick again. */
   const make = (pick: IssueFieldPick, value: Value): void => {
-    const again = stopped.current;
-    stopped.current = undefined;
+    const again = reported.current;
     const key =
-      again !== undefined && sameField(again.pick, pick) && Object.is(again.pick.value, pick.value)
-        ? again.key
+      again !== undefined &&
+      retriesUnderItsKey(again.refusal) &&
+      sameField(again.write.detail, pick) &&
+      Object.is(again.write.detail.value, pick.value)
+        ? again.write.key
         : newSendKey();
     const hold: Held<Value> = { issueKey: pick.issueKey, value };
     // A board move of the field still waiting its turn is newer than this pick (`waitingMoveOf`):
@@ -253,47 +266,34 @@ export function useIssueFieldWrite<F extends IssueField>(
     // fields: the one pick the two make together.
     make({ field, issueKey, value } as IssueFieldPick, value);
   };
-  // A refusal reported with no Retry stands for the newer writes of its field the screen shows,
-  // until one of them lands or the person picks the field again, here or in any other picker of
-  // it (a pick here ends it at its press, `submit`). At each outcome of one: landed, Dispatch
-  // holds a newer value and the report has nothing left to say; refused or discarded with none
-  // left live, the refused pick is one with no newer live write of its field, which Retry may
-  // pick again. While such a report stands, each write of the field is noted, with its place in
-  // the person's order, while the store holds it, since an outcome names a write the store has
-  // let go of, whose request it no longer tells: those the store holds as the report is made
-  // (`standing`), and each after; a pick the store holds that is none of those is the person
-  // picking again, and ends the report. A board move still waiting its turn is noted once it
-  // joins the line, before its outcome. A write's place is noted afresh at each change of the
-  // store: a Retry from the Pending changes list puts a refused write at the back of the line,
-  // and it is from there that its landing is newer than the refused pick or not. The listener
-  // lives with the picker, so no outcome falls between a refusal and it.
+  // Note the field's writes while the store holds them, since their outcomes can arrive after
+  // the store lets them go. A new pick ends the report when it joins; a Retry of an existing
+  // write ends it only if it lands and is newer because it rejoined at the back.
   useEffect(() => {
     const of = { field, issueKey };
-    const ofField = new Map<number, number>();
-    /** The writes of the field the store held as the report was made; undefined while none
-     *  stands. */
-    let standing: Set<number> | undefined;
-    const end = (next: Refused<Value> | undefined): void => {
-      reported.current = next;
-      setRefused(next);
-      ofField.clear();
-      standing = undefined;
-    };
+    const standing = new Set<number>();
+    let watching: number | undefined;
     const note = () => {
-      if (reported.current?.retryable !== false) {
-        ofField.clear();
-        standing = undefined;
-        return;
+      const current = reported.current;
+      const starting = watching !== current?.write.id;
+      if (starting) {
+        watching = current?.write.id;
+        standing.clear();
       }
+      if (current === undefined || !sameField(of, current.write.detail)) return;
       const ofIt = fieldWritesOf(client, of);
-      if (standing === undefined) {
-        standing = new Set(ofIt.flatMap(({ id }) => (id === undefined ? [] : [id])));
-      } else if (ofIt.some(({ id, ofPick }) => ofPick && id !== undefined && !standing?.has(id))) {
-        end(undefined);
+      if (
+        !starting &&
+        ofIt.some(
+          ({ id, ofPick, rank }) =>
+            ofPick && id !== undefined && rank > current.write.joined && !standing.has(id)
+        )
+      ) {
+        report(undefined);
         return;
       }
-      for (const { id, rank } of ofIt) {
-        if (id !== undefined) ofField.set(id, rank);
+      for (const { id } of ofIt) {
+        if (id !== undefined) standing.add(id);
       }
     };
     noting.current = note;
@@ -301,35 +301,41 @@ export function useIssueFieldWrite<F extends IssueField>(
     const stopNoting = writes.subscribe(note);
     const stopHearing = writes.onOutcome((outcome) => {
       const current = reported.current;
-      const rank = ofField.get(outcome.write.id);
-      ofField.delete(outcome.write.id);
       if (
-        rank === undefined ||
         current === undefined ||
-        current.retryable ||
-        rank <= current.write.joined
+        !standing.has(outcome.write.id) ||
+        outcome.write.joined <= current.write.joined
       ) {
         return;
       }
-      if (outcome.kind !== "landed" && newerWriteOf(client, current.write)) return;
-      end(outcome.kind === "landed" ? undefined : { ...current, retryable: true });
+      if (outcome.kind === "landed") {
+        report(undefined);
+      } else if (!current.retryable && !newerWriteOf(client, current.write)) {
+        report({ ...current, retryable: true });
+      }
     });
     return () => {
       noting.current = undefined;
       stopNoting();
       stopHearing();
     };
-  }, [client, field, issueKey, writes]);
+  }, [client, field, issueKey, report, writes]);
+  const shownRefusal =
+    refused !== undefined && sameField(refused.write.detail, { field, issueKey })
+      ? refused
+      : undefined;
   const stoppedText =
-    refused !== undefined && refused.refusal instanceof SendStoppedError
-      ? stoppedPickNote(refused, refused.refusal)
+    shownRefusal !== undefined && shownRefusal.refusal instanceof SendStoppedError
+      ? stoppedPickNote(shownRefusal, shownRefusal.refusal)
       : undefined;
   return {
-    error: stoppedText ?? refused?.refusal.message,
-    failed: refused !== undefined,
+    error: stoppedText ?? shownRefusal?.refusal.message,
+    failed: shownRefusal !== undefined,
     pending: out > 0,
     retry:
-      refused?.retryable === true ? () => make(refused.write.detail, refused.value) : undefined,
+      shownRefusal?.retryable === true
+        ? () => make(shownRefusal.write.detail, shownRefusal.value)
+        : undefined,
     shown: held !== undefined && held.issueKey === issueKey ? held.value : host,
     stopped: stoppedText,
     submit,
