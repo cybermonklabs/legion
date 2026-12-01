@@ -1315,15 +1315,24 @@ cannot show that nothing moved, so the gate is read twice, the second no sooner 
 the first, so each listener's counter line at the second is newer than the one the first read:
 
 ```bash
-packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]...
+packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record first.json --owner <login> --project <key> [--listener <machine>=<url>]... [--bus-alias <nats-urls>]...
 # at or after the time the first run names:
-packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record second.json --since first.json [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
+packages/envoy/scripts/legacy-subjects-gate.sh --context <kube-context> --record second.json --since first.json --owner <login> --project <key> \
+  [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
   --deployment <owner/repo> --new-form-commit <commit> --hub-statefulset <name> [--hub-server <name>]... \
   --publisher <identity>=<pin key>... [--broker <namespace>/<deployment>]
 # once the second reading prints (a1), (a2), (a3) and (b) true and (c) false:
-packages/envoy/scripts/legacy-subjects-purge.sh --context <kube-context> --reading second.json
+packages/envoy/scripts/legacy-subjects-purge.sh --context <kube-context> --reading second.json --owner <login> --project <key>
 # then a new pair of readings, which opens only when (c) is true too
 ```
+
+`--owner <login>` is the login of the person who answers for the run, and `--project <key>` the key
+of the project the run is for; without `--project`, `LEGION_PROJECT` gives it. The gate and the
+purge write them as the `owner` and `project` labels of each Job they create, on the Job and on
+its pod template. Each value starts with a lower-case letter and holds only lower-case letters,
+digits, `_` and `-`, at most 63 characters, and is refused, never rewritten, when it breaks that
+rule: a run with no owner, no project, or such a value is a usage error (exit 2) that reads and
+creates nothing.
 
 A listener outside the cluster is read over `https`; `--insecure` takes an `http://` URL, whose
 answer anyone on the way could read or change. `--bus-alias <nats-urls>` names another `NATS_URLS`
@@ -1518,9 +1527,10 @@ the boundary the listener's own seed has.
 
 ### legacy-subjects-purge.sh
 
-`legacy-subjects-purge.sh --context <kube-context> --reading <record>` makes fact (c) true in place
-of waiting out the stream's retention. It refuses (`REFUSED`, exit 1), calling nothing, unless the
-record is a second reading of that cluster whose (a1), (a2), (a3) and (b) are `true`. It then runs
+`legacy-subjects-purge.sh --context <kube-context> --reading <record> --owner <login> --project <key>`
+makes fact (c) true in place of waiting out the stream's retention. It refuses (`REFUSED`, exit 1),
+calling nothing, unless the record is a second reading of that cluster whose (a1), (a2), (a3) and
+(b) are `true`. It then runs
 one Job as the `legacy-cutover` user (`lib/legacy-subjects-purge-nats.sh`) that purges nothing when the
 stream is not the reading's (its `envoy_stream_id`), when its subjects cannot be read whole, or when
 an old-form subject holds a message after the newest one the reading found; otherwise it purges
@@ -1529,7 +1539,8 @@ subject as the filter, so no new-form message goes, and the sequence after the n
 message the reading found as its `seq`, so an old-form message published after the Job's check
 stays) and reads the subjects back. It prints a `PURGED` line per subject and `PURGED` (exit 0)
 when the read-back holds no old-form subject, or `UNKNOWN` (exit 3). Its Job is created, deleted
-and read back as the gate's are, labelled `created-by: legacy-subjects-purge`.
+and read back as the gate's are, labelled `created-by: legacy-subjects-purge`, `owner: <login>` and
+`project: <key>`, on the Job and on its pod template.
 `legacy-subjects-purge.test.sh` proves each verdict against a fake `nats` that keeps the stream's
 messages, so each case reads what the stream holds after the driver ran; CI runs it beside the
 gate's test.
@@ -1636,8 +1647,9 @@ The Job takes the ServiceAccount, the NATS URL, and the NATS seed file (or, with
 the projected token) and the volume holding it from the listener Deployment `envoy/envoy-listener`
 as deployed, runs the nats-box image the deployment pins for its own NATS Jobs as nobody (65534)
 with every capability dropped, no Kubernetes API token mounted and a scratch directory in memory,
-with `backoffLimit: 0`, `activeDeadlineSeconds: 300`, `ttlSecondsAfterFinished: 600`, and labels
-`created-by: legacy-subjects-gate` and `owner: <your login>` (`unknown` for a uid with no name).
+with `backoffLimit: 0`, `activeDeadlineSeconds: 300`, `ttlSecondsAfterFinished: 600`, and, on the
+Job and on its pod template, labels `created-by: legacy-subjects-gate`, `owner: <login>` (`--owner`)
+and `project: <key>` (`--project`, else `LEGION_PROJECT`), which the census Job of (a2) carries too.
 The gate reads the Job's log, deletes it and reads back that no Job or pod of its name is left;
 one it could not delete prints `UNKNOWN` with the command that deletes it, and one it could not
 create is never deleted. The Job's log holds what the gate judges and no more: of an interest

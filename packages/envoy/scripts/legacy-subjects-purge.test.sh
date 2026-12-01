@@ -13,14 +13,20 @@
 # refuses, calling nothing, a reading whose (a1), (a2), (a3) or (b) did not read true, one that
 # holds no (a3), a first reading, and another cluster's; it purges nothing when an old-form message
 # was published after the reading, or when the stream is not the reading's; it keeps an old-form
-# message published after the Job's check and before its purge; and it prints UNKNOWN when its
-# read-back still finds an old-form message.
+# message published after the Job's check and before its purge; it prints UNKNOWN when its
+# read-back still finds an old-form message; and the Job carries the owner and project labels on
+# itself and on its pod template, the project from LEGION_PROJECT when no --project gives one,
+# while a run with no --owner, no project, or a value the labels refuse is a usage error that
+# calls nothing.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 driver="$here/legacy-subjects-purge.sh"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
+# The cases give the project themselves: one the operator's environment holds would give the
+# driver a project where a case gives none.
+unset LEGION_PROJECT
 passed=0
 failed=0
 
@@ -137,12 +143,25 @@ new_case() {
   export FAKE
 }
 
-# purge [ARG...] runs the driver on the case's reading, keeping its output and exit status.
+# purge [ARG...] runs the driver on the case's reading as alice, who answers for the run, in the
+# project acme, keeping its output and exit status.
 purge() {
+  purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner alice --project acme "$@"
+}
+
+# purge_bare ARG... runs the driver with ARG... alone, keeping its output and exit status.
+purge_bare() {
   set +e
-  output=$(PATH="$root/bin:$PATH" bash "$driver" --context example-cluster --reading "$FAKE/reading.json" "$@" 2>&1)
+  output=$(PATH="$root/bin:$PATH" bash "$driver" "$@" 2>&1)
   status=$?
   set -e
+}
+
+# expect_labels FILE OWNER PROJECT fails the case unless the Job in FILE carries the owner and
+# project labels OWNER and PROJECT on itself and on its pod template.
+expect_labels() {
+  jq -e --arg owner "$2" --arg project "$3" '[.metadata.labels, .spec.template.metadata.labels] | all(.owner == $owner and .project == $project)' "$1" >/dev/null 2>&1 ||
+    fail "the Job's labels are $(jq -c '{job: .metadata.labels, template: .spec.template.metadata.labels}' "$1" 2>/dev/null), want owner $2 and project $3 on both"
 }
 
 expect_status() {
@@ -276,11 +295,52 @@ expect_last "UNKNOWN"
 done_case
 
 new_case "a usage error calls nothing"
-set +e
-output=$(PATH="$root/bin:$PATH" bash "$driver" --context example-cluster --reading "$FAKE/reading.json" --seed-class envoy-purge-seed 2>&1)
-status=$?
-set -e
+purge --seed-class envoy-purge-seed
 expect_status 2
+[ ! -s "$FAKE/calls" ] || fail "the driver called $(head -n 1 "$FAKE/calls")"
+done_case
+
+new_case "the Job carries the owner and project labels on itself and on its pod template"
+purge
+expect_status 0
+expect_labels "$FAKE/created-job.json" alice acme
+done_case
+
+new_case "without --project, LEGION_PROJECT gives the Job its project label"
+LEGION_PROJECT=globex purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner alice
+expect_status 0
+expect_labels "$FAKE/created-job.json" alice globex
+done_case
+
+new_case "a run with no --owner calls nothing and creates no Job"
+purge_bare --context example-cluster --reading "$FAKE/reading.json" --project acme
+expect_status 2
+expect_line "--owner <login> is required"
+[ ! -s "$FAKE/calls" ] || fail "the driver called $(head -n 1 "$FAKE/calls")"
+[ ! -e "$FAKE/created-job.json" ] || fail "the driver created a Job"
+done_case
+
+new_case "a run with no --project and no LEGION_PROJECT calls nothing and creates no Job"
+purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner alice
+expect_status 2
+expect_line "--project <key> is required, or LEGION_PROJECT set"
+[ ! -s "$FAKE/calls" ] || fail "the driver called $(head -n 1 "$FAKE/calls")"
+[ ! -e "$FAKE/created-job.json" ] || fail "the driver created a Job"
+done_case
+
+new_case "an owner or a project the labels refuse calls nothing, and its refusal states the rule"
+purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner Alice.B --project acme
+expect_status 2
+expect_line "legacy-subjects-purge.sh: --owner Alice.B breaks the rule of a label value: a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner alice@example.com --project acme
+expect_status 2
+expect_line "--owner alice@example.com breaks the rule of a label value: "
+purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner alice --project ACME
+expect_status 2
+expect_line "--project ACME breaks the rule of a label value: "
+LEGION_PROJECT=Acme purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner alice
+expect_status 2
+expect_line "LEGION_PROJECT=Acme breaks the rule of a label value: "
 [ ! -s "$FAKE/calls" ] || fail "the driver called $(head -n 1 "$FAKE/calls")"
 done_case
 
