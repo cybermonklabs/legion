@@ -417,6 +417,36 @@ func (v *privateProjects) project(project string) projectAnswer {
 	return v.projectLocked(project)
 }
 
+// mayBeSeenBy reports whether a session admitted on a token that lists projects, for person (""
+// for a token that names none), may see project, read under mu: the rule by which a write that
+// gives the session's consumer the project's private form restarts it at the project's key time
+// (sessionDelivery.gainedKeys). A project the view answers private may be seen by a session that
+// sees it (projectAnswer.seenBy). One the view answers unknown may be seen by a session whose
+// projects list it, where the last value the view holds of its key (getLocked) is no valid
+// privatebucket.Project, or names person, or person is "": the view may have applied a key that
+// names the person before it went unknown, and the private form the write gives then is one the
+// session keeps once the view can tell again, with no later write to restart its consumer. An
+// unknown project whose last valid value does not name person, and every public one, is seen by
+// no such session.
+func (v *privateProjects) mayBeSeenBy(project string, projects []string, person string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	answer := v.projectLocked(project)
+	switch answer.state {
+	case projectPrivate:
+		return answer.seenBy(projects, person)
+	case projectUnknown:
+		if !slices.Contains(projects, project) {
+			return false
+		}
+		held, _ := v.getLocked(project)
+		value, valid := held.value.(privatebucket.Project)
+		return !valid || person == "" || value.Sees(person)
+	default:
+		return false
+	}
+}
+
 // projectLocked is project's answer, under mu. A view that is not current answers unknown. A
 // refused or missing bucket answers public only while the view holds no key, of its copy, carried
 // or in the held set: a view that held a key and then met a refusal or a missing bucket is lost

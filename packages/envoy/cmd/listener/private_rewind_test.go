@@ -18,7 +18,7 @@ import (
 
 // The projects, people and sessions of the restart rows. rewindProject is public until a row puts
 // its key, naming rewindMember alone; rewindDecoyProject's key names neither person, and only the
-// decoy's token lists it.
+// decoy's token and the lister's first token list it.
 const (
 	rewindProject      = "RWND"
 	rewindDecoyProject = "DCOY"
@@ -30,6 +30,7 @@ const (
 	rewindRegistrant = "ses_rewind_registrant"
 	rewindDecoy      = "ses_rewind_decoy"
 	rewindUnadmitted = "ses_rewind_unadmitted"
+	rewindLister     = "ses_rewind_lister"
 
 	// rewindIssue is the issue topic the followers follow, in the old form a session registers it
 	// in, and rewindEvent the subject of an event of that issue, in the new form Dispatch names it
@@ -283,6 +284,85 @@ func TestAProjectGainedWhileTheViewCannotTellItRestartsNothing(t *testing.T) {
 	}
 	if !after.Created.Equal(before.Created) || after.Config.OptStartSeq != before.Config.OptStartSeq {
 		t.Fatalf("the consumer of %s after both episodes was created at %s starting at %d, want the one created at %s starting at %d", rewindUnseeing, after.Created, after.Config.OptStartSeq, before.Created, before.Config.OptStartSeq)
+	}
+}
+
+// A session whose person a closing project's key names follows one of the project's issues on a
+// token that lists another project only: the view applies the key, and the refilter, which builds
+// again the filter of each session admitted on a token listing the project, passes the session by.
+// So its consumer, filtering on no private form, passes over three of the project's events
+// Dispatch stores after the key. Then the view fails closed, and the session registers on a token
+// that lists the project: the registration gives the consumer the project's private form, since
+// the filter keeps a project the view cannot tell (privateFilterProjects), and the last value the
+// view holds of the key names the session's person, so the session may see the project
+// (privateProjects.mayBeSeenBy). The write restarts the consumer at or before the key's time,
+// logged once for the session and the project, and once the view is confirmed again the relay
+// sends the session each of the three, named by its public subject; a registration then, whose
+// filter holds the private form already, restarts nothing more. Before, a gain of a project the
+// view answered unknown restarted nothing, and once the view could tell again the filter held the
+// project's private form already: the consumer, past the three, never delivered them.
+func TestAProjectGainedWhileTheViewCannotTellItRestartsASessionItsValueNames(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+	rig.startView(t)
+	lister := rig.startSession(t, rig.token(rewindLister, rewindMember, rewindDecoyProject), rewindLister, rewindIssue, rewindTeam)
+	requireNoPrivateFilter(t, rig, rewindLister)
+	first := newEnvelope("agent", rewindTeam, "a team message before the project turns closing")
+	storeAsDispatch(t, rig, rewindTeam, first)
+	lister.awaitFrame(t, first.EventID)
+
+	beforeKey := rig.lastSeq(t)
+	rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(rewindProject, nil, []string{rewindMember})))
+	var events []string
+	var lastEvent uint64
+	for n := range 3 {
+		item := newEnvelope("agent", rewindEvent, fmt.Sprintf("event %d of the closing project, stored before the view fails closed", n))
+		lastEvent = storeAsDispatch(t, rig, contracts.PrivateSubject(rewindProject, rewindEvent), item)
+		events = append(events, item.EventID)
+	}
+	passer := newEnvelope("agent", rewindTeam, "a team message after the closing project's events")
+	storeAsDispatch(t, rig, rewindTeam, passer)
+	lister.awaitFrame(t, passer.EventID)
+	requireNoPrivateFilter(t, rig, rewindLister)
+	info, err := rig.consumers.Info(context.Background(), rewindLister)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", rewindLister, err)
+	}
+	if info.Delivered.Stream < lastEvent {
+		t.Fatalf("UNKNOWN: the consumer of %s has examined the stream up to %d, before the last event at %d: it has not passed the events over, so the row tests nothing", rewindLister, info.Delivered.Stream, lastEvent)
+	}
+	logged := rig.harness.logs.Len()
+
+	// A token of its own, so the answer the listener holds for the first one does not stand for it.
+	listing := "listing-token-of-" + rewindLister
+	answer := sessionAnswer(rewindLister, rewindMember, rig.caller.JKT())
+	answer.Projects = []string{rewindProject}
+	rig.broker.Says(listing, answer)
+	release := rig.failClosed(t)
+	rig.register(t, listing, rewindLister, rewindIssue, rewindTeam)
+	requirePrivateFilterOf(t, rig, rewindLister)
+	if restarts := rewindRestarts(rig.harness.logs.String()[logged:], rewindLister); restarts != 1 {
+		t.Fatalf("the registration while the view cannot tell %s logged %d restarts of the consumer of %s, want one", rewindProject, restarts, rewindLister)
+	}
+	restarted, err := rig.consumers.Info(context.Background(), rewindLister)
+	if err != nil {
+		t.Fatalf("read the consumer of %s after the registration: %v", rewindLister, err)
+	}
+	if restarted.Config.OptStartSeq > beforeKey+1 {
+		t.Fatalf("the consumer of %s after the registration starts at %d, past %d, the first sequence stored after %s's key", rewindLister, restarted.Config.OptStartSeq, beforeKey+1, rewindProject)
+	}
+
+	release()
+	rig.awaitCurrent(t)
+	for n, event := range events {
+		if subject := envoySubject(lister.awaitFrame(t, event)); subject != rewindEvent {
+			t.Fatalf("the frame of event %d names %q in Envoy-Subject, want the public %s", n, subject, rewindEvent)
+		}
+	}
+	rig.register(t, listing, rewindLister, rewindIssue, rewindTeam)
+	requirePrivateFilterOf(t, rig, rewindLister)
+	if restarts := rewindRestarts(rig.harness.logs.String()[logged:], rewindLister); restarts != 1 {
+		t.Fatalf("after the view was confirmed again %d restarts of the consumer of %s for %s are logged, want the registration's one", restarts, rewindLister, rewindProject)
 	}
 }
 

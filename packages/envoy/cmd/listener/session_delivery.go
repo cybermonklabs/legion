@@ -389,7 +389,9 @@ func (m *sessionDelivery) privateFilterProjects(sessionID string) []string {
 // forms are spelled out here because a name in the private form has one form of its own. They are
 // built from filter, which sessionFilter already judged, so a private-form topic a registration
 // names is never one of them: sessionFilter leaves it out as a topic outside
-// bus.NotificationTopicPrefix. A nil delivery adds nothing.
+// bus.NotificationTopicPrefix. A nil delivery adds nothing. A write that gives the consumer a
+// project's private form this way, of a project the session may see (privateProjects.mayBeSeenBy),
+// restarts it at the project's key time (rewind).
 func (m *sessionDelivery) withPrivateFilters(sessionID string, filter []string) []string {
 	if m == nil {
 		return filter
@@ -414,18 +416,26 @@ func (m *sessionDelivery) withPrivateFilters(sessionID string, filter []string) 
 // (consumerFor) and a repair's (repairRegistered) Ensure, a stored row's (storedFilterStep, which
 // the refilter of a change of the view writes through), and the relay's restart
 // (bus.SessionConsumers.RestartAtFloor). A write that gives sessionID's consumer, filtering on
-// current, the private form of a project it did not carry, which the view answers private and the
-// session sees, and of which the view holds a key, must leave the consumer at or before the
-// project's first private-form message, since until then the consumer may have passed over such
-// messages: nats-server moves a consumer that looks and finds nothing on its filters past every
-// message it skipped, and a filter update does not move it back. The rule answers the earliest
-// such project's key time less keyTimeMargin (gainedKeys), and a consumer restarted for it is
-// logged at INFO once for each such project. A write that gains no such project asks for nothing
-// and changes the filter in place, so a session that gains no private filter is never restarted.
-// Nor is one whose write gains a project the view answers unknown: the filter keeps such a project
-// only so its frames reach the relay, which holds them until the view can tell the project
-// (privateFilterProjects), and a session that does not see it would gain its private form at each
-// such answer, and be handed the same messages again each time.
+// current, the private form of a project it did not carry, which the session may see
+// (privateProjects.mayBeSeenBy), and of which the view holds a key, must leave the consumer at or
+// before the project's first private-form message, since until then the consumer may have passed
+// over such messages: nats-server moves a consumer that looks and finds nothing on its filters
+// past every message it skipped, and a filter update does not move it back. The rule answers the
+// earliest such project's key time less keyTimeMargin (gainedKeys), and a consumer restarted for
+// it is logged at INFO once for each such project. A write that gains no such project asks for
+// nothing and changes the filter in place, so a session that gains no private filter is never
+// restarted.
+//
+// The session may see a project the view answers private and the session sees
+// (projectAnswer.seenBy), and one the view answers unknown that the session's admission lists,
+// where the last value the view holds of its key is no valid value, or names the admission's
+// person, or the admission names none: the view may have applied a key that names the person and
+// gone unknown before a write gave the session the project's private form, and once it can tell
+// again the filter holds that form already, so no later write restarts the consumer. An unknown
+// project whose last valid value does not name the person restarts nothing: the filter keeps such
+// a project only so its frames reach the relay, which holds them until the view can tell the
+// project (privateFilterProjects), and a session that does not see it would gain its private form
+// at each such answer, and be handed the same messages again each time.
 //
 // Every private-form message of a project is stored after its key's put: Dispatch writes the key
 // before the closing commits and stores the project's events in the private form only after that,
@@ -466,14 +476,16 @@ type gainedKey struct {
 }
 
 // gainedKeys is each project, in key order, whose private form next, the filter subjects a write
-// sets on the consumer, filters on and current, the ones the consumer carries, does not, which the
-// view answers private and sessionID's admission on this replica sees (projectAnswer.seenBy), and
-// of which the view holds a key, with its key time: a project the view answers unknown is none. A
-// wildcard in the project's place (the "*" a session this replica has not admitted filters on,
-// privateFilterProjects) is every project's private form: current holding one gains nothing, and
-// next holding one gains "*", whose key time is the earliest the view holds of a project whose
-// private form current does not hold (privateProjects.keyTime). A next with no private form, every
-// write of an all-public deployment, reads nothing further and allocates nothing.
+// sets on the consumer, filters on and current, the ones the consumer carries, does not, which
+// sessionID's admission on this replica may see (privateProjects.mayBeSeenBy: one the view answers
+// private that the admission sees, or one it answers unknown that the admission lists, whose last
+// value is no valid value or names the admission's person, or whose admission names no person),
+// and of which the view holds a key, with its key time. A wildcard in the project's place (the "*"
+// a session this replica has not admitted filters on, privateFilterProjects) is every project's
+// private form: current holding one gains nothing, and next holding one gains "*", whose key time
+// is the earliest the view holds of a project whose private form current does not hold
+// (privateProjects.keyTime). A next with no private form, every write of an all-public deployment,
+// reads nothing further and allocates nothing.
 func (m *sessionDelivery) gainedKeys(sessionID string, current, next []string) []gainedKey {
 	gaining := privateFormProjects(next)
 	if len(gaining) == 0 {
@@ -489,10 +501,8 @@ func (m *sessionDelivery) gainedKeys(sessionID string, current, next []string) [
 		if _, ok := had[project]; ok {
 			continue
 		}
-		if project != "*" {
-			if answer := m.privateProjects.project(project); answer.state != projectPrivate || !answer.seenBy(admission.projects, admission.person) {
-				continue
-			}
+		if project != "*" && !m.privateProjects.mayBeSeenBy(project, admission.projects, admission.person) {
+			continue
 		}
 		if at, ok := m.privateProjects.keyTime(project, had); ok {
 			gained = append(gained, gainedKey{project: project, at: at})

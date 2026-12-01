@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,12 +328,15 @@ func (r *privateRig) awaitApplied(t *testing.T, revision uint64) {
 	})
 }
 
-// holdConfirmations makes each probe read the stream one past the copy, as a stalled watch, until release.
-func (r *privateRig) holdConfirmations(t *testing.T) (release func()) {
+// holdConfirmations makes each probe read the stream one past the copy, as a stalled watch, until
+// release; reads is how many probes have read through the hold so far.
+func (r *privateRig) holdConfirmations(t *testing.T) (release func(), reads func() int64) {
 	t.Helper()
 	read := bus.KeyValue.ReadStreamState
+	var held atomic.Int64
 	r.view.mu.Lock()
 	r.view.readStream = func(kv bus.KeyValue, ctx context.Context) (bus.StreamState, error) {
+		held.Add(1)
 		stream, err := read(kv, ctx)
 		r.view.mu.Lock()
 		stream.LastSeq = max(stream.LastSeq, r.view.applied) + 1
@@ -344,17 +348,25 @@ func (r *privateRig) holdConfirmations(t *testing.T) (release func()) {
 		r.view.mu.Lock()
 		r.view.readStream = read
 		r.view.mu.Unlock()
-	}
+	}, held.Load
 }
 
 // failClosed holds the view's confirmations (holdConfirmations), moves its clock past
 // privatebucket.FailClosedAfter and waits for it to fail closed, so it answers every project and
 // every person's limitation unknown until the returned release, after which its next probe confirms
-// it again. The test's cleanup releases it too.
+// it again. The test's cleanup releases it too. A probe that read the stream before the hold was
+// installed confirms the view when it ends, at the clock's time then, so the clock moves only once
+// a probe has read through the hold: the view's loop probes one at a time, so every probe begun
+// before the hold has ended by then, and no confirmation is stamped past the move. Nothing else
+// confirms the view meanwhile but a read of the bucket that completes (a reconnect's, or one of a
+// bucket created again) or a refused or missing bucket, none of which a row makes while it holds
+// the view failed closed: a key it puts or deletes reaches the copy through the running watch,
+// which confirms nothing.
 func (r *privateRig) failClosed(t *testing.T) (release func()) {
 	t.Helper()
-	release = r.holdConfirmations(t)
+	release, reads := r.holdConfirmations(t)
 	t.Cleanup(release)
+	testwait.Eventually(t, "a probe of the view to read the stream through the hold", func() bool { return reads() > 0 })
 	r.clock.advance(privatebucket.FailClosedAfter + time.Second)
 	testwait.Eventually(t, "the view to fail closed", func() bool { return !r.viewCurrent() })
 	return release
