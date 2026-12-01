@@ -52,6 +52,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	ctx := context.Background()
 	var meta struct {
 		Event      string `json:"event"`
+		Path       string `json:"path"`
 		HeadSHA    string `json:"head_sha"`
 		HeadBranch string `json:"head_branch"`
 		CreatedAt  string `json:"created_at"`
@@ -114,15 +115,21 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 	// QUALITY_PARITY_PREFETCH=1: only the reads a run makes of GitHub before its steps (these
 	// above, and the repository's variables), through a recording gh, for a pod to replay.
-	// The head's pull_request_target runs, each a second CI record of the push (compareRun).
-	targetRuns, err := TargetRuns(ctx, gh, repo, head)
-	if err != nil {
-		t.Fatal(err)
-	}
-	targetJobs := map[string][]CIJob{}
-	for file, tid := range targetRuns {
-		if targetJobs[file], err = ReadRunJobs(ctx, gh, repo, tid); err != nil {
+	// Each other root workflow the push started, and each pull_request_target one, has a run of
+	// its own: the head's latest completed run of each is that workflow's CI record (compareRun).
+	headJobs := map[string][]CIJob{}
+	for _, event := range []string{"pull_request", "pull_request_target"} {
+		runs, err := HeadRuns(ctx, gh, repo, head, event)
+		if err != nil {
 			t.Fatal(err)
+		}
+		for file, rid := range runs {
+			if rid == id || (event == "pull_request" && file == meta.Path) {
+				continue
+			}
+			if headJobs[event+"|"+file], err = ReadRunJobs(ctx, gh, repo, rid); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if os.Getenv("QUALITY_PARITY_PREFETCH") == "1" {
@@ -219,28 +226,30 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		if why, ok := ciRouterCancelled(jobs); ok {
 			return []string{why}
 		}
-		files := map[string]bool{}
-		for _, f := range res.TargetWorkflows {
-			files[f] = true
-		}
-		targetPart, rest := splitTarget(res, files)
 		var findings []string
-		if secretName == "" || len(rest.Steps) > 0 {
-			findings = append(findings, CompareParity(rest, jobs, full)...)
-		}
-		for _, f := range res.TargetWorkflows {
-			part, _ := splitTarget(targetPart, map[string]bool{f: true})
-			if len(part.Steps) == 0 {
+		for root, part := range byRoot(res) {
+			if root == meta.Path {
+				if secretName == "" || len(part.Steps) > 0 {
+					findings = append(findings, CompareParity(part, jobs, full)...)
+				}
 				continue
 			}
-			if _, ok := targetRuns[f]; !ok {
-				findings = append(findings, fmt.Sprintf("UNKNOWN: %s ran here, and head %s has no completed pull_request_target run of it", f, head))
+			event := "pull_request"
+			if slices.Contains(res.TargetWorkflows, root) {
+				event = "pull_request_target"
+			}
+			record, ok := headJobs[event+"|"+root]
+			if !ok {
+				if ranAny(part) {
+					findings = append(findings, fmt.Sprintf("UNKNOWN: %s ran here, and head %s has no completed %s run of it", root, head, event))
+				}
 				continue
 			}
-			findings = append(findings, CompareParity(part, targetJobs[f], nil)...)
+			findings = append(findings, CompareParity(part, record, nil)...)
 		}
 		return append(findings, unclassifiedFindings(append(slices.Clone(unclassified), unclassifiedTarget...))...)
 	}
+
 	// QUALITY_PARITY_TIME=1 (c-local-time): the warm state is the preceding pushed version of the
 	// same change, QUALITY_PARITY_WARM_RUN's head merged into that run's own target, run first in
 	// this checkout, so in the same execution tree; then this run's head is checked out again and
@@ -326,19 +335,24 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	// QUALITY_PARITY_LIVE=1: the run is today's pull request's latest, and only the checks that
 	// read GitHub's state now are held to it (CompareLive).
 	if os.Getenv("QUALITY_PARITY_LIVE") == "1" {
-		files := map[string]bool{}
-		for _, f := range res.TargetWorkflows {
-			files[f] = true
-		}
-		targetPart, rest := splitTarget(res, files)
-		findings := append(CompareLive(rest, jobs), misses...)
-		for _, f := range res.TargetWorkflows {
-			part, _ := splitTarget(targetPart, map[string]bool{f: true})
-			if _, ok := targetRuns[f]; !ok {
-				findings = append(findings, fmt.Sprintf("UNKNOWN: %s ran here, and head %s has no completed pull_request_target run of it", f, head))
+		findings := slices.Clone(misses)
+		for root, part := range byRoot(res) {
+			if root == meta.Path {
+				findings = append(findings, CompareLive(part, jobs)...)
 				continue
 			}
-			findings = append(findings, CompareLive(part, targetJobs[f])...)
+			event := "pull_request"
+			if slices.Contains(res.TargetWorkflows, root) {
+				event = "pull_request_target"
+			}
+			record, ok := headJobs[event+"|"+root]
+			if !ok {
+				if ranAny(part) {
+					findings = append(findings, fmt.Sprintf("UNKNOWN: %s ran here, and head %s has no completed %s run of it", root, head, event))
+				}
+				continue
+			}
+			findings = append(findings, CompareLive(part, record)...)
 		}
 		writeParityEvidence(t, res, id, jobs, findings, nil)
 		for _, f := range findings {
@@ -389,7 +403,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		passedOnCI := false
 		for _, r := range res.Steps {
 			record := jobs
-			if tj, ok := targetJobs[r.File]; ok {
+			if tj, ok := headJobs["pull_request_target|"+strings.SplitN(r.Identity, "#", 2)[0]]; ok {
 				record = tj
 			}
 			if ci, ok := ciStepAt(latest(record)[r.Job], r.Index); ok && ci.Conclusion == "success" && !isLive(r) {

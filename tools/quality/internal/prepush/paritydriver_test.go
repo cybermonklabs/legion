@@ -110,6 +110,9 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 		if onCI && stoppedBefore(prJobs[r.Job], ci) {
 			continue
 		}
+		if cancelledUnrecorded(prJobs, r, onCI) {
+			continue
+		}
 		compared++
 		ranOnCI := onCI && ci.ran()
 		switch {
@@ -143,6 +146,13 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 		findings = append(findings, "UNKNOWN: no step of the local run was held to CI's record, so nothing was compared")
 	}
 	return findings
+}
+
+// cancelledUnrecorded reports whether r's job is on CI's record, cancelled before its steps were
+// recorded: CI never judged r.
+func cancelledUnrecorded(jobs map[string]CIJob, r run.StepResult, onCI bool) bool {
+	job, ok := jobs[r.Job]
+	return ok && !onCI && job.Conclusion == "cancelled"
 }
 
 // stoppedBefore reports whether CI never judged step s of job: the run was cancelled before it
@@ -183,6 +193,8 @@ func NotCompared(local run.CIResult, pr []CIJob) []string {
 		}
 		if s, ok := ciStepAt(job, r.Index); ok && stoppedBefore(job, s) {
 			out = append(out, fmt.Sprintf("%s: %s (step %d): CI never judged it", r.Job, r.Name, s.Number))
+		} else if !ok && job.Conclusion == "cancelled" {
+			out = append(out, fmt.Sprintf("%s: %s: CI never judged it, its job cancelled before its steps were recorded", r.Job, r.Name))
 		}
 	}
 	return out
@@ -971,9 +983,10 @@ func verdictFindings(findings []string) []string {
 	return out
 }
 
-// TargetRuns is the id of the latest completed pull_request_target run of head, by its
-// workflow's path: the second CI record of a push whose target holds such a workflow.
-func TargetRuns(ctx context.Context, gh, repo, head string) (map[string]int64, error) {
+// HeadRuns is the id of the latest completed run of head for event, by its workflow's path: the
+// CI record of each root workflow a push starts besides the one the driver was given, and of each
+// pull_request_target workflow.
+func HeadRuns(ctx context.Context, gh, repo, head, event string) (map[string]int64, error) {
 	var page struct {
 		Runs []struct {
 			ID        int64  `json:"id"`
@@ -982,7 +995,7 @@ func TargetRuns(ctx context.Context, gh, repo, head string) (map[string]int64, e
 			Status    string `json:"status"`
 		} `json:"workflow_runs"`
 	}
-	if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&event=pull_request_target&per_page=100", repo, head), &page); err != nil {
+	if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&event=%s&per_page=100", repo, head, event), &page); err != nil {
 		return nil, err
 	}
 	runs, at := map[string]int64{}, map[string]string{}
@@ -992,21 +1005,6 @@ func TargetRuns(ctx context.Context, gh, repo, head string) (map[string]int64, e
 		}
 	}
 	return runs, nil
-}
-
-// splitTarget parts res into the steps of the files files names (the pull_request_target
-// workflows, held to their own run) and the rest.
-func splitTarget(res run.CIResult, files map[string]bool) (target, rest run.CIResult) {
-	target, rest = res, res
-	target.Steps, rest.Steps = nil, nil
-	for _, r := range res.Steps {
-		if files[r.File] {
-			target.Steps = append(target.Steps, r)
-		} else {
-			rest.Steps = append(rest.Steps, r)
-		}
-	}
-	return target, rest
 }
 
 // overlayTargetLoader is overlayLoader of a recorded tree's pull_request_target workflows, each
@@ -1102,4 +1100,26 @@ func ciRouterCancelled(jobs []CIJob) (string, bool) {
 		return "UNKNOWN: CI's run was cancelled before its router (changes) decided, so it judged no check the router selects", true
 	}
 	return "", false
+}
+
+// byRoot parts res by the root workflow each step's identity begins with: a called workflow's
+// steps under the root that calls it.
+func byRoot(res run.CIResult) map[string]run.CIResult {
+	out := map[string]run.CIResult{}
+	for _, r := range res.Steps {
+		root, _, _ := strings.Cut(r.Identity, "#")
+		part, ok := out[root]
+		if !ok {
+			part = res
+			part.Steps = nil
+		}
+		part.Steps = append(part.Steps, r)
+		out[root] = part
+	}
+	return out
+}
+
+// ranAny reports whether a step of res ran here.
+func ranAny(res run.CIResult) bool {
+	return slices.ContainsFunc(res.Steps, func(r run.StepResult) bool { return r.Status != run.StepNotApplicable })
 }

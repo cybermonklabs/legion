@@ -578,7 +578,7 @@ func TestVerdictFindingsLeaveOutUnknown(t *testing.T) {
 	}
 }
 
-// A pull_request_target workflow's checks are on a run of their own: TargetRuns is the latest
+// A pull_request_target workflow's checks are on a run of their own: HeadRuns is the latest
 // completed pull_request_target run of the head, by its workflow's path; a head with none has
 // none.
 func TestTargetRunsOfTheHead(t *testing.T) {
@@ -589,22 +589,12 @@ func TestTargetRunsOfTheHead(t *testing.T) {
 			`{"id":11,"path":".github/workflows/private-names.yaml","created_at":"2026-12-01T03:00:00Z","status":"in_progress"}]}`,
 		"repos/acme/repo/actions/runs?head_sha=h2&event=pull_request_target&per_page=100": `{"total_count":0,"workflow_runs":[]}`,
 	})
-	runs, err := TargetRuns(context.Background(), gh, "acme/repo", "h1")
+	runs, err := HeadRuns(context.Background(), gh, "acme/repo", "h1", "pull_request_target")
 	if err != nil || len(runs) != 1 || runs[".github/workflows/private-names.yaml"] != 9 {
 		t.Fatalf("TargetRuns = %v, %v; want private-names.yaml's latest completed run, 9", runs, err)
 	}
-	if runs, err := TargetRuns(context.Background(), gh, "acme/repo", "h2"); err != nil || len(runs) != 0 {
+	if runs, err := HeadRuns(context.Background(), gh, "acme/repo", "h2", "pull_request_target"); err != nil || len(runs) != 0 {
 		t.Fatalf("a head with no run gives %v, %v", runs, err)
-	}
-}
-
-// A push's local result holds both runs' steps: splitTarget parts the pull_request_target
-// workflows' steps, held to their own run, from the rest, held to the pull request's.
-func TestSplitTargetPartsTheTargetWorkflowsSteps(t *testing.T) {
-	res := run.CIResult{Verdict: run.StepFailed, Steps: []run.StepResult{{Identity: "a", File: ".github/workflows/ci.yaml"}, {Identity: "b", File: ".github/workflows/private-names.yaml"}}}
-	target, rest := splitTarget(res, map[string]bool{".github/workflows/private-names.yaml": true})
-	if len(target.Steps) != 1 || target.Steps[0].Identity != "b" || len(rest.Steps) != 1 || rest.Steps[0].Identity != "a" {
-		t.Fatalf("splitTarget = %+v, %+v", target.Steps, rest.Steps)
 	}
 }
 
@@ -680,5 +670,36 @@ func TestACIRunCancelledBeforeItsRouterIsTheRunsOneUnknown(t *testing.T) {
 	jobs[0].Conclusion = "success"
 	if got, ok := ciRouterCancelled(jobs); ok {
 		t.Fatalf("a router that succeeded gives %q", got)
+	}
+}
+
+// A job a later push cancelled before its steps were recorded holds no step to compare: CI never
+// judged its checks, so they are left out, as a cancelled step is.
+func TestCompareParityLeavesOutAJobCancelledBeforeItsSteps(t *testing.T) {
+	jobs := []CIJob{ciJob("envoy-client / envoy-client", 1)}
+	jobs[0].Conclusion = "cancelled"
+	local := run.CIResult{Steps: []run.StepResult{{Job: "envoy-client / envoy-client", Name: "envoy-client/Typecheck Envoy client", Index: 5, Class: string(run.ClassCheck), Status: run.StepPassed}}}
+	for _, f := range CompareParity(local, jobs, nil) {
+		if !strings.HasPrefix(f, "UNKNOWN: no step") {
+			t.Errorf("a check of a job cancelled before its steps gives %q", f)
+		}
+	}
+	if got := NotCompared(local, jobs); len(got) != 1 || !strings.Contains(got[0], "CI never judged it") {
+		t.Errorf("NotCompared = %q", got)
+	}
+}
+
+// Each root workflow a pull request starts has a run of its own: byRoot parts a local result by
+// the root workflow each step's identity begins with, so workflow-files.yaml's steps are held to
+// workflow-files.yaml's run and ci.yaml's, with the workflows it calls, to ci.yaml's.
+func TestByRootPartsTheStepsByTheirRootWorkflow(t *testing.T) {
+	res := run.CIResult{Steps: []run.StepResult{
+		{Identity: ".github/workflows/ci.yaml#lint>.github/workflows/ci-job-lint.yaml#lint/#1"},
+		{Identity: ".github/workflows/workflow-files.yaml#workflow-files/#1"},
+		{Identity: ".github/workflows/ci.yaml#changes/#0"},
+	}}
+	parts := byRoot(res)
+	if len(parts) != 2 || len(parts[".github/workflows/ci.yaml"].Steps) != 2 || len(parts[".github/workflows/workflow-files.yaml"].Steps) != 1 {
+		t.Fatalf("byRoot = %+v", parts)
 	}
 }
