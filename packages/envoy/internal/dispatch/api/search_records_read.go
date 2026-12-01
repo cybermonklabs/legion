@@ -291,8 +291,10 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 // records the window and the filters keep and the caller may see, by position
 // (pageOfSearchRecords), each with its results and opened hits as the caller may see them
 // (readSearchRecordItems), and the exact total of those records, whatever the position. What the
-// caller sees is resolved once, from its credential (access.Resolve), for both. An after above the
-// newest record is refused, as every log refuses one above the last position it has written.
+// caller sees is resolved once, from its credential (access.Resolve), for all three steps: the
+// check of after, the page, and its items. An after above the newest record the caller may see
+// (searchRecordsReach, under searchRecordSeenSQL) is refused, as every log refuses one above the
+// last position it has written.
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {

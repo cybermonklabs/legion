@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -292,13 +291,13 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 // search, whatever it answers, stores its record.
 //
 // It keeps the first contracts.SearchQueryMax UTF-16 units of them, whole characters alone
-// (itemblocks.HeadUnits16), and answers true where that left some out. A route's words are never
+// (text.HeadUnits16), and answers true where that left some out. A route's words are never
 // longer, since the route refuses longer ones, but an answerer search's can be: a question holds
 // up to contracts.GoingWordsMax units, and the model's later queries have no bound. The cut keeps
 // every record within its 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes) and
 // changes nothing the search ran or answered.
 func searchRecordWords(written string) (words string, cut bool) {
-	return itemblocks.HeadUnits16(text.StorableReplacement(written), contracts.SearchQueryMax)
+	return text.HeadUnits16(text.StorableReplacement(written), contracts.SearchQueryMax)
 }
 
 // searchStepClock times one step of a search from its start (searchTrace.start) to its end.

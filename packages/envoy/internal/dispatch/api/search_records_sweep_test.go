@@ -103,17 +103,16 @@ func cutList(ids []string) []string {
 }
 
 // The maintenance pass sweeps the search records beside the keys and the answer runs, so a record
-// past its 90 days goes with no loop of its own.
+// past its 90 days goes with no loop of its own. The test triggers one pass (maintenancePass, the
+// work RunMaintenanceSweep runs at each tick) and reads the records once it has returned, rather
+// than running the loop on a shortened interval and waiting for one of its ticks.
 func TestTheMaintenancePassSweepsSearchRecords(t *testing.T) {
 	t.Parallel()
 	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	records := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"}, seededSearchRecord{callerID: "alice"})
 	ageSearchRecord(t, database, records[0], "90 days 1 second")
-	leases := sweepLeases(t, database)
-	runSweep(t, func(ctx context.Context) {
-		RunMaintenanceSweep(ctx, database.Pool, maintenanceTestInterval, leases, nil)
-	})
-	waitUntil(t, "the aged record deleted by a maintenance pass", func() bool {
-		return slices.Equal(searchRecordsLeft(t, database), records[1:])
-	})
+	maintenancePass(context.Background(), database.Pool, nil)
+	if left := searchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
+		t.Fatalf("after a maintenance pass the records %v are left, want the one inside its 90 days alone, %s", left, records[1])
+	}
 }

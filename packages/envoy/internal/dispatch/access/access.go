@@ -105,7 +105,8 @@ func VisibleProjectsSQL() string {
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
-// "private"}. "all" is the server's own viewer (model.ServerViewer), which passes every clause.
+// "private", "lists"}. "all" is the server's own viewer (model.ServerViewer), which passes every
+// clause.
 //
 // Each clause answers true or false, never NULL. A viewer that names no person or session, or a
 // row whose key is NULL, makes a comparison NULL; a NULL clause passes no row in a positive WHERE,
