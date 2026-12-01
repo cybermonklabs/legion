@@ -330,6 +330,22 @@ dependency code (.github/scripts/check-release-credentials.sh reads the actions'
 check fails a push's run without the list. publish needs this job, and its claude-envoy steps
 run only when it succeeded.
 
+## Why the jobs that read a secret run on the release Environment
+
+DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environment, not of the
+repository, and the Environment's branch policy admits runs from main alone. A push or a
+dispatched run of any other branch runs that branch's own workflow files, and a pull request's
+jobs run its own, so a repository secret could be printed by any change that edits a workflow
+before a person reviews it; an Environment secret reaches a job only when the run is on main,
+whose workflow files came through review and the merge queue. So publish, claude_envoy_names,
+release-notes-names.yaml's job (which legion_names, pi_envoy_names and pi_legion_names call, and
+release-envoy-listener.yaml's release_names), the listener's release_publish and envoy-infra's
+publish each name `environment: release`, with `deployment: false`, which reads the
+Environment's secrets and records no deployment. A caller passes no secret to the called
+workflow: `on.workflow_call` cannot pass an Environment's secret, and the called job reads it
+itself. .github/scripts/check-workflow-secrets.py holds every workflow to this; the Environment and
+its branch policy are repository settings.
+
 ## What the publish job runs, and why one job publishes all four packages
 
 Publishes what the four build jobs made, in one job for all four packages, so their release
@@ -484,7 +500,7 @@ released it.
 ## Why the worker image call declares every scope worker-image.yaml names
 
 No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
-`inherit` would hand DEPLOY_KEY and every other repository secret to a job that runs a
+`inherit` would hand every secret the run can read to a job that runs a
 PR-authored Dockerfile. This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this call skips: its workflow-level
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
 only on ci.yaml's pull_request call) and its `attest` job's (id-token and attestations:
