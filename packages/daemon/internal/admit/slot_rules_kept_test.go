@@ -10,11 +10,11 @@ import (
 
 // Every rule the repository keeps besides the daemon's own (record.SlotRules) reaches the readers
 // of the choices it makes: each row of TestEveryReaderOfTheSlotRuleTakesTheRule whose own rule
-// makes only choices the kept rule makes the same way (keptRuleMakes) is run under the kept rule,
-// through the daemon's own chain of handlers, and gives the outcome it gives under its own rule
-// (slotRuleReader.changed). So a kept rule that a reader read wrongly, or whose other choices
-// undid one of them, fails naming the rule and the row; and a choice a kept rule moves off
-// record.MainRule that no row reads its way fails too, since nothing would show the rule makes it.
+// makes only choices the kept rule makes the same way, in the circumstances the row reads
+// (keptRuleMakes), runs through the daemon's own chain of handlers under the kept rule and must
+// give the outcome of its own rule (slotRuleReader.changed). A rule fails by name if a reader
+// reads it wrongly, if another of its choices undoes the expected outcome, or if no row reads
+// one of the choices it moves off record.MainRule.
 func TestEveryKeptRuleTakesTheReadersRows(t *testing.T) {
 	rows := slotRuleReaders()
 	for _, rule := range record.SlotRules()[1:] {
@@ -44,15 +44,28 @@ func TestEveryKeptRuleTakesTheReadersRows(t *testing.T) {
 }
 
 // keptRuleMakes says whether rule makes each choice row changes the way row's own rule makes it:
-// the same value of the field, and for the phases that keep a slot (KeepsSlotIn), the same answer
-// in each phase where row's rule answers otherwise than record.MainRule, which is the phase the row
-// stands its issue in.
+// the same value of the field, and for KeepsSlotIn, the same answers with and without a binding
+// in each phase where the list moves an answer. A rule that leaves out a phase altogether does
+// not read a row about keeping a slot there by phase alone. The row about giving a bound slot
+// back for a link wait also needs a rule that gives slots back for link waits.
 func keptRuleMakes(rule record.SlotRule, row slotRuleReader) bool {
+	if at := row.keepsUnboundIn; at != "" && !rule.KeepsSlotAt(record.Issue{Phase: at}, at) {
+		return false
+	}
+	if row.requiresLinkRelease && !rule.LinkWaitGivesBack {
+		return false
+	}
 	for _, choice := range row.changes {
 		if choice == "KeepsSlotIn" {
+			without := withMainChoice(row.rule, choice)
 			for _, stands := range phase.All {
-				moved := row.rule.PhaseKeepsSlot(stands) != record.MainRule.PhaseKeepsSlot(stands)
-				if moved && rule.PhaseKeepsSlot(stands) != row.rule.PhaseKeepsSlot(stands) {
+				bound := slotPhaseIssue("ACME-10", stands)
+				unbound := bound
+				unbound.SlotBinding = nil
+				answers := func(r record.SlotRule) [2]bool {
+					return [2]bool{r.KeepsSlotAt(bound, stands), r.KeepsSlotAt(unbound, stands)}
+				}
+				if want := answers(row.rule); want != answers(without) && want != answers(rule) {
 					return false
 				}
 			}
