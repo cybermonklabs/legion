@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 // A connection that is reconnecting reports no server version ((*nats.Conn).ConnectedServerVersion
@@ -92,23 +93,15 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 // ensure's read of the server version is a flap: an ensure that waited for a version on that
 // goroutine held the second disconnect's callback through the whole second outage. The run of the
 // hooks is off that goroutine (onReconnect) and the ensure looks once, so the second disconnect
-// hook runs at once. The flap is made exact through the version read (connectedVersion): its first
-// call after the reconnect stops the server and waits until the connection is down, then reads the
-// version as the client does, so the read sees the second outage every time.
+// hook runs at once. The flap is made exact through the client's version read
+// (withConnectedVersion): its first call after the reconnect stops the server and waits until the
+// connection is down, then reads the version as the client does, so the read sees the second outage
+// every time.
 func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 	server, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	disconnects := make(chan time.Time, 8)
-	client.AddDisconnectHook(func() { disconnects <- time.Now() })
-
 	var armed atomic.Bool
 	secondOutage := make(chan time.Time, 1)
-	read := connectedVersion
-	connectedVersion = func(ctx context.Context, conn *nats.Conn) (string, error) {
+	read := func(ctx context.Context, conn *nats.Conn) (string, error) {
 		if armed.CompareAndSwap(true, false) {
 			server.Stop(t)
 			for conn.IsConnected() {
@@ -116,9 +109,15 @@ func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 			}
 			secondOutage <- time.Now()
 		}
-		return read(ctx, conn)
+		return natsversion.ConnectedVersion(ctx, conn)
 	}
-	t.Cleanup(func() { connectedVersion = read })
+	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()), withConnectedVersion(read))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	disconnects := make(chan time.Time, 8)
+	client.AddDisconnectHook(func() { disconnects <- time.Now() })
 
 	server.Stop(t)
 	testwait.Receive(t, "the first disconnect hook to run once the server stopped", disconnects)
