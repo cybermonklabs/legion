@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -514,3 +516,426 @@ func TestAReviewThatHoldsATaskForItsCITellsTheOwnerAtOnce(t *testing.T) {
 	assertStrings(t, "the fixes after the review", r.fixes(), nil)
 	r.assertToldOwnerOnce("k-ci")
 }
+
+// planningFix is LEGION-208 in reviewing on `planner implementer tester reviewer`, k-ci failed at
+// fixHead and fix 1 running at the implementer's place, 2.
+func planningFix(t *testing.T) *fixRig {
+	t.Helper()
+	r := newFixRig(t, returnEngine(), []string{"planner", "implementer", "tester", "reviewer"},
+		TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed)
+	r.fails(fixHead, "k-ci")
+	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
+	if fix := r.latestFix(); fix.State != record.FixRunning || fix.Place != 2 {
+		t.Fatalf("the fix = %+v, want it running at place 2", fix)
+	}
+	return r
+}
+
+// assertFixEnded fails unless the latest fix of LEGION-208's task a ended with result at endHead,
+// failed as failed says, returning to returnTo, its way not yet taken, and the issue read names no
+// running fix.
+func (r *fixRig) assertFixEnded(result string, endHead string, failed bool, returnTo int) record.TaskFix {
+	r.t.Helper()
+	fix := r.latestFix()
+	if fix.State != record.FixEnded || fix.Result != result || fix.EndHead != endHead || fix.Failed != failed ||
+		fix.ReturnTo != returnTo || fix.Way != 0 || fix.EndedAt == nil {
+		r.t.Fatalf("the fix = %+v, want it ended %s at %s, failed %v, returning to %d, its way not taken", fix, result, endHead, failed, returnTo)
+	}
+	if issue := issueOf(r.t, r.pool, r.engine, "LEGION-208"); issue.RunningFix != 0 {
+		r.t.Fatalf("the issue read names running fix %d after the fix ended, want none", issue.RunningFix)
+	}
+	return fix
+}
+
+// apply applies fact as the event id, failing the test on an error, and answers its result.
+func (r *fixRig) apply(id string, fact intake.Fact) intake.Result {
+	r.t.Helper()
+	return applyFacts(r.t, r.pool, r.engine)(id, fact)
+}
+
+// fixMoveBack is the implementer's move of LEGION-208 back to to while it runs fix 1.
+func fixMoveBack(to phase.Phase) intake.BackwardMove {
+	return intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer, To: to, Reason: "the check fails for the plan's design", Fix: 1}
+}
+
+// fixCompletion is the implementer's completion of fix 1 of LEGION-208's task, reporting commit.
+func fixCompletion(commit string) intake.HandoffComplete {
+	return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implementer-claim",
+		Summary: "the fix is pushed", Commit: commit, HandoffRecord: fixRecord, HandoffVersion: 2, Fix: 1}
+}
+
+// assertToldOwnerOnce fails unless LEGION-208's owner holds one ci-failed notice, naming check
+// and fixHead.
+func (r *fixRig) assertToldOwnerOnce(check string) {
+	r.t.Helper()
+	told := r.ciFailed()
+	if len(told) != 1 || told[0].Role != claim.RoleArchitect {
+		r.t.Fatalf("the ci-failed notices = %+v, want one to the owner", told)
+	}
+	assertNames(r.t, "the ci-failed notice", told[0].Reason, []string{check, fixHead})
+}
+
+// assertNames fails unless text names each of named and none of unnamed, what naming the text.
+func assertNames(t *testing.T, what, text string, named []string, unnamed ...string) {
+	t.Helper()
+	for _, fact := range named {
+		if !strings.Contains(text, fact) {
+			t.Fatalf("%s = %q, want it to name %q", what, text, fact)
+		}
+	}
+	for _, fact := range unnamed {
+		if strings.Contains(text, fact) {
+			t.Fatalf("%s = %q, want it not to name %q", what, text, fact)
+		}
+	}
+}
+
+// ciFailed is each ci-failed notice of LEGION-208, oldest first.
+func (r *fixRig) ciFailed() []record.Notice {
+	r.t.Helper()
+	return noticesOf(r.t, r.pool, "LEGION-208", "ci-failed")
+}
+
+// assertRetroStarted fails unless LEGION-208 stands in its retro with no hold and one start of
+// its retro, and answers that start.
+func (r *fixRig) assertRetroStarted() record.SuperviseRequest {
+	r.t.Helper()
+	if issue := issueOf(r.t, r.pool, r.engine, "LEGION-208"); issue.Phase != phase.Retro || issue.Hold != nil {
+		r.t.Fatalf("LEGION-208 stands in %s with hold %+v, want its retro", issue.Phase, issue.Hold)
+	}
+	starts := startsIn(r.t, r.pool, "LEGION-208", claim.RoleImplementer, phase.Retro)
+	if len(starts) != 1 {
+		r.t.Fatalf("the retro's starts = %+v, want one", starts)
+	}
+	return starts[0]
+}
+
+// assertTaskAtItsRetro fails unless task a of LEGION-208 runs at its retro.
+func (r *fixRig) assertTaskAtItsRetro() {
+	r.t.Helper()
+	if task := taskOf(r.t, r.pool, r.engine, "LEGION-208"); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
+		r.t.Fatalf("task a is %s at %+v, want running at its retro", task.State, task.Place)
+	}
+}
+
+// assertEndHold fails unless LEGION-208 stands held before its retro for reason, from retro, and
+// no retro started.
+func (r *fixRig) assertEndHold(reason record.HoldReason) record.Issue {
+	r.t.Helper()
+	issue := issueOf(r.t, r.pool, r.engine, "LEGION-208")
+	if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Retro, Reason: reason}) {
+		r.t.Fatalf("LEGION-208 stands in %s with hold %+v, want held from retro for %s", issue.Phase, issue.Hold, reason)
+	}
+	if starts := startsIn(r.t, r.pool, "LEGION-208", claim.RoleImplementer, phase.Retro); len(starts) != 0 {
+		r.t.Fatalf("the retro's starts = %+v under the hold, want none", starts)
+	}
+	return issue
+}
+
+// releaseBefore writes LEGION-208's task as one of a run that started before this release: it
+// takes no fix.
+func (r *fixRig) releaseBefore() {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.t.Context(), `update plan_tasks set fixes_ci = false where issue = 'LEGION-208'`); err != nil {
+		r.t.Fatalf("write the task as the upgrade found it: %v", err)
+	}
+}
+
+// moveFact moves LEGION-208 on trigger as a fact of the table's moves it: the move, then the fix
+// rule at the tail of the fact (applyAndFix), in one transaction.
+func (r *fixRig) moveFact(trigger TriggerKind, target phase.Phase, handoff record.PhaseRow) {
+	r.t.Helper()
+	onStored(r.t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		pr, err := r.engine.store.PullRequest(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if err := r.engine.transition(ctx, tx, issue, trigger, target, handoff, pr, moveWhy{Reason: "the step test's move"}); err != nil {
+			return err
+		}
+		return r.engine.fixRule(ctx, tx, issue.Key)
+	})
+}
+
+// approves is the review's approval of LEGION-208, its report written on the reviewer's row.
+func (r *fixRig) approves() {
+	r.t.Helper()
+	r.move(TriggerReviewApproved, "", r.reviewerReported())
+}
+
+// ciRunsAtTheEnd gives LEGION-208's head the states of a task whose one CI check still runs:
+// k-unit, which no CI job runs, read fail by its tester, k-ci2 passed and k-ci running.
+func (r *fixRig) ciRunsAtTheEnd() {
+	r.t.Helper()
+	r.at(fixHead, noCIJob("k-unit"), ciPassing("k-ci2"), jobRunning("k-ci"))
+}
+
+// at applies each of states as one check.state_changed event of LEGION-208 at head, beside
+// fixChecks as the head's set.
+func (r *fixRig) at(head string, states ...intake.DispatchCheckState) {
+	r.t.Helper()
+	for _, state := range states {
+		r.serial++
+		applyStates(r.t, r.pool, r.engine, "LEGION-208", statesRepo, head, r.serial, ofSet(state, fixChecks...))
+	}
+}
+
+// noCIJob is check's state at a head where no CI job runs it: its tester's fail, with no ci_case.
+func noCIJob(check string) intake.DispatchCheckState {
+	return stateOf(check, "no", "fail", "tester")
+}
+
+// ciPassing is check's state at a head where its CI job passed.
+func ciPassing(check string) intake.DispatchCheckState {
+	return inCI(stateOf(check, stateYes, "", "ci"), "success")
+}
+
+// jobRunning is check's state at a head while its CI job has not ended there.
+func jobRunning(check string) intake.DispatchCheckState {
+	return inCI(stateOf(check, "no", reasonNoResult, "ci"), record.CINotCompleted)
+}
+
+// assertWay fails unless the latest fix of LEGION-208's task took way, the issue stands in at, the
+// latest start of role there moves its working copy to moveTo, the task counts pass returns, pair
+// among them where pair is not "", and the commit the next review names is still the one the
+// reviewer's own review read, X (fixAfterReview): the way after a fix moves the branch's head, never
+// the commit the reviewer last read, so the next review reads from X to the new head.
+func (r *fixRig) assertWay(way int, at phase.Phase, role claim.Role, moveTo string, pass int, pair string) {
+	r.t.Helper()
+	if fix := r.latestFix(); fix.Way != way {
+		r.t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, way, fix)
+	}
+	assertPhase(r.t, r.pool, at)
+	starts := r.startsOf(role)
+	if len(starts) == 0 || starts[len(starts)-1].Phase != at || starts[len(starts)-1].MoveTo != moveTo {
+		r.t.Fatalf("the %s's starts = %+v, want the latest in %s moving its working copy to %q", role, starts, at, moveTo)
+	}
+	counts := r.counts()
+	if counts.Pass != pass || (pair != "" && counts.BackwardMoves[pair] != 1) {
+		r.t.Fatalf("the task counts %+v, want %d returns, %q among them", counts, pass, pair)
+	}
+	if reviewed := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleReviewer).ReviewedHead; reviewed != fixHead {
+		r.t.Fatalf("the commit the next review names is %q, want %s, the one the reviewer's review read", reviewed, fixHead)
+	}
+}
+
+// assertWayDropped fails unless the latest fix of LEGION-208's task a has ended with result at
+// endHead and takes no way (Way 4).
+func (r *fixRig) assertWayDropped(result, endHead string) {
+	r.t.Helper()
+	if fix := r.latestFix(); fix.State != record.FixEnded || fix.Result != result || fix.EndHead != endHead || fix.Way != 4 {
+		r.t.Fatalf("the fix = %+v, want it ended %s at %s, taking no way", fix, result, endHead)
+	}
+}
+
+// stepStops is the role of each step_stop the outbox holds for LEGION-208, oldest first.
+func (r *fixRig) stepStops() []string {
+	r.t.Helper()
+	var roles []string
+	for _, stop := range superviseRowsOf(r.t, r.pool, "LEGION-208", "step_stop") {
+		roles = append(roles, string(stop.Role))
+	}
+	return roles
+}
+
+// stop is the owner's stop of LEGION-208's task a.
+func (r *fixRig) stop() {
+	r.t.Helper()
+	if result := r.apply("stop", ownersStop(r.t, issueOf(r.t, r.pool, r.engine, "LEGION-208"), "a")); result.Refusal != nil {
+		r.t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+	}
+}
+
+// besideFix1 is role's branch beside fix 1 of LEGION-208's task a at generation 1.
+func besideFix1(t *testing.T, role claim.Role) string {
+	t.Helper()
+	branch, err := claim.BesideBranch("LEGION-208", 1, "a", 1, role)
+	if err != nil {
+		t.Fatalf("name the %s's branch beside fix 1: %v", role, err)
+	}
+	return branch
+}
+
+// stepReader is the reader line of role's own step in p, at the entry its phases row holds now.
+func (r *fixRig) stepReader(role claim.Role, p phase.Phase) string {
+	r.t.Helper()
+	return fmt.Sprintf("%s@%d", p, roleRowOf(r.t, r.pool, r.engine, "LEGION-208", role).Entry)
+}
+
+// receivers is the role of each CI news row of purpose the outbox holds for LEGION-208, sorted.
+func (r *fixRig) receivers(purpose record.CINewsPurpose) []string {
+	r.t.Helper()
+	var roles []string
+	for _, n := range r.newsOf() {
+		if n.Purpose == purpose {
+			roles = append(roles, string(roleOf(r.t, n.Role)))
+		}
+	}
+	slices.Sort(roles)
+	return roles
+}
+
+// assignments is the line of each repair assignment of LEGION-208, oldest first:
+// `<role> <reader> <check>@<head> <ciCase> fix <fix>`.
+func (r *fixRig) assignments() []string {
+	r.t.Helper()
+	var lines []string
+	for _, n := range r.newsOf() {
+		if n.Purpose != record.CINewsAssignment || n.Assigned == nil {
+			continue
+		}
+		a := n.Assigned
+		lines = append(lines, fmt.Sprintf("%s %s %s@%s %s fix %d", roleOf(r.t, n.Role), readerLine(n.Reader), a.Check, a.Head, a.CICase, a.Fix))
+	}
+	return lines
+}
+
+// newsOf is each CI news row the outbox holds for LEGION-208, oldest first.
+func (r *fixRig) newsOf() []record.CINews {
+	r.t.Helper()
+	var news []record.CINews
+	for _, row := range issueOutboxOf(r.t, r.pool, "LEGION-208", string(record.OutboxKindCINews)) {
+		var n record.CINews
+		if err := json.Unmarshal(row.payload, &n); err != nil {
+			r.t.Fatalf("decode the CI news row %s: %v", row.payload, err)
+		}
+		news = append(news, n)
+	}
+	return news
+}
+
+// readerLine is the work reader names: `<phase>@<entry>` of a step, `fix-<n>@<entry>` of a fix,
+// and "" where the row names no reader.
+func readerLine(reader *record.CIReader) string {
+	switch {
+	case reader == nil:
+		return ""
+	case reader.Fix > 0:
+		return fmt.Sprintf("fix-%d@%d", reader.Fix, reader.Entry)
+	default:
+		return fmt.Sprintf("%s@%d", reader.Phase, reader.Entry)
+	}
+}
+
+// roleOf is the role of LEGION-208 whose claim token is token, failing t for any other token.
+func roleOf(t *testing.T, token string) claim.Role {
+	t.Helper()
+	for _, role := range newsRoles {
+		if roleToken(t, role) == token {
+			return role
+		}
+	}
+	t.Fatalf("the token %q is no role of LEGION-208", token)
+	return ""
+}
+
+// latestFix is fix of LEGION-208's task a as the store holds it now.
+func (r *fixRig) latestFix() record.TaskFix {
+	r.t.Helper()
+	var fix *record.TaskFix
+	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		fix, err = r.engine.store.LatestFix(ctx, tx, "LEGION-208", 1, "a")
+		return err
+	})
+	if fix == nil {
+		r.t.Fatal("LEGION-208's task a holds no fix")
+	}
+	return *fix
+}
+
+// fixStarts is each start of a fix the outbox holds for LEGION-208, oldest first.
+func (r *fixRig) fixStarts() []record.SuperviseRequest {
+	r.t.Helper()
+	var starts []record.SuperviseRequest
+	for _, start := range superviseRowsOf(r.t, r.pool, "LEGION-208", "start") {
+		if start.Fix > 0 {
+			starts = append(starts, start)
+		}
+	}
+	return starts
+}
+
+// readJob applies the answer of the read of fix 1's job of task a of LEGION-208.
+func (r *fixRig) readJob(read intake.FixJobRead) {
+	r.t.Helper()
+	read.Key, read.Generation, read.Task, read.Fix = "LEGION-208", 1, "a", 1
+	applyRefusingNothing(r.t, r.pool, r.engine, read)
+}
+
+// startedFix is LEGION-208 in reviewing on `implementer tester reviewer`, k-ci failed at fixHead,
+// and the read of fix 1's job answered read (its key, run, task and fix filled in here).
+func startedFix(t *testing.T, read intake.FixJobRead) *fixRig {
+	t.Helper()
+	r := reviewing(t)
+	r.fails(fixHead, "k-ci")
+	r.readJob(read)
+	return r
+}
+
+// fixPage is the address of the page of the CI job a fix's read finds.
+const fixPage = "https://ci.example/run/7"
+
+// fixPushes applies the fix's push of head onto the branch of LEGION-208's task from fixHead, the
+// head its check failed at: the push GitHub delivers, then the synchronize that moves the pull
+// request's head.
+func (r *fixRig) fixPushes(head string) {
+	r.t.Helper()
+	r.apply("fix-push", intake.Push{Repo: statesRepo, Branch: "legion/LEGION-208", Before: fixHead, After: head, Pusher: "legion-implementer[bot]"})
+	r.apply("fix-sync", intake.PullRequestSynchronized{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208", Before: fixHead, HeadSHA: head})
+}
+
+// reviewOf applies review id of LEGION-208's pull request in state, as the reviewer's own session
+// submits it through the review App: its Legion footer names that session, head as the head it
+// read, and the entry the reviewer's row stands at (roundReviewBody). It is submitted an hour after
+// the engine's clock, so after any completion of the reviewer's: the reviewer's answer to a round
+// its completion left undecided (reviewersAnswer).
+func (r *fixRig) reviewOf(id int64, state, head string) {
+	r.t.Helper()
+	r.apply(fmt.Sprintf("review-%d", id), intake.PullRequestReview{Repo: statesRepo, Number: 42, ID: id, State: state, CommitID: head,
+		Author: testReviewApp, Body: roundReviewBody(r.t, r.pool, "ses-reviewer", "reviewed", head), SubmittedAt: stepClock.Add(time.Hour)})
+}
+
+// startFactsIn is the typed facts a start of the step of LEGION-208's task standing in at would be
+// told now (startFacts).
+func (r *fixRig) startFactsIn(at phase.Phase) startFacts {
+	r.t.Helper()
+	var facts startFacts
+	onStored(r.t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		w, err := r.engine.walk(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		issue.Phase, issue.Hold = at, nil
+		facts, err = r.engine.startFacts(ctx, tx, issue, w)
+		return err
+	})
+	return facts
+}
+
+// fixRecord is the handoff record the implementer's completion of a fix names.
+const fixRecord = "fix-implement-record"
+
+// reviewerReported writes the reviewer's report on its phases row, as its completion writes it,
+// naming reviewedCommit, and answers the row: the report the step after the review is told.
+func (r *fixRig) reviewerReported() record.PhaseRow {
+	r.t.Helper()
+	row := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleReviewer)
+	row.Issue, row.Role = "LEGION-208", claim.RoleReviewer
+	row.HandoffRecord, row.HandoffVersion, row.HandoffCommit, row.Summary = reviewRecord, 1, reviewedCommit, "approved"
+	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error { return r.engine.store.PutPhase(ctx, tx, row) })
+	return row
+}
+
+// newsRoles are the roles a CI news row of LEGION-208 is published to.
+var newsRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
+
+// reviewedCommit is the commit the reviewer's report names: the task that is told the report names
+// it, and no other part of a retro's task does.
+const reviewedCommit = headThree
+
+var (
+	reviewingTesting      = phase.Pair(phase.Reviewing, phase.Testing)
+	reviewingImplementing = phase.Pair(phase.Reviewing, phase.Implementing)
+	retroTesting          = phase.Pair(phase.Retro, phase.Testing)
+)

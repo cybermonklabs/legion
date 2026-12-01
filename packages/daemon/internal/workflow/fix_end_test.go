@@ -11,26 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// fixRecord is the handoff record the implementer's completion of a fix names.
-const fixRecord = "fix-implement-record"
-
-// fixCompletion is the implementer's completion of fix 1 of LEGION-208's task, reporting commit.
-func fixCompletion(commit string) intake.HandoffComplete {
-	return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implementer-claim",
-		Summary: "the fix is pushed", Commit: commit, HandoffRecord: fixRecord, HandoffVersion: 2, Fix: 1}
-}
-
-// fixMoveBack is the implementer's move of LEGION-208 back to to while it runs fix 1.
-func fixMoveBack(to phase.Phase) intake.BackwardMove {
-	return intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleImplementer, To: to, Reason: "the check fails for the plan's design", Fix: 1}
-}
-
-// apply applies fact as the event id, failing the test on an error, and answers its result.
-func (r *fixRig) apply(id string, fact intake.Fact) intake.Result {
-	r.t.Helper()
-	return applyFacts(r.t, r.pool, r.engine)(id, fact)
-}
-
 // fixRunEnd is the end record of the fix's run of the step at place of LEGION-208's task a: the
 // second run of that step, which the fix started. The test fails where none was written.
 func (r *fixRig) fixRunEnd(place int) record.StepRecord {
@@ -43,22 +23,6 @@ func (r *fixRig) fixRunEnd(place int) record.StepRecord {
 	}
 	r.t.Fatalf("LEGION-208's records hold no end of the fix's run of step %d", place)
 	return record.StepRecord{}
-}
-
-// assertFixEnded fails unless the latest fix of LEGION-208's task a ended with result at endHead,
-// failed as failed says, returning to returnTo, its way not yet taken, and the issue read names no
-// running fix.
-func (r *fixRig) assertFixEnded(result string, endHead string, failed bool, returnTo int) record.TaskFix {
-	r.t.Helper()
-	fix := r.latestFix()
-	if fix.State != record.FixEnded || fix.Result != result || fix.EndHead != endHead || fix.Failed != failed ||
-		fix.ReturnTo != returnTo || fix.Way != 0 || fix.EndedAt == nil {
-		r.t.Fatalf("the fix = %+v, want it ended %s at %s, failed %v, returning to %d, its way not taken", fix, result, endHead, failed, returnTo)
-	}
-	if issue := issueOf(r.t, r.pool, r.engine, "LEGION-208"); issue.RunningFix != 0 {
-		r.t.Fatalf("the issue read names running fix %d after the fix ended, want none", issue.RunningFix)
-	}
-	return fix
 }
 
 // A fix's own completion ends the fix, not the step the issue stands at: the fix ends passed at
@@ -110,20 +74,6 @@ func TestAFixEndsWithNoCommit(t *testing.T) {
 
 	r.assertFixEnded("passed", headTwo, false, 0)
 	assertPhase(t, r.pool, phase.Reviewing)
-}
-
-// planningFix is LEGION-208 in reviewing on `planner implementer tester reviewer`, k-ci failed at
-// fixHead and fix 1 running at the implementer's place, 2.
-func planningFix(t *testing.T) *fixRig {
-	t.Helper()
-	r := newFixRig(t, returnEngine(), []string{"planner", "implementer", "tester", "reviewer"},
-		TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed)
-	r.fails(fixHead, "k-ci")
-	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
-	if fix := r.latestFix(); fix.State != record.FixRunning || fix.Place != 2 {
-		t.Fatalf("the fix = %+v, want it running at place 2", fix)
-	}
-	return r
 }
 
 // A fix that reports a failure by the implementer's move back names where the task returns: the

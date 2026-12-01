@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -21,72 +20,6 @@ import (
 // (UpdatePushes), the daemon keeps the head each push left (RecordBesidePush, basePush), and the
 // fix takes the commits from there before its one push to the task's branch. The daemon deletes
 // the branches once no step of the task can run again (queueBesideDelete).
-
-// offHeadWaitReason is why the testing move waits where the tester's completion named head, at
-// which Legion holds no set of check states, and the open pull request stands at prHead, another
-// commit: Dispatch computes states only at a pull request's heads and former heads, so no state
-// comes at a commit that is neither, such as one of a step's own branch beside a fix, and the
-// tester is to record its results at the pull request's head and complete again.
-func offHeadWaitReason(head, prHead string) string {
-	return fmt.Sprintf("the move waits for Dispatch's states at %s, which is not the head of the pull request (%s) and at which Legion holds no state. "+
-		"Dispatch computes states only at a pull request's heads and former heads, so where %s is neither, none comes: "+
-		"the tester records its results at the pull request's head and completes again", head, prHead, head)
-}
-
-// pushesBesideFix says whether role's step pushes commits of its own while a fix of its task runs,
-// and so has a branch beside the fix: every role of a step but the reviewer, which reads the task's
-// head and creates no commit. It is the one owner of that rule: besideBranchOf names no branch for
-// any other role, so no start, binding, fix-started row or update ask names one.
-func pushesBesideFix(role claim.Role) bool {
-	return role != "" && role != claim.RoleReviewer
-}
-
-// besideBranchOf is the branch beside fix of task in issue's generation that role's step pushes to
-// (claim.BesideBranch), and true. A role whose step pushes nothing beside a fix (pushesBesideFix)
-// has none, and answers false. Where no such name can be made, which only an issue key and a
-// generation beyond Dispatch's key rule can cause, it logs that one task by name with the error
-// and answers false, and the caller gives that task nothing of the branch, so every other fact of
-// the issue goes on. The fix rule refuses to open such a task's fix at all (openFix), so no fix
-// that runs meets this.
-func (e *Engine) besideBranchOf(issue record.Issue, task string, fix int, role claim.Role) (string, bool) {
-	if !pushesBesideFix(role) {
-		return "", false
-	}
-	branch, err := claim.BesideBranch(issue.Key, issue.Generation, task, fix, role)
-	if err != nil {
-		e.log.Error("workflow: no branch beside a fix can be named for this task, which gets none", "issue", issue.Key,
-			"generation", issue.Generation, "task", task, "fix", fix, "role", role, "error", err)
-		return "", false
-	}
-	return branch, true
-}
-
-// refuseFixName refuses to open a fix of the task of pass for failure's check, failing at the
-// pass's head, where the name of the fix's own branch cannot be made (claim.BesideBranch's err):
-// the failure is the owner's, its row written where none was, and the owner is told once for the
-// check at that head, by one ci-failed notice naming the task and the error; no fix opens, nothing
-// of a fix is delivered, and the fact goes on.
-func (e *Engine) refuseFixName(ctx context.Context, tx pgx.Tx, pass *fixPass, failure record.CIFailure, row *record.CIFailure, err error) error {
-	issue, w, check := pass.issue, pass.w, failure.Check
-	e.log.Error("workflow: a fix of this task cannot be opened: no branch beside it can be named", "issue", issue.Key,
-		"generation", issue.Generation, "task", w.Task, "check", check, "head", pass.head, "error", err)
-	if row == nil {
-		failure.WentTo = record.CIFailureToOwner
-		if _, err := e.store.PutCIFailure(ctx, tx, failure); err != nil {
-			return err
-		}
-	}
-	told, err2 := e.store.TellOwnerOnce(ctx, tx, issue.Key, issue.Generation, w.Task, check, pass.head)
-	if err2 != nil || !told {
-		return err2
-	}
-	acts, err2 := e.ciActsOf(ctx, tx, issue, w)
-	if err2 != nil {
-		return err2
-	}
-	why := fmt.Sprintf("no fix of task %s can run: Legion cannot name a branch beside it (%v)", w.Task, err)
-	return e.notice(ctx, tx, issue.Key, ciFailedNotice(issue, w, check, pass.head, why, acts))
-}
 
 // UpdatePushes is where each role of issue key pushes at an update round's ask (supervise.UpdatePush,
 // the pod update's askRound): a step whose open start is bound to a branch beside a fix
@@ -142,15 +75,6 @@ func (e *Engine) UpdatePushes(ctx context.Context, tx pgx.Tx, key string) (map[c
 	return pushes, nil
 }
 
-// fixBranchOf is the fix's own branch F (claim.BesideBranch of the implementer) that every start and
-// resume of fix carries (startMarks.fixBranch), whether or not a push of it is recorded: the shim
-// reads origin for it, and makes the fix's working copy at its head where origin holds it, so a fix
-// that pushed at an update round's ask goes on from its own commits on a new pod.
-func (e *Engine) fixBranchOf(issue record.Issue, fix record.TaskFix) string {
-	branch, _ := e.besideBranchOf(issue, fix.Task, fix.Fix, claim.RoleImplementer)
-	return branch
-}
-
 // bindBesideFix writes what start number starts of place, a step of issue's task that role runs,
 // names of the fix of its task that reads its job or runs: the fix (record.Store.MarkStepBesideFix)
 // and, for a role whose step pushes beside a fix (besideBranchOf, which names the reviewer none),
@@ -175,34 +99,6 @@ func (e *Engine) bindBesideFix(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return nil
 	}
 	return e.store.SetStepPushBranch(ctx, tx, issue.Key, place, starts, branch)
-}
-
-// toldByStart says whether start, the latest start of a step beside fix, told that step of fix
-// already: it named fix (record.StepStart.BesideFix, written in the transaction that counted the
-// start), so the fix's start sends that step no fix-started row. A start before the fix opened, in
-// an earlier fact or earlier in the fact that opened it, named none; the fix's start marks it beside
-// the fix only after this has read it (tellStepsOfFix). It reads no clock: under a fixed clock, or
-// with the start and the fix's opening in one microsecond, a start before the fix reads as one after.
-func (e *Engine) toldByStart(start record.StepStart, fix record.TaskFix) bool {
-	return start.BesideFix == fix.Fix
-}
-
-// toldBranch is the branch beside fix that role's step at place pushes to, which the fix-started row
-// to it names, "" for a role whose step pushes none (besideBranchOf): the branch the step's open
-// start is bound to already, which a later fix's start keeps, else the step's branch beside fix,
-// which the open start is bound to here (SetStepPushBranch). A step whose run has ended is bound to
-// nothing.
-func (e *Engine) toldBranch(ctx context.Context, tx pgx.Tx, issue record.Issue, place record.StepPlace, start record.StepStart, fix record.TaskFix,
-	role claim.Role) (string, error) {
-	open := start.Run == record.RunOpen
-	if open && start.PushBranch != "" {
-		return start.PushBranch, nil
-	}
-	branch, ok := e.besideBranchOf(issue, place.Task, fix.Fix, role)
-	if !ok || !open {
-		return branch, nil
-	}
-	return branch, e.store.SetStepPushBranch(ctx, tx, issue.Key, place, start.Starts, branch)
 }
 
 // queueBesideDelete queues the deletion of the branches beside each fix of task in issue's
@@ -308,22 +204,4 @@ func besideBranchFix(branch string) (issue string, generation uint64, fix int, o
 		return "", 0, 0, false
 	}
 	return parts[1], generation, fix, true
-}
-
-// besideWorkSentence is what the owner is told of the work beside fix of task, at a stop that
-// ends the fix (dropFixWay) and at a failed claim of the fix (fixClaimFailed): where the commits of
-// the fix and of each step beside it are, the fix's own branch, and that Legion keeps them until no
-// step of the task can run again, which is so, since neither end deletes a branch. A task whose
-// branches cannot be named says so instead.
-func besideWorkSentence(issue string, generation uint64, task string, fix int) string {
-	prefix, err := claim.BesideFixPrefix(issue, generation, task, fix)
-	if err != nil {
-		return fmt.Sprintf(" No branch beside fix %d of task %s can be named (%v), so its work stands only where its working copies hold it.", fix, task, err)
-	}
-	own, err := claim.BesideBranch(issue, generation, task, fix, claim.RoleImplementer)
-	if err != nil {
-		return fmt.Sprintf(" No branch beside fix %d of task %s can be named (%v), so its work stands only where its working copies hold it.", fix, task, err)
-	}
-	return fmt.Sprintf(" The commits of fix %d and of each step beside it, where they pushed them, are on the branches under %s on GitHub. The fix's own is %s. "+
-		"Legion keeps them until no step of the task can run again.", fix, prefix, own)
 }

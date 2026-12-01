@@ -2,33 +2,11 @@ package workflow
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// tickingClock makes engine's clock move on a second at each read, from an hour after stepClock,
-// so each write the test makes through it is later than the one before.
-func tickingClock(engine *Engine) {
-	at := stepClock.Add(time.Hour)
-	engine.cfg.Clock = func() time.Time {
-		at = at.Add(time.Second)
-		return at
-	}
-}
-
-// moveToOf is the head the newest start of role the outbox holds for LEGION-208 moves the task's
-// working copy to, a fix's starts left out; the test fails where the outbox holds none.
-func (r *fixRig) moveToOf(role claim.Role) string {
-	r.t.Helper()
-	starts := r.startsOf(role)
-	if len(starts) == 0 {
-		r.t.Fatalf("the outbox holds no start of the %s", role)
-	}
-	return starts[len(starts)-1].MoveTo
-}
 
 // A fix that made commits leaves the task's working copy where the fix started, since the fix
 // pushes from a copy of its own. So the first start of a step after it ended moves that copy to the

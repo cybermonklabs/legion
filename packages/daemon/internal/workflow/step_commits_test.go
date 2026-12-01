@@ -9,33 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// runRecords is the start and the end record of run starts of the step at place of key's task a,
-// each nil where none was written.
-func runRecords(t *testing.T, r *fixRig, kind string, place int, starts int64) (start, end *record.StepRecord) {
-	t.Helper()
-	id := StepID("LEGION-208", 1, record.StepPlace{Task: "a", Kind: kind, Place: place}, starts)
-	for _, write := range stepWrites(t, r.pool, "LEGION-208") {
-		if write.ID != id {
-			continue
-		}
-		switch {
-		case isStart(write):
-			start = &write
-		case isEnd(write):
-			end = &write
-		}
-	}
-	return start, end
-}
-
-// commitOf is the commit a record's field names, "" for none.
-func commitOf(commit *string) string {
-	if commit == nil {
-		return ""
-	}
-	return *commit
-}
-
 // A review that runs beside a fix starts at X and ends at X: the fix pushed Y while the review
 // ran, and the reviewer's completion reports X, the head its review read, so the record of the
 // review's run names X at both ends.
@@ -100,17 +73,6 @@ func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
 			t.Fatalf("the start of the planner's run with pull request #42 open = %+v, want it at %s", start, fixHead)
 		}
 	})
-}
-
-// reviewEndCommit is the end commit of the record of the review step's first run, the task's third
-// step; the test fails where no end was written.
-func (r *fixRig) reviewEndCommit() string {
-	r.t.Helper()
-	_, end := runRecords(r.t, r, record.PlaceStep, 3, 1)
-	if end == nil {
-		r.t.Fatalf("LEGION-208's records hold no end of the review step's run")
-	}
-	return commitOf(end.EndCommit)
 }
 
 // A review step that a review decision ends ends at the commit the review read, the head its

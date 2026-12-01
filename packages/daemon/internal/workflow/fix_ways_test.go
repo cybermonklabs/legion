@@ -1,11 +1,8 @@
 package workflow
 
 import (
-	"context"
 	"slices"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -18,40 +15,6 @@ import (
 // the head its working copy moves to, and the returns the task counts. Rows 1 and 2 (an approval
 // while the fix runs) end the task's last step, so they are held at the task's end and are tested
 // with that hold.
-
-// assertWay fails unless the latest fix of LEGION-208's task took way, the issue stands in at, the
-// latest start of role there moves its working copy to moveTo, the task counts pass returns, pair
-// among them where pair is not "", and the commit the next review names is still the one the
-// reviewer's own review read, X (fixAfterReview): the way after a fix moves the branch's head, never
-// the commit the reviewer last read, so the next review reads from X to the new head.
-func (r *fixRig) assertWay(way int, at phase.Phase, role claim.Role, moveTo string, pass int, pair string) {
-	r.t.Helper()
-	if fix := r.latestFix(); fix.Way != way {
-		r.t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, way, fix)
-	}
-	assertPhase(r.t, r.pool, at)
-	starts := r.startsOf(role)
-	if len(starts) == 0 || starts[len(starts)-1].Phase != at || starts[len(starts)-1].MoveTo != moveTo {
-		r.t.Fatalf("the %s's starts = %+v, want the latest in %s moving its working copy to %q", role, starts, at, moveTo)
-	}
-	counts := r.counts()
-	if counts.Pass != pass || (pair != "" && counts.BackwardMoves[pair] != 1) {
-		r.t.Fatalf("the task counts %+v, want %d returns, %q among them", counts, pass, pair)
-	}
-	if reviewed := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleReviewer).ReviewedHead; reviewed != fixHead {
-		r.t.Fatalf("the commit the next review names is %q, want %s, the one the reviewer's review read", reviewed, fixHead)
-	}
-}
-
-// reviewedX writes on the reviewer's row that its own review read X, as the review App review of
-// the reviewer's session leaves it (record.PhaseRow.ReviewedHead): the review of a step that
-// started at X, beside the fix.
-func (r *fixRig) reviewedX() {
-	r.t.Helper()
-	row := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", claim.RoleReviewer)
-	row.Issue, row.Role, row.ReviewedHead = "LEGION-208", claim.RoleReviewer, fixHead
-	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error { return r.engine.store.PutPhase(ctx, tx, row) })
-}
 
 // fixAfterReview is LEGION-208 reviewing on `implementer tester reviewer` with fix 1 for k-ci at
 // fixHead: the review's request for changes or approval (trigger) applied while the fix runs, or
@@ -75,34 +38,6 @@ func fixAfterReview(t *testing.T, engine *Engine, trigger TriggerKind, afterEnd 
 		r.move(trigger, "", reviewReport("the review's report"))
 	}
 	return r
-}
-
-var (
-	reviewingTesting      = phase.Pair(phase.Reviewing, phase.Testing)
-	reviewingImplementing = phase.Pair(phase.Reviewing, phase.Implementing)
-	retroTesting          = phase.Pair(phase.Retro, phase.Testing)
-)
-
-// fixAtTheEnd is LEGION-208 reviewing on `implementer tester reviewer` with fix 1 for k-ci at
-// fixHead running, whose review approved: the task held for its fix at its end.
-func fixAtTheEnd(t *testing.T, engine *Engine) *fixRig {
-	t.Helper()
-	r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady, TriggerTesterPassed)
-	r.fails(fixHead, "k-ci")
-	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
-	r.reviewedX()
-	r.move(TriggerReviewApproved, "", reviewReport("approved"))
-	r.assertEndHold(record.HoldForFix)
-	return r
-}
-
-// fixEnds is the fix's own completion at end, the head the pull request stands at then.
-func (r *fixRig) fixEnds(end string) {
-	r.t.Helper()
-	r.pushed(end)
-	if result := r.apply("fix-done", fixCompletion(end)); result.Refusal != nil {
-		r.t.Fatalf("the fix's completion was refused: %+v", result.Refusal)
-	}
 }
 
 // Row 1: an approval while the fix runs, and the fix made new commits: the approval held the task

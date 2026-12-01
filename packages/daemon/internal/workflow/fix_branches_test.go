@@ -18,16 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// besideFix1 is role's branch beside fix 1 of LEGION-208's task a at generation 1.
-func besideFix1(t *testing.T, role claim.Role) string {
-	t.Helper()
-	branch, err := claim.BesideBranch("LEGION-208", 1, "a", 1, role)
-	if err != nil {
-		t.Fatalf("name the %s's branch beside fix 1: %v", role, err)
-	}
-	return branch
-}
-
 // boundBeside binds the open start of step place of LEGION-208's task a to role's branch beside fix
 // 1 (record.Store.SetStepPushBranch), and answers that branch.
 func (r *fixRig) boundBeside(place int, role claim.Role) string {
@@ -253,14 +243,6 @@ func (r *fixRig) deletions() []string {
 		lines = append(lines, line)
 	}
 	return lines
-}
-
-// assertWayTaken fails unless the latest fix of LEGION-208's task took way.
-func (r *fixRig) assertWayTaken(way int) {
-	r.t.Helper()
-	if fix := r.latestFix(); fix.Way != way {
-		r.t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, way, fix)
-	}
 }
 
 // failedClaimWithReport is LEGION-208 whose review requested changes beside fix 1, the fix's step
@@ -754,4 +736,19 @@ func TestAFailedClaimOfAFixNamesWhereItsWorkStands(t *testing.T) {
 	if len(died) != 1 || !strings.Contains(died[0], strings.TrimSpace(sentence)) {
 		t.Fatalf("the worker-died notices = %q, want the fix's one naming %q", died, sentence)
 	}
+}
+
+// ownerMovesBack is the owner's request_backward_move of LEGION-208 to implementing.
+func (r *fixRig) ownerMovesBack() intake.Result {
+	r.t.Helper()
+	return r.apply("owner-back", rootsMoveBack(r.t, r.pool, r.engine, "LEGION-208", phase.Implementing, "the check fails for the plan's design"))
+}
+
+// testerCompletesAt is the tester's completion of its step at commit, naming handoff, through the
+// engine's handoff, its test record naming every state event applied so far; it answers the
+// result.
+func (r *fixRig) testerCompletesAt(commit, handoff string) intake.Result {
+	r.t.Helper()
+	return r.apply("test-done-"+handoff, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim",
+		Summary: "tested", Commit: commit, HandoffRecord: handoff, HandoffVersion: 1, StatesSerial: r.serial})
 }

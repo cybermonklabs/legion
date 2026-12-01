@@ -14,41 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stop is the owner's stop of LEGION-208's task a.
-func (r *fixRig) stop() {
-	r.t.Helper()
-	if result := r.apply("stop", ownersStop(r.t, issueOf(r.t, r.pool, r.engine, "LEGION-208"), "a")); result.Refusal != nil {
-		r.t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-	}
-}
-
-// todo is a person's todo on LEGION-208, which starts its stopped task again at its first step.
-func (r *fixRig) todo() {
-	r.t.Helper()
-	if result := r.apply("todo", personsTodo("LEGION-208")); result.Refusal != nil {
-		r.t.Fatalf("the person's todo was refused: %+v", result.Refusal)
-	}
-}
-
-// stepStops is the role of each step_stop the outbox holds for LEGION-208, oldest first.
-func (r *fixRig) stepStops() []string {
-	r.t.Helper()
-	var roles []string
-	for _, stop := range superviseRowsOf(r.t, r.pool, "LEGION-208", "step_stop") {
-		roles = append(roles, string(stop.Role))
-	}
-	return roles
-}
-
-// assertWayDropped fails unless the latest fix of LEGION-208's task a has ended with result at
-// endHead and takes no way (Way 4).
-func (r *fixRig) assertWayDropped(result, endHead string) {
-	r.t.Helper()
-	if fix := r.latestFix(); fix.State != record.FixEnded || fix.Result != result || fix.EndHead != endHead || fix.Way != 4 {
-		r.t.Fatalf("the fix = %+v, want it ended %s at %s, taking no way", fix, result, endHead)
-	}
-}
-
 // A stop while the review runs beside the fix ends both: the fix ends stopped and takes no way,
 // the runs of the review and of the fix end stopped, the step of each gets its step_stop, and no
 // step starts. The control, kept: the stop of a task with no fix sends the one step_stop of its

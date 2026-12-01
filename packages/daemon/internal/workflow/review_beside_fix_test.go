@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,26 +24,6 @@ func besideTheFix(t *testing.T) *fixRig {
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	seedClaimSession(t, r.pool, reviewClaim, "ses-reviewer")
 	return r
-}
-
-// reviewOf applies review id of LEGION-208's pull request in state, as the reviewer's own session
-// submits it through the review App: its Legion footer names that session, head as the head it
-// read, and the entry the reviewer's row stands at (roundReviewBody). It is submitted an hour after
-// the engine's clock, so after any completion of the reviewer's: the reviewer's answer to a round
-// its completion left undecided (reviewersAnswer).
-func (r *fixRig) reviewOf(id int64, state, head string) {
-	r.t.Helper()
-	r.apply(fmt.Sprintf("review-%d", id), intake.PullRequestReview{Repo: statesRepo, Number: 42, ID: id, State: state, CommitID: head,
-		Author: testReviewApp, Body: roundReviewBody(r.t, r.pool, "ses-reviewer", "reviewed", head), SubmittedAt: stepClock.Add(time.Hour)})
-}
-
-// fixPushes applies the fix's push of head onto the branch of LEGION-208's task from fixHead, the
-// head its check failed at: the push GitHub delivers, then the synchronize that moves the pull
-// request's head.
-func (r *fixRig) fixPushes(head string) {
-	r.t.Helper()
-	r.apply("fix-push", intake.Push{Repo: statesRepo, Branch: "legion/LEGION-208", Before: fixHead, After: head, Pusher: "legion-implementer[bot]"})
-	r.apply("fix-sync", intake.PullRequestSynchronized{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208", Before: fixHead, HeadSHA: head})
 }
 
 // reviewerCompletes applies the reviewer's completion of its round, naming its handoff record.

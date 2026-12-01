@@ -15,53 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// fixPage is the address of the page of the CI job a fix's read finds.
-const fixPage = "https://ci.example/run/7"
-
-// startedFix is LEGION-208 in reviewing on `implementer tester reviewer`, k-ci failed at fixHead,
-// and the read of fix 1's job answered read (its key, run, task and fix filled in here).
-func startedFix(t *testing.T, read intake.FixJobRead) *fixRig {
-	t.Helper()
-	r := reviewing(t)
-	r.fails(fixHead, "k-ci")
-	r.readJob(read)
-	return r
-}
-
-// readJob applies the answer of the read of fix 1's job of task a of LEGION-208.
-func (r *fixRig) readJob(read intake.FixJobRead) {
-	r.t.Helper()
-	read.Key, read.Generation, read.Task, read.Fix = "LEGION-208", 1, "a", 1
-	applyRefusingNothing(r.t, r.pool, r.engine, read)
-}
-
-// fixStarts is each start of a fix the outbox holds for LEGION-208, oldest first.
-func (r *fixRig) fixStarts() []record.SuperviseRequest {
-	r.t.Helper()
-	var starts []record.SuperviseRequest
-	for _, start := range superviseRowsOf(r.t, r.pool, "LEGION-208", "start") {
-		if start.Fix > 0 {
-			starts = append(starts, start)
-		}
-	}
-	return starts
-}
-
-// latestFix is fix of LEGION-208's task a as the store holds it now.
-func (r *fixRig) latestFix() record.TaskFix {
-	r.t.Helper()
-	var fix *record.TaskFix
-	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		fix, err = r.engine.store.LatestFix(ctx, tx, "LEGION-208", 1, "a")
-		return err
-	})
-	if fix == nil {
-		r.t.Fatal("LEGION-208's task a holds no fix")
-	}
-	return *fix
-}
-
 // The read of the fix's failed job starts the fix: the fix runs, at an entry raised on the
 // implementer's row, and the issue stays in reviewing, its record naming the fix that runs. One
 // start of the implementer is queued for implementing with the fix's number and the fix's head as
@@ -398,5 +351,21 @@ func TestTheStartLineRefusesAFixsStart(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "is written beside the line of starts that wait for a slot, never through it") {
 		t.Fatalf("StartOrOwe of a fix's start = %v, want it refused as a start that is written beside the line", err)
+	}
+}
+
+// todo is a person's todo on LEGION-208, which starts its stopped task again at its first step.
+func (r *fixRig) todo() {
+	r.t.Helper()
+	if result := r.apply("todo", personsTodo("LEGION-208")); result.Refusal != nil {
+		r.t.Fatalf("the person's todo was refused: %+v", result.Refusal)
+	}
+}
+
+// assertWayTaken fails unless the latest fix of LEGION-208's task took way.
+func (r *fixRig) assertWayTaken(way int) {
+	r.t.Helper()
+	if fix := r.latestFix(); fix.Way != way {
+		r.t.Fatalf("the fix took way %d, want %d: %+v", fix.Way, way, fix)
 	}
 }

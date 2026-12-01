@@ -70,32 +70,6 @@ func (r *fixRig) undelivered() []string {
 	return whys
 }
 
-// startFactsIn is the typed facts a start of the step of LEGION-208's task standing in at would be
-// told now (startFacts).
-func (r *fixRig) startFactsIn(at phase.Phase) startFacts {
-	r.t.Helper()
-	var facts startFacts
-	onStored(r.t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		w, err := r.engine.walk(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		issue.Phase, issue.Hold = at, nil
-		facts, err = r.engine.startFacts(ctx, tx, issue, w)
-		return err
-	})
-	return facts
-}
-
-// testerCompletesAt is the tester's completion of its step at commit, naming handoff, through the
-// engine's handoff, its test record naming every state event applied so far; it answers the
-// result.
-func (r *fixRig) testerCompletesAt(commit, handoff string) intake.Result {
-	r.t.Helper()
-	return r.apply("test-done-"+handoff, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim",
-		Summary: "tested", Commit: commit, HandoffRecord: handoff, HandoffVersion: 1, StatesSerial: r.serial})
-}
-
 // A confirmed conflict at the head while a fix of the task holds its branch asks nobody: a
 // CONFLICTING read of X, the record's confirmed conflicting head, writes no merge-forward row of
 // any step, no checks-red notice and no ask on the record, with fix 1 running beside the review,

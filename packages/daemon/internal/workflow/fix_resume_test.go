@@ -150,18 +150,6 @@ func TestABootWhileTheFixReadsItsJobResumesTheReviewerAlone(t *testing.T) {
 	assertReviewersStart(t, starts[0])
 }
 
-// releasedBesideTheFix records role's claim of LEGION-208 as a release leaves it: suspended as
-// `released`, serving generation 1.
-func (r *fixRig) releasedBesideTheFix(role claim.Role) {
-	r.t.Helper()
-	if _, err := r.pool.Exec(r.t.Context(), `insert into claims (token, project, tree, issue, role, generation,
-		session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, 'LEGION-208', 'LEGION-208', $3, 1, $4, '', 'suspended', 'released', 1, 0, 0, 0, 0)`,
-		string(wakeToken(r.t, role)), wakeProjectToken(r.t), string(role), "session-"+string(role)); err != nil {
-		r.t.Fatalf("seed the released %s: %v", role, err)
-	}
-}
-
 // settledWakes is the role of each start a CI settlement's wake wrote for LEGION-208, oldest
 // first, failing the test where one names no settlement.
 func (r *fixRig) settledWakes() []string {

@@ -23,59 +23,6 @@ import (
 // another: no report and no prompt assigns work, starts a fix or allows an approval, since
 // Dispatch's state of each check decides and each reader reads it itself.
 
-// ciReader is one current reader of a task's CI news: the role, the issue whose role it is (the
-// owning architect's for the owner), and the work it reads for (record.CIReader), which a row
-// carries so that the outbox finishes it undelivered once that work is no longer current.
-type ciReader struct {
-	role   claim.Role
-	issue  string
-	reader record.CIReader
-}
-
-// ciReaders is the current readers of issue's task, w being the walk of its run: the role of the
-// step the issue stands in where that step runs (its phases row holds an open entry), with that
-// entry, the implementer in the retro and the merger in merging among them; the owner where the
-// issue stands in accepting, whose acceptance starts no worker, so its work is the acceptance
-// alone; and the implementer where a fix of the task runs, with the fix's number and entry
-// (fixReader). A task held at its end runs no step, so a hold for its CI or its fix prompts no
-// retro that was never made: the hold's own release decides. A released claim is a reader all the
-// same, which the row wakes. It is the one owner of who reads a task's CI news and for which work:
-// a settlement's receivers (ciReceivers, readerOf), the fix rule's repair assignment in a step
-// (fixFailure) and the fix-started rows (tellStepsOfFix, stepReaderOf) each take their reader from
-// it.
-func (e *Engine) ciReaders(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]ciReader, error) {
-	var readers []ciReader
-	standsAt := record.StandsAt(issue)
-	switch role := RoleFor(standsAt); {
-	case atTaskEnd(issue):
-	case standsAt == phase.Accepting:
-		owner, err := e.owningArchitect(ctx, tx, issue)
-		if err != nil {
-			return nil, err
-		}
-		readers = append(readers, ciReader{role: claim.RoleArchitect, issue: owner, reader: record.CIReader{Phase: phase.Accepting}})
-	case role != "" && role != claim.RoleArchitect:
-		entry, err := e.stepEntry(ctx, tx, issue.Key, role)
-		if err != nil {
-			return nil, err
-		}
-		if entry > 0 {
-			readers = append(readers, ciReader{role: role, issue: issue.Key, reader: record.CIReader{Phase: standsAt, Entry: entry}})
-		}
-	}
-	if !w.Stored {
-		return readers, nil
-	}
-	fix, err := e.store.RunningFix(ctx, tx, issue.Key, issue.Generation, w.Task)
-	if err != nil {
-		return nil, err
-	}
-	if fix != nil && fix.State == record.FixRunning {
-		readers = append(readers, ciReader{role: claim.RoleImplementer, issue: issue.Key, reader: *fixReader(*fix)})
-	}
-	return readers, nil
-}
-
 // readerOf is the work of to among readers, nil where to is no current reader.
 func readerOf(readers []ciReader, to roleRecipient) *record.CIReader {
 	for _, r := range readers {
@@ -85,26 +32,6 @@ func readerOf(readers []ciReader, to roleRecipient) *record.CIReader {
 		}
 	}
 	return nil
-}
-
-// stepReaderOf is the work to reads its task's CI news for at a step, among readers (ciReaders),
-// nil where to's step is no current reader. It never answers a fix's reader, which is the
-// implementer's work for the fix, not for a step of its own.
-func stepReaderOf(readers []ciReader, to roleRecipient) *record.CIReader {
-	for _, r := range readers {
-		if r.role == to.role && r.issue == to.issue && r.reader.Fix == 0 {
-			reader := r.reader
-			return &reader
-		}
-	}
-	return nil
-}
-
-// fixReader is the work the implementer reads its task's CI news for while fix runs: the fix and
-// its entry. It is the one form of that reader, which ciReaders, the repair assignment of a failure
-// that joins the fix (joinFix) and a step's report to the fix (reportToFix) each carry.
-func fixReader(fix record.TaskFix) *record.CIReader {
-	return &record.CIReader{Fix: fix.Fix, Entry: fix.Entry}
 }
 
 // ciReceivers is who is told of a settlement of issue's pull request: the architect that owns the
@@ -447,4 +374,30 @@ func sameRoles(a, b []string) bool {
 		return false
 	}
 	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+// offHeadWaitReason is why the testing move waits where the tester's completion named head, at
+// which Legion holds no set of check states, and the open pull request stands at prHead, another
+// commit: Dispatch computes states only at a pull request's heads and former heads, so no state
+// comes at a commit that is neither, such as one of a step's own branch beside a fix, and the
+// tester is to record its results at the pull request's head and complete again.
+func offHeadWaitReason(head, prHead string) string {
+	return fmt.Sprintf("the move waits for Dispatch's states at %s, which is not the head of the pull request (%s) and at which Legion holds no state. "+
+		"Dispatch computes states only at a pull request's heads and former heads, so where %s is neither, none comes: "+
+		"the tester records its results at the pull request's head and completes again", head, prHead, head)
+}
+
+// reportSentence is what the fix is told of the report of step, a step beside it that failed and
+// returned the task to the fix's own step, handoff being that step's completion, and branch the
+// step's own branch beside the fix that its start was bound to, where its commits are ("" for
+// none), which the fix takes before its end push: the one wording of the message a running fix
+// gets (reportToFix) and of the task of the start of a fix that got the report before (fixTask).
+// The step's summary is its own text, so it is quoted (quotedList): one value on one line, which
+// nothing in it can turn into the daemon's words.
+func reportSentence(step standing, handoff record.PhaseRow, branch string) string {
+	body := fmt.Sprintf("The %s of step %d reports: %q. Its report is %s. It is part of your fix.", step.role, step.place.Place, handoff.Summary, handoff.HandoffRecord)
+	if branch != "" {
+		body += fmt.Sprintf(" Its commits are on its own branch %s: take them before your end push, as your task says.", branch)
+	}
+	return body
 }

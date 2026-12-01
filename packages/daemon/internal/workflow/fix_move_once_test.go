@@ -3,49 +3,12 @@ package workflow
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// steppingBackClock makes engine's clock step back a second at each read, from an hour after
-// stepClock, so each write the test makes through it is earlier than the one before, and later
-// than every write made before it.
-func steppingBackClock(engine *Engine) {
-	at := stepClock.Add(time.Hour)
-	engine.cfg.Clock = func() time.Time {
-		at = at.Add(-time.Second)
-		return at
-	}
-}
-
-// engineClocks is each clock these tests run the engine on: one that does not advance (stepClock,
-// the clock of every fix rig), one that steps back, and one that advances.
-var engineClocks = []struct {
-	name string
-	set  func(*Engine)
-}{
-	{"a clock that does not advance", func(*Engine) {}},
-	{"a clock that steps back at each read", steppingBackClock},
-	{"a clock that advances", tickingClock},
-}
-
-// nextStart applies trigger and answers the start of role it makes: the latest start of role the
-// outbox holds for LEGION-208, in at, of the entry after the one role's row held before. The test
-// fails where there is none.
-func (r *fixRig) nextStart(trigger TriggerKind, role claim.Role, at phase.Phase) record.SuperviseRequest {
-	r.t.Helper()
-	entry := roleRowOf(r.t, r.pool, r.engine, "LEGION-208", role).Entry
-	r.move(trigger, "", record.PhaseRow{})
-	starts := r.startsOf(role)
-	if len(starts) == 0 || starts[len(starts)-1].Phase != at || starts[len(starts)-1].Entry != entry+1 {
-		r.t.Fatalf("the %s's starts after %s = %+v, want the latest in %s of entry %d", role, trigger, starts, at, entry+1)
-	}
-	return starts[len(starts)-1]
-}
 
 // The start a way after a fix makes moves the task's working copy to the head the fix ended at, Y,
 // and no later start moves it for that fix: the step the way started may commit over Y in that copy,
