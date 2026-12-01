@@ -49,6 +49,12 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", Topic: "notifications.team.x", At: at, Report: "wake-1"},
 		},
 		{
+			name:    "a plain followed topic with an underscore",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team_x","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", Topic: "notifications.team_x", At: at, Report: "wake-1"},
+		},
+		{
 			name:    "a followed topic with a newline",
 			source:  "envoy",
 			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\nnext","at":` + strconv.FormatInt(millis, 10) + `}`,
@@ -82,6 +88,30 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 			name:    "a followed topic with a control character",
 			source:  "envoy",
 			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\u001b","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a zero-width space",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\u200b","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a braille blank",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\u2800","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a Unicode tag",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\udb40\udc41","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a backtick",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\u0060","at":` + strconv.FormatInt(millis, 10) + `}`,
 			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
 		},
 		{

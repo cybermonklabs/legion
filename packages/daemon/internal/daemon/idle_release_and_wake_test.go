@@ -912,7 +912,7 @@ func (r *idleWakeRig) awaitFollowedTopicWake(t *testing.T, issue idleRigIssue, t
 		t.Fatalf("the topic publish answered %d %s, want it taken", status, body)
 	}
 	r.awaitResumed(issue, 2)
-	r.awaitTask(issue, "The wake is a message published on a topic your session follows ("+topic+")")
+	r.awaitTask(issue, "The wake is a message published on a topic your session follows (`"+topic+"`)")
 	idleRigDeliveredOnce(t, r, issue, message)
 	var followed int
 	resumes := r.resumesOf(issue)

@@ -15,7 +15,7 @@ func TestAFollowedTopicMessageWakesTheReleasedSession(t *testing.T) {
 	rig := newWakeRig(t)
 	const session = "session-implementer"
 	rig.apply("followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: session, At: wakeAt, Report: "report-followed"})
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeFollowedTopic, "a topic your session follows ("+session+")")
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeFollowedTopic, "a topic your session follows (`"+session+"`)")
 }
 
 // Every daemon reads the followed report, but a daemon that does not hold the session takes

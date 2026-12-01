@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/sjawhar/envoy/subjectforms"
 
@@ -252,8 +251,9 @@ const legionWakeSubject = "notifications.legion.wake"
 // refuses a client publish on its own subject as well (packages/envoy/cmd/listener/api.go), so
 // a forged report has to reach the bus directly; this is the half that holds whatever does.
 //
-// A topic that is not a single, bounded NATS publish subject reads as empty. The workflow
-// then names the session in the wake task rather than printing the report's topic.
+// A topic reaches the woken role's task as text, so only a plain subject may appear there:
+// a single, bounded NATS publish subject made of printable ASCII without spaces or backticks.
+// Any other topic reads as empty, and the workflow names the session instead.
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	var report struct {
 		Kind    string          `json:"kind"`
@@ -294,7 +294,9 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 // subject length.
 const maxWakeReportTopicBytes = 255
 
-// wakeReportTopic reads a concrete subject, or the empty string if the value is not one.
+// wakeReportTopic reads a bounded, concrete NATS subject containing only ASCII bytes from
+// '!' through '~' except the backtick, so the topic can appear as a plain name in the woken
+// role's task. Any other value reads as empty.
 type wakeReportTopic string
 
 func (t *wakeReportTopic) UnmarshalJSON(raw []byte) error {
@@ -304,10 +306,13 @@ func (t *wakeReportTopic) UnmarshalJSON(raw []byte) error {
 		return nil
 	}
 	if subject[0] == '.' || subject[len(subject)-1] == '.' || strings.Contains(subject, "..") ||
-		strings.ContainsAny(subject, "*>") || strings.ContainsFunc(subject, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
-	}) {
+		strings.ContainsAny(subject, "*>") {
 		return nil
+	}
+	for i := range len(subject) {
+		if b := subject[i]; b < '!' || b > '~' || b == '`' {
+			return nil
+		}
 	}
 	*t = wakeReportTopic(subject)
 	return nil

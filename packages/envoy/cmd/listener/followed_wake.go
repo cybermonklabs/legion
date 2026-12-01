@@ -33,8 +33,9 @@ type followedWakeMemo struct {
 	keys     map[followedWakeKey]*followedWakeAttempt
 }
 
-// followedWakeKey names one report within the memo's interval: the interval is the memo's own,
-// so the key needs only the session and the subject (followedWakeID adds the interval on the wire).
+// followedWakeKey names a session and the stored message's subject, which the durable also
+// reads, within the memo's own interval. The report and its ID (followedWakeID) use the
+// envelope's topic, which can differ from the subject on a stored copy.
 type followedWakeKey struct {
 	session string
 	subject string
@@ -93,10 +94,10 @@ func (m *followedWakeMemo) finish(key followedWakeKey, pending *followedWakeAtte
 
 // followedWakeOwed is the part of the wake decision that does not need the envelope.
 // The caller checks private overlap once per subject, not once per follower.
-func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, sessionID, subject string, overlapsPrivate bool) bool {
+func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool) bool {
 	return cfg.edge == nil &&
-		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(sessionID, subject, nil)) &&
-		!cfg.followedWakes.stored(interval, followedWakeKey{session: sessionID, subject: subject})
+		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, key.subject, nil)) &&
+		!cfg.followedWakes.stored(interval, key)
 }
 
 // reportFollowedWakes tries each gone local follower and each stopped follower before fan-out
@@ -131,8 +132,9 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
 	report := func(sessionID string) {
+		key := followedWakeKey{session: sessionID, subject: subject}
 		if sessionID == item.SourceSession || (privateCopyTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) ||
-			!followedWakeOwed(cfg, interval, sessionID, subject, overlapsPrivate) {
+			!followedWakeOwed(cfg, interval, key, overlapsPrivate) {
 			return
 		}
 		if seen != nil {
@@ -141,7 +143,6 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			}
 			seen[sessionID] = struct{}{}
 		}
-		key := followedWakeKey{session: sessionID, subject: subject}
 		if !started {
 			reports.SetLimit(wakeReportsInFlight)
 			started = true

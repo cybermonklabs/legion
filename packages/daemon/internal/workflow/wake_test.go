@@ -579,7 +579,7 @@ func TestAFollowedTopicWakeNamesTheTopic(t *testing.T) {
 	rig := newWakeRig(t)
 	const topic = "notifications.team.review"
 	rig.apply("followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer", Topic: topic, At: wakeAt, Report: "report-followed"})
-	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeFollowedTopic, "a topic your session follows ("+topic+")")
+	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeFollowedTopic, "a topic your session follows (`"+topic+"`)")
 	if start.WakeDetail != topic {
 		t.Fatalf("wake detail = %q, want the topic %q", start.WakeDetail, topic)
 	}

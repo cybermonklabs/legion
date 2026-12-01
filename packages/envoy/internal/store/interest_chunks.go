@@ -92,12 +92,12 @@ func (r *Registry) decodeEntry(ctx context.Context, kv bus.KeyValue, sessionID s
 }
 
 // malformedRecord is ErrMalformedInterest for sessionID's record at revision, whose cause is err,
-// logged at WARN naming the session: as a record naming another session where err is
+// logged at WARN naming the session: as a record that is no row of its key where err is
 // ErrInterestUnbound, and as one this build cannot decode otherwise.
 func (r *Registry) malformedRecord(sessionID string, revision uint64, err error) error {
 	msg := "registry read an interest record it cannot decode"
 	if errors.Is(err, ErrInterestUnbound) {
-		msg = "registry read an interest record naming another session"
+		msg = "registry read an interest record that is no row of its key"
 	}
 	return r.malformedRecordAs(msg, sessionID, revision, err)
 }

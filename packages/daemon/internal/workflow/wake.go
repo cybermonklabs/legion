@@ -293,8 +293,8 @@ func WakeTask(kind, detail string, stop WakeStop) string {
 			"session, for 72 hours after it was stored. A message that neither stored, such as a direct send " +
 			"that Envoy refused, does not reach you, and its sender must send it again."
 	case pods.WakeFollowedTopic:
-		return preamble + "The wake is a message published on a topic your session follows (" + detail +
-			") " + away + ". Envoy kept your subscriptions: that message, and every other one published on the topics " +
+		return preamble + "The wake is a message published on a topic your session follows (`" + detail +
+			"`) " + away + ". Envoy kept your subscriptions: that message, and every other one published on the topics " +
 			"you follow while you were away, reaches this session from its own consumer, possibly before this task."
 	case pods.WakeBackstop:
 		return preamble + "The wake is " + backstop + " running out: " + detail +
