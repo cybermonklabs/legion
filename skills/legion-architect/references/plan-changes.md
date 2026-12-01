@@ -11,7 +11,7 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 
 - After `VERSION_NOT_IN_DISPATCH`, upload that version to Dispatch first.
 
-- A later version that changes only the text of a running task is taken, and the task goes on at its step.
+- A later version that changes only the text or the `size` of a running task is taken, and the task goes on at its step.
   Any other change of a running task needs `stop_task` first.
 
 - A later version keeps the key rule of `skill://legion-architect/references/plan.md`: as in `planner:a implementer:a tester reviewer`, a tester or reviewer step that reads the work of a task gets a key that no implementation step of that task holds; Legion does not check it.

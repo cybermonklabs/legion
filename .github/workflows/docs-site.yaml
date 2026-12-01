@@ -49,13 +49,6 @@ on:
           docs-pages.yaml, which reports nothing.
         type: string
         default: ""
-    secrets:
-      PRIVATE_NAME_TERMS:
-        description: >-
-          The deployment's own private names, one a line, which the private-names job below
-          checks the built site for (.github/scripts/check-private-names.sh's fifth rule). Both
-          callers pass it.
-        required: false
 
 env:
   # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
@@ -242,13 +235,14 @@ jobs:
           job-status: ${{ job.status }}
 
   # The built site, generated reference pages and copied media captions include no private
-  # deployment repository, company, internal host, Tailscale MagicDNS host or term of the
-  # deployment's own list. ci-job-lint.yaml's private-names job checks the sources, on a pull
-  # request and on a merge group alike. A job of its own, because it reads that list
-  # (PRIVATE_NAME_TERMS) and no job that runs dependency code holds it: this one checks out the
-  # .github cone for the script, downloads the site the build job uploaded, and runs that shell
-  # script alone. The callers' later jobs need the calling job, which is this one's too, so
-  # docs-pages.yaml's deploy publishes nothing this job refused.
+  # deployment repository, company, internal host or Tailscale MagicDNS host. ci-job-lint.yaml's
+  # private-names job checks the sources, on a pull request and on a merge group alike. A job of
+  # its own, which checks out the .github cone for the script, downloads the site the build job
+  # uploaded, and runs that shell script alone. A pull request's own workflow files run this file,
+  # so the job holds no secret and runs public-only; docs-pages.yaml's site_names job checks the
+  # site it deploys for the deployment's own term list too. The callers' later jobs need the
+  # calling job, which is this one's too, so docs-pages.yaml's deploy publishes nothing this job
+  # refused.
   private-names:
     needs: build
     runs-on: ubuntu-24.04
@@ -264,10 +258,9 @@ jobs:
         with:
           name: docs-site-dist
           path: docs/site/dist
-      # By the checkout's own path, the form every job that holds the list runs the check by.
-      - name: Check the built site has no private name, internal host, tailnet host, or term of the deployment's own list
+      - name: Check the built site has no private name, internal host or tailnet host
         env:
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
       # ci.yaml's call only, as the build job's report above.

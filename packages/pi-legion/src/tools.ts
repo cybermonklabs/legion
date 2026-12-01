@@ -1,4 +1,4 @@
-import { GATED_STEPS, LEGION_ROLES, type LegionRole } from "@legion/contracts";
+import { GATED_STEPS, LEGION_ROLES, type LegionRole, zodSchemaApi } from "@legion/contracts";
 import {
   LEGION_PHASES,
   LegionGateRegisterRequest,
@@ -11,6 +11,7 @@ import {
 } from "@legion/contracts/legion-api";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
+  OPEN_BLOCK_SETTLES,
   OPEN_BLOCK_WAIVED,
   parseDispatchRef,
   refuseOpenDecisionBlocks,
@@ -148,7 +149,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   rerun_child: ["issue"],
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
-  set_status: ["issue", "status"],
+  set_status: ["issue", "status", "sequence"],
   replace_pod: ["issue"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
   pause: ["reason"],
@@ -611,6 +612,14 @@ function toolSchema(pi: PiApi): unknown {
     return_to: phaseOp.return_to,
     round: phaseOp.round,
     status: z.enum(ISSUE_STATUSES).optional(),
+    // set_status's fence: the Dispatch last_seq of the reading the status was decided on, a whole
+    // number from 1 as the daemon's expectedSequence is, checked again before a grant is minted.
+    sequence: zodSchemaApi(z)
+      .number({ int: true, min: 1 })
+      .describe(
+        "set_status's sequence: the last_seq of your newest reading of the issue, read right before the call and after your own last write on the issue (its legion label, a comment or a message): .last_seq of dispatch api --path /api/v1/issues/<KEY>, or, where that read fails, the issue's last_seq in dispatch api --path '/api/v1/issues?project=<PROJECT>'"
+      )
+      .optional(),
     phase: z.enum([...LEGION_PHASES]).optional(),
     settings: z.boolean().optional(),
     role: z.enum(LEGION_ROLES).optional(),
@@ -661,7 +670,8 @@ function requiredString(
   return value;
 }
 
-/** A whole number from 1: a give-up's record id or a stream sequence. */
+/** A whole number from 1: a give-up's record id, a stream sequence, or an issue's Dispatch sequence
+ * (`set_status`'s `sequence`). */
 const isWholeFromOne = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 
@@ -817,11 +827,16 @@ async function documentIdOf(
  * (`refuseOpenDecisionBlocks`). */
 const OPEN_BLOCKS_UNDER_A_BASIS = {
   call: "legion register_gate",
+  blocks: "decision block",
+  // kept for one release: stored-ask-state
+  decidedBy: "version",
   effect:
     "A basis opens the step with no person's review of this document, so its open question would go unanswered, and answering one writes a new version, which this registration does not name.",
   remedy:
     "Do not register on a basis over an open block. " +
     OPEN_BLOCK_ASK_THE_HUMAN +
+    " " +
+    OPEN_BLOCK_SETTLES +
     " " +
     OPEN_BLOCK_WAIVED +
     " and write their decision into the text with dispatch doc-edit. Then register the new version.",
@@ -978,7 +993,7 @@ export function createLegionTool(deps: {
         "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
         "For a fold, name the carrier in the reason: the issue that carries the work. " +
         "Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
-        "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocked_by. " +
+        "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
         "Before done on a running child, have its worker push the work that the carrier needs. " +
         "Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
@@ -1004,6 +1019,16 @@ export function createLegionTool(deps: {
         "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
         "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
         "under it now: wait for the ancestor to close, then release it, where that ancestor is not the tree's root. " +
+        "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
+        "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
+        "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +
+        "after that reading is refused at that child (ISSUE_CHANGED, naming it and the children written before it): the " +
+        "children written before it stand; read the child again and call the same wave again. " +
+        "A rerun_child of a child of another Dispatch project is refused and writes nothing (ISSUE_OF_ANOTHER_PROJECT): that " +
+        "child is another project's. A rerun_child is refused with ISSUE_CHANGED, writing nothing, in two cases. When the child " +
+        "moved in Dispatch after the daemon read it: read the child again and call rerun_child again. When Dispatch shows a " +
+        "status the daemon has not taken yet (the refusal names both statuses): call rerun_child again once the daemon has " +
+        "taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ. " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
@@ -1011,10 +1036,18 @@ export function createLegionTool(deps: {
         "(none for one GitHub has not answered yet), one line per recorded issue, and under each issue " +
         "Legion still runs its slot, hold, gate and each claim's state with its last turn times — and with issue, issues, " +
         "phase or settings returns the full records it names; " +
-        "set_status moves an issue to todo, backlog or icebox. " +
+        "set_status (issue, status, sequence) moves an issue to todo, backlog or icebox. " +
+        "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +
+        "right before the call and after your own last write on the issue (its legion label, a comment or a message), or, where " +
+        "that read fails, the issue's last_seq in dispatch api --path '/api/v1/issues?project=<PROJECT>'. The daemon writes the " +
+        "status at that sequence, and refuses it, writing nothing, when that sequence is not the issue's last_seq: the issue " +
+        "changed after your reading, or the number is not one of the issue's (ISSUE_CHANGED). Read the issue again, decide " +
+        "again, and call with the new last_seq. After three ISSUE_CHANGED answers " +
+        "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
+        "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
         "With set_status, the controller moves an issue to backlog or icebox only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cites that reason in a comment on the issue. " +
-        "Two writes are not that move: a root's restart, which sets backlog and then todo in the same turn, and the " +
-        "controller's report issue's icebox, because that issue holds no work. " +
+        "Two writes are not that move: the controller's report issue's icebox, because that issue holds no work, and a root's " +
+        "restart, which follows skill://legion-controller/references/session.md#restarting-a-root. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
         "own project. The daemon opens its update round over that pod, also where an earlier round kept the pod. It " +
         "asks each role in the pod to push its work and answer ready_for_update. The round ends once each role has " +
@@ -1298,8 +1331,16 @@ export function createLegionTool(deps: {
           if (status === undefined) {
             throw new Error(`set_status requires status ${ISSUE_STATUSES.join(", ")}`);
           }
+          // The daemon writes the status at this sequence and refuses one that is missing or
+          // below 1 (MISSING_FIELD), so such a call is refused here, before a grant is minted.
+          const sequence = parameters.sequence;
+          if (!isWholeFromOne(sequence)) {
+            throw new Error(
+              "set_status requires sequence, the last_seq of your newest reading of the issue"
+            );
+          }
           const { grantId } = await controllerGrant(active.sessionID);
-          await client.issueStatus({ grantId, issue, status });
+          await client.issueStatus({ grantId, issue, status, expectedSequence: sequence });
           return jsonSuccess({});
         }
         switch (operation) {

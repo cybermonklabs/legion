@@ -31,6 +31,7 @@ type machineIdentities struct {
 // refuses the next, and given all of them builds the identity; and the refusal of a kind it does
 // not know lists exactly the corpus's kinds.
 func TestEveryMachineIdentityReadsTheCorpusVariablesInOrder(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("testdata/machine-identities.json")
 	if err != nil {
 		t.Fatalf("read the machine identity corpus: %v", err)

@@ -27,6 +27,7 @@ import type {
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
+import { OrderPicker } from "../threads/order-picker-fixture";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
 import { answerDraft } from "./answer-drafts";
@@ -80,6 +81,7 @@ test("the answerer can change an answer and sees both answers immediately", asyn
     await user.click(await view.findByRole("button", { name: "Change answer" }));
     const ship = (await view.findByRole("radio", { name: "Ship" })) as HTMLInputElement;
     expect(ship.checked).toBe(true);
+    expect(ship).toHaveFocus();
     expect((view.getByLabelText("Your answer") as HTMLTextAreaElement).value).toBe("First note");
     await user.click(view.getByRole("radio", { name: "Hold" }));
     await user.clear(view.getByLabelText("Your answer"));
@@ -1046,6 +1048,67 @@ for (const order of ["oldest", "newest"] as const) {
   });
 }
 
+// An order picked while an open ask's card is on screen moves the ask's thread to the other side
+// of its answer box. The thread is moved, not drawn again, so the fold the reader opened stays
+// open.
+test("an open ask's thread keeps its fold and its element when the thread order changes", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const replies = [
+    askReply("reply-1", "2026-10-08T01:00:00Z"),
+    askReply("reply-2", "2026-10-08T02:00:00Z"),
+    askReply("reply-3", "2026-10-08T03:00:00Z"),
+  ];
+  const { queryClient, view } = renderCard(
+    <>
+      <OrderPicker />
+      <AskCard ask={open} initialThread={{ ...thread(open, []), replies }} />
+    </>
+  );
+  try {
+    // The order is the signed-in reader's, so the picks wait for who that is.
+    await waitFor(() => expect(queryClient.getQueryData(["whoami"])).toBeDefined());
+    // Oldest first: the fold over the earliest reply, the newest two, then the answer box.
+    await waitFor(() =>
+      expect(threadReplyBodies(view.getByTestId("thread-ask-1"))).toEqual([
+        "Reply reply-2",
+        "Reply reply-3",
+      ])
+    );
+    await user.click(view.getByRole("button", { name: "Show 1 earlier reply" }));
+    const threadElement = view.getByTestId("thread-ask-1");
+    expect(threadReplyBodies(threadElement)).toEqual([
+      "Reply reply-1",
+      "Reply reply-2",
+      "Reply reply-3",
+    ]);
+    expect(precedes(threadElement, view.getByLabelText("Your answer"))).toBe(true);
+
+    for (const [pick, bodies] of [
+      ["Newest first", ["Reply reply-3", "Reply reply-2", "Reply reply-1"]],
+      ["Oldest first", ["Reply reply-1", "Reply reply-2", "Reply reply-3"]],
+    ] as const) {
+      await user.click(view.getByRole("button", { name: pick }));
+      // The same section, not one drawn again, on the side of the answer box the order names.
+      expect(view.getByTestId("thread-ask-1"), pick).toBe(threadElement);
+      expect(precedes(view.getByLabelText("Your answer"), threadElement), pick).toBe(
+        pick === "Newest first"
+      );
+      // The fold the reader opened is still open, and every reply reads in the order picked.
+      expect(
+        within(threadElement)
+          .getByRole("button", { name: "Show fewer replies" })
+          .getAttribute("aria-expanded"),
+        pick
+      ).toBe("true");
+      expect(threadReplyBodies(threadElement), pick).toEqual([...bodies]);
+    }
+  } finally {
+    view.unmount();
+    window.localStorage.removeItem(THREAD_ORDER_KEY);
+  }
+});
+
 // The fold holds what the reader has already read, never a reply they have not: the unread set
 // the mark reads (`useMarkThreadRead`) says where their reading stopped.
 test("an unread reply is never folded away", async () => {
@@ -1152,6 +1215,7 @@ async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefi
 // list delivers, and the box lists the session a pick names, as each box that delivers does.
 test("the answer box lists the session a pick names, and Answer sends the reference in its text", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   // The shared picker reads the issue's people, stopped roles and architecture components.
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
@@ -1183,6 +1247,7 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   } finally {
     view.unmount();
     listAgents.mockRestore();
+    listUsers.mockRestore();
     getArchitecture.mockRestore();
     getIssueCollaborators.mockRestore();
   }

@@ -13,7 +13,7 @@ The plan is the issue's `plan.md` document (`dispatch artifact` on the issue).
 In this release it holds one `plan_task` block, the issue's one task:
 
 ```markdown
-:::plan_task{#a steps="implementer reviewer"}
+:::plan_task{#a steps="implementer reviewer" size="2h"}
 What the task must deliver. What the steps after the first need to know, since no planner step
 writes it for them. For each step, a fresh agent or the agent of an earlier step, and why.
 :::
@@ -21,6 +21,9 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 
 - Give the block `serves` naming the spec's `requirement` blocks, as a planner's task does, so the issue's coverage counts it.
   A change of `serves` alone changes no task.
+
+- Give the block `size`, the task's estimate: its expected working time, in minutes or hours (`45m`, `2h`, `1h30m`), never in days.
+  A change of `size` alone changes no task.
 
 - To record that one agent works several steps, give each the same key after its role: `steps="planner:a implementer:a tester reviewer"`.
   A tester or reviewer step that reads the work of a task gets a key that no implementation step of its task holds: an agent passes no work it wrote.

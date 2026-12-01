@@ -135,7 +135,7 @@ func TestAnUnchangedHolderKeepsItsTime(t *testing.T) {
 	}
 	// Each write is its own transaction, so a write that sets now() again sets a later time once the
 	// database's clock reads past the first one's: the wait ends on that clock.
-	awaitDatabaseClockPast(t, database, first.Holders[0].RecordedAt)
+	awaitDatabasePast(t, database, first.Holders[0].RecordedAt)
 	again := publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "tester", Session: "ses-a"}})
 	if len(again.Holders) != 1 || !again.Holders[0].RecordedAt.Equal(first.Holders[0].RecordedAt) {
 		t.Fatalf("the second publish answered %#v, want the time %s of the first", again, first.Holders[0].RecordedAt)
@@ -403,7 +403,7 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 		}
 		// A pair written again would take its transaction's time, so wait until the database's clock
 		// has passed the first publication's: a kept pair then shows by its unchanged time.
-		awaitDatabaseClockPast(t, rig.database, first[0].RecordedAt)
+		awaitDatabasePast(t, rig.database, first[0].RecordedAt)
 		rig.publishRoles(t, issue, set...)
 		marked := readStoredRoleHolders(t, rig.database, issue)
 		requireStoredRoleHolders(t, marked, set, true)

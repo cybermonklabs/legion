@@ -28,11 +28,11 @@ const (
 )
 
 // productionQuestionBlocks are the question blocks of the shape's second spec, as settlement
-// stores each once it has opened its ask: with the ask's state.
+// stores each once it has opened its ask: open asks carry no stored state attribute.
 var productionQuestionBlocks = []struct{ id, text string }{
-	{"q1", ":::ask{#q1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich region goes first?\n:::\n"},
-	{"q2", ":::ask{#q2 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWho holds the rollout?\n:::\n"},
-	{"q3", ":::ask{#q3 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip on Monday?\n:::\n"},
+	{"q1", ":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n:::\n"},
+	{"q2", ":::ask{#q2 urgency=\"med\" multiple=\"false\"}\nWho holds the rollout?\n:::\n"},
+	{"q3", ":::ask{#q3 urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n:::\n"},
 }
 
 // BenchmarkQuestionMapRead measures one GET /api/v1/references/questions on the production

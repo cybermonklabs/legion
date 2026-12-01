@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 
 import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
+import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import {
   dwellOn,
   type IntersectionControl,
@@ -15,17 +16,14 @@ import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
+import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
 import {
   borderDefault,
-  calloutSuccessBg,
   inputClasses,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaneBg,
-  pagePaperBg,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -453,6 +451,38 @@ describe("the boxes and the send (R9, R11)", () => {
       expect(screen.queryByRole("listbox"), "a message box offers parties on @").toBeNull();
       expect(replyField("foot").value).toBe("@plan");
       expect(replyField("foot")).not.toHaveAttribute("aria-expanded");
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  // A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
+  // input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the
+  // composition's end, as Safari sends it (WebKit bug 165004). In the box at the record's foot it
+  // leaves the caret there; a plain Escape after it takes the caret out, and the record stays
+  // (R12).
+  test("an input method's Escape in the box at the foot leaves the caret there, and a plain Escape takes it out", async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const root = FIRST_MESSAGE?.message;
+    const drawn = drawThreads(threadsAt(root?.id));
+    try {
+      await waitFor(() => expect(box("foot")).toBeDefined());
+      const field = replyField("foot");
+      await user.click(field);
+      expect(
+        pressAsInputMethod(field, "Escape", {
+          beforePlain: () =>
+            expect(field, "an input method's Escape took the caret out of the box").toHaveFocus(),
+        })
+      ).toEqual({ composing: true, plain: false, safari: true });
+      expect(field, "a plain Escape kept the caret in the box").not.toHaveFocus();
+      expect(opened(), "a plain Escape closed the record").toHaveAttribute(
+        "data-thread-record",
+        root?.id ?? ""
+      );
     } finally {
       drawn.done();
       window.restore();

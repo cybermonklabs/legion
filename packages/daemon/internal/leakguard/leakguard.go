@@ -1,5 +1,6 @@
 // Package leakguard is the one check a Legion write to a public GitHub repository passes before
-// it writes. Two checks run, in this order, and either one refuses the write:
+// it writes, but a push of a tmux pane's git or jj, which runs no leak guard (docs/deployment.md).
+// Two checks run, in this order, and either one refuses the write:
 //
 //   - The shared public leak check, a script this repository does not hold, found at each call
 //     (Resolve) and run in the shape the write has: a push, a gh call, or a piece of text. The
@@ -46,8 +47,8 @@
 // The guard sets neither PUBLIC_LEAK_CHECK_REPO_NAMES nor PUBLIC_LEAK_CHECK_INTERNAL for the
 // shared check. That is a decision of this issue's approved spec, not an omission: with those two
 // switches on, the shared check refuses a dispatch:// link, and 786 tracked files of this
-// repository hold one, so every write of this repository would be refused. A later reader who
-// wants either switch is changing that decision, not filling a gap.
+// repository hold one, so every write of this repository that the guard checks would be refused.
+// A later reader who wants either switch is changing that decision, not filling a gap.
 package leakguard
 
 import (
@@ -102,12 +103,16 @@ type Options struct {
 	// audit logging and leaves it nil when it has no audit record of its own.
 	OnVisibility func(VisibilitySource)
 	// Env is the environment the guard's children start from: the shared check, the visibility
-	// reads, and the git commands a push's records are read with. Nil means this process's own
-	// (os.Environ()). Every child keeps all of it but the read with no credential (Guard.lsRemote)
-	// and the read through curl (Guard.CurlGet), which keep only the entries lsRemoteInherits and
-	// TokenChildKeeps allow. The guard adds to it the names that make a credential prompt fail closed
-	// (promptsNothing) and RunByRealGhVar blanked, and each child's own names on top of those. It
-	// is also where the guard reads RulesFileVar (Guard.rules).
+	// reads, the read of what a push's destination holds, and the git commands that read the
+	// push's records. Nil means this process's own environment (os.Environ()). Five children
+	// filter it: the read with no credential (Guard.lsRemote) uses lsRemoteInherits, the curl
+	// read (Guard.CurlGet) uses TokenChildKeeps, the destination read (Guard.advertised) uses
+	// heldReadInherits, the read of the push's configuration (Guard.pushConfiguration) keeps all
+	// of it but GIT_CONFIG (withoutConfigFile), and the read of git's own exec path
+	// (Guard.ownExecPath) keeps all of it but GIT_EXEC_PATH (withoutExecPath). The guard adds the
+	// names that make a credential prompt fail closed (promptsNothing), blanks RunByRealGhVar, and
+	// adds each child's own names on top of those. Env is also where the guard reads RulesFileVar
+	// (Guard.rules).
 	Env []string
 	// Curl is the curl the guard's reads through curl run (Guard.CurlGet). Empty is the ordinary
 	// case, curlProgram: the system's own curl at a fixed path, never the first curl on the
@@ -193,9 +198,9 @@ const RunByRealGhVar = "LEGION_GH_RUN_BY_REAL_GH"
 // from that one copy (Guard.command).
 //
 // RunByRealGhVar is blanked because the guard, and not the real gh, is what runs its children. A
-// real gh's own push reaches the guard with that variable set: gh's git inherits it, and git's
-// pre-push hook runs `legion leak-check pre-push`. The guard's visibility reads run `gh`, which in
-// a pod is `legion gh`, and the shared check's own read reaches `legion gh` too (its
+// real gh's own push in a pod reaches the guard with that variable set: gh's git inherits it, and
+// the pod's pre-push hook runs `legion leak-check pre-push`. The guard's visibility reads run `gh`,
+// which in a pod is `legion gh`, and the shared check's own read reaches `legion gh` too (its
 // answerVisibilityRead, which reads through a guard of its own). Under the variable every one of
 // them would be refused, and so would the push. Blanking it stays bounded: `legion gh` runs each
 // read with a real gh it gives the variable again, so a real gh that leads back to `legion gh` is
@@ -238,8 +243,8 @@ type Record struct {
 }
 
 // RefRecord is the record of a ref name, the whole of what the daemon's branch create has to
-// show (RuleSet.Check) and one record of every push. A report shows the ref name as the line its
-// match stands on, as it shows any record's text.
+// show (RuleSet.Check) and one record of every push the guard judges. A report shows the ref name
+// as the line its match stands on, as it shows any record's text.
 func RefRecord(ref string) Record {
 	return Record{Label: "the ref name", Text: ref}
 }
@@ -358,10 +363,17 @@ func (g *Guard) scanThrough(ctx context.Context, what, slug string) (bool, error
 
 // value is the value of key in env, as exec reads it: the last entry of that name wins.
 func value(env []string, key string) string {
+	v, _ := lookup(env, key)
+	return v
+}
+
+// lookup is value and whether env sets key at all: an entry with an empty value sets it, which
+// value cannot tell from none.
+func lookup(env []string, key string) (string, bool) {
 	for _, entry := range slices.Backward(env) {
 		if name, v, ok := strings.Cut(entry, "="); ok && name == key {
-			return v
+			return v, true
 		}
 	}
-	return ""
+	return "", false
 }

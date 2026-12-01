@@ -11,8 +11,8 @@
 // harness's listener client (loadtest/listenerclient), the refill rig
 // (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
 // registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus, and the daemon's hand-off reader
-// (internal/intake) decodes it.
+// an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
+// no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -937,8 +937,9 @@ type LegionProject struct {
 // place: the topic the message was for (the agent's own, or its role's), the agent session it is
 // for (the session addressed, or the role's newest), that session's role token and Legion project
 // token, and the envelope exactly as it would have been delivered to the agent. It is
-// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which the daemon's
-// hand-off reader decodes (intake.Handoff in packages/daemon).
+// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which a daemon's hand-off
+// reader is to decode; no daemon reads it yet, and the daemon's own notices opt out of the
+// hand-off (MessageBody.Handoff), so they wait for a live holder instead.
 type LegionHandoff struct {
 	OriginalTopic string   `json:"original_topic"`
 	TargetSession string   `json:"target_session"`
@@ -949,10 +950,10 @@ type LegionHandoff struct {
 
 // LegionHandoffSubject is the subject the listener publishes a LegionHandoff for session on,
 // notifications.legion.<project>.agents.<session>, project being the Legion project token role
-// tokens carry (not the Dispatch project key). The notification stream retains it, and the
-// project's daemon reads every hand-off through one durable consumer filtered to
-// LegionHandoffSubject(project, ">") (intake.OpenHandoffs in packages/daemon). It is
-// legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
+// tokens carry (not the Dispatch project key). The notification stream retains it, for a
+// project's daemon to read through one durable consumer filtered to LegionHandoffSubject(project,
+// ">"); that consumer is not built yet.
+// It is legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }

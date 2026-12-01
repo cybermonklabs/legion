@@ -110,10 +110,10 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		{name: "a role nobody defines", value: "[implementer, checker]",
 			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer]",
-			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads." + yet},
+			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
 		{name: "a cause of each check", value: "[checker, reviewer]",
 			refusal: "projects.ACME.default_steps: task default has no step implementer." + yet +
-				" step 2 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads." + yet +
+				" step 2 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet +
 				" step 1 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "the key owner on a role but acceptance", value: "[implementer:owner, reviewer]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names the key owner." + yet},
@@ -156,8 +156,9 @@ func ownerKeyedSteps(role string, typ plan.Type) []string {
 // plan.BuiltinRoles lists but acceptance, built from the roles themselves so that a new role gets
 // its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with another key, (c) no
 // step implementer, (d) a review step before any implementer and (f) an acceptance with no step
-// before it. A project's default_steps names no role a plan defines, and this release's
-// configuration defines no role of the deployment, so family (a) has no row of either.
+// before it. A project's default_steps names no role a plan defines, and readDefaultSteps judges
+// default_steps against Legion's own roles alone (plan.BuiltinRoles), so a role of `roles` named
+// there is refused as one nobody defines: family (a) has no row of either.
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each row load.
