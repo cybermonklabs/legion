@@ -103,7 +103,8 @@ func askReplyTurn(actor model.Actor, requested *string) string {
 //
 // A person is in people and never in targets: a person reads the record, receives no delivery
 // and does not count toward the cap. Either a target or a person makes named true, which is what
-// makes a typed /btw the command it looks like (validateCommentMentions).
+// makes a typed /btw the command it looks like (validateCommentMentions). An answer's text is read
+// into the same set (answerPartiesOf), of which an answer delivers to the targets alone.
 type commentParties struct {
 	targets []string
 	people  []string
@@ -136,17 +137,10 @@ func checkMentionRoute(target string) error {
 
 // commentPartiesOf is the party set of one comment: the targets the request's `mentions` array
 // carries, as it wrote them, and then the parties its body names (R4), read with the shared
-// reader. A party both name, and one the body names twice, is one party: the repeat is dropped
-// here, before any rule reads the set. A target of a form no delivery route takes refuses the
-// write (checkMentionRoute), however the caller names it. Only the array rejects repeats.
-//
-// A party reference a code context holds names nobody (text.Located.InCode): a body that writes
-// one inside a fenced block, an indented block or a code span is showing the address rather than
-// naming its party, which is how every renderer of the record draws it, so the party is not
-// delivered to, not listed and not counted toward the cap. It is still a reference the graph
-// indexes. The same party the body also names outside code is named by that occurrence, and a
-// mention's address is no code context at all: the mention is `[@Name](address)`
-// (`[@Planner](dispatch://agent/...)`), and only its address is read here, never its words.
+// reader by the rules every body's parties are read by (readBodyParties). A party both name, and
+// one the body names twice, is one party: the repeat is dropped here, before any rule reads the
+// set. A target of a form no delivery route takes refuses the write (checkMentionRoute), however
+// the caller names it. Only the array rejects repeats.
 func commentPartiesOf(input commentInput, body []text.Located) (commentParties, error) {
 	parties := commentParties{targets: make([]string, 0, len(input.Mentions)+len(body))}
 	seen := make(map[string]struct{}, len(input.Mentions)+len(body))
@@ -161,6 +155,30 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 		parties.targets = append(parties.targets, mention.Target)
 	}
 	parties.named = len(parties.targets) > 0
+	// A party other than a person must name a route, not just a valid reference address.
+	if firstUnroutable, unroutable := readBodyParties(&parties, seen, body); unroutable {
+		return commentParties{}, checkMentionRoute(firstUnroutable)
+	}
+	return parties, nil
+}
+
+// readBodyParties adds to parties the parties body names, by the rules every party read of a body
+// follows, a comment's (commentPartiesOf) and an answer's (answerPartiesOf) alike, and answers
+// whether the body names a route that model.ParseRoute cannot read (unroutable) and the first such
+// route (firstUnroutable), adding no such route anywhere: what such a route costs is the caller's,
+// a comment's refusal or an answer's nobody. The route may be "", the route of a party kind
+// partyTarget does not know, which still counts as unroutable.
+// seen holds what parties already names, each route as written and each person under a
+// `person:` key no route is written as, and takes what this adds, so a party named twice is one.
+//
+// A party reference a code context holds names nobody (text.Located.InCode): a body that writes
+// one inside a fenced block, an indented block or a code span is showing the address rather than
+// naming its party, which is how every renderer of the record draws it, so the party is not
+// delivered to, not listed and not counted toward a comment's cap. It is still a reference the
+// graph indexes. The same party the body also names outside code is named by that occurrence, and
+// a mention's address is no code context at all: the mention is `[@Name](address)`
+// (`[@Planner](dispatch://agent/...)`), and only its address is read here, never its words.
+func readBodyParties(parties *commentParties, seen map[string]struct{}, body []text.Located) (firstUnroutable string, unroutable bool) {
 	for _, located := range body {
 		if located.InCode || !located.IsParty() {
 			continue
@@ -179,10 +197,12 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 			}
 			continue
 		}
-		// A party other than a person must name a route, not just a valid reference address.
 		target := partyTarget(located.Ref)
-		if err := checkMentionRoute(target); err != nil {
-			return commentParties{}, err
+		if _, err := model.ParseRoute(target); err != nil {
+			if !unroutable {
+				firstUnroutable, unroutable = target, true
+			}
+			continue
 		}
 		if _, repeated := seen[target]; repeated {
 			continue
@@ -190,7 +210,7 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 		seen[target] = struct{}{}
 		parties.targets = append(parties.targets, target)
 	}
-	return parties, nil
+	return firstUnroutable, unroutable
 }
 
 // validateCommentMentions is the comment's delivery mode and its delivering targets, or the
@@ -233,7 +253,15 @@ type commentThreadTarget struct {
 	AskID       *string
 	ReplyRoot   *model.Comment
 	AskQuestion string
-	AskState    string
+	// AskState is the state of the thread's ask as its node holds it (askNodeStateOf), the state
+	// the comment's event shows (commentEventThread), as every read of an answer reads the node
+	// (R3).
+	AskState string
+	// AskOpen says the ask's row holds it open, which decides whether a reply records a turn
+	// (openAsk). A reply's turn is a write the ask's turn moves by, so it is decided on the row,
+	// as every read that decides a transition reads it (askNodeStateOf); the two differ only
+	// inside a roll's window, where the row is the newer of the two.
+	AskOpen bool
 	// AskMoved says the ask is an approval request a version moved past the one its agent last
 	// handed to the human (approvalMoved): it waits on its agent whatever a reply's turn says.
 	AskMoved bool
@@ -247,7 +275,7 @@ type commentThreadTarget struct {
 
 // openAsk says the thread hangs under an open ask, the only kind with a turn.
 func (t commentThreadTarget) openAsk() bool {
-	return t.AskID != nil && t.AskState == "open"
+	return t.AskID != nil && t.AskOpen
 }
 
 // replyTurn is who holds the turn once a reply into this thread is posted. Only an open ask
@@ -533,19 +561,20 @@ func (s *server) threadHeadFrom(
 }
 
 // describeAsk reads the ask on this owner that a reply joins, as the thread it heads, refusing one
-// that belongs to another.
+// that belongs to another: the state its node holds, which the comment's event shows, and whether
+// its row holds it open, which decides the reply's turn (commentThreadTarget.AskOpen).
 func (s *server) describeAsk(
 	ctx context.Context, tx pgx.Tx, owner owner, askID *string,
 ) (commentThreadTarget, error) {
 	target := commentThreadTarget{AskID: askID}
 	err := tx.QueryRow(ctx, `
-		select a.question, a.state, `+approvalMoved+`,
+		select a.question, `+askNodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+approvalMoved+`,
 		       case when a.author->>'kind' = 'session' then a.author->>'id' end
 		from asks a
 		where a.id = $1
 		  and a.issue_key is not distinct from $2
 		  and a.artifact_id is not distinct from $3
-	`, *askID, owner.IssueKey, owner.ArtifactID).Scan(&target.AskQuestion, &target.AskState, &target.AskMoved, &target.AskAuthorSession)
+	`, *askID, owner.IssueKey, owner.ArtifactID).Scan(&target.AskQuestion, &target.AskState, &target.AskOpen, &target.AskMoved, &target.AskAuthorSession)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return commentThreadTarget{}, errorf(apicode.InvalidComment, "ask_id must identify an ask on this owner")
 	}
@@ -559,8 +588,8 @@ func (s *server) describeAsk(
 // last, when it is a session none of those names, and [] when no session owns the ask. It reads
 // in the route's read phase, where the read holds no transaction id and finds the followers
 // committed before this write, but not the follow the write queues for a session that replies
-// (asks.QueueFollowAuthor), which only Ledger.Commit sends: so the replier is added here rather
-// than read.
+// (asks.PlanFollowAuthor's PlannedFollow, queued by its Queue), which only Ledger.Commit sends: so
+// the replier is added here rather than read.
 func askSessions(ctx context.Context, tx pgx.Tx, askID string, author *string, replier model.Actor) ([]string, error) {
 	followers, err := asks.Followers(ctx, tx, askID)
 	if err != nil {
@@ -1431,7 +1460,15 @@ func (s *server) queueCommentCreated(
 	// takes the author's person node and their session node in one statement in ascending (kind,
 	// id): a follow before it would take the session first and leave the person to that
 	// statement, which is the pair in the other order, and two such writes racing over a session
-	// and an owner the store holds neither of would deadlock (R17).
+	// and an owner the store holds neither of would deadlock. The follow is planned here,
+	// in the read phase, under the owner lock the comment's write holds over the ask's thread
+	// (asks.PlanFollowAuthor), and queued in that step.
+	var follow asks.PlannedFollow
+	if comment.AskID != nil {
+		if follow, err = asks.PlanFollowAuthor(ctx, tx, *comment.AskID, comment.Author, comment.CreatedAt); err != nil {
+			return nil, err
+		}
+	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if !stored.unprojected {
 			graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
@@ -1440,7 +1477,7 @@ func (s *server) queueCommentCreated(
 			}
 		}
 		if comment.AskID != nil {
-			if _, err := asks.QueueFollowAuthor(b, *comment.AskID, comment.Author, comment.CreatedAt, graphstore.LatestEvent); err != nil {
+			if _, err := follow.Queue(b, graphstore.LatestEvent); err != nil {
 				return err
 			}
 		}

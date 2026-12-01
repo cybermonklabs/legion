@@ -191,12 +191,15 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, record model.Rol
 // has committed.
 //
 // An event the log does not hold records nothing but an Error line, and so does one that names no
-// owner. Every event the outbox keeps a copy of for a role is of an issue or of an issue's
-// document: a role destination is the route (addRoute), which is read from the event's issue or
-// from the issue of its document (readBatchSQL, coalesce(i.route, ai.route)), and a role topic's
-// fallback row holds that route's copy (fallbackCopy.ofASessionsOwnTopic). So no write makes an
-// expiry of a project's own event or of a project document's, and none of those owners has a
-// place to post a message on (TestAProjectDocumentsEventReachesNoRole).
+// owner. A role an event's route names (addRoute) is kept a copy of only for an event of an issue
+// or of an issue's document: the route is read from the event's issue or from the issue of its
+// document (readBatchSQL, coalesce(i.route, ai.route)), and a role topic's fallback row holds that
+// route's copy (fallbackCopy.ofASessionsOwnTopic), so no route makes an expiry of a project's own
+// event or of a project document's (TestAProjectDocumentsEventReachesNoRole). A role an answer's
+// text names (addAnswerParties) is read from no route, so an answer to an ask on a project
+// document that names a role no session holds ends here too. A project document has no place to
+// post a message on, so this record in the document's history is that event's only notice
+// (noteUndelivered). No write makes an expiry of a project's own event.
 func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.RoleUndeliveredEventPayload) (*model.Event, error) {
 	event := model.Event{Type: model.RoleUndeliveredEventType, Actor: graphWriter}
 	var about undeliveredEvent

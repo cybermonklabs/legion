@@ -1343,8 +1343,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	return withMountedRoute(route, served)
 }
 
-// liveSocketPattern is the path of the live socket, which register mounts beside the table.
-const liveSocketPattern = "/ws/live"
+// liveSocketPattern is the path of the live socket, which register mounts beside the table: the
+// route whose request line reads the page's build off the query (accesslog.LiveSocketRoute).
+const liveSocketPattern = accesslog.LiveSocketRoute
 
 // liveSocketHandler is the chain register mounts GET /ws/live behind, around serve, which is
 // serveLiveSocket there and a stand-in in a test that walks every mount a limited token can
@@ -2816,10 +2817,11 @@ func (s *server) appendEvent(ctx context.Context, tx pgx.Tx, event model.Event) 
 // appendCausingEvent is appendEvent for an event that causes a write of the node and tuple store
 // made before it existed (graphstore.Uncaused): the event's append and the append of what that
 // write stated under it (appendEventStating). A route that writes as it goes pays one statement
-// for the two, as it paid for the event alone. Where stated is only a session's node (asks.Follow
-// for ask.follower_added) under a viewer that may not see every session, only QueueCaused runs as
-// the owner (needsSessionNodeOwner), so the hidden session's node moves off its mark and states its
-// base tuples under the event.
+// for the two, as it paid for the event alone. Where stated is only sessions' nodes and tuples with
+// one of those nodes at an end (asks.Follow for ask.follower_added: the follower's node and the
+// ask's followed_by to it) under a viewer that may not see every session, only QueueCaused runs as
+// the owner (needsSessionNodeOwner), so the hidden session's node moves off its mark and the
+// write's tuples are stated under the event.
 func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
 	return s.appendEventStating(ctx, tx, event, needsSessionNodeOwner(ctx, stated), func(b *store.WriteBatch, cause int64) error {
 		graphstore.QueueCaused(b, stated, cause)
@@ -2859,17 +2861,28 @@ func (s *server) appendEventStating(ctx context.Context, tx pgx.Tx, event model.
 	return appended, err
 }
 
-// needsSessionNodeOwner reports whether stated is only a session's node under a viewer that may
-// not see every session (a private project exists or the viewer is not open). Under such a viewer,
-// graph_nodes' and graph_tuples' policies hide or refuse a session with neither a session_projects
-// pair nor a listed listener record, so QueueCaused runs as the owner after the event's own
-// append; otherwise both stay one batch.
+// needsSessionNodeOwner reports whether stated is only sessions' nodes, and tuples each of which has
+// one of those nodes at an end (a node's base tuples, or an ask's followed_by to the session), under
+// a viewer that may not see every session (a private project exists or the viewer is not open).
+// Under such a viewer, graph_nodes' and graph_tuples' policies hide or refuse a session with neither
+// a session_projects pair nor a listed listener record, so QueueCaused runs as the owner after the
+// event's own append; otherwise both stay one batch. A write that also retracts links it does not
+// read (Unheld), or states anything else, keeps the viewer's policies.
 func needsSessionNodeOwner(ctx context.Context, stated graphstore.Uncaused) bool {
-	if len(stated.Nodes) == 0 || len(stated.Tuples) > 0 {
+	if len(stated.Nodes) == 0 || stated.Unheld != nil {
 		return false
 	}
+	sessions := make(map[string]bool, len(stated.Nodes))
 	for _, node := range stated.Nodes {
 		if node.Kind != graphstore.KindSession {
+			return false
+		}
+		sessions[node.ID] = true
+	}
+	for _, held := range stated.Tuples {
+		ofSession := (held.FromKind == graphstore.KindSession && sessions[held.FromID]) ||
+			(held.ToKind == graphstore.KindSession && sessions[held.ToID])
+		if !ofSession {
 			return false
 		}
 	}

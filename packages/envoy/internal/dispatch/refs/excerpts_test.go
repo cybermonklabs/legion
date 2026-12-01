@@ -564,6 +564,12 @@ func TestClearExcerptsClearsAReferenceWhoseFarEndTheWriterDoesNotSee(t *testing.
 		t.Fatalf("begin as bob: %v", err)
 	}
 	defer reqTx.Rollback(bobCtx)
+	// The premise: bob's transaction reads the row to OPEN-1 alone, so the clear below reaches
+	// the row to HUSH-1 only as the owner.
+	var seen int
+	if err := reqTx.QueryRow(bobCtx, `select count(*) from refs where from_kind = 'artifact' and from_id = $1`, document).Scan(&seen); err != nil || seen != 1 {
+		t.Fatalf("bob reads %d of the document's refs under the request role (%v), want 1, OPEN-1's alone", seen, err)
+	}
 	if err := store.RunWrite(bobCtx, reqTx, func(b *store.WriteBatch) error {
 		ClearExcerpts(b, document)
 		return nil
