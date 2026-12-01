@@ -120,9 +120,39 @@ describe("a refusal of a read at a cut is printed in words", () => {
   });
 });
 
+test("issue results print JSON for a named commit", async () => {
+  const run = await standIn.run(["results", "--issue", ISSUE, "--at", "abc1234", "--json"]);
+  expect(run.code, output(run)).toBe(0);
+  expect(run.calls.map((call) => call.text)).toContain(
+    `GET /api/v1/issues/${ISSUE}/results?at=abc1234`
+  );
+  expect(JSON.parse(run.stdout)).toMatchObject({
+    issue: ISSUE,
+    checks: [{ block_id: "k1", results: [{ verdict: "pass" }] }],
+  });
+});
+
+test("issue results put the historical notice beside the JSON output", async () => {
+  const run = await standIn.run(["results", "--issue", ISSUE, "--as-of", CUT, "--json"]);
+  expect(run.code, output(run)).toBe(0);
+  const answer = JSON.parse(run.stdout);
+  expect(answer.checks[0].results).toMatchObject([{ verdict: "pass" }]);
+  expect(answer.checks[0]).not.toHaveProperty("compared_with");
+  expect(run.stderr).toContain(`Left out at ${CUT}:`);
+});
+
 describe("results --at with a cut", () => {
   test("--at beside --as-of is refused before any call", async () => {
-    const run = await standIn.run(["results", "--issue", ISSUE, "--at", "abc1234", "--as-of", CUT]);
+    const run = await standIn.run([
+      "results",
+      "--issue",
+      ISSUE,
+      "--at",
+      "abc1234",
+      "--as-of",
+      CUT,
+      "--json",
+    ]);
     expect({
       code: run.code,
       calls: run.calls.map((call) => call.text),
@@ -134,7 +164,7 @@ describe("results --at with a cut", () => {
   // owner's resolution makes that call before it.
   for (const issue of [ISSUE, "owner/repo#12"]) {
     test(`--at under a token that carries a cut is refused after whoami alone: --issue ${issue}`, async () => {
-      const run = await standIn.run(["results", "--issue", issue, "--at", "abc1234"], {
+      const run = await standIn.run(["results", "--issue", issue, "--at", "abc1234", "--json"], {
         whoamiCut: TOKEN_CUT,
       });
       expect({
