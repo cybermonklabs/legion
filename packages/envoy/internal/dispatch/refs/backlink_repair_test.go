@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // The repairs' checks hold R5's "a restore, or a bulk load with the triggers off, ends by marking
@@ -640,7 +641,9 @@ func TestTheRestoreScriptEndsByMarkingEveryIssue(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(directory, "lib"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := errors.Join(os.WriteFile(script, []byte(strings.Join(kept, "")), 0o755),
+		// The control's script is a file this test then runs, so it is written under the fork
+		// lock (docs/testing.md, "A file a test runs"); the URL helper it sources runs nowhere.
+		if err := errors.Join(testexec.WriteFile(script, []byte(strings.Join(kept, "")), 0o755),
 			os.WriteFile(filepath.Join(directory, "lib", "pg-url.sh"), helper, 0o644)); err != nil {
 			t.Fatalf("write the control's script: %v", err)
 		}
