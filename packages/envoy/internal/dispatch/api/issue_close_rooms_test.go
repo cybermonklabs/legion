@@ -136,19 +136,22 @@ func TestClosingAnIssueClosesItsRoomsFromItsCommit(t *testing.T) {
 
 // A close's transaction writes closed_at, then withdraws the issue's open asks, writing their blocks
 // into the issue's documents under each document's advisory lock, which it holds until it commits.
-// A browser's keystroke in a room of such a document on another process waits on that lock, so it
-// reaches the append gate only after the close committed. The keystroke was made before the close
-// took effect, so it is stored however long the withdrawal took: the gate measures its close margin
-// from the close's commit (the close stamps closed_at again just before it commits), not from the
-// start of its transaction. The commit's notification then closes the room, and the browser
-// reconnects read-only, holding the keystroke. Here the browser's process keeps a short close
-// margin of its own (docs.Deps.CloseMargin), and the close holds its transaction open, after
-// writing the withdrawn block, until the database's clock stands more than that margin past the
-// moment the hold began, which is after the close's first stamp of closed_at (the start of its
-// transaction): the browser types then, more than the margin after that stamp, so a gate that
-// measured from it would refuse the keystroke. The keystroke is still taken before the close's
-// last stamp, so the gate admits it whatever the margin is, and the margin's length decides no
-// verdict.
+// It writes each block's state (docs.WriteIssueAskStates): while another build serves the
+// attributes that build's pages read, and on a fleet of one build the ones a version keeps, since a
+// close writes one version that changes only the server-owned attributes of the asks' blocks (R3).
+// The test registers a process of each of two builds. A browser's keystroke in a room of such a
+// document on another process waits on that lock, so it reaches the append gate only after the
+// close committed. The keystroke was made before the close took effect, so it is stored however
+// long the withdrawal took: the gate measures its close margin from the close's commit (the close
+// stamps closed_at again just before it commits), not from the start of its transaction. The
+// commit's notification then closes the room, and the browser reconnects read-only, holding the
+// keystroke. Here the browser's process keeps a short close margin of its own
+// (docs.Deps.CloseMargin), and the close holds its transaction open, after writing the withdrawn
+// block, until the database's clock stands more than that margin past the moment the hold began,
+// which is after the close's first stamp of closed_at (the start of its transaction): the browser
+// types then, more than the margin after that stamp, so a gate that measured from it would refuse
+// the keystroke. The keystroke is still taken before the close's last stamp, so the gate admits it
+// whatever the margin is, and the margin's length decides no verdict.
 func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	t.Parallel()
 	// margin is the browser's process's close margin: short, so the hold below outlasts it in
@@ -172,6 +175,7 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 		return wrapper
 	})
 	runDocumentRoomSync(t, database, documentService)
+	registerTwoBuilds(t, database)
 	issue := createInteractionIssue(t, handler, "TEST", "A slow close", closeDecision)
 	settleNow(t, documentService, database, issue.PrimaryArtifactID, settles)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")

@@ -125,10 +125,12 @@ const rewordedDecisionSpec = "Context\n\n" +
 // question once the close has withdrawn the ask and swept the document, and the resumption arms
 // the document's settlement, which runs on the closed issue: the version holds the person's
 // question, and the ask stays withdrawn with the question it was asked. The reopen restores the
-// ask and writes its block open, which leaves the document owed, and the settlement the
+// ask and leaves the document owed (docs.MarkReopenOwedAskDocuments), and the settlement the
 // resumption after the reopen arms settles it on the open issue, which takes the block's question
-// into the open ask, as settlement takes the rewording of any open ask's block. The test runs each
-// settlement by moving the service's clock past it (awaitSettledOn).
+// into the open ask, as settlement takes the rewording of any open ask's block. The newest version
+// holds the person's question and, as every version written on a fleet of one build, none of the
+// ask's state, which the text an agent reads shows open. The test runs each settlement by moving
+// the service's clock past it (awaitSettledOn).
 func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen(t *testing.T) {
 	t.Parallel()
 	f := rewordWithdrawnDecisionWhileClosed(t)
@@ -144,9 +146,11 @@ func TestAWithdrawnAsksBlockRewordedInsideTheCloseMarginRewordsItsAskAtTheReopen
 	}
 	awaitRewordedAsk(t, f)
 	version := awaitSettledVersionHolding(t, f.handler, f.database, f.spec, rewordedQuestion, f.settles)
-	if open := `#rewording-decision urgency="med" multiple="false" state="open"`; !strings.Contains(version, open) || strings.Contains(version, askedQuestion) {
-		t.Fatalf("the reopened issue's newest version reads:\n%s\nwant the block open (%s) asking %q, not %q", version, open, rewordedQuestion, askedQuestion)
+	if strings.Contains(version, askedQuestion) {
+		t.Fatalf("the reopened issue's newest version reads:\n%s\nwant the block asking %q, not %q", version, rewordedQuestion, askedQuestion)
 	}
+	requireNoAnswerAttributes(t, "the reopened issue's newest version", version)
+	requireLiveText(t, f.handler, f.spec, `#rewording-decision state="open"`, rewordedQuestion)
 }
 
 // The rewording a person gives a withdrawn ask's block inside the close margin reaches the ask
@@ -190,7 +194,7 @@ func TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen(t *testing.T) 
 const askedQuestion, rewordedQuestion = "Ship it on Friday?", "Ship it on Monday instead?"
 
 // rewordedWhileClosed is an issue whose spec holds rewordedDecisionSpec's decision, closed through
-// PATCH, whose decision block alice's browser reworded once the close had withdrawn its ask, and
+// PATCH, whose ask block alice's browser reworded once the close had withdrawn its ask, and
 // whose document a settlement saved on the closed issue. settles is the fake clock its document
 // service's timers run on (newClosedSettlementHandler).
 type rewordedWhileClosed struct {
