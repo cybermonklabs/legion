@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -30,6 +31,7 @@ import type {
   Message,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -200,6 +202,54 @@ function renderComposer(options: ComposerOptions = {}) {
   const view = render(composer(options));
   return { queryClient, rerender: (next: ComposerOptions) => view.rerender(composer(next)), view };
 }
+
+test("Ctrl+Enter in a mention composer hands the focus on once its send lands", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const sent = Promise.withResolvers<Comment>();
+  const create = spyOn(api, "createComment").mockReturnValue(sent.promise);
+  const client = new QueryClient();
+  function Host() {
+    const [show, setShow] = useState(true);
+    return (
+      <main>
+        <button type="button">Compose</button>
+        {show && (
+          <MentionComposer
+            box="margin-composer"
+            onClose={() => setShow(false)}
+            onSent={() => {}}
+            owner={{ issueKey: "CORE-1", kind: "issue" }}
+          />
+        )}
+      </main>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Host />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const field = screen.getByRole("textbox", { name: "Comment" });
+    await user.type(field, "A comment");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(create).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(field);
+    await act(async () => sent.resolve(createdComment));
+    expect(field).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Compose" }));
+  } finally {
+    sent.resolve(createdComment);
+    view.unmount();
+    create.mockRestore();
+    stopFocusFixup();
+  }
+});
 
 function holdControls(): HTMLFieldSetElement {
   const controls = screen.getByRole("form", { name: "Comment composer" }).querySelector("fieldset");

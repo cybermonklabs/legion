@@ -8,6 +8,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { RegisterRouteDocument } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -18,6 +19,7 @@ import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
 import { issueAsk } from "../inbox/inbox-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/routes";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -2522,7 +2524,21 @@ function renderDocumentMargin(comments: Comment[]) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, view };
+  return {
+    commentBlocks,
+    getInbox,
+    listArtifactAsks,
+    listArtifactComments,
+    queryClient,
+    view,
+    restore: () => {
+      view.unmount();
+      commentBlocks.mockRestore();
+      getInbox.mockRestore();
+      listArtifactAsks.mockRestore();
+      listArtifactComments.mockRestore();
+    },
+  };
 }
 
 async function expandThreadCard(user: UserEvent, card: HTMLElement): Promise<void> {
@@ -2641,3 +2657,277 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     listArtifactAsks.mockRestore();
   }
 });
+
+for (const timing of ["before", "after"] as const) {
+  test("Send hands the focus on once its write lands", async () => {
+    const user = userEvent.setup();
+    const restoreViewport = stubViewport(1280);
+    const restoreFocus = emulateChromiumFocusFixup();
+    const root = documentComment(`root-${timing}`, "An open thread");
+    const resolved = { ...root, resolved: true };
+    const reply = documentComment(`reply-${timing}`, "A reply", root.id);
+    const sent = Promise.withResolvers<Comment>();
+    const read = Promise.withResolvers<Comment[]>();
+    const create = spyOn(api, "createArtifactComment").mockReturnValue(sent.promise);
+    const { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, queryClient, view } =
+      renderDocumentMargin([root]);
+    listArtifactComments.mockReturnValue(read.promise);
+
+    try {
+      const card = await screen.findByTestId(`margin-comment-${root.id}`);
+      await expandThreadCard(user, card);
+      await user.type(within(card).getByRole("textbox", { name: "Reply" }), reply.body);
+      const send = within(card).getByRole("button", { name: "Send" });
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      expect(create).toHaveBeenCalledTimes(1);
+
+      if (timing === "before") {
+        act(() =>
+          queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], [resolved])
+        );
+        expect(send).toBeInTheDocument();
+      }
+      await act(async () => sent.resolve(reply));
+      if (timing === "after") {
+        await afterFrameAndTasks();
+        expect(send).toBeInTheDocument();
+      }
+      await act(async () => read.resolve([resolved, reply]));
+      const folded = await screen.findByRole("button", { name: "Resolved (1)" });
+      expect(send).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(folded);
+    } finally {
+      sent.resolve(reply);
+      read.resolve([resolved, reply]);
+      view.unmount();
+      create.mockRestore();
+      commentBlocks.mockRestore();
+      getInbox.mockRestore();
+      listArtifactAsks.mockRestore();
+      listArtifactComments.mockRestore();
+      restoreFocus();
+      restoreViewport();
+    }
+  });
+}
+
+for (const press of ["Send", "Retry"] as const) {
+  test(
+    press === "Send"
+      ? "Send hands the focus on once its write lands"
+      : "Retry hands the focus on at its press",
+    async () => {
+      const user = userEvent.setup();
+      const restoreViewport = stubViewport(1280);
+      const restoreFocus = emulateChromiumFocusFixup();
+      const root = {
+        ...documentComment(`suggestion-${press}`, "Suggested wording"),
+        suggestion: { accepted: null, replace_with: "New words" },
+      };
+      const decided = {
+        ...root,
+        resolved: true,
+        suggestion: { ...root.suggestion, accepted: true },
+      };
+      const reply = documentComment(`reply-${press}`, "A reply", root.id);
+      const refused = Promise.withResolvers<Comment>();
+      const sent = Promise.withResolvers<Comment>();
+      const create = spyOn(api, "createArtifactComment")
+        .mockReturnValueOnce(refused.promise)
+        .mockReturnValueOnce(sent.promise);
+      const { commentBlocks, getInbox, listArtifactAsks, listArtifactComments, queryClient, view } =
+        renderDocumentMargin([root]);
+      listArtifactComments.mockResolvedValue([decided, reply]);
+
+      try {
+        const card = await screen.findByTestId(`margin-comment-${root.id}`);
+        await expandThreadCard(user, card);
+        await user.type(within(card).getByRole("textbox", { name: "Reply" }), reply.body);
+        const send = within(card).getByRole("button", { name: "Send" });
+        act(() => send.focus());
+        await user.keyboard("{Enter}");
+        expect(create).toHaveBeenCalledTimes(1);
+        act(() =>
+          queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], [decided])
+        );
+        const offline = new ApiError(409, { code: "UNAVAILABLE", error: "Try again" });
+        await act(async () => refused.reject(offline));
+        await within(card).findByRole("alert");
+        const pressed = within(card).getByRole("button", { name: press });
+        act(() => pressed.focus());
+        await user.keyboard("{Enter}");
+        expect(create).toHaveBeenCalledTimes(2);
+        await afterFrameAndTasks();
+        if (press === "Retry") {
+          expect(pressed).not.toBeInTheDocument();
+          expect(document.activeElement).toBe(send);
+        }
+
+        await act(async () => sent.resolve(reply));
+        const folded = await screen.findByRole("button", { name: "Resolved (1)" });
+        expect(send).not.toBeInTheDocument();
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(folded);
+      } finally {
+        refused.resolve(reply);
+        sent.resolve(reply);
+        view.unmount();
+        create.mockRestore();
+        commentBlocks.mockRestore();
+        getInbox.mockRestore();
+        listArtifactAsks.mockRestore();
+        listArtifactComments.mockRestore();
+        restoreFocus();
+        restoreViewport();
+      }
+    }
+  );
+}
+
+test("Save hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = stubViewport(1280);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = documentComment("edit-focus", "Before");
+  const changed = { ...root, body: "After" };
+  const answer = Promise.withResolvers<Comment>();
+  const edit = spyOn(api, "editComment").mockReturnValue(answer.promise);
+  const margin = renderDocumentMargin([root]);
+  margin.listArtifactComments.mockResolvedValue([changed]);
+  try {
+    const card = await screen.findByTestId(`margin-comment-${root.id}`);
+    await expandThreadCard(user, card);
+    await user.click(within(card).getByRole("button", { name: "Edit" }));
+    const field = within(card).getByRole("textbox", { name: "Edit comment" });
+    await user.clear(field);
+    await user.type(field, changed.body);
+    const save = within(card).getByRole("button", { name: "Save" });
+    act(() => save.focus());
+    await user.keyboard("{Enter}");
+    expect(edit).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve(changed));
+    expect(save).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect<(Element | null)[]>(within(card).getAllByRole("button")).toContain(
+      document.activeElement
+    );
+  } finally {
+    answer.resolve(changed);
+    margin.restore();
+    edit.mockRestore();
+    stopFocusFixup();
+    restoreWidth();
+  }
+});
+
+for (const action of ["Accept", "Reject", "Resolve", "Reopen"] as const) {
+  test(`${action} hands the focus on at its press`, async () => {
+    const user = userEvent.setup();
+    const restoreWidth = stubViewport(1280);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const isSuggestion = action === "Accept" || action === "Reject";
+    const root = {
+      ...documentComment(`root-${action}`, "A comment to review"),
+      resolved: action === "Reopen",
+      suggestion: isSuggestion ? { accepted: null, replace_with: "New words" } : null,
+    };
+    const changed = {
+      ...root,
+      resolved: action !== "Reopen",
+      suggestion:
+        root.suggestion === null ? null : { ...root.suggestion, accepted: action === "Accept" },
+    };
+    const sibling = documentComment(`other-${action}`, "Another comment");
+    const answer = Promise.withResolvers<Comment>();
+    const write = spyOn(
+      api,
+      action === "Accept"
+        ? "acceptComment"
+        : action === "Reject"
+          ? "rejectComment"
+          : action === "Resolve"
+            ? "resolveComment"
+            : "reopenComment"
+    ).mockReturnValue(answer.promise);
+    const margin = renderDocumentMargin([root, sibling]);
+    margin.listArtifactComments.mockResolvedValue([changed, sibling]);
+    try {
+      if (action === "Reopen") {
+        await user.click(await screen.findByRole("button", { name: "Resolved (1)" }));
+      }
+      const card = await screen.findByTestId(`margin-comment-${root.id}`);
+      if (!isSuggestion) await expandThreadCard(user, card);
+      const control = within(card).getByRole("button", {
+        name: isSuggestion ? `${action} suggestion` : action,
+      });
+      act(() => control.focus());
+      await user.keyboard("{Enter}");
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(control).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      const aside = within(screen.getByRole("complementary", { name: "Review margin" }));
+      expect<(Element | null)[]>([
+        ...aside.getAllByRole("button"),
+        ...aside.queryAllByRole("textbox", { name: "Reply" }),
+        aside.getByRole("tab", { name: "Comments" }),
+      ]).toContain(document.activeElement);
+      await act(async () => answer.resolve(changed));
+    } finally {
+      answer.resolve(changed);
+      margin.restore();
+      write.mockRestore();
+      stopFocusFixup();
+      restoreWidth();
+    }
+  });
+}
+
+for (const name of ["Send", "Ask"] as const) {
+  test(`${name} hands the focus on once its write lands`, async () => {
+    const user = userEvent.setup();
+    const restoreWidth = stubViewport(1280);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const fake = fakeBridge((markId) => ({
+      markId: `${markId}-ask`,
+      placement: null,
+      quote: "selected",
+    }));
+    const sent = Promise.withResolvers<Comment>();
+    const asked = Promise.withResolvers<Ask>();
+    const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
+    const createAsk = spyOn(api, "createAsk").mockReturnValue(asked.promise);
+    const view = renderMarginWithBridge(fake.bridge);
+    try {
+      await user.click(screen.getByRole("button", { name: "Compose first" }));
+      const form = await screen.findByRole("form", { name: "Comment composer" });
+      if (name === "Ask") {
+        await user.click(
+          within(within(form).getByRole("group", { name: "Kind" })).getByRole("button", { name })
+        );
+      }
+      await user.type(within(form).getByLabelText(name === "Ask" ? "Question" : "Comment"), "Why?");
+      const send = within(form).getAllByRole("button", { name }).at(-1) as HTMLElement;
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      if (name === "Ask") expect(createAsk).toHaveBeenCalledTimes(1);
+      else expect(createComment).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        sent.resolve(comment);
+        asked.resolve(anchoredAsk);
+      });
+      expect(send).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Pinned" }));
+    } finally {
+      sent.resolve(comment);
+      asked.resolve(anchoredAsk);
+      view.unmount();
+      createComment.mockRestore();
+      createAsk.mockRestore();
+      stopFocusFixup();
+      restoreWidth();
+    }
+  });
+}

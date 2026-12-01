@@ -5,7 +5,8 @@ import { Link } from "react-router-dom";
 
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type {
   Agent,
   Artifact,
@@ -15,6 +16,7 @@ import type {
   MessageWithTrees,
   UserState,
 } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -220,13 +222,17 @@ function ConversationReply({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
+  const messagesKey = ["issue-messages", issueKey];
+  const [, holdThroughRead] = useReadBound(messagesKey);
   const queryClient = useQueryClient();
   const text = useAgentText();
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
   const retry = useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, _delivery, press: WritePress) =>
+      holdThroughRead(invalidateWaitingForPaused(queryClient, messagesKey), press),
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
   });
@@ -918,13 +924,17 @@ function TargetedMessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
+  const messagesKey = ["issue-messages", issueKey];
+  const [, holdThroughRead] = useReadBound(messagesKey);
   const queryClient = useQueryClient();
   const text = useAgentText();
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
   const retry = useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, _delivery, press: WritePress) =>
+      holdThroughRead(invalidateWaitingForPaused(queryClient, messagesKey), press),
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(item.root.id, delivery, bounds),
   });
@@ -1176,12 +1186,18 @@ export function ConversationTab({
     // thread: once the server takes it, the thread closes. A refusal leaves the thread and the
     // reply the reader was writing as they were, and a thread whose own reply is out stays open,
     // which closing would unmount.
+    // Accept and Reject are still drawn on the collapsed card until this re-read answers.
+    // Keep the action pending through that read so the pressed button can hand its focus on.
     onSuccess: ({ id, kind }) => {
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-      if (kind === "reopen") return;
-      if (queryClient.isMutating({ mutationKey: threadReplySendKey(sendKey, id) }) > 0) return;
-      setThreadOpen(id, false);
-      if (phone.id === id) phone.hide();
+      const read = queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+      if (
+        kind !== "reopen" &&
+        queryClient.isMutating({ mutationKey: threadReplySendKey(sendKey, id) }) === 0
+      ) {
+        setThreadOpen(id, false);
+        if (phone.id === id) phone.hide();
+      }
+      return read;
     },
   });
   const [ownSendCount, setOwnSendCount] = useState(0);

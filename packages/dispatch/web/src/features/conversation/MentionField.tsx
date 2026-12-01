@@ -16,6 +16,7 @@ import {
   useState,
 } from "react";
 
+import { heldField } from "../../components/held-press";
 import { inputClasses, textPrimaryOnSurface, textSecondaryOnSurface } from "../../theme/classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
@@ -352,7 +353,7 @@ export function MentionField({
               " "
             ) || undefined
           }
-          aria-disabled={held || undefined}
+          {...heldField(held)}
           aria-label={label}
           className={
             look === undefined

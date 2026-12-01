@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 
 import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { heldNotDisabled } from "../../../__tests__/held-press";
 import {
   dwellOn,
@@ -14,7 +15,7 @@ import {
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import type { Comment, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import {
   borderDefault,
@@ -29,6 +30,7 @@ import {
 } from "../../../theme/classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { publishedNames } from "../projection-fixture";
 import asksThreadBody from "./fixtures/asks-thread.json";
@@ -561,6 +563,56 @@ describe("the boxes and the send (R9, R11)", () => {
       window.restore();
     }
   });
+
+  for (const host of ["comment reply", "settled ask reply", "comment editor"] as const) {
+    const editing = host === "comment editor";
+    const name = editing ? "Edit comment" : "Reply";
+    test(`${name} hands the focus on once its write lands`, async () => {
+      const window = stubWindow(1440);
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      answerThreads();
+      const user = userEvent.setup();
+      const recordId = host === "settled ask reply" ? SETTLED?.id : REMARK.comment.id;
+      const id = host === "settled ask reply" ? SETTLED?.thread.replies[0]?.id : REMARK.comment.id;
+      if (id === undefined) throw new Error("Expected the target comment");
+      const sent = Promise.withResolvers<Comment>();
+      const answer = { ...REMARK.comment, body: "New words" } as Comment;
+      const write = editing
+        ? spyOn(api, "editComment").mockReturnValue(sent.promise)
+        : spyOn(api, "createComment").mockReturnValue(sent.promise);
+      const drawn = drawThreads(threadsAt(recordId));
+      try {
+        const opener = await waitFor(() => {
+          const post = entry(id);
+          if (post === undefined) throw new Error("Expected the thread entry");
+          return within(post).getByRole("button", {
+            name: editing ? CONTROL_LABELS.edit : CONTROL_LABELS.reply,
+          });
+        });
+        await user.click(opener);
+        const field = editing
+          ? within(entry(id) as HTMLElement).getByRole("textbox", { name })
+          : replyField(id);
+        await user.type(field, " New words");
+        await user.keyboard("{Control>}{Enter}{/Control}");
+        expect(write).toHaveBeenCalledTimes(1);
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(field);
+        await act(async () => sent.resolve(answer));
+        await waitFor(() => expect(field).not.toBeInTheDocument());
+        await afterFrameAndTasks();
+        const record = opened() as HTMLElement;
+        const replies = within(record).getAllByRole("button", { name: CONTROL_LABELS.reply });
+        expect<(Element | null)[]>(replies).toContain(document.activeElement);
+      } finally {
+        sent.resolve(answer);
+        drawn.done();
+        write.mockRestore();
+        stopFocusFixup();
+        window.restore();
+      }
+    });
+  }
 });
 
 describe("the renderer of an entry (R9)", () => {

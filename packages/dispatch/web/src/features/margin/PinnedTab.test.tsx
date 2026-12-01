@@ -1,18 +1,20 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { whoAmIQuery } from "../../api/queries";
 import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { comment as commentFixture } from "./margin-fixture";
+import { comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "./useMarginItems";
 
@@ -121,6 +123,48 @@ test("a pinned lifecycle event remains removable", async () => {
     expect(removed).toEqual([2]);
   } finally {
     view.unmount();
+  }
+});
+
+test("Unpin hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = stubViewport(1280);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const client = new QueryClient();
+  function MarginPins() {
+    const [pinned, setPinned] = useState(true);
+    // The shell draws this tab in the review margin's aside.
+    return (
+      <aside>
+        <button type="button">Pinned</button>
+        <PinnedTab
+          conversations={[]}
+          events={pinned ? [messageEvent] : []}
+          onUnpin={() => setPinned(false)}
+          onUnpinConversation={() => {}}
+          pinnedIds={pinned ? ["1"] : []}
+        />
+      </aside>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginPins />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const unpin = await screen.findByRole("button", { name: "Unpin" });
+    act(() => unpin.focus());
+    await user.keyboard("{Enter}");
+    expect(unpin).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Pinned" }));
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    restoreWidth();
   }
 });
 

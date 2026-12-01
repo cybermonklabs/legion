@@ -5,11 +5,14 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Agent, UserAgentStates } from "../../api/types";
 import { liveViewsOf } from "../agent-view/live-views";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { Sidebar } from "./Sidebar";
 
 /**
@@ -243,6 +246,30 @@ test("a rail row unpins its agent", async () => {
   expect(putAgentState.mock.calls.map(([session, input]) => [session, input])).toEqual([
     [REVIEWER, { pinned: false }],
   ]);
+});
+
+test("Unpin hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = stubViewport(DESKTOP_WIDTH);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const saved = Promise.withResolvers<UserAgentStates[string]>();
+  const { putAgentState } = renderRail({ agentState: pins });
+  putAgentState.mockReturnValue(saved.promise);
+  try {
+    const button = await screen.findByRole("button", { name: "Unpin Reviewer from the sidebar" });
+    const prior = screen.getByRole("button", { name: "Unpin Planner from the sidebar" });
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    expect(putAgentState).toHaveBeenCalledTimes(1);
+    expect(button).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(prior);
+    await act(async () => saved.resolve({ unread_replies: 0 }));
+  } finally {
+    saved.resolve({ unread_replies: 0 });
+    stopFocusFixup();
+    restoreWidth();
+  }
 });
 
 // Moving between pinned agents from the rail is one step of the reader's: Back leaves the live

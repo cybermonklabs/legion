@@ -6,9 +6,11 @@ import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 
+import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { precedes } from "../../__tests__/document-order";
 import { settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
@@ -16,6 +18,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import type {
   AskRead,
+  Comment,
   Decision,
   DecisionKeep,
   DecisionLink,
@@ -26,8 +29,10 @@ import type {
 } from "../../api/types";
 import type { StatementWords } from "../decision-card/adapters";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DecisionCard, DecisionList } from "./DecisionCard";
+import { stubViewport } from "./margin-fixture";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -237,8 +242,8 @@ const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
 
 /** The margin's decisions as `useMarginItems` makes them, from the decisions read the page
  *  holds: one decision beside two blocks of the spec is two cards. */
-function TwoCopies(): ReactNode {
-  const read = useQuery(issueDecisionsQuery("CORE-1", false));
+function TwoCopies({ reread = false }: { reread?: boolean }): ReactNode {
+  const read = useQuery(issueDecisionsQuery("CORE-1", reread));
   const items = (read.data?.decisions ?? []).flatMap((decision) =>
     ["p-plan", "p-test"].map((blockId) => ({
       blockId,
@@ -311,6 +316,116 @@ test("Keep on one copy settles the other", async () => {
     client.clear();
   }
 });
+
+for (const action of ["Keep", "Key committed", "Send change"] as const) {
+  test(`${action === "Key committed" ? "Keep" : action} hands the focus on once its write lands`, async () => {
+    const user = userEvent.setup();
+    const restoreWidth = stubViewport(1280);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    client.setQueryData(["issue", "CORE-1"], {
+      artifacts: [{ id: DOCUMENT_ID, kind: "doc", primary: false, slug: "decisions-md" }],
+      key: "CORE-1",
+    } as unknown as IssueDetails);
+    const initial: IssueDecisions = {
+      decisions: [item({}).decision],
+      document: "dispatch://CORE-1/artifact/decisions-md",
+      open_questions: [],
+    };
+    const kept: DecisionKeep = {
+      artifact_id: DOCUMENT_ID,
+      block_id: "d-1",
+      changed_version: 2,
+      kept_at: "2026-10-03T00:00:00Z",
+      kept_by: "alice",
+    };
+    const reviewed: IssueDecisions = {
+      ...initial,
+      decisions: [item({ kept, waiting_review: false }).decision],
+    };
+    client.setQueryData(["decisions", "CORE-1"], initial);
+    const answer = Promise.withResolvers<DecisionKeep>();
+    const changed = Promise.withResolvers<Comment>();
+    const read = Promise.withResolvers<IssueDecisions>();
+    const keep = spyOn(api, "keepDecision").mockReturnValue(answer.promise);
+    const create = spyOn(api, "createComment").mockReturnValue(changed.promise);
+    const reread = spyOn(api, "getIssueDecisions").mockReturnValue(read.promise);
+    const text = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "## Store notices in a table\n\nA table keeps them through a restart.",
+      token: "token",
+      unsettled: false,
+      version: 1,
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          {/* The margin's cards are drawn inside its aside at desktop width. */}
+          <aside>
+            <TwoCopies reread={action === "Key committed"} />
+          </aside>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const card = screen.getAllByRole("article", {
+        name: "Decision: Store notices in a table",
+      })[0] as HTMLElement;
+      const controls = within(card);
+      if (action === "Send change") {
+        await user.click(controls.getByRole("button", { name: "Change" }));
+        await user.type(controls.getByLabelText("Your change"), "Use a queue there.");
+      }
+      const button = controls.getByRole("button", {
+        name: action === "Send change" ? action : "Keep",
+      });
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      if (action === "Send change") {
+        await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+        await act(async () => changed.resolve({} as Comment));
+      } else {
+        expect(keep).toHaveBeenCalledTimes(1);
+        if (action === "Key committed") {
+          const notices = holdNotifications();
+          try {
+            await act(async () =>
+              answer.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "Already made" }))
+            );
+            expect(reread).toHaveBeenCalled();
+          } finally {
+            notices.tell();
+          }
+          await afterFrameAndTasks();
+          expect(document.activeElement).toBe(button);
+          await act(async () => read.resolve(reviewed));
+        } else {
+          await act(async () => answer.resolve(kept));
+        }
+      }
+      expect(button).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      const landing =
+        action === "Send change"
+          ? controls.getByRole("button", { name: "Change" })
+          : controls.getByRole("link", { name: "Store notices in a table" });
+      expect(document.activeElement).toBe(landing);
+    } finally {
+      answer.resolve(kept);
+      changed.resolve({} as Comment);
+      read.resolve(reviewed);
+      view.unmount();
+      keep.mockRestore();
+      create.mockRestore();
+      reread.mockRestore();
+      text.mockRestore();
+      stopFocusFixup();
+      restoreWidth();
+    }
+  });
+}
 
 // The decisions' region stands as tall as its lowest card and follows a card's height the moment
 // the card resizes, with no render of the list: a region that read the cards' heights at render

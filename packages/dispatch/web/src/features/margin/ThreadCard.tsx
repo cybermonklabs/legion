@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Suggestion } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -589,7 +590,7 @@ export function ThreadCard({
                   <button
                     aria-label="Accept suggestion"
                     className={`${suggestionActionButton} ${calloutSuccessBorder} ${successText} ${successHoverText}`}
-                    onClick={() => onAction(root.id, "accept")}
+                    {...heldPress(pendingAction, () => onAction(root.id, "accept"))}
                     type="button"
                   >
                     Accept
@@ -598,7 +599,7 @@ export function ThreadCard({
                 <button
                   aria-label="Reject suggestion"
                   className={`${suggestionActionButton} ${calloutDangerBorder} ${dangerText} ${dangerHoverText}`}
-                  onClick={() => onAction(root.id, "reject")}
+                  {...heldPress(pendingAction, () => onAction(root.id, "reject"))}
                   type="button"
                 >
                   Reject
@@ -637,7 +638,7 @@ export function ThreadCard({
                 ) : !thread.resolved ? (
                   <button
                     className={`font-medium ${linkText} ${linkHoverText}`}
-                    onClick={() => onAction(root.id, "resolve")}
+                    {...heldPress(pendingAction, () => onAction(root.id, "resolve"))}
                     type="button"
                   >
                     Resolve
