@@ -1,9 +1,9 @@
-# The census (seedShapes) of TestSeedBuildsTermStatisticsOnMainsSchema's seed at scale 0.01 (testScale) on the merge base's own
-# tree, 8d354c25fb1e1a01bc06469a0b28e1bc0dd01899 (main as #5987 merged it forward at d64d3fc9), whose
-# seed and schema are main's: each shape that held rows, a tab, and its count. The merge base holds no
-# census helper, so seed_shapes_test.go was copied onto its tree for the capture, with the size bands'
-# names its write_docs.go writes. assertSeedKeepsItsShapes holds the test's smaller seed to a row of
-# each name; it reads no count. Captured with the test edited to log
+# The census (seedShapes) of TestSeedBuildsTermStatisticsOnMainsSchema's seed at scale 0.01 (testScale's value) on the tree of
+# main's commit 8d354c25fb1e1a01bc06469a0b28e1bc0dd01899, whose seed and schema are main's at that
+# commit: each shape that held rows, a tab, and its count. That commit holds no census helper, so
+# seed_shapes_test.go was copied onto its tree for the capture, with the size bands' names its
+# write_docs.go writes. assertSeedKeepsItsShapes holds the test's smaller seed to a row of each
+# name; it reads no count. Captured with the test edited to log
 # formatShapes(seedShapes(t, database, run)) after its seed at 0.01, keeping the lines whose count is
 # above zero, by:
 #   DISPATCH_TEST_DATABASE_URL=… go test -count=1 -v -run '^TestSeedBuildsTermStatisticsOnMainsSchema$' ./cmd/dispatch-seed/

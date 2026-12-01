@@ -56,33 +56,40 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	return runs
 }
 
-// testScale is the scale of the census each test of a whole seed holds its smaller seed to
-// (testdata/seed-shapes-<test>.txt, assertSeedKeepsItsShapes): about 200 issues, at which every
-// arm of the graph, every size band and every anchor shape holds rows.
+// testScale is about 200 issues, at which every arm of the graph, every size band and every anchor
+// shape holds rows. TestSeedReplyPlansInheritTheirOwnersAndAskThreads builds its plan at it, and
+// TestSeedRefusesAFilledDatabaseWithoutMigratingIt passes it to the seeds it expects refused. The
+// census files (testdata/seed-shapes-<test>.txt) were captured from seeds at its value, 0.01; they
+// are static, so a change of testScale changes none of them.
 const testScale = 0.01
 
 // pairScale is the scale TestSeedAtASmallScale seeds its two databases at. A seed is Postgres's
-// work, so a smaller data set is what makes the test fast; and at this scale each of its subtests
-// passes and every table, graph arm, size band and anchor shape its seed holds at testScale still
-// holds rows, which the test asserts against the census of its seed at testScale. It is the
-// smallest scale measured above which every scale measured passes (0.0025, 0.003, 0.0035, 0.004,
-// 0.005, 0.006, 0.008 and 0.01). Below it the answers read's subtest holds only where the seed's
-// draws give it its facts: at 0.001 and 0.0012 the window holds a delivery to no third session, at
-// 0.002 no message delivered in the window, and at 0.0015 both, by the draw.
+// work, so a smaller data set is what makes the test fast. At this scale each of its subtests
+// passes, and every table, graph arm, size band and anchor shape of its census at 0.01 still holds
+// rows, which the test asserts (assertSeedKeepsItsShapes). The answers read's subtest also needs
+// facts the census does not name: a third session with a delivery in the answers window, and a
+// message delivered in it. Those come from the seed's draws at each scale. The seed is
+// deterministic, so a scale passes or fails the same way in every run, but a change of the plan's
+// draws can move them: at 0.0025 the window's sizes are those of 0.002 (sizes.go's floors), so
+// 0.0025 passes by its draws as 0.002 fails by its own. It is the smallest scale measured above
+// which every scale measured passes (0.0025, 0.003, 0.0035, 0.004, 0.005, 0.006, 0.008 and 0.01).
+// Below it, at 0.001 and 0.0012 the window holds a delivery to no third session, at 0.002 no
+// message delivered in the window, and 0.0015 passes.
 const pairScale = 0.0025
 
 // oldSchemaScale is the scale the two tests of an older schema seed at
 // (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers). At this
-// scale every table, graph arm, size band and anchor shape their seed holds at testScale still
-// holds rows, which each test asserts against the census of its seed at testScale.
+// scale every table, graph arm, size band and anchor shape of each test's census at 0.01 still
+// holds rows, which each test asserts (assertSeedKeepsItsShapes).
 const oldSchemaScale = 0.001
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
 // everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
 // of its own for each check would seed a database to read one data set each time. The two seeds
 // run at once, in this process (seedAtOnce), and so do the reads of the two databases that the pair
-// is compared on (readBothAtOnce). The first seed is held to the census of its seed at testScale
-// (assertSeedKeepsItsShapes), so a smaller data set keeps every shape the subtests read.
+// is compared on (readBothAtOnce). The first seed is held to its census at 0.01
+// (assertSeedKeepsItsShapes), so a smaller data set keeps every table, graph arm, size band and
+// anchor shape of that census; what else its subtests need of the data set, pairScale says.
 func TestSeedAtASmallScale(t *testing.T) {
 	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
