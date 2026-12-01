@@ -205,8 +205,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		op = "issue_close"
 	}
 	// The close spares the roles that still work the issue after it: the checking role of a merged
-	// child, the agent of the retro the close starts or keeps, and the agent of a retro after an
-	// earlier close that is still open.
+	// child whose close opens a production check or records a wait for one, the agent of the retro
+	// the close starts or keeps, and the agent of a retro after an earlier close that is still open.
 	var spared []claim.Role
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
 		spared = append(spared, e.checkRole())
@@ -420,6 +420,10 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 		return e.store.SetStackedCheckWait(ctx, tx, issue.Key, path.waitFor, path.after)
 	}
 	if path.carrier == nil {
+		if pr != nil && pr.State == record.PullRequestMerged && e.checkRole() != "" {
+			e.logOnCommit(ctx, "workflow: no merge reached the default branch to open the production check on",
+				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch)
+		}
 		return nil
 	}
 	return e.openCheck(ctx, tx, issue, *path.carrier, wake)

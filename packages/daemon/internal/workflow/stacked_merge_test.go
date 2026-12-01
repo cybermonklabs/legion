@@ -203,7 +203,8 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 	const repo, base, middleBranch = "acme/widgets", "legion/ACME-0", "legion/ACME-2"
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	for _, name := range []string{"done_before_base_merge", "later_base_rerun_keeps_the_recorded_check", "done_before_child_merge",
-		"kept_base_merged_too_early", "older_base_merge_delivered_late", "through_an_intermediate_base", "intermediate_base_merged_before"} {
+		"kept_base_merged_too_early", "base_merged_in_the_same_second", "base_merge_with_no_time",
+		"older_base_merge_delivered_late", "through_an_intermediate_base", "intermediate_base_merged_before"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -262,10 +263,18 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				}
 			}
 			baseMergedEarly := name == "kept_base_merged_too_early" || name == "intermediate_base_merged_before"
-			if baseMergedEarly {
+			unordered := name == "base_merged_in_the_same_second" || name == "base_merge_with_no_time"
+			baseAlreadyMerged := baseMergedEarly || unordered
+			if baseAlreadyMerged {
+				var baseAt time.Time
+				if baseMergedEarly {
+					baseAt = childAt.Add(-time.Minute)
+				} else if name == "base_merged_in_the_same_second" {
+					baseAt = childAt
+				}
 				seedPull(root, base, "main", 40)
-				apply("earlier-base-merged", intake.PullRequestMerged{Repo: repo, Number: 40, HeadSHA: "head", MergeSHA: "merge-40",
-					Base: "main", MergedAt: childAt.Add(-time.Minute)})
+				apply("recorded-base-merged", intake.PullRequestMerged{Repo: repo, Number: 40, HeadSHA: "head", MergeSHA: "merge-40",
+					Base: "main", MergedAt: baseAt})
 			} else {
 				seedPull(root, base, "main", carrier.Number)
 			}
@@ -287,6 +296,14 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 					"production check waits for a later merge of `" + base + "`", endChildWords} {
 					if !strings.Contains(got, want) {
 						t.Fatalf("merge notice = %q, want it to contain %q", got, want)
+					}
+				}
+			case "base_merged_in_the_same_second", "base_merge_with_no_time":
+				got := mergeChild().Reason
+				for _, want := range []string{"Legion cannot tell whether its recorded merge came before or after this merge",
+					"production check waits for a later merge of `" + base + "`", endChildWords} {
+					if !strings.Contains(got, want) {
+						t.Errorf("merge notice = %q, want it to contain %q", got, want)
 					}
 				}
 			default:
@@ -318,7 +335,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 					Base: base, MergedAt: childAt.Add(time.Minute)})
 				noCheck("after the intermediate base merged into another base")
 			}
-			if baseMergedEarly {
+			if baseAlreadyMerged {
 				seedPull(root, base, "main", carrier.Number)
 			}
 			apply("base-merged", carrier)
