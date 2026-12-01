@@ -21,7 +21,20 @@ type Client interface {
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
-	GetIssue(ctx context.Context, key string) (Issue, error)
+	// IssueRow reads one issue's row alone, GET /api/v2/issues/{key}?exclude=artifacts: the issue's
+	// own fields, read with none of its documents, so the read's time does not grow with them. It is
+	// the daemon's one read of one issue. Where Dispatch refuses that read as one it does not serve
+	// (a 4xx other than a 404 IssueNotFound, a 408 and a 429: a Dispatch older than the row read
+	// answers 400 QUERY_KEY_UNKNOWN), it reads the issue's whole detail, GET /api/v2/issues/{key},
+	// and on the same refusal of that read GET /api/v1/issues/{key}, and returns the answer of the
+	// last read it makes as it is, so a missing issue is Missing on every Dispatch and no refusal of
+	// the row read is. Before each of those detail reads it logs one Warn line, "Dispatch does not
+	// serve the issue row read; reading the issue's whole detail", with the issue, the refusal
+	// (`refused`, its status and its code) and the read it makes next (`read`). A success, a 404
+	// IssueNotFound and every other failure (a 5xx, a 408, a 429, a transport failure, a deadline)
+	// are returned at once. It keeps no memory of a refusal, so the first read after Dispatch serves
+	// the row read is the row read.
+	IssueRow(ctx context.Context, key string) (Issue, error)
 	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
 	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
 	// ISSUE_CHANGED rather than written over. It is the daemon's only status write: its own queued
@@ -102,12 +115,12 @@ type Client interface {
 }
 
 // ApprovalReads is the Dispatch surface the boot's read for the approvals signal uses: the project's
-// issues, one issue, the project's open asks with its default assignee, and an issue's open asks.
-// HTTPClient is its one implementation, and it is no part of Client: the workflow reads none of it,
-// so no stand-in for Client needs to answer it.
+// issues, one issue's row, the project's open asks with its default assignee, and an issue's open
+// asks. HTTPClient is its one implementation, and it is no part of Client: the workflow reads none
+// of it, so no stand-in for Client needs to answer it.
 type ApprovalReads interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
-	GetIssue(ctx context.Context, key string) (Issue, error)
+	IssueRow(ctx context.Context, key string) (Issue, error)
 	// OpenAsks is the project's open asks of its issues and its default assignee, as one read of
 	// Dispatch gives them (GET /api/v1/asks/open?project=).
 	OpenAsks(ctx context.Context, project string) (OpenAsks, error)

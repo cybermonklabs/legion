@@ -92,8 +92,9 @@ func (p Priority) band() uint8 {
 // issue the priority comes from, empty where the priority is the issue's own or none.
 //
 // Every path that carries the issue's own priority carries this beside it: an issue event, the
-// boot listing, a detail read and the issue an accepted status write answers, and every fact the
-// daemon builds from its own record, which keeps both as they stand.
+// boot listing, a read of one issue (dispatch.Client.IssueRow) and the issue an accepted status
+// write answers, and every fact the daemon builds from its own record, which keeps both as they
+// stand.
 type Resolved struct {
 	Priority Priority
 	From     string
@@ -124,16 +125,6 @@ func PriorityOf(issue, root Issue) Priority {
 		return issue.AdmissionPriority()
 	}
 	return root.Priority
-}
-
-// PlacingPriority gives the priority of issue in a line that bands by priority. It reads
-// the issue and its supplied tree root as PriorityOf does. An unbanded line uses NoPriority
-// for every issue. Waiting and SlotsReading use this same rule.
-func PlacingPriority(issue, root Issue, banded bool) Priority {
-	if !banded {
-		return NoPriority
-	}
-	return PriorityOf(issue, root)
 }
 
 // StartsNow says whether issue starts outside the admission cap (R10 of dispatch://INFRA-3199, C2

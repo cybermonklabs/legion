@@ -45,22 +45,14 @@ type retroRig struct {
 }
 
 // newRetroRig is a rig over a clone of its own, under the project's default steps with the design
-// gate off, a one-hour linger and the tester as the role of the production check, its engine under
-// the daemon's own slot rule.
+// gate off, a one-hour linger and the tester as the role of the production check.
 func newRetroRig(t *testing.T) *retroRig {
-	t.Helper()
-	return newRetroRigUnder(t, record.SlotRule{})
-}
-
-// newRetroRigUnder is newRetroRig with its engine under rule (workflow.Config.SlotRule), the
-// daemon's own for the zero rule.
-func newRetroRigUnder(t *testing.T, rule record.SlotRule) *retroRig {
 	t.Helper()
 	pool := migratedPool(t)
 	clock := &checkClock{now: retroOpened}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3, Linger: time.Hour,
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
-		Clock: clock.Now, SlotRule: rule}, nil)
+		Clock: clock.Now}, nil)
 	return &retroRig{pool: pool, engine: engine, clock: clock, seq: 10, apply: applyFacts(t, pool, engine)}
 }
 

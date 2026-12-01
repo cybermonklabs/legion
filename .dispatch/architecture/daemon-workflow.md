@@ -17,7 +17,7 @@ The line of each task ends with Legion's own retro and merging phases, which no 
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
-The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), the waits that give a slot back, the order of the line, the start of a P0 issue outside the cap, the path of a conflicting head and the mode of admission by signals.
+The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a wait on a blocked_by link gives a slot back, the order of the line, the start of a P0 issue outside the cap and the mode of admission by signals.
 Every reader takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
 The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
 It counts each holder in the first of five states that holds for it, `working`, `stopped`, `person`, `issue` or `idle` (`record.HolderStateOf`), with the oldest time in each state.
@@ -141,7 +141,11 @@ Where the project's newest earlier `daemon_boot` row has no row of `design_gate_
 It then queues the gate seed of each registered step that the deployment takes (`record.TakesStep`) in each tree in the workflow (`record.EnqueueGateSeeds`), whose verdict tells each change from the standing that version mode reads, as any gate seed's does.
 
 The Go Dispatch client (`internal/dispatch`, `New` with its `Release` option) takes the daemon's release from the workflow runtime (`openWorkflow`), and at boot from `dispatchCredential` for the whoami of a credential traded under `dispatch_token_broker`, and names it in every request's `User-Agent`, `legion-daemon/<release>`, or `legion-daemon/(devel)` when none is named.
-It still calls `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274 and serves until a deployment ends it.
+It calls `/api/v1` for every read and write but the read of one issue, and Dispatch deprecates `/api/v1` from the first `legion-envoy` release that carries pull request #4274 and serves it until a deployment ends it.
+Every daemon read of one issue goes through `IssueRow`, which reads the issue's row alone, `GET /api/v2/issues/{key}?exclude=artifacts`, so its time does not grow with the issue's documents.
+On a 4xx that says the read is not served (each 4xx but a 404 `ISSUE_NOT_FOUND`, a 408 and a 429: a 400 `QUERY_KEY_UNKNOWN` from a Dispatch older than the `exclude` key, a router's 404, a proxy's codeless 4xx, a 401 or a 403), it reads the `/api/v2` detail, then the `/api/v1` detail, and the answer of the last read decides; a 404 `ISSUE_NOT_FOUND`, a 5xx, a 408, a 429, a transport failure or a deadline is returned as it is.
+Before each of those detail reads it logs one Warn line, `Dispatch does not serve the issue row read; reading the issue's whole detail`, with the issue, the refusal and the next read, to the logger its `Logs` option names (the daemon's own, through `daemonDispatchClient`), else `slog.Default()`.
+It keeps no memory of a refusal, so the first read after a Dispatch deploy that serves the row read is the row read.
 
 News that a holder is owed of an approved new version (`record.OwedNews`) reaches that holder from the record at send.
 The opened role message is composed when the gate opens, and only a holder that is owed no news gets it (`openingDelivery`).

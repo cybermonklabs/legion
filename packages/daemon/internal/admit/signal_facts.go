@@ -19,10 +19,10 @@ import (
 // keepSignalFacts keeps what fact carries of an input of a signal of admission by signals, in the
 // fact's own transaction and before the fact's admission pass (Apply), so the pass the fact runs
 // reads what it kept, and the fact, the rows it kept and the pass commit together or not at all.
-// The fact's processed mark (intake.ApplyFactWith) makes a fact delivered twice a duplicate that
-// reaches no handler, but for a report of model requests and a turn edge, which keep none, and
-// each row is keyed by its source's own identity as well, so a fact is kept once however it
-// arrives.
+// The fact's processed mark (intake.ApplyFact, MarkProcessed) makes a fact delivered twice a
+// duplicate that reaches no handler, but for a report of model requests and a turn edge, which keep
+// none (intake's keepsMark), and each row is keyed by its source's own identity as well, so a fact
+// is kept once however it arrives.
 //
 //   - intake.MemoryGuardKill: the memory kill of an issue pod of the project, of a role's process or
 //     of one of no role, by the guard or by the pod's kernel, kept at the report's own moment

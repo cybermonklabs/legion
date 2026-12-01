@@ -125,7 +125,7 @@ func (w *workflowRuntime) readApprovalsOnce(ctx context.Context, id string) erro
 func (w *workflowRuntime) readIssueAsks(ctx context.Context, key string, seqs map[string]int64, kept []record.ApprovalAsk, read *record.ApprovalsRead) ([]record.ApprovalAsk, error) {
 	seq, listed := seqs[key]
 	if !listed {
-		issue, err := w.approvals.GetIssue(ctx, key)
+		issue, err := w.approvals.IssueRow(ctx, key)
 		switch {
 		case dispatch.Missing(err):
 			return closedAsks(kept, nil, 0), nil

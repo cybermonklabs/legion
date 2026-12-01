@@ -218,6 +218,18 @@ func holderAt(t *testing.T, pool *pgxpool.Pool, key string, admitted, end time.T
 	}
 }
 
+// idleClaim records the claim of key's role in tree as an idle agent's: no turn under way and no
+// task, its last turn begun at start and ended at end, the two moments the holder state and the
+// idle signal read a claim's turns by (record.HolderClaim).
+func idleClaim(t *testing.T, pool *pgxpool.Pool, key, tree string, role claim.Role, start, end time.Time) {
+	t.Helper()
+	if err := claimStore(t, pool).PutClaim(context.Background(), supervise.Claim{Token: acmeToken(t, key, role), Project: acmeProjectToken(t),
+		Tree: tree, Issue: key, Role: role, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Session: "ses_" + string(role) + "_" + key,
+		LastTurnStart: start, LastTurnEnd: end}); err != nil {
+		t.Fatalf("record the %s claim of %s: %v", role, key, err)
+	}
+}
+
 // The queued root every row of the gate's tests offers a slot to, below P0, and the root that
 // holds one, which no signal takes back.
 const (

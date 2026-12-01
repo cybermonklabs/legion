@@ -34,16 +34,16 @@ type SlotPassed struct {
 type SlotTakenReason string
 
 const (
-	// TakenPastReview is the release of an issue whose phase keeps no slot: its work stands past
-	// its review (NeedsSlot, admit's releaseSlots).
+	// TakenPastReview is the release of an issue whose phase keeps no slot, awaiting_children
+	// aside: its work stands past its review (NeedsSlot, admit's releaseSlots).
 	TakenPastReview SlotTakenReason = "past_review"
 	// TakenLinkWait is the release for a wait of a started issue that waits on an unfinished
-	// Dispatch blocked_by link (admit's releaseSlotsForWaits, and a cover that gives the waiter's
-	// slot to the issue it waits on, admit's coverReason).
+	// Dispatch blocked_by link (admit's releaseSlotsForWaits).
 	TakenLinkWait SlotTakenReason = "link_wait"
-	// TakenChildrenWait is the release for a wait of a started parent that waits on its open
-	// Dispatch children (admit's releaseSlotsForWaits, and a cover that gives the parent's slot to
-	// one of those children, admit's coverReason).
+	// TakenChildrenWait is the release of a started parent that waits on its open Dispatch
+	// children: the release for that wait (admit's releaseSlotsForWaits), or the release of a
+	// parent that stands in awaiting_children, which keeps no slot (NeedsSlot, admit's
+	// releaseSlots).
 	TakenChildrenWait SlotTakenReason = "children_wait"
 	// TakenOutOfWork is the release of an issue out of the workflow: done, a Dispatch status the
 	// workflow does not run, or a tree that no longer runs (NeedsSlot, admit's releaseSlots).
@@ -51,10 +51,6 @@ const (
 	// TakenTreeLingers is the release of an issue whose tree's root lingers after its close
 	// (NeedsSlot, admit's releaseSlots).
 	TakenTreeLingers SlotTakenReason = "tree_lingers"
-	// TakenIdleReturn is the release, under a rule with an idle return (SlotRule.IdleReturn), of a
-	// holder that waits on its children or on a person and none of whose roles had a turn for that
-	// long (LineFacts.IdleReturns, admit's releaseIdleSlots).
-	TakenIdleReturn SlotTakenReason = "idle_return"
 )
 
 // SlotPassedReason is why the promotion passed over a candidate, the word SlotPassed carries.

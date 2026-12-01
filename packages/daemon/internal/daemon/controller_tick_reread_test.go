@@ -226,7 +226,7 @@ type tickDispatch struct {
 	err       error
 }
 
-func (d *tickDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *tickDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.keys = append(d.keys, key)

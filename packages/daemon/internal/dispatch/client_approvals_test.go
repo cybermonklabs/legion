@@ -10,11 +10,14 @@ import (
 )
 
 // An issue's assignee is a login, null for none, or nothing at all from a Dispatch that predates
-// assignees; the listing and the detail answer it alike, and a member that is neither login nor null
-// reads as not carried rather than failing the read the workflow acts on.
+// assignees; the listing and the issue's row (IssueRow) answer it alike, and a member that is
+// neither login nor null reads as not carried rather than failing the read the workflow acts on.
 func TestListAndDetailCarryTheAssignee(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
+		if r.URL.Path != "/api/v1/issues" && r.URL.RawQuery != "exclude=artifacts" {
+			t.Errorf("request = %s?%s, want the issue's row read", r.URL.Path, r.URL.RawQuery)
+		}
 		switch r.URL.Path {
 		case "/api/v1/issues":
 			writeJSON(t, w, []map[string]any{
@@ -23,11 +26,11 @@ func TestListAndDetailCarryTheAssignee(t *testing.T) {
 				{"key": "LEGION-3", "status": "todo", "last_seq": 6},
 				{"key": "LEGION-4", "status": "todo", "last_seq": 7, "assignee": 7},
 			})
-		case "/api/v1/issues/LEGION-1":
+		case "/api/v2/issues/LEGION-1":
 			writeJSON(t, w, map[string]any{"key": "LEGION-1", "status": "todo", "last_seq": 4, "assignee": "alice"})
-		case "/api/v1/issues/LEGION-2":
+		case "/api/v2/issues/LEGION-2":
 			writeJSON(t, w, map[string]any{"key": "LEGION-2", "status": "todo", "last_seq": 5, "assignee": nil})
-		case "/api/v1/issues/LEGION-3":
+		case "/api/v2/issues/LEGION-3":
 			writeJSON(t, w, map[string]any{"key": "LEGION-3", "status": "todo", "last_seq": 6})
 		default:
 			t.Errorf("request = %s", r.URL.Path)
@@ -53,14 +56,14 @@ func TestListAndDetailCarryTheAssignee(t *testing.T) {
 	}
 	got = nil
 	for _, key := range []string{"LEGION-1", "LEGION-2", "LEGION-3"} {
-		issue, err := client.GetIssue(context.Background(), key)
+		issue, err := client.IssueRow(context.Background(), key)
 		if err != nil {
 			t.Fatalf("get %s: %v", key, err)
 		}
 		got = append(got, assignee{issue.Assignee, issue.AssigneeKnown})
 	}
 	if want := []assignee{{"alice", true}, {"", true}, {"", false}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the detail's assignees = %v, want %v", got, want)
+		t.Fatalf("the rows' assignees = %v, want %v", got, want)
 	}
 }
 

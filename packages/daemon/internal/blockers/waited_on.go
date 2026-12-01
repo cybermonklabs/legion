@@ -43,16 +43,14 @@ const ReadFanout = 25
 // boot, and its move to icebox, to another parent or out from under its parent would not end the
 // wait it holds.
 //
-// parents is every issue whose phases have started (record.SlotRule.StartedParents under rule):
+// parents is every issue whose phases have started (record.StartedParents):
 // one in planning through accepting, held from one of them, owing its worker a start, or waiting
 // in awaiting_children (the spec of #4592, R13), and every parent held before its retro (R8),
 // which an open Dispatch child holds as well: the keys of record.LineFacts.RetroHolds, which holds
 // an entry for each such parent (record.RetroHeldParents) whatever holds it. A child filed under
 // such an issue is in no mirror row until a listing shows it, and the admission pass holds the
 // issue's next start, stops the phase under way, or holds its retro, the moment the mirror does,
-// so the tick reads the children of each of them whatever the number of keys (ReadPlan). Under a
-// rule whose wait stops no phase the started parents are none (record.SlotRule.StartedParents),
-// so only the parents held before their retro are read.
+// so the tick reads the children of each of them whatever the number of keys (ReadPlan).
 //
 // It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
@@ -93,7 +91,7 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(blocker)
 		}
 	}
-	parents = slices.AppendSeq(facts.Rule.OrMain().StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
+	parents = slices.AppendSeq(record.StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
 	for _, parent := range parents {

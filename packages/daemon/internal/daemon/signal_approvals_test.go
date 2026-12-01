@@ -27,11 +27,12 @@ import (
 )
 
 // approvalsBoard is a Dispatch that answers the four reads of the boot's read for the approvals
-// signal, in the shapes of Dispatch's own answers (the project's issue listing and an issue's
-// detail with their `last_seq` and `assignee`, GET /api/v1/asks/open?project= with its owner and
-// `default_assignee`, and GET /api/v1/issues/<key>/asks?state=open with `asked_of` and
-// `waiting_on`). A test changes what it holds between boots, as Dispatch changes while a daemon is
-// down, and may hook the read of one issue's asks, where an event lands during the boot's read.
+// signal, in the shapes of Dispatch's own answers (the project's issue listing and an issue's row,
+// GET /api/v2/issues/<key>?exclude=artifacts, with their `last_seq` and `assignee`, GET
+// /api/v1/asks/open?project= with its owner and `default_assignee`, and GET
+// /api/v1/issues/<key>/asks?state=open with `asked_of` and `waiting_on`). A test changes what it
+// holds between boots, as Dispatch changes while a daemon is down, and may hook the read of one
+// issue's asks, where an event lands during the boot's read.
 type approvalsBoard struct {
 	mu     sync.Mutex
 	issues map[string]approvalsIssue
@@ -96,8 +97,8 @@ func (b *approvalsBoard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		b.mu.Unlock()
 		body = rows
-	case strings.HasPrefix(path, "/api/v1/issues/"):
-		key := strings.TrimPrefix(path, "/api/v1/issues/")
+	case strings.HasPrefix(path, "/api/v2/issues/") && r.URL.RawQuery == "exclude=artifacts":
+		key := strings.TrimPrefix(path, "/api/v2/issues/")
 		b.mu.Lock()
 		_, held := b.issues[key]
 		b.mu.Unlock()
@@ -116,7 +117,7 @@ func (b *approvalsBoard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// issueBody is an issue as Dispatch's listing and detail answer it; b.mu is held.
+// issueBody is an issue as Dispatch's listing and row read answer it; b.mu is held.
 func (b *approvalsBoard) issueBody(key string) map[string]any {
 	issue := b.issues[key]
 	return map[string]any{"key": key, "title": key, "status": "triage", "rank": "a", "labels": []string{}, "last_seq": issue.seq,

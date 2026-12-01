@@ -20,10 +20,9 @@ type StateCount struct {
 // holds no slot, that no wait holds back (blockers.LineWaitsOn gives it nothing), and that stands
 // in neither admission.blocked nor admission.held; the first is the first such member in the
 // line's own order (Waiting). A holder ranks below it where it comes after it in that same order,
-// which puts priority first: under a rule that bands the line (SlotRule.PriorityFirst, the
-// daemon's own) by the band of the priority that places each (PlacingPriority, P0 first and an
-// issue with none after P3), and within one band, or under a rule that does not band the line, in
-// RankLess order over its tree root's record and then its own.
+// which puts priority first: by the band of the priority that places each (PriorityOf, P0 first
+// and an issue with none after P3), and within one band in RankLess order over its tree root's
+// record and then its own.
 type BelowFirstWaiting struct {
 	Count int `json:"count"`
 	// First is the key of the first issue that waits for a slot, "" where none waits.
@@ -46,7 +45,7 @@ type SlotsReading struct {
 	// hold their slot outside the cap (Issue.StartsNow). It is counted by SlotHolders.Add, which
 	// counts HoldersOf's P0 into `admission.p0Holders`, so the two numbers are one count of one
 	// record, and it is never a count of the holders that the priority placing them in the line
-	// (PlacingPriority) puts in the P0 band, which reads a tree root's too.
+	// (PriorityOf) puts in the P0 band, which reads a tree root's too.
 	P0      int        `json:"p0"`
 	Working StateCount `json:"working"`
 	Stopped StateCount `json:"stopped"`
@@ -88,8 +87,8 @@ type SlotsLineMember struct {
 type SlotHolder struct {
 	Issue Issue
 	// Priority is the priority that would place the holder in the waiting line, as
-	// LineEntry.Priority places an entry (PlacingPriority, over the record of its tree root that
-	// RootRank is read from): NoPriority under a rule that does not band the line.
+	// LineEntry.Priority places an entry (PriorityOf, over the record of its tree root that
+	// RootRank is read from).
 	Priority Priority
 	RootRank string
 	State    HolderState

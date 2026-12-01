@@ -26,8 +26,8 @@ import (
 // that set for TestEveryCreatedDatabaseIsAFileCopy, and the check needs nothing a product package
 // compiles: it parses source.
 
-// roleForSite is one function of the daemon that reads phase.RoleFor, or internal/workflow's
-// forwarder of it: the file it is in, relative to the module root, and its name, a method's
+// roleForSite is one function of the daemon that reads phase.RoleFor, or one of its forwarders
+// (readsRoleFor): the file it is in, relative to the module root, and its name, a method's
 // prefixed with its receiver type.
 type roleForSite struct{ file, fn string }
 
@@ -38,23 +38,23 @@ type roleForReader struct {
 	test  string
 }
 
-// roleForReaders is every non-test reader of phase.RoleFor and of workflow.RoleFor in the daemon,
-// and the test that holds each one's behaviour. A reader is a call, or the function passed as a
+// roleForReaders is every non-test reader of phase.RoleFor in the daemon, read directly or through
+// one of its forwarders (internal/workflow's RoleFor and record.Issue.RoleAt), and the test that
+// holds each one's behaviour. A reader is a call, or the function passed as a
 // value to a caller that calls it (internal/daemon's wiring of api.Options.RoleFor). Four of them
 // have a guard of their own for admitted, the phase RoleFor answers the architect for: noticeFor
-// writes the notice of the move out of admitted with no role (R2; its read for a conflicting head's
-// move back is of the rows a rule's conflict path adds from testing on, none out of admitted),
-// Engine.leftItsPhase records no worker's completion while the issue stands at admitted, the
-// completion's entry fence (intake.EntryFence, which the completion route and the workflow's
-// handoff both ask) answers a completion at admitted as one of a phase its role does not work, and
-// the stalled-tree notice's reason tells an issue at admitted as standing in a phase no role works,
-// the words it wrote before RoleFor named the architect there. Every other site reaches its answer
-// through a guard that starts, resumes or reports no architect as a phase worker, or names the role
-// an admitted root's entry numbers are of, or names the architect in the notice of a task its owner
-// stopped in the architect's phase, where the stop ends no process (Engine.taskStopped, at admitted
-// as at accepting), or answers the issue's own phase for the architect's completion there, as its
-// reader took the issue's phase while RoleFor named no role (phase.Of), or reads only the phases of
-// a plan's steps, which admitted never is (reportsBefore, and Engine.restartTask, which reads its
+// writes the notice of the move out of admitted with no role (R2), Engine.leftItsPhase records no
+// worker's completion while the issue stands at admitted, the completion's entry fence
+// (intake.EntryFence, which the completion route and the workflow's handoff both ask) answers a
+// completion at admitted as one of a phase its role does not work, and the stalled-tree notice's
+// reason tells an issue at admitted as standing in a phase no role works, the words it wrote before
+// RoleFor named the architect there. Every other site reaches its answer through a guard that
+// starts, resumes or reports no architect as a phase worker, or names the role an admitted root's
+// entry numbers are of, or names the architect in the notice of a task its owner stopped in the
+// architect's phase, where the stop ends no process (Engine.taskStopped, at admitted as at
+// accepting), or answers the issue's own phase for the architect's completion there, as its reader
+// took the issue's phase while RoleFor named no role (phase.Of), or reads only the phases of a
+// plan's steps, which admitted never is (reportsBefore, and Engine.restartTask, which reads its
 // task's first step: a planner's or an implementer's, as plan.Supported holds every task to an
 // implementer step with each tester, reviewer and acceptance step after it, and
 // record.StoredPlan.Running, which reads the phase of the step, the retro or the merge a running
@@ -63,7 +63,8 @@ type roleForReader struct {
 // (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its retro for
 // the issues beneath it, and Engine.retroAgentRole, which names the agent of the retro after a
 // close by the retro's phase alone, the implementer, never the architect, even for an issue that
-// closes at admitted), or never reads admitted at all because a check before it refuses that
+// closes at admitted), or answers RoleFor's role for every phase but step to the readers this
+// list holds (record.Issue.RoleAt), or never reads admitted at all because a check before it refuses that
 // phase, which is what each named test holds it to. A parent's wait on its open children
 // (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of its readers runs only
 // past record.OpenChildHolds, which refuses admitted, or on the start a hold kept, which is never
@@ -95,6 +96,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/projection/project.go", fn: "Project"}:                            {calls: 1, test: "TestProjectShowsARootsArchitectHandshake"},
 	{file: "internal/record/design_news.go", fn: "untold"}:                             {calls: 1, test: "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:                        {calls: 1, test: "TestALaterVersionChangesTheTextOfARunningTaskAlone"},
+	{file: "internal/record/record.go", fn: "Issue.RoleAt"}:                            {calls: 1, test: "TestAnIssueReadsTheRoleOfItsRunningStep"},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}:                      {calls: 1, test: "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"},
 	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}:               {calls: 1, test: "TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}:            {calls: 1, test: "TestTheArchitectTaskOfEachShape"},
@@ -114,7 +116,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}:                     {calls: 1, test: "TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask"},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:                       {calls: 2, test: "TestArchitectUnchangedByABackwardMoveFromAdmitted"},
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}:                     {calls: 2, test: "TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody"},
-	{file: "internal/workflow/engine.go", fn: "noticeFor"}:                             {calls: 4, test: "TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole"},
+	{file: "internal/workflow/engine.go", fn: "noticeFor"}:                             {calls: 3, test: "TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole"},
 	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}:                    {calls: 1, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}:                 {calls: 1, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}:                 {calls: 1, test: "TestATodoOnAStoppedRootStartsItsTaskAtStepOne"},
@@ -229,9 +231,11 @@ func functionName(fn *ast.FuncDecl) string {
 	return fn.Name.Name
 }
 
-// readsRoleFor is whether node reads phase.RoleFor or internal/workflow's forwarder of it: a
-// selector naming either through its package, in a call or passed as a value, or a call of the
-// bare name inside the package that declares it. A bare RoleFor that is no call is a field key
+// readsRoleFor is whether node reads phase.RoleFor or one of its forwarders: internal/workflow's
+// RoleFor, a selector naming either through its package, in a call or passed as a value, or a call
+// of the bare name inside the package that declares it; and record.Issue.RoleAt, which answers
+// phase.RoleFor for every phase but step, and so the architect for admitted and accepting, a
+// selector of RoleAt on any value. A bare RoleFor that is no call is a field key
 // (api.Options.RoleFor) and not a read, and appauth.AppRoleFor is another function and is not one
 // of these.
 func readsRoleFor(node ast.Node) bool {
@@ -240,6 +244,9 @@ func readsRoleFor(node ast.Node) bool {
 		name, ok := read.Fun.(*ast.Ident)
 		return ok && name.Name == "RoleFor"
 	case *ast.SelectorExpr:
+		if read.Sel.Name == "RoleAt" {
+			return true
+		}
 		pkg, ok := read.X.(*ast.Ident)
 		return ok && (pkg.Name == "phase" || pkg.Name == "workflow") && read.Sel.Name == "RoleFor"
 	}

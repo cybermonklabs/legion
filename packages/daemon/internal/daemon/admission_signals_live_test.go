@@ -306,7 +306,7 @@ func admissionSignalsGitHub(t *testing.T, timeline []byte) string {
 // signalsDispatch is the run's Dispatch as the daemon reads it: the package's board (liveDispatch),
 // which lists the issues it holds, with the priority and the blocked_by links of each issue an event
 // of the driver's gave them added to every read and every listing of that issue, as Dispatch's own
-// issue detail and listing carry them (dispatch.Client.GetIssue, ListIssues), since the board keeps
+// issue row and listing carry them (dispatch.Client.IssueRow, ListIssues), since the board keeps
 // neither and the daemon prepares a todo event of an unrecorded issue from Dispatch's view of it
 // (repositories.go's prepareIssue). The board lists because the proof restarts the daemon, whose
 // boot reads the project's listing again: a listing that left out the issues the run recorded
@@ -356,7 +356,9 @@ func (d *signalsDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	key := issueOfDispatchPath(req.URL.Path)
 	listing := req.URL.Path == "/api/v1/issues"
-	if req.Method != http.MethodGet || !listing && (key == "" || req.URL.Path != "/api/v1/issues/"+key) {
+	issueRead := key != "" && (req.URL.Path == "/api/v1/issues/"+key ||
+		req.URL.Path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts")
+	if req.Method != http.MethodGet || !listing && !issueRead {
 		d.board.ServeHTTP(w, req)
 		return
 	}

@@ -650,6 +650,29 @@ func TestAClaimsTurnTimesRoundTrip(t *testing.T) {
 	}
 }
 
+// A claim that stops in a turn, with no turn end the turn's row can close at, closes that row at
+// the moment of the write that stops it, the one the claim's row carries as its updated_at
+// (keepClaimTurn).
+func TestAClaimThatStopsInATurnClosesTheTurnAtTheWriteThatStopsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	working := tmuxClaim("legion-LEGION-209-implementer")
+	working.State, working.LastTurnStart = supervise.StateWorking, at(3)
+	if err := store.PutClaim(ctx, working); err != nil {
+		t.Fatalf("put the claim in its turn: %v", err)
+	}
+	stopped := working
+	stopped.State, stopped.Locator = supervise.StateRetired, nil
+	if err := store.PutClaim(ctx, stopped); err != nil {
+		t.Fatalf("put the claim that stopped in its turn: %v", err)
+	}
+	const closed = `select coalesce((t.ended_at = c.updated_at)::text, 'open') from claim_turns t join claims c on c.token = t.claim`
+	if got := rowsAsText(t, store, closed); !reflect.DeepEqual(got, []string{"true"}) {
+		t.Fatalf("the turn of the claim that stopped in it = %v, want its one row closed at the claim's updated_at", got)
+	}
+}
+
 // A claim's two causes and the time the daemon recorded each are columns of their own, so a
 // restarted daemon reads each cause back beside its time, to the microsecond
 // (#5349). A claim that holds no cause reads back with no time; a cause recorded

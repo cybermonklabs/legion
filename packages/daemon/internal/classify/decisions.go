@@ -1495,10 +1495,9 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 // or out of the workflow - has no pull request work to merge forward and is asked for none. A hold
 // counts as standing in the phase it is held from (record.StandsAt). Where the merge comes next
 // before merging - retro, or accepting where no step of the task follows the acceptance
-// (MergeComesNext) - nothing is asked under the daemon's own rule (ConflictNeedsMerge): the merger
-// merges the base forward once the issue reaches merging (cybermonklabs/legion#4979), and an ask
-// made before stands there until it lands. A rule whose conflict path acts at once past the review
-// decides otherwise (ConflictNeedsMergeUnder).
+// (MergeComesNext) - nothing is asked (ConflictNeedsMerge): the merger merges the base forward once
+// the issue reaches merging (cybermonklabs/legion#4979), and an ask made before stands there until
+// it lands.
 func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
 	at := record.StandsAt(issue)
 	implementing, here := -1, -1
@@ -1520,8 +1519,7 @@ func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
 // and withdrawUnowed). ConflictNeedsMerge requests no merge in either phase, except for an issue
 // in reviewing itself, not held from it, after a technical handoff at the conflicting head
 // (ReviewedConflictingHead): ConflictNeedsMerge reads that case before this one and decides it
-// with technicalReviewNeedsMerge. The engine reads it under the slot rule it runs
-// (ConflictDefersForRoundUnder), which defers nothing under the recorded rules.
+// with technicalReviewNeedsMerge.
 func ConflictDefersForRound(issue record.Issue) bool {
 	at := record.StandsAt(issue)
 	return at == phase.Testing || at == phase.Reviewing
@@ -1556,9 +1554,6 @@ func MergeStateReadOnce(issue record.Issue) bool {
 //     rules are unread, record.ConflictRequiresCurrent when a rule requires the head to be
 //     current with the base, record.ConflictCheckNotGreen when a required context is not in
 //     green, and empty when none of these holds.
-//
-// The engine decides under the rule it runs (ConflictNeedsMergeUnder), which under the daemon's
-// own rule is this.
 func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullRequest, reviewer *record.PhaseRow, rules *record.BaseRules, green []string) record.ConflictWhy {
 	switch {
 	case record.StandsIn(issue, phase.Merging):
@@ -1567,16 +1562,6 @@ func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullR
 		return technicalReviewNeedsMerge(pr, rules)
 	case ConflictDefersForRound(issue), MergeComesNext(issue, line):
 		return ""
-	}
-	return rulesNeedMerge(rules, green)
-}
-
-// rulesNeedMerge is the answer of ConflictNeedsMerge's last case, read on the base's rules alone:
-// record.ConflictRulesUnread when they are unread, record.ConflictRequiresCurrent when a rule
-// requires the head to be current with the base, record.ConflictCheckNotGreen when a required
-// context is not in green, and empty when none of these holds.
-func rulesNeedMerge(rules *record.BaseRules, green []string) record.ConflictWhy {
-	switch {
 	case rules == nil || rules.Unread != "":
 		return record.ConflictRulesUnread
 	case rules.Strict:
@@ -1588,43 +1573,6 @@ func rulesNeedMerge(rules *record.BaseRules, green []string) record.ConflictWhy 
 		}
 	}
 	return ""
-}
-
-// ConflictNeedsMergeUnder is R0's decision on a confirmed conflict under rule, the slot rule the
-// engine runs (workflow.Config.SlotRule), whose conflict path (record.SlotRule.Conflict) decides a
-// conflict past the review. Under a path that waits for merging there, the daemon's own
-// (record.SlotRule.ConflictWaitsForMerging, cybermonklabs/legion#4979), it is ConflictNeedsMerge.
-// Under any other path a conflict in accepting, retro or merging, or held from one of them, needs
-// the merge at once (record.ConflictMergeNext), as at commit bafd3618: the merge is the issue's
-// next step, and GitHub merges no head that conflicts with its base. The engine then acts by the
-// rule's path: the move back of a path that moves back, as the rows of 958173da and 9542c6fb did
-// from those phases, or the implementer's merge forward (record.ConflictImplementerMergesForward).
-// Before the review every path decides by ConflictNeedsMerge, save that under a rule that defers
-// no conflict for the round (record.SlotRule.ConflictDefersForRound off, the recorded rules') a
-// conflict in testing or reviewing, or held from either, is decided by the base's rules alone
-// (rulesNeedMerge), with no technical review read, as in every phase before the review: the
-// releases before cybermonklabs/legion#6233 moved such a head back or asked the implementer there
-// as anywhere else.
-func ConflictNeedsMergeUnder(rule record.SlotRule, issue record.Issue, line []phase.Phase, pr *record.PullRequest,
-	reviewer *record.PhaseRow, rules *record.BaseRules, green []string,
-) record.ConflictWhy {
-	switch {
-	case !rule.ConflictWaitsForMerging() && record.StandsIn(issue, phase.Accepting, phase.Retro, phase.Merging):
-		return record.ConflictMergeNext
-	case ConflictDefersForRound(issue) && !ConflictDefersForRoundUnder(rule, issue):
-		return rulesNeedMerge(rules, green)
-	}
-	return ConflictNeedsMerge(issue, line, pr, reviewer, rules, green)
-}
-
-// ConflictDefersForRoundUnder is ConflictDefersForRound under rule, the slot rule the engine runs:
-// the issue stands in testing or reviewing, and rule defers a confirmed conflict there for the
-// round (record.SlotRule.ConflictDefersForRound, the daemon's own since
-// cybermonklabs/legion#6233). Under a rule that does not, the recorded rules', no phase defers
-// one, and neither the decision (ConflictNeedsMergeUnder) nor a move into either phase (workflow's
-// mergeForwardOnEntry and withdrawUnowed) treats testing and reviewing apart.
-func ConflictDefersForRoundUnder(rule record.SlotRule, issue record.Issue) bool {
-	return rule.OrMain().ConflictDefersForRound && ConflictDefersForRound(issue)
 }
 
 // technicalReviewNeedsMerge is ConflictNeedsMerge's answer in reviewing after a technical handoff
@@ -1677,8 +1625,8 @@ func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {
 // MergeComesNext says whether the merge is the next step for issue, whose task walks line (one
 // phase for each step, then retro and merging): the issue stands in its retro or its merge, or in
 // accepting where no step of the task follows the acceptance, or is held from one of them. In
-// the default steps these are accepting, retro and merging. Under the daemon's own rule, in
-// merging the merger merges the base forward itself, and before it the conflict waits for merging
+// the default steps these are accepting, retro and merging. In merging the merger
+// merges the base forward itself, and before it the conflict waits for merging
 // (ConflictNeedsMerge, cybermonklabs/legion#4979). Where a step of the task follows the
 // acceptance, that step runs at the head before the merge, as a tester or a reviewer does after
 // the implementer. A line that holds no acceptance has no acceptance a step follows, so it answers
