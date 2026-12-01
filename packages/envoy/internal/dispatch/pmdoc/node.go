@@ -546,43 +546,53 @@ func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockCo
 	return ContentBreak(parent, children())
 }
 
-// FitAnchors are the blocks, besides the one a write lands in, on which a refusal of that write
-// (an insert, a move or the blocks a delete keeps) names an anchor that writes elsewhere
-// (AnchorsBeside). Each is its type and id, and empty where the refusal names none.
-type FitAnchors struct {
-	// OuterType and OuterID are the block holding the one the write lands in, where it admits
-	// that block after its content - a reading's decision: an anchor on the reading's own block
-	// lands among the blocks the decision closes with, so the anchor that writes outside the
-	// reading is the decision's.
-	OuterType, OuterID string
-	// AheadType and AheadID are the first of the blocks the one the write lands in closes with
-	// (TypedContent), where the write lands among or after them and writes none of their types:
-	// those blocks, a decision's readings, stand last, so they are what breaks the rule, and an
-	// anchor before the first of them writes ahead of them, at the end of the block's content.
-	AheadType, AheadID string
+// RuleBreak is a write the content rule of the block it lands in cannot hold where it lands: an
+// insert's markdown, a moved block, or the blocks a delete keeps. HolderType and HolderID are the
+// type and id of that block, Rule its content rule, and Broken what of the write breaks the rule
+// (BreakOf).
+type RuleBreak struct {
+	HolderType, HolderID string
+	Rule                 BlockContentRule
+	Broken               string
+	// ReadingType and ReadingID are the first of the blocks the holder closes with (TypedContent),
+	// a decision's first reading, where the write lands after it and the rule holds the write at the
+	// end of the holder's content, ahead of those blocks: the write breaks the rule only by standing
+	// after blocks that stand last, and an anchor before this one writes it where the rule holds it.
+	// Both are empty where the write lands ahead of those blocks, and where the rule cannot hold it
+	// ahead of them either.
+	ReadingType, ReadingID string
 }
 
-// AnchorsBeside is the FitAnchors of a write of written into holder, at index among holder's
-// children as they stand before it, where parent holds holder.
-func AnchorsBeside(parent, holder *Node, index int, written []*Node) FitAnchors {
-	var anchors FitAnchors
-	if holder == nil {
-		return anchors
+// BreakOf is the RuleBreak of written, the blocks a write puts into holder between before and
+// after, holder's children on either side of them without the write, which break holder's content
+// rule, rule, as broken names (IntroducedContentBreak). A write that lands after a block holder
+// closes with (TypedContent) breaks the rule by standing there, so the rule is weighed again with
+// written at the end of holder's content, ahead of those blocks: where the rule holds written
+// there, the first of those blocks is the break's reading; where it does not, what breaks it there
+// is the break, which no place among or after those blocks mends either.
+func BreakOf(holder *Node, rule BlockContentRule, broken string, before, written, after []*Node) RuleBreak {
+	misfit := RuleBreak{HolderType: holder.Type, HolderID: blockIDOf(holder), Rule: rule, Broken: broken}
+	content, closing := splitAdmitted(holder.Type, slices.Concat(before, after))
+	if len(before) <= len(content) {
+		return misfit
 	}
-	if parent != nil && AdmitsAfterContent(parent.Type, holder.Type) {
-		anchors.OuterType, anchors.OuterID = parent.Type, blockIDOf(parent)
+	if _, ahead := ContentBreak(holder, slices.Concat(content, written, closing)); ahead != "" {
+		misfit.Broken = ahead
+		return misfit
 	}
-	content, admitted := TypedContent(holder)
-	if len(admitted) == 0 || index <= len(content) {
-		return anchors
+	misfit.ReadingType, misfit.ReadingID = closing[0].Type, blockIDOf(closing[0])
+	return misfit
+}
+
+// Clause is what a refusal of the write says breaks the rule, after the holder it names: that the
+// write stands after the holder's reading where the blocks it closes with stand last, or the rule
+// and what breaks it.
+func (b RuleBreak) Clause() string {
+	if b.ReadingType != "" {
+		noun := BlockNoun(b.ReadingType)
+		return fmt.Sprintf("after its %s %q, and the %ss it closes with stand last, after its content", noun, b.ReadingID, noun)
 	}
-	for _, block := range written {
-		if block != nil && AdmitsAfterContent(holder.Type, block.Type) {
-			return anchors
-		}
-	}
-	anchors.AheadType, anchors.AheadID = admitted[0].Type, blockIDOf(admitted[0])
-	return anchors
+	return fmt.Sprintf("whose content rule, %s, cannot hold %s there", b.Rule, b.Broken)
 }
 
 // contentBreak names the first of children that breaks rule, or is "" where children keep it:
@@ -615,14 +625,16 @@ func contentBreak(rule BlockContentRule, children []*Node) string {
 // blockName is a block type as a reader names it, with its article: "a code block", "an
 // ordered list", "a horizontal rule".
 func blockName(nodeType string) string {
-	name := blockNoun(nodeType)
+	name := BlockNoun(nodeType)
 	if strings.ContainsRune("aeiou", rune(name[0])) {
 		return "an " + name
 	}
 	return "a " + name
 }
 
-func blockNoun(nodeType string) string {
+// BlockNoun is a block type as a reader names it, with no article: "code block", "list item",
+// "horizontal rule".
+func BlockNoun(nodeType string) string {
 	if nodeType == "hr" {
 		return "horizontal rule"
 	}
@@ -639,7 +651,7 @@ func BlockNames(blocks []*Node) string {
 			end++
 		}
 		if count := end - start; count > 1 {
-			names = append(names, fmt.Sprintf("%s %ss", countWord(count), blockNoun(blocks[start].Type)))
+			names = append(names, fmt.Sprintf("%s %ss", countWord(count), BlockNoun(blocks[start].Type)))
 		} else {
 			names = append(names, blockName(blocks[start].Type))
 		}

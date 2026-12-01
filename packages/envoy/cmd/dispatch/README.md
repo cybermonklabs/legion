@@ -8444,6 +8444,7 @@ Each item below names a status and code, then its meaning.
 
   An `insert` writes markdown, or a `move` lands a block, that the block it lands in cannot hold where the anchor puts it: a `requirement`, a `check` or a `plan_task` holds paragraphs alone, an `ask` the paragraphs of its question and then one bullet list of options, and a list item opens with its text, so no other block stands before it; nothing in the batch is written.
   The message names the operation, the anchor, the block it lands in and its id, its rule and what breaks it, and the anchor on that block itself that lands the markdown or the moved block outside it instead: `operation 0: insert after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; …`, and for a `move` `operation 0: move after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the requirement block itself (after: "block:r1") to land the block beside it`.
+  Where the markdown or the block lands after a reading of a `decision` or an `ask` and would fit ahead of its readings, the message names the first reading in place of the rule, since the readings stand last, with the `before:` anchor on that reading, which writes it ahead of them, and the anchor on the block itself; where it lands inside a reading, the anchor the message names is the one on the `decision` or `ask` holding that reading, since an anchor on the reading lands among the readings.
 
 - `400 TABLE_WIDTH`
 

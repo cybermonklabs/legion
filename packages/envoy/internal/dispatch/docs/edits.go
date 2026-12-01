@@ -556,28 +556,25 @@ func (e *ErrFindCrossesSpan) named(fix, ownWrites string) string {
 // requirement holds paragraphs alone, an ask no paragraph after its options, a list item no block
 // before its text, and a decision nothing after the readings it closes with. The fix is to write
 // what the rule holds there, or to anchor the operation where it writes elsewhere: on that parent
-// itself, which lands the markdown or the block outside it - on the decision holding it, for a
-// reading, since an anchor on a reading lands among the decision's readings - or, past a
-// decision's readings, on the first of them, which writes ahead of them.
+// itself, which lands the markdown or the block outside it; for a reading, on the decision or the
+// ask holding it, since an anchor on a reading lands among the readings that block closes with;
+// and, where it lands after those readings and the rule holds it ahead of them, on the first of
+// them, which writes it there (pmdoc.BreakOf).
 type ErrInsertDoesNotFit struct {
 	opIndex
 	// Op is the operation, "insert" or "move", Field the anchor's field, "after" or "before", and
 	// Anchor the anchor it names.
 	Op, Field, Anchor string
-	// HolderType and HolderID are the type and id of the block the insert or the move lands in,
-	// Rule its content rule, and Broken what of the markdown or the moved block breaks that rule
-	// there (pmdoc.ContentBreak).
-	HolderType, HolderID string
-	Rule                 pmdoc.BlockContentRule
-	Broken               string
-	// FitAnchors are the blocks besides that one the refusal names an anchor on
-	// (pmdoc.AnchorsBeside).
-	pmdoc.FitAnchors
+	// RuleBreak is the block the insert or the move lands in, its content rule, and what of the
+	// markdown or the moved block breaks that rule there (pmdoc.BreakOf).
+	pmdoc.RuleBreak
+	// OuterType and OuterID are the block holding that one, where it admits that block after its
+	// own content: the decision or the ask holding a reading.
+	OuterType, OuterID string
 }
 
 func (e *ErrInsertDoesNotFit) Error() string {
-	noun := func(blockType string) string { return strings.ReplaceAll(blockType, "_", " ") }
-	holder, outside := noun(e.HolderType)+" block", "beside it"
+	holder, outside := pmdoc.BlockNoun(e.HolderType)+" block", "beside it"
 	switch e.HolderType {
 	case "list_item":
 		// A list holds items alone, so an operation anchored on the item's own block lands beside
@@ -586,27 +583,32 @@ func (e *ErrInsertDoesNotFit) Error() string {
 	case "blockquote":
 		holder = "blockquote"
 	}
-	beside, id := "anchor the "+e.Op+" on the "+holder+" itself", e.HolderID
-	if e.OuterType != "" {
-		beside, id, outside = "anchor the "+e.Op+" on the "+noun(e.OuterType)+" block holding it", e.OuterID, "beside that block"
-	}
-	if id != "" {
-		beside += fmt.Sprintf(" (%s: %q)", e.Field, "block:"+id)
-	}
-	writes, ahead := "write the markdown", "write what that rule holds there, or "
+	writes, rewrite := "write the markdown", "write what that rule holds there, or "
 	if e.Op == "move" {
-		writes, ahead = "land the block", ""
+		writes, rewrite = "land the block", ""
 	}
-	breaks := fmt.Sprintf("whose content rule, %s, cannot hold %s there", e.Rule, e.Broken)
-	if e.AheadID != "" {
-		closing := noun(e.AheadType)
-		breaks = fmt.Sprintf("after its %s %q, and the %ss it closes with stand last, after its content", closing, e.AheadID, closing)
-		ahead = fmt.Sprintf("anchor the %s on that %s (before: %q) to %s ahead of them, or ", e.Op, closing, "block:"+e.AheadID, writes)
+	itself := fmt.Sprintf("anchor the %s on the %s itself%s to %s %s", e.Op, holder, blockAnchor(e.Field, e.HolderID), writes, outside)
+	var fix string
+	switch {
+	case e.ReadingType != "":
+		fix = fmt.Sprintf("anchor the %s on that %s%s to %s ahead of them, or %s",
+			e.Op, pmdoc.BlockNoun(e.ReadingType), blockAnchor("before", e.ReadingID), writes, itself)
+	case e.OuterType != "":
+		fix = fmt.Sprintf("%sanchor the %s on the %s block holding it%s to %s beside that block",
+			rewrite, e.Op, pmdoc.BlockNoun(e.OuterType), blockAnchor(e.Field, e.OuterID), writes)
+	default:
+		fix = rewrite + itself
 	}
-	return fmt.Sprintf(
-		"%s%s %s %q lands inside the %s %q, %s; %s%s to %s %s",
-		e.prefix(), e.Op, e.Field, e.Anchor, holder, e.HolderID, breaks, ahead, beside, writes, outside,
-	)
+	return fmt.Sprintf("%s%s %s %q lands inside the %s %q, %s; %s", e.prefix(), e.Op, e.Field, e.Anchor, holder, e.HolderID, e.Clause(), fix)
+}
+
+// blockAnchor is ` (<field>: "block:<id>")`, the anchor a refusal names on the block carrying id,
+// or "" for a block that carries none.
+func blockAnchor(field, id string) string {
+	if id == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (%s: %q)", field, "block:"+id)
 }
 
 // insertDoesNotFit is the refusal of an insert of fragment's blocks at boundary, among the
@@ -623,10 +625,14 @@ func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anch
 	if broken == "" {
 		return nil
 	}
-	return &ErrInsertDoesNotFit{
-		Op: "insert", Field: field, Anchor: anchor, HolderType: holder.Type, HolderID: blockID(holder), Rule: rule, Broken: broken,
-		FitAnchors: pmdoc.AnchorsBeside(boundary.Parent, holder, boundary.Index, fragment.Children),
+	refusal := &ErrInsertDoesNotFit{
+		Op: "insert", Field: field, Anchor: anchor,
+		RuleBreak: pmdoc.BreakOf(holder, rule, broken, holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:]),
 	}
+	if pmdoc.AdmitsAfterContent(boundary.Parent.Type, holder.Type) {
+		refusal.OuterType, refusal.OuterID = boundary.Parent.Type, blockID(boundary.Parent)
+	}
+	return refusal
 }
 
 // stampOperation gives index to an error that renders its own operation, and falls back to
@@ -2349,8 +2355,8 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		var doesNotFit *pmdoc.MoveDoesNotFitError
 		if errors.As(err, &doesNotFit) {
 			return nil, &ErrInsertDoesNotFit{
-				Op: "move", Field: field, Anchor: anchor, HolderType: doesNotFit.HolderType, HolderID: doesNotFit.HolderID,
-				Rule: doesNotFit.Rule, Broken: doesNotFit.Broken, FitAnchors: doesNotFit.FitAnchors,
+				Op: "move", Field: field, Anchor: anchor, RuleBreak: doesNotFit.RuleBreak,
+				OuterType: doesNotFit.OuterType, OuterID: doesNotFit.OuterID,
 			}
 		}
 		if errors.Is(err, pmdoc.ErrMoveInsideItself) {

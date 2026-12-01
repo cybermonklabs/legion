@@ -573,7 +573,7 @@ func TestMoveBlockRefusesABlockItsParentCannotHold(t *testing.T) {
 			if !errors.As(err, &refusal) || !errors.Is(err, ErrSchema) {
 				t.Fatalf("move of a heading %s = %v, want a MoveDoesNotFitError that is ErrSchema", test.name, err)
 			}
-			if *refusal != (MoveDoesNotFitError{HolderType: test.holderType, HolderID: holder, Rule: test.rule, Broken: test.broken}) {
+			if *refusal != (MoveDoesNotFitError{RuleBreak: RuleBreak{HolderType: test.holderType, HolderID: holder, Rule: test.rule, Broken: test.broken}}) {
 				t.Fatalf("refusal = %+v, want the %s %q under %s, broken by %s", *refusal, test.holderType, holder, test.rule, test.broken)
 			}
 			if after := renderedMarkdown(t, doc); after != before {

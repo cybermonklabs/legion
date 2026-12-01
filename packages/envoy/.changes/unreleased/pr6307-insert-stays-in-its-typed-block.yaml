@@ -20,6 +20,11 @@ body: |-
   where it was moved beside the whole typed block, and a moved block that parent's content rule
   cannot hold there is refused with `400 INSERT_DOES_NOT_FIT`, nothing written, while a list item
   still moves among the items of the innermost list holding its anchor.
+  In a `decision` or an `ask` that closes with readings, the readings stand last: markdown or a
+  moved block anchored after a reading is refused, naming the anchor before the first reading
+  where the block's rule holds it there, and the rule and what breaks it where the rule does not;
+  markdown a reading's own rule cannot hold names the anchor on the `decision` or `ask` holding
+  that reading.
   The edit's answer reads such a moved block back inside the block it landed in, and names no
   block removed that the document still holds.
 time: 2026-11-17T03:40:00Z
