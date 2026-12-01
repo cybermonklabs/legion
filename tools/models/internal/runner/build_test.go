@@ -59,9 +59,12 @@ func TestBuildGoBuildsWhatRunsGoTestBuilds(t *testing.T) {
 	if !slices.Equal(tests[1].Args, []string{"go", "test", "-tags", "other", "-trimpath", "-count=1", "-run", "^$", "./checks"}) {
 		t.Fatalf("the tagged build: %v", tests[1].Args)
 	}
-	tree := func(c checker.Command) string { return strings.TrimSuffix(c.Dir, string(filepath.Separator)+"mod") }
-	if filepath.Base(built.Dir) != "mod" || filepath.Base(ran.Dir) != "mod" || built.Env["GOWORK"] != ran.Env["GOWORK"] ||
-		strings.TrimPrefix(built.Env["LEGION_MODEL_INPUTS"], tree(built)) != strings.TrimPrefix(ran.Env["LEGION_MODEL_INPUTS"], tree(ran)) {
+	// The paths the environment names, relative to the command's own scratch tree.
+	inTree := func(c checker.Command, name string) string {
+		return strings.TrimPrefix(c.Env[name], strings.TrimSuffix(c.Dir, string(filepath.Separator)+"mod"))
+	}
+	if filepath.Base(built.Dir) != "mod" || filepath.Base(ran.Dir) != "mod" ||
+		inTree(built, "GOWORK") != inTree(ran, "GOWORK") || inTree(built, "LEGION_MODEL_INPUTS") != inTree(ran, "LEGION_MODEL_INPUTS") {
 		t.Fatalf("built in %s with %v, run in %s with %v", built.Dir, built.Env, ran.Dir, ran.Env)
 	}
 	if !strings.Contains(stdout.String(), "models: built mod ./checks (tags linux_model,lean) in 0.0s\n") || !strings.Contains(stdout.String(), "models: built mod ./checks (tags other) in 0.0s\n") {
