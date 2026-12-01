@@ -7,19 +7,19 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
-	gmtext "github.com/yuin/goldmark/text"
 )
 
 // displayPlaces is where the display read of a text draws code, and where the text's top-level
 // blocks stand, each a range of the text's own bytes as it was handed in (readDisplayPlaces).
 type displayPlaces struct {
 	// code is the bytes the read draws as code text, in order, with ranges that touch merged: each
-	// byte of the text that a code span's text or a code block's text is written from, and none the
-	// read leaves out of it (appendCodeSpan, appendCodeLines).
+	// byte of the text that a code span's text or a code block's text is copied from, and none the
+	// read leaves out of it (appendCodeSpan, appendCode).
 	code []textRange
 	// skipped is the bytes the read leaves out between two bytes of one code text it draws, in
-	// order: the backslash of a table cell's `\|`, and the indentation a container's later lines
-	// open with, a tab a container took part of among it.
+	// order (skip), such as the containers' prefixes before its later lines (a block quote's `>`
+	// markers, a list item's indentation, an indented code block's own four columns) and a table
+	// cell's backslash before `|`.
 	skipped []textRange
 	// fences is each fenced code block's opening line, in order: no text of the read, but where a
 	// fenced block opens it draws a code block, so that one holding no line still draws code there.
@@ -62,6 +62,8 @@ type placesRead struct {
 	// body is where the body starts, past the front matter.
 	body                          int
 	code, skipped, fences, blocks []textRange
+	// pieces is the pieces of the code text read last (sourcePiece), its array reused for the next.
+	pieces []sourcePiece
 	// noTree says the read left no tree, and the places are none.
 	noTree bool
 }
@@ -86,10 +88,11 @@ func (read *placesRead) literal() {
 }
 
 // appendDisplayCode adds where root, body's tree as displayChildren drew it, draws code, each range
-// moved by shift: to code, the bytes of each code span's text but one in an image's alt text, which
-// the read draws as words (appendCodeSpan), and of each code block's text (appendCodeLines), and to
-// skipped the bytes it leaves out between them; to fences, each fenced block's opening line, its
-// info string among it, which the read draws as no text.
+// moved by shift: to code, the bytes the text of each code span is copied from (appendCodeSpan),
+// but not of a span in an image's alt text, which the read draws as words, and the bytes the text
+// of each code block is copied from (fencedCodeTextPieces, codeBlockTextPieces); to skipped, the
+// bytes the read leaves out between them (appendCode); and to fences, each fenced block's opening
+// line, its info string among it, which the read draws as no text.
 func (read *placesRead) appendDisplayCode(root ast.Node, body []byte, shift int) {
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -109,114 +112,38 @@ func (read *placesRead) appendDisplayCode(root ast.Node, body []byte, shift int)
 				}
 				read.fences = append(read.fences, textRange{shift + start, shift + end})
 			}
-			read.appendCodeLines(node.Lines(), body, textLength(fencedCodeText(node, body)), shift)
+			fencedCodeTextPieces(node, body, &read.pieces)
+			read.appendCode(read.pieces, shift)
 			return ast.WalkSkipChildren, nil
 		case *ast.CodeBlock:
-			read.appendCodeLines(node.Lines(), body, textLength(codeBlockText(node.Lines(), body)), shift)
+			codeBlockTextPieces(node.Lines(), body, &read.pieces)
+			read.appendCode(read.pieces, shift)
 			return ast.WalkSkipChildren, nil
 		}
 		return ast.WalkContinue, nil
 	})
 }
 
-// appendCodeSpan adds to code the bytes of body span's text is written from, each range moved by
-// shift, as the conversion writes that text: a span on one line is its one text, which goldmark
-// took a space off each end of where both held one; a span over lines, or one a table cell's
-// escaped pipes split, is multilineCodeSpanText's text, which this writes as that function does,
-// byte for byte. Its lines are each one range, and so is the whitespace before each later line
-// that the containers' prefix leaves and goldmark's paragraph trimmed, while the columns left of a
-// tab a container took part of, written as spaces, stand for no byte. So the backslash of a table
-// cell's `\|` and the indentation a list item's continuation lines open with are no bytes of it,
-// and are skipped. The space or line ending that function takes off each end is a character off
-// the first range and the last, unless it is such a column.
+// appendCodeSpan adds to code the bytes of body span's text is copied from, each range moved by
+// shift: a span on one line is its one text, which goldmark took a space off each end of where both
+// held one; a span over lines, or one a table cell's escaped pipes split, is the pieces of the text
+// multilineCodeSpanText writes (multilineCodeSpanTextPieces).
 func (read *placesRead) appendCodeSpan(span *ast.CodeSpan, body []byte, shift int) {
-	first, _ := span.FirstChild().(*ast.Text)
-	last, _ := span.LastChild().(*ast.Text)
-	if first == nil || last == nil {
+	if _, multiline := multilineCodeSpanTextPieces(span, body, &read.pieces); multiline {
+		read.appendCode(read.pieces, shift)
 		return
 	}
-	text, multiline := multilineCodeSpanText(span, body)
-	if !multiline {
-		if first.Segment.Start < first.Segment.Stop {
-			read.code = append(read.code, textRange{shift + first.Segment.Start, shift + first.Segment.Stop})
-		}
-		return
+	if text, _ := span.FirstChild().(*ast.Text); text != nil && text == span.LastChild() && text.Segment.Start < text.Segment.Stop {
+		read.code = append(read.code, textRange{shift + text.Segment.Start, shift + text.Segment.Stop})
 	}
-	opened := len(read.code)
-	// written is the characters written; lead is the columns written before the first byte, and
-	// trail those written after the last.
-	written, lead, trail := 0, 0, 0
-	write := func(columns, from, to int) {
-		written += columns + to - from
-		trail += columns
-		if len(read.code) == opened {
-			lead += columns
-		}
-		if from < to {
-			read.code = append(read.code, textRange{shift + from, shift + to})
-			trail = 0
-		}
-	}
-	indent := func(start int) {
-		columns, whitespace := untrimmedIndent(span, start, body)
-		write(columns, start-len(whitespace), start)
-	}
-	trimmed := first.Segment.Start > 0 && body[first.Segment.Start-1] != '`'
-	for child := span.FirstChild(); child != nil; child = child.NextSibling() {
-		line := child.(*ast.Text).Segment
-		from, to := line.Start, line.Stop
-		if child == span.FirstChild() && trimmed {
-			from--
-		} else if child != span.FirstChild() {
-			indent(line.Start)
-		}
-		if child == span.LastChild() && trimmed {
-			to++
-		}
-		write(0, from, to)
-	}
-	stop := last.Segment.Stop
-	if trimmed {
-		stop++
-	}
-	if stop > last.Segment.Start && body[stop-1] == '\n' {
-		if next := bytes.IndexByte(body[stop:], '`'); next >= 0 {
-			indent(stop + next)
-		}
-	}
-	if written-len(text) == 2 {
-		if lead == 0 && opened < len(read.code) {
-			if read.code[opened].start++; read.code[opened].start == read.code[opened].stop {
-				read.code = slices.Delete(read.code, opened, opened+1)
-			}
-		}
-		if end := len(read.code) - 1; trail == 0 && opened <= end {
-			if read.code[end].stop--; read.code[end].start == read.code[end].stop {
-				read.code = read.code[:end]
-			}
-		}
-	}
-	read.skip(opened)
 }
 
-// appendCodeLines adds to code the bytes of body a code block's lines are, up to the length of the
-// text the read draws of them, drawn characters (fencedCodeText, codeBlockText, which drop line
-// endings at the end), each range moved by shift, and to skipped the containers' prefixes between
-// them. The columns left of a tab a container took part of (Segment.Padding) and a line ending
-// goldmark forces (Segment.ForceNewline) are characters of that text that stand for no byte, as
-// segmentsText writes them.
-func (read *placesRead) appendCodeLines(lines *gmtext.Segments, body []byte, drawn, shift int) {
+// appendCode adds to code the bytes of the source that pieces, the pieces of a code text, copy,
+// each range moved by shift, and to skipped the bytes between them (skip).
+func (read *placesRead) appendCode(pieces []sourcePiece, shift int) {
 	opened := len(read.code)
-	for index := 0; index < lines.Len() && drawn > 0; index++ {
-		segment := lines.At(index)
-		drawn -= segment.Padding
-		if stop := min(segment.Stop, segment.Start+max(drawn, 0)); segment.Start < stop {
-			read.code = append(read.code, textRange{shift + segment.Start, shift + stop})
-		}
-		drawn -= segment.Stop - segment.Start
-		if segment.ForceNewline && (segment.Start == segment.Stop || body[segment.Stop-1] != '\n') {
-			drawn--
-		}
+	for _, piece := range pieces {
+		read.code = append(read.code, textRange{shift + piece.at, shift + piece.at + piece.to - piece.from})
 	}
 	read.skip(opened)
 }
@@ -229,15 +156,6 @@ func (read *placesRead) skip(opened int) {
 			read.skipped = append(read.skipped, textRange{previous.stop, read.code[index].start})
 		}
 	}
-}
-
-// textLength is the length of the text a code block's text nodes hold (fencedCodeText,
-// codeBlockText): one node, or none for a block that draws no text.
-func textLength(text []*Node) int {
-	if len(text) == 0 {
-		return 0
-	}
-	return len(text[0].Text)
 }
 
 // offsetsBack is, for markdown as ReadForDisplay writes it (LineFeeds, then nulAsReplacement), the
@@ -293,9 +211,10 @@ func mergedRanges(ranges []textRange) []textRange {
 }
 
 // sourcePiece says that a text's bytes [from, to) are another text's bytes from at on, byte for
-// byte: a part of an answer that is a part of its source. A list of them maps an answer into its
-// source, in the answer's order, and a byte of the answer no piece holds, a sentinel, stands
-// nowhere in the source.
+// byte: a part of an answer that is a part of its source, or of a code text the part of the source
+// it is copied from. A list of them maps a text into the other, in the text's order, and a byte of
+// the text no piece holds, a sentinel of an answer or a column a code text writes as a space,
+// stands nowhere in the other.
 type sourcePiece struct{ from, to, at int }
 
 // appendPiece is pieces with text's [from, to) standing at at in the other text, joined to the
@@ -309,6 +228,18 @@ func appendPiece(pieces []sourcePiece, from, to, at int) []sourcePiece {
 		return pieces
 	}
 	return append(pieces, sourcePiece{from, to, at})
+}
+
+// piecesWithin is pieces, the pieces of a text in order, as the pieces of its bytes [from, to),
+// their offsets counted from from: each cut to that range, written in place.
+func piecesWithin(pieces []sourcePiece, from, to int) []sourcePiece {
+	within := pieces[:0]
+	for _, piece := range pieces {
+		if start, stop := max(piece.from, from), min(piece.to, to); start < stop {
+			within = append(within, sourcePiece{start - from, stop - from, piece.at + start - piece.from})
+		}
+	}
+	return within
 }
 
 // appendUnmarkedPieces is pieces with marked, which stands at from in a text, standing at at in
@@ -456,10 +387,10 @@ func drawsCodeOutside(drawn []textRange, pieces []sourcePiece, held, taken []tex
 }
 
 // in is places, the places of a text that pieces map into a source, as places of the source: each
-// range of code, of skipped bytes and each fence line as the bytes of the source it holds
-// (sourceRanges), and each block from the byte of the source its first byte maps to. A byte no
-// piece maps, a sentinel, is no byte of the source, so a range it alone holds is none and a block
-// that opens at it opens at the source's next byte.
+// range of code and each fence line as the bytes of the source it holds (sourceRanges), and each
+// block from the byte of the source its first byte maps to. A byte no piece maps, a sentinel, is
+// no byte of the source, so a range it alone holds is none and a block that opens at it opens at
+// the source's next byte.
 func (places displayPlaces) in(pieces []sourcePiece) displayPlaces {
 	// offset is the byte of the source the text's byte at offset maps to, or the next one it does.
 	offset := func(offset int) int {
@@ -482,10 +413,9 @@ func (places displayPlaces) in(pieces []sourcePiece) displayPlaces {
 		blocks[index] = textRange{offset(block.start), offset(block.stop)}
 	}
 	return displayPlaces{
-		code:    sourceRanges(places.code, pieces),
-		skipped: sourceRanges(places.skipped, pieces),
-		fences:  sourceRanges(places.fences, pieces),
-		blocks:  blocks,
+		code:   sourceRanges(places.code, pieces),
+		fences: sourceRanges(places.fences, pieces),
+		blocks: blocks,
 	}
 }
 

@@ -551,9 +551,8 @@ type searchSnippetCostRow struct {
 // draws as code is checked against the ranges the balancer took out, which grow with the spans,
 // so a check that read every range taken out for each span it read would read pairs of them
 // (drawsCodeOutside). Each is read twice, the answer and the source. Each is held at the window,
-// but the last at four windows: such pairs are a few statements each, about two thirds of the work
-// at one window, where that check grew the work 20.1 times for 8 times the characters, under the
-// bound of growsLinearly, and 33.8 times at four windows, past it.
+// but the last at four windows: such pairs are a few statements each, so a check that read them
+// would stay under the bound of growsLinearly at one window and pass it at four.
 func searchSnippetCostRows() []searchSnippetCostRow {
 	const words = " end one two three four five six seven eight nine ten eleven twelve thirteen fourteen " +
 		"fifteen sixteen seventeen eighteen nineteen twenty"

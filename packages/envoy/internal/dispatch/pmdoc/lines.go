@@ -16,11 +16,25 @@ import (
 // segmentsText is the text segments cover in source. Goldmark's own Segments.Value appends a
 // forced line feed into the buffer it reads, past the segment's end; this copies instead.
 func segmentsText(segments *gmtext.Segments, source []byte) string {
+	return segmentsTextPieces(segments, source, nil)
+}
+
+// segmentsTextPieces is segmentsText, and where pieces is not nil, it sets *pieces to the pieces
+// of that text it copies from source (sourcePiece), each segment's bytes, reusing its array. The
+// columns left of a tab a container took part of, written as spaces (Segment.Padding), and a line
+// feed goldmark forces (Segment.ForceNewline) are characters of the text that no piece holds.
+func segmentsTextPieces(segments *gmtext.Segments, source []byte, pieces *[]sourcePiece) string {
+	if pieces != nil {
+		*pieces = (*pieces)[:0]
+	}
 	var text strings.Builder
 	for index := 0; index < segments.Len(); index++ {
 		segment := segments.At(index)
 		text.WriteString(strings.Repeat(" ", segment.Padding))
 		value := source[segment.Start:segment.Stop]
+		if pieces != nil {
+			*pieces = appendPiece(*pieces, text.Len(), text.Len()+len(value), segment.Start)
+		}
 		text.Write(value)
 		if segment.ForceNewline && (len(value) == 0 || value[len(value)-1] != '\n') {
 			text.WriteByte('\n')
@@ -766,6 +780,19 @@ func (r *lastLineColumns) AdvanceAndSetPadding(n, padding int) {
 // they end the span nothing is taken off. ok is false for a span on one line, whose goldmark
 // reading stands.
 func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok bool) {
+	return multilineCodeSpanTextPieces(span, source, nil)
+}
+
+// multilineCodeSpanTextPieces is multilineCodeSpanText, and where pieces is not nil, it sets
+// *pieces to the pieces of that text it copies from source (sourcePiece), reusing its array: each
+// line's bytes, the character goldmark took off each end among them, and the whitespace before
+// each later line that goldmark's paragraph trimmed (untrimmedIndent). The columns left of a tab,
+// written as spaces, are characters of the text that no piece holds, and the character taken off
+// each end of the text is taken off its pieces too. A span on one line has none.
+func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]sourcePiece) (text string, ok bool) {
+	if pieces != nil {
+		*pieces = (*pieces)[:0]
+	}
 	first, _ := span.FirstChild().(*ast.Text)
 	last, _ := span.LastChild().(*ast.Text)
 	if first == nil || last == nil {
@@ -783,9 +810,17 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok b
 	}
 	var content strings.Builder
 	split, endsSplit := false, false
+	// copied writes the bytes [from, to) of source.
+	copied := func(from, to int) {
+		if pieces != nil {
+			*pieces = appendPiece(*pieces, content.Len(), content.Len()+to-from, from)
+		}
+		content.Write(source[from:to])
+	}
 	indent := func(start int) {
 		columns, whitespace := untrimmedIndent(span, start, source)
-		content.WriteString(strings.Repeat(" ", columns) + whitespace)
+		content.WriteString(strings.Repeat(" ", columns))
+		copied(start-len(whitespace), start)
 		split = split || columns > 0
 		endsSplit = columns > 0 && whitespace == ""
 	}
@@ -800,7 +835,7 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok b
 		if child == span.LastChild() && trimmed {
 			to++
 		}
-		content.Write(source[from:to])
+		copied(from, to)
 		endsSplit = endsSplit && from == to
 	}
 	if closerAlone {
@@ -812,6 +847,9 @@ func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok b
 	text = content.String()
 	if !endsSplit && (codeSpanPadded(text) || split && len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1])) {
 		text = text[1 : len(text)-1]
+		if pieces != nil {
+			*pieces = piecesWithin(*pieces, 1, len(text)+1)
+		}
 	}
 	return text, true
 }

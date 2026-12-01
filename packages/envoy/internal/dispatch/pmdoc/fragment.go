@@ -211,11 +211,15 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	var taken []textRange
 	var from, to int
 	if block, ok := codeBlockHolding(code, at); ok {
-		from, to = strings.LastIndexByte(source[:at], '\n')+1, snippetLineEnd(source, end)
+		from, to = strings.LastIndexAny(source[:at], "\r\n")+1, snippetLineEnd(source, end)
 		fence := ""
-		if opener := source[block.Start:snippetLineEnd(source, block.Start)]; from > block.Start && opensFence(opener) {
-			// The opening line and its line feed, which the source has after it.
-			fence = opener + "\n"
+		if openerEnd := snippetLineEnd(source, block.Start); from > block.Start && opensFence(source[block.Start:openerEnd]) {
+			// The opening line and its own line ending, a line feed, a CR LF or a lone carriage
+			// return, as the source has them.
+			if strings.HasPrefix(source[openerEnd:], "\r\n") {
+				openerEnd++
+			}
+			fence = source[block.Start : openerEnd+1]
 			pieces = appendPiece(pieces, 0, len(fence), block.Start)
 		}
 		answer, pieces = fence+source[from:at]+headline+source[end:to], setBack(pieces, len(fence), from, to)
@@ -313,10 +317,10 @@ func codeBlockHolding(code []text.CodeRange, offset int) (text.CodeRange, bool) 
 	return text.CodeRange{}, false
 }
 
-// snippetLineEnd is where the line holding offset ends, before its line feed, or the end of
-// source.
+// snippetLineEnd is where the line holding offset ends, before its line ending, or the end of
+// source. A line ends where LineFeeds ends one, at a CR LF, a line feed or a lone carriage return.
 func snippetLineEnd(source string, offset int) int {
-	if next := strings.IndexByte(source[offset:], '\n'); next >= 0 {
+	if next := strings.IndexAny(source[offset:], "\r\n"); next >= 0 {
 		return offset + next
 	}
 	return len(source)

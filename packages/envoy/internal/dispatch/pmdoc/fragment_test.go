@@ -641,6 +641,42 @@ func TestASearchSnippetsRunOfBlocksEndsItsLinesAsTheDisplayReadDoes(t *testing.T
 	}
 }
 
+// A search snippet cut from a code block ends its lines where the display read ends them, at a CR
+// LF, a line feed or a lone carriage return (LineFeeds). In the first a lone carriage return ends
+// the opening line of a fence indented two columns, and the snippet is that line, its carriage
+// return and the line of the match: a line read on to the first line feed would hold `first` and
+// leave out `middle`, a code text the source does not draw. In the second the lines end in CR LF,
+// and the snippet ends before the CR LF that ends the line of the match. Each headline is a window
+// of its source's words with the match marked.
+func TestASearchSnippetInACodeBlockEndsItsLinesAsTheDisplayReadDoes(t *testing.T) {
+	t.Parallel()
+	marked := snippetStart + "zqai" + snippetStop
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
+	for _, test := range []struct{ name, source, headline, want string }{
+		{
+			name:     "an indented fence a lone carriage return opens",
+			source:   "Before" + words.String() + "\n\n  ```\rfirst\nmiddle\n  last zqai" + words.String() + "\n  ```\n\nAfter.",
+			headline: "last " + marked + words.String(),
+			want:     "  ```\r  last " + marked + words.String(),
+		},
+		{
+			name:     "CR LF line endings",
+			source:   "Before" + words.String() + "\r\n\r\n```\r\nfirst\r\nlast zqai" + words.String() + " rest\r\n```\r\n\r\nAfter.",
+			headline: "last " + marked + words.String(),
+			want:     "```\r\nlast " + marked + words.String() + " rest",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
+			}
+		})
+	}
+}
+
 // A search snippet draws code only at a place its source draws code: a code text the source
 // draws elsewhere is no place of its own. In the first source the fence line stands inside a
 // block of HTML, so the display read draws no code in those lines, while text.CodeRanges reads a
