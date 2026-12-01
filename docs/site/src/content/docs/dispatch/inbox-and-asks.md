@@ -477,10 +477,14 @@ The strip's approval state depends on how many documents the request lists:
 - Once all documents are approved at the listed versions, the strip shows the first document's
   approval chip.
 
-The strip's controls always fit on the screen, down to 320 px. Where the line has no room for
-everything, the item's issue is cut first: its title, then its key, each ending in an ellipsis,
-down to the key's first three characters, as in "INF…".
-Only then is the approval state cut: its words end in an ellipsis, and a version it names stays
-whole, as in "Verifi… v12" or "Appro… v3". A screen reader still reads every word in full.
+The strip's controls always fit on the screen, down to 320 px, and no letter is drawn cut.
+Where the line has no room for everything, the item's issue gives way first: its title, then
+its key, each ending in an ellipsis, down to the key's first three characters, as in "INF…".
+A key of five characters or fewer, such as "TSK-4", stays whole.
+Only then does the approval state give way: its words end in an ellipsis after at least their
+first letter, and a version it names stays whole, as in "Verifi… v12" or "Appro… v3".
+Where the words have no room for their first letter and an ellipsis, they are hidden and the
+version stands alone, as in "v2". A chip of one document, which names no version, keeps at
+least "A…". A screen reader still reads every word in full.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.

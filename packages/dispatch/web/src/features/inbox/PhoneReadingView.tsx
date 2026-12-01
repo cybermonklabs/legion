@@ -39,7 +39,8 @@ export interface PhoneMore {
  *  the list's row names it, on one line that ends in an ellipsis. Its flex basis of 0 gives it
  *  only the room the strip leaves beside the mark, so it gives way first. An ask's title keeps,
  *  as its minimum, the width of its key's first three characters and an ellipsis in the key's
- *  own type ("INF…", `AskOwnerLink`'s `StripTitle`), and only then does the mark give way
+ *  own type ("INF…"), or a key of five characters or fewer whole ("TSK-4"; `AskOwnerLink`'s
+ *  `StripTitle`), and only then does the mark give way
  *  (dispatch://INFRA-6757/comment/d2a302b4-10de-4a13-b033-d65b36882f83). Beside a whole
  *  "Verification v12" a ten-character key has 42.4 px at 390 px, 12.4 px at 360 px and none at
  *  320 px (builds Job e2e-rows-99kzk), so the mark stays whole at 390 px and gives way below it.
