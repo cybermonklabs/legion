@@ -1,6 +1,7 @@
 package fixturegit
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -380,7 +383,9 @@ func CopyTree(tb testing.TB, from, to string) {
 	}
 }
 
-// copyFile copies the regular file from to to, which must not exist yet, with its mode.
+// copyFile copies the regular file from to to, which must not exist yet, with its mode. It writes
+// through programfile.Write, since a copied file can be one a test then runs (a hook of the
+// repository), and a fork beside a plain write would hold its write descriptor at that run.
 func copyFile(tb testing.TB, from, to string) {
 	tb.Helper()
 	info, err := os.Lstat(from)
@@ -391,15 +396,7 @@ func copyFile(tb testing.TB, from, to string) {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	file, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
-	if err != nil {
-		tb.Fatal(err)
-	}
-	_, err = file.Write(content)
-	if closed := file.Close(); err == nil {
-		err = closed
-	}
-	if err != nil {
+	if err := programfile.Write(to, os.O_EXCL, info.Mode().Perm(), bytes.NewReader(content)); err != nil {
 		tb.Fatal(err)
 	}
 }
