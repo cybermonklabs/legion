@@ -11,14 +11,13 @@
 #   - walk-to-the-second-review-with-dispatch-up: planning, implementing and testing complete, a
 #     person's review requests changes, and implementing and testing complete again; each of those
 #     completions reads its handoff record from Dispatch, so Dispatch is up for them;
-#   - a-phase-moves-while-dispatch-is-down: with the Dispatch process stopped the second review
-#     approves, the architect signs off, the retro completes and GitHub merges the pull request, so
-#     the issue reaches merging with its close queued, since a close lands only when Dispatch
-#     shows the issue done (R20 and R24 of dispatch://INFRA-3320); control: `dispatch steps` then
-#     exits non-zero naming the unreachable server, and the daemon's outbox holds the issue's step
-#     records unfinished; Dispatch started on the same database, the close lands, the issue
-#     reaches done, and the records of those four steps reach Dispatch, each ended, within the
-#     outbox's longest backoff and one lease;
+#   - a-phase-moves-while-dispatch-is-down: The second review approves, the architect signs off
+#     and the retro completes with Dispatch stopped. `dispatch steps` then exits non-zero naming
+#     the unreachable server, and the daemon's outbox holds unfinished step records. The three
+#     ended records must appear within the outbox's longest backoff and one lease after Dispatch
+#     restarts on the same database. Then the merge runs, with the merger's start reading the
+#     design approval from Dispatch. The issue reaches done, and the ended merge record must
+#     appear within the same bound after the merge.
 #   - walk-to-done-with-one-failed-review: `dispatch steps --issue <KEY>` prints the header
 #     `<KEY>: 10 steps in 1 tasks`, the line `task default needs …` of the default plan, and one
 #     line for each run (steps 1 to 5, the review and the implementing and testing before it twice,
