@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `dispatch-openapi-v2.json` describes the `/api/v2` routes and members that this change adds for
+  what `main` added to `/api/v1` after the freeze: the handoff-bodies,
+  spec-form, comment-follower, spec-check-results and spec-sources routes, `resolved_priority`
+  and `priority_from` on each ask row, `origins` on `MeV2`, `spec_form` on the approval request,
+  and `as_of` on the 24 reads that answer at a past time. Each member such a read can leave out
+  at a cut is optional in the `/api/v2` document alone. So seven schemas of that document, and
+  the seven type aliases of `@legion/contracts/dispatch-api-v2` they generate, are renamed:
+  `AskThread` to `AskThreadV2`, `IssueSummary` to `IssueSummaryV2`, `PageOfIssueSummary` to
+  `PageOfIssueSummaryV2`, `PageOfShapedComment` to `PageOfCommentV2`, `SearchQueryReading` to
+  `SearchQueryReadingV2`, `SearchResult` to `SearchResultV2` and `SessionAnswer` to
+  `SessionAnswerV2`. `AskWriteV2` does not change, and the schemas of `dispatch-openapi.json`
+  do not change, so `@legion/contracts` keeps the seven names.
+time: 2026-11-30T20:25:20Z
+custom:
+    Issue: pr6467

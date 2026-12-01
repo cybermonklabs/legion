@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Dispatch's `/api/v2` serves a project's spec sources (dispatch://INFRA-6278):
+  Dispatch's `/api/v2` serves a project's spec sources:
   `GET /api/v2/projects/{key}/spec-sources`, which pages them in `{items, total, limit, offset}`,
   and `PUT` and `DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}`, each from the code
   its `/api/v1` route runs: the proof that the GitHub App reads the repository and that the
@@ -12,4 +12,4 @@ body: |-
   successors.
 time: 2026-12-01T09:00:00Z
 custom:
-    Issue: infra-6278-spec-sources-v2
+    Issue: pr6467

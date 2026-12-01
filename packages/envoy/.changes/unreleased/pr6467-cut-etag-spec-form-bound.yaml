@@ -12,4 +12,4 @@ body: |-
   `400 INVALID_QUERY` on both versions. It answered `500`.
 time: 2026-12-01T05:00:00Z
 custom:
-    Issue: infra-6278-cut-etag-spec-form-bound
+    Issue: pr6467

@@ -5,4 +5,4 @@ body: |-
   /api/v2/projects/{key}/spec-check-results` beside the `/api/v1` results write.
 time: 2026-11-30T20:25:20Z
 custom:
-    Issue: infra-6278-as-of-words
+    Issue: pr6467

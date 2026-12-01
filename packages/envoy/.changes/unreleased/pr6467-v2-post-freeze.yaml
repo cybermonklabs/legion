@@ -1,21 +1,26 @@
 kind: Added
 body: |-
-  Dispatch's `/api/v2` carries what `main` added to `/api/v1` after the `/api/v2` freeze
-  (dispatch://INFRA-6278). New routes: `GET /api/v2/issues/{key}/handoffs/bodies`,
+  Dispatch's `/api/v2` carries more of what `main` added to `/api/v1` after the `/api/v2` freeze.
+  New routes: `GET /api/v2/issues/{key}/handoffs/bodies`,
   `GET /api/v2/artifacts/{id}/spec-form`, `PUT` and `DELETE
   /api/v2/comments/{id}/followers/{session_id}` (the `PUT` answers `200 {session_id, since}`),
   and `POST` and `GET /api/v2/projects/{key}/spec-check-results`, each from the code its
   `/api/v1` route runs. A CI run's results token reaches `POST
   /api/v2/projects/{key}/spec-check-results` and no other `/api/v2` route, from the one
-  `ResultsScope` statement of the `/api/v1` route file, and that write answers any other
-  credential `403 RESULTS_SCOPE_REQUIRED` before it reads the body. Each `/api/v2` read of an ask
+  `ResultsScope` statement of the `/api/v1` route file. Before it reads the body, that write
+  refuses a read-only token `403 READ_ONLY_TOKEN`; a results token on any project but its own,
+  and any other token scoped to one project on a missing project or a private project it does
+  not name, `403 PROJECT_SCOPE`; any other caller on a missing project `404 PROJECT_NOT_FOUND`;
+  and every other credential `403 RESULTS_SCOPE_REQUIRED`. Each `/api/v2` read of an ask
   carries `resolved_priority` and `priority_from`, and `sort=priority` on `GET /api/v2/asks`
   orders by the resolved priority. `GET /api/v2/me` names `origins`, and `POST
   /api/v2/artifacts/{id}/approval-requests` answers `spec_form`. The 24 `/api/v2` reads whose
   `/api/v1` rows answer `as_of` answer it too, with `Dispatch-As-Of` and
   `Dispatch-As-Of-Absent`, and both versions answer `400 INVALID_AS_OF` and `409
   AS_OF_SEARCH_NOT_FILLED`. A `GET /api/v2/search-results` line in the access log names
-  `search_key` and `search_shape`.
+  `search_key` and `search_shape`. Four other post-freeze changes come to `/api/v2` in a
+  later change: the last-activity thread pages, the `scopes` member of an approval,
+  `exclude_types` on the two event logs and `pull_request` on `GET /api/v2/issues/{key}`.
 time: 2026-11-30T20:25:20Z
 custom:
-    Issue: infra-6278-v2-post-freeze
+    Issue: pr6467
