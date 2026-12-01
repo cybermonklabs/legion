@@ -167,15 +167,11 @@ func (d *leftDispatch) ReleaseClaim(_ context.Context, key string) error {
 	return nil
 }
 
-func (d *leftDispatch) SetStatus(_ context.Context, key, status string) (dispatch.Issue, error) {
+func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.statuses[key] = status
-	return dispatch.Issue{Key: key, Status: status}, nil
-}
-
-func (d *leftDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
+	d.statuses[issue.Key] = status
+	return dispatch.Issue{Key: issue.Key, Status: status}, nil
 }
 
 // takes is session claiming issue, as `dispatch claim` run as that session does; a claim Dispatch

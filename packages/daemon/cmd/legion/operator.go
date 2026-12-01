@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -137,8 +137,8 @@ func (c *operatorCall) connect() (operator, bool) {
 }
 
 // send makes one request of the daemon and reports its answer: a 2xx is handed to print, and
-// anything else is the daemon's refusal, printed with its status and sentence, and the command
-// fails.
+// anything else is the daemon's refusal, printed with its status, its code when it carries one,
+// and its sentence (refusal), and the command fails.
 func (c *operatorCall) send(ctx context.Context, op operator, method, path string, body any, print func(io.Writer, []byte) error) int {
 	_, answer, ok := c.request(ctx, op, method, path, body)
 	if !ok {
@@ -148,8 +148,8 @@ func (c *operatorCall) send(ctx context.Context, op operator, method, path strin
 }
 
 // request makes one request of the daemon and answers its 2xx status and body. A request that got
-// no answer, or an answer outside 2xx — the daemon's refusal, with its status and sentence — is
-// reported and answers false.
+// no answer, or an answer outside 2xx — the daemon's refusal, with its status, its code when it
+// carries one, and its sentence (refusal) — is reported and answers false.
 //
 // It runs under the command's --wait, which bounds the whole call rather than this one request
 // (bound). What it asks for may wait on the runtime — a suspend or stop waits out the worker's
@@ -260,17 +260,27 @@ func daemonURL() string {
 	return "http://127.0.0.1:" + port
 }
 
-// refusal is an answer outside 2xx as the operator reads it: the status, and the sentence the
-// daemon's `{"error"}` body carries — or the body itself when it carries none, so nothing the
-// daemon said is lost.
+// refusal is an answer outside 2xx as the operator reads it: the status; the code beside it, in
+// parentheses, when the body carries one, as a coded refusal does (api.Failure, `{"code",
+// "error"}`); and the sentence the body's `error` carries — or the body itself when it carries
+// none, so nothing the daemon said is lost. `the daemon answered 409 Conflict (ISSUE_CHANGED): …`
+// is a coded refusal, and a script that retries one reads the code there. A sentence-only refusal
+// (claim.Refusal, the `{"error"}` of the claim and operator routes) and a body that is not JSON
+// name no code, so they print the status and the sentence or the body alone.
 func refusal(status int, body []byte) string {
-	refused := legionclaim.Refusal{Status: status}
-	if err := json.Unmarshal(body, &refused); err != nil || refused.Message == "" {
-		refused.Message = strings.TrimSpace(string(body))
+	var refused api.Failure
+	if err := json.Unmarshal(body, &refused); err != nil {
+		refused = api.Failure{}
 	}
-	answered := fmt.Sprintf("the daemon answered %d %s", refused.Status, http.StatusText(refused.Status))
-	if refused.Message == "" {
+	if refused.Error == "" {
+		refused.Error = strings.TrimSpace(string(body))
+	}
+	answered := fmt.Sprintf("the daemon answered %d %s", status, http.StatusText(status))
+	if refused.Code != "" {
+		answered += " (" + refused.Code + ")"
+	}
+	if refused.Error == "" {
 		return answered
 	}
-	return answered + ": " + refused.Message
+	return answered + ": " + refused.Error
 }

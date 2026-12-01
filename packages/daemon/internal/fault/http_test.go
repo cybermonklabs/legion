@@ -100,6 +100,9 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 	}{
 		{fault.DispatchStatus, 409, "PARENT_CONTENDED", "retry", fault.Transient},
 		{fault.DispatchStatus, 409, "ISSUE_CHANGED", "retry", fault.Transient},
+		{fault.DispatchStatusAt, 409, "ISSUE_CHANGED", "read again", fault.CallerFault},
+		{fault.DispatchStatusAt, 409, "PARENT_CONTENDED", "retry", fault.Permanent},
+		{fault.DispatchStatusAt, 400, "ISSUE_CHANGED", "not a conflict", fault.Permanent},
 		{fault.DispatchStatus, 409, "ISSUE_CLOSED", "closed", fault.Permanent},
 		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "labels_add"`, fault.Transient},
 		{fault.DispatchStatus, 400, "INVALID_JSON", `unknown field "expected_sequence"`, fault.Transient},
@@ -129,6 +132,7 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 	}
 	unknown := errors.New("decode error")
 	checkFault(t, fault.Dispatch(fault.DispatchStatus, unknown), fault.DispatchBoundary, fault.DispatchStatus, fault.Transient, fault.UnknownCode, unknown)
+	checkFault(t, fault.Dispatch(fault.DispatchStatusAt, unknown), fault.DispatchBoundary, fault.DispatchStatusAt, fault.Transient, fault.UnknownCode, unknown)
 }
 
 func TestTheGitHubPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
