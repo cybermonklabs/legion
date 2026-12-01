@@ -72,7 +72,6 @@ func transport() http.RoundTripper { return httpsOnly{httpTransport} }
 // pinned release's size, so a release is never refused, and a server that sends without end is.
 const (
 	bunMaxBytes      = 256 << 20
-	ghMaxBytes       = 128 << 20
 	nodeMaxBytes     = 256 << 20
 	yqMaxBytes       = 128 << 20
 	manifestMaxBytes = 1 << 20
