@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The secrets broker's release (`POST /v1/grants/{id}/values`) now names each held-back secret's
+  kind `variables`, and `GET /v1/settings` lists the declared `kinds` with their variables.
+  `agent-secrets` puts each airlock placeholder in its kind's variables and in its own shell-named
+  variable (filling `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` from an
+  AWS key pair's slots), accepts `NAME=VARIABLE` with exit-2 refusals for forms it cannot carry out,
+  drops inherited values of those variables and granted names, and appends `GIT_CONFIG_*` pairs
+  giving git the run's proxy for each bound host and a credential helper answering the run's
+  placeholder for a GitHub grant.
+time: 2026-12-01T20:14:10Z
+custom:
+    Issue: airlock-kind-variables-git-pairs
