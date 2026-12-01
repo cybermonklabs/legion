@@ -537,10 +537,11 @@ type readCommand struct {
 
 // startMark is one start command as its connection's reader read it: received, the moment the
 // reader read it, which the bound of its wait for its role's gh files counts from; stopped, a
-// channel of this start's own that a stop of its generation read after it closes; and
-// connectionEnded, the connection's own channel, which its reader closes when the connection ends
-// (credentialEnded). The zero mark is a start no connection read, as a test's own call is: no stop
-// and no connection's end ends its wait, and a credential it names is past its bound at once.
+// channel of this start's own that a stop of its generation read after it, one Validate admits,
+// closes; and connectionEnded, the connection's own channel, which its reader closes when the
+// connection ends (credentialEnded). The zero mark is a start no connection read, as a test's own
+// call is: no stop and no connection's end ends its wait, and a credential it names is past its
+// bound at once.
 type startMark struct {
 	received        time.Time
 	stopped         chan struct{}
@@ -551,8 +552,9 @@ type startMark struct {
 // to handle one at a time. The reader (read) never waits for serve: it queues each frame and reads
 // the next, so a stop is read at once whatever serve is working on and whatever is queued before
 // it (a start that waits for its role's gh files, a workspace read behind that start). It marks
-// each start as it reads it (startMark), and a stop closes the mark of each start of its generation
-// read before it, which ends that start's wait. When a read fails, as it does once the connection
+// each start as it reads it (startMark), and a stop that Validate admits closes the mark of each
+// start of its generation read before it, which ends that start's wait; a stop it refuses closes
+// none, as manager.stop refuses it in turn. When a read fails, as it does once the connection
 // ends, the reader closes ended, which ends the wait of every start of the connection still
 // waiting, since that start's sender is gone. The marks are this connection's alone: an answered
 // start's mark is dropped (answered), a stop drops those it closed, and the queue ends with its
@@ -590,6 +592,11 @@ func (q *commandQueue) read(reader *shimwire.Reader, decoded func(shimwire.Frame
 			next.mark = startMark{received: time.Now(), stopped: make(chan struct{}), connectionEnded: q.ended}
 			q.starts[command.Generation] = append(q.starts[command.Generation], next.mark.stopped)
 		case shimwire.LauncherStop:
+			// A stop the launcher refuses (Validate: no id, no generation, or a grace of no time)
+			// stops nothing when its turn comes (manager.stop), so it ends no start's wait either.
+			if command.Validate() != nil {
+				break
+			}
 			for _, stopped := range q.starts[command.Generation] {
 				close(stopped)
 			}
@@ -625,13 +632,13 @@ func (q *commandQueue) next() readCommand {
 }
 
 // queuedStops takes every frame serve has not taken out of the queue and returns the stops among
-// them, in the order they were read.
+// them that Validate admits, in the order they were read: a stop it refuses stops nothing.
 func (q *commandQueue) queuedStops() []shimwire.LauncherStop {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var stops []shimwire.LauncherStop
 	for _, next := range q.frames {
-		if stop, ok := next.frame.(shimwire.LauncherStop); ok {
+		if stop, ok := next.frame.(shimwire.LauncherStop); ok && stop.Validate() == nil {
 			stops = append(stops, stop)
 		}
 	}

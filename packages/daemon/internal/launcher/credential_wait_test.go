@@ -466,6 +466,60 @@ func TestAStopTheReaderDecodedAsServeReturnsEndsItsGeneration(t *testing.T) {
 	})
 }
 
+// A stop the launcher refuses ends no start's wait: a start waits for its credential, and the
+// daemon sends two stops of its generation with a grace of no time, which Validate refuses. The
+// case writes the start's credential only once the reader has decoded the second stop, so the
+// reader has handled the first in full before the wait can find the credential. The start then
+// starts, each stop is refused as malformed, and the same start sent again is answered with the
+// start it got, not with a refusal as stopped.
+func TestAStopTheLauncherRefusesEndsNoStartsWait(t *testing.T) {
+	t.Parallel()
+	token := ownToken("launcher-token")
+	end := listenForLauncher(t, token)
+	managers, err := newManagers(Config{Connect: "tcp://" + end.Addr().String(), Token: token, Sandbox: "legion-legion-legion-208",
+		Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t), Stderr: &lockedBuffer{}, StopGrace: time.Second}, &pidGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := managers[0]
+	t.Cleanup(m.stopActive)
+	second := make(chan struct{})
+	m.frameDecoded = func(frame shimwire.Frame) {
+		if stop, ok := frame.(shimwire.LauncherStop); ok && stop.ID == "stop-2" {
+			close(second)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = m.serve(ctx, end.Addr().String()) }()
+	conn := acceptRole(t, end)
+	conn.acknowledge()
+	root := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+	start := shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "touch " + marker + "; exec sleep 600"},
+		Env:              []string{"LEGION_GH_OWNERS_DIR=" + root, "LEGION_WORKSPACE=" + filepath.Join(t.TempDir(), "workspace")},
+		GitHubCredential: credentialFor("ghs_review", 10*time.Minute)}
+	conn.send(start)
+	for _, id := range []string{"stop-1", "stop-2"} {
+		conn.send(shimwire.LauncherStop{ID: id, Generation: 1, GraceMs: 0})
+	}
+	testwait.Receive(t, "the reader's decode of the second refused stop", second)
+	writeHosts(t, root, "ghs_review", "review")
+	if got, ok := conn.reply().(shimwire.LauncherStartResult); !ok || !got.OK || got.ID != start.ID {
+		t.Fatalf("the start's answer = %#v, want it started once its credential was in its gh files", got)
+	}
+	for _, id := range []string{"stop-1", "stop-2"} {
+		if got, ok := conn.reply().(shimwire.LauncherStopResult); !ok || got.OK || got.ID != id || !strings.Contains(got.Error, "graceMs is 0") {
+			t.Fatalf("the answer to %s = %#v, want its refusal naming its graceMs", id, got)
+		}
+	}
+	conn.send(start)
+	if got, ok := conn.reply().(shimwire.LauncherStartResult); !ok || !got.OK || got.ID != start.ID {
+		t.Fatalf("the same start sent again = %#v, want the start it got, not a refusal as stopped", got)
+	}
+	testwait.Eventually(t, "the started child to run", func() bool { _, err := os.Stat(marker); return err == nil })
+}
+
 // credentialExpiry is the expiry every case's hosts.yml names; nothing reads it.
 var credentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 
