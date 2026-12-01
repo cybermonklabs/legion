@@ -2,6 +2,7 @@
 go.work
 go.work.sum
 packages/daemon/**
+packages/envoy
 packages/envoy/go.mod
 packages/envoy/internal/cipher/proxyrules/**
 packages/envoy/internal/fold/**

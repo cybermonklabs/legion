@@ -393,8 +393,11 @@ func TestRunRefusesInvalidSelections(t *testing.T) {
 func TestPackageListingKeepsTestEmbedsAndTags(t *testing.T) {
 	root := t.TempDir()
 	module := filepath.Join(root, "mod")
-	if err := os.Mkdir(module, 0o755); err != nil {
-		t.Fatal(err)
+	// go list names directories that exist, which the listing resolves.
+	for _, dir := range []string{"mod/check", "mod-other/packages"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.com/mod\n"), 0o600); err != nil {
 		t.Fatal(err)

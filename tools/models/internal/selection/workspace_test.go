@@ -97,6 +97,51 @@ func TestUsedModulePinsSelectModel(t *testing.T) {
 	}
 }
 
+// The go.work replaces lib at every version, so Go reads neither target of
+// app's go.mod replacements of lib. Go decides that, not the walk, so the
+// target that exists, shadowed, selects the model by its pins as any target
+// does (a selection too many), and the one that does not exist, gone, selects
+// it by a change that creates it, in which Go then decides too.
+func TestEveryTargetOfAMembersReplacementSelectsModel(t *testing.T) {
+	root := t.TempDir()
+	for name, text := range map[string]string{
+		"go.work":                  "go 1.23\n\nuse ./app\n\nreplace example.com/lib => ./fork\n",
+		"app/go.mod":               "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\nreplace example.com/lib v1.2.3 => ../shadowed\nreplace example.com/lib v1.2.4 => ../gone\n",
+		"app/checks/check_test.go": "package checks\nimport(\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T){lib.F()}\n",
+		"fork/go.mod":              "module example.com/lib\ngo 1.23\n",
+		"fork/lib.go":              "package lib\nfunc F(){}\n",
+		"shadowed/go.mod":          "module example.com/lib\ngo 1.23\n",
+		"shadowed/lib.go":          "package lib\nfunc F(){}\n",
+	} {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	model := Model{Model: manifest.Model{ID: "example", Dir: "models/example", GoTests: []manifest.GoTest{{Module: "app", Package: "checks"}}}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"fork/lib.go", 1}, // compiled package control
+		{"shadowed/go.mod", 1},
+		{"shadowed/lib.go", 0}, // compiled by no test of the model
+		{"gone", 1},
+		{"gone/go.mod", 1},
+		{"gone/lib.go", 1},
+		{"elsewhere/go.mod", 0},
+	} {
+		packages := &Packages{Root: root, Run: checker.Capture}
+		var stderr bytes.Buffer
+		if got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, packages.List, &stderr); len(got) != tc.want || stderr.Len() != 0 {
+			t.Errorf("a change to %s selected %d models, want %d; stderr=%s", tc.path, len(got), tc.want, &stderr)
+		}
+	}
+}
+
 // A pin that is a link, other/go.mod -> ../pins/mid.mod -> other.mod, is read
 // by Go at its target, so a change there or to the link on the way selects the
 // model as a change to the pin does; the test's own module's pin is held to

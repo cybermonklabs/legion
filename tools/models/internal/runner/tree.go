@@ -148,7 +148,14 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 				return "", err
 			}
 		}
-		if err := workspace.Write(tree, tree); err != nil {
+		// The tree holds the members' go.mod files as the checkout does, so Go
+		// applies their replacements itself; Mirror points the absolute ones
+		// at the tree.
+		err := workspace.Write(tree, tree)
+		if err == nil {
+			err = workspace.Mirror(ctx, tree)
+		}
+		if err != nil {
 			os.RemoveAll(tree)
 			return "", err
 		}

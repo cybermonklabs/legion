@@ -225,6 +225,12 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 			for _, input := range workspace.Inputs {
 				paths = append(paths, readPath{input, "Go replacement path"})
 			}
+			// The walk reads where a replacement target is missing too, and a
+			// change there can make it a module of the workspace; like any
+			// missing read, it is covered by its nearest existing directory.
+			for _, missing := range workspace.Missing {
+				paths = append(paths, readPath{missing, "Go replacement target"})
+			}
 		}
 	}
 	return paths, nil

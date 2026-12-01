@@ -61,90 +61,14 @@ func TestWorkspaceBoundaryAndClosureControls(t *testing.T) {
 	}
 }
 
-// The root go.work is part of the build: a module it uses reaches the closure
-// although no go.mod replaces it, and its replacement stands over the go.mod
-// replacement of the same module, as Go applies it.
-func TestWorkspaceReadsGoWorkUseAndReplace(t *testing.T) {
-	root := t.TempDir()
-	put(t, root, "app/go.mod", "module example.com/app\ngo 1.22\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
-	put(t, root, "lib/go.mod", "module example.com/lib\ngo 1.23\n")
-	put(t, root, "fork/go.mod", "module example.com/forked\ngo 1.25\n")
-	put(t, root, "other/go.mod", "module example.com/other\ngo 1.24\n")
-	put(t, root, "go.work", "go 1.23\n\nuse (\n\t./app\n\t./other\n)\n\nreplace example.com/lib => ./fork\n")
-	w, err := Workspace(t.Context(), root, "app")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"app", "other", "fork"}; !slices.Equal(w.Directories, want) || w.Go != "1.25" {
-		t.Fatalf("closure %v at go %s, want %v at the highest version 1.25", w.Directories, w.Go, want)
-	}
-	tree := t.TempDir()
-	if err := w.Write(tree, "/scratch"); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(tree, "go.work"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(data)
-	for _, want := range []string{"\"/scratch/app\"", "\"/scratch/other\"", "\"/scratch/fork\"", "replace \"example.com/lib\" => \"/scratch/fork\""} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the scratch workspace lacks %s:\n%s", want, text)
-		}
-	}
-	if strings.Contains(text, "/scratch/lib") {
-		t.Errorf("the scratch workspace keeps the replacement the go.work stands over:\n%s", text)
-	}
-}
+// libTest logs the value of example.com/lib that app's build reads.
+const libTest = "package app\nimport (\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T) { t.Log(\"value\", lib.Value) }\n"
 
-// Go looks a module version up in the go.work's replacements by its path and
-// version, then by its path alone, and reads a go.mod's replacement only when
-// the go.work has none. So a go.work replacement without a version stands over
-// every go.mod replacement of that path, and the go.mod's target is neither
-// read nor copied (measured: go test builds against ./fork although the
-// go.mod's ../gone does not exist). One with a version stands over that version
-// only, and Go reads the go.mod's replacement without a version for any other.
-func TestGoWorkReplacementStandsOverTheGoModReplacementsGoSkips(t *testing.T) {
-	for _, tc := range []struct {
-		name, work, mod string
-		refused         bool
-	}{
-		{"go.work without a version", "replace example.com/lib => ./fork", "replace example.com/lib v1.2.3 => ../gone", false},
-		{"go.work with a version", "replace example.com/lib v1.2.3 => ./fork", "replace example.com/lib => ../gone", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\n"+tc.mod+"\n")
-			put(t, root, "fork/go.mod", "module example.com/lib\ngo 1.23\n")
-			put(t, root, "go.work", "go 1.23\n\nuse ./app\n\n"+tc.work+"\n")
-			w, err := Workspace(t.Context(), root, "app")
-			if tc.refused {
-				if err == nil || !strings.Contains(err.Error(), "gone") {
-					t.Fatalf("a go.mod replacement Go reads for other versions, with a missing target, gives %v, want it refused", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("a go.mod replacement the go.work stands over is read: %v", err)
-			}
-			tree := t.TempDir()
-			if err := w.Write(tree, "/scratch"); err != nil {
-				t.Fatal(err)
-			}
-			data, err := os.ReadFile(filepath.Join(tree, "go.work"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if text := string(data); !slices.Equal(w.Directories, []string{"app", "fork"}) || !strings.Contains(text, "replace \"example.com/lib\" => \"/scratch/fork\"") || strings.Contains(text, "gone") {
-				t.Fatalf("closure %v and scratch workspace:\n%s\nwant app and fork, with the go.work replacement alone", w.Directories, text)
-			}
-		})
-	}
-}
+func libSource(value string) string { return "package lib\nconst Value = \"" + value + "\"\n" }
 
 // goTestValue runs app's TestLib under the workspace at work ("" for the one Go
 // finds above app), with env over the environment, and returns the value it
-// logs, or Go's error.
+// logs, or Go's error with root written as <root>.
 func goTestValue(t *testing.T, root, work string, env ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "go", "test", "-v", "-count=1", ".")
@@ -155,17 +79,138 @@ func goTestValue(t *testing.T, root, work string, env ...string) string {
 		value, _, _ = strings.Cut(value, "\n")
 		return value
 	}
-	return OneLine(string(out))
+	return strings.ReplaceAll(OneLine(string(out)), root, "<root>")
+}
+
+// goResolution says how Go resolves app's build under the workspace at work:
+// each module of the build list with its version and directory, then the
+// value app's TestLib logs, or Go's error, with root written as <root>.
+func goResolution(t *testing.T, root, work string, env ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-m", "-f", "{{.Path}} {{.Version}} {{.Dir}}", "all")
+	cmd.Dir = filepath.Join(root, "app")
+	cmd.Env = append(append(os.Environ(), "GOWORK="+work, "GOTOOLCHAIN=local", "GOFLAGS="), env...)
+	out, _ := cmd.CombinedOutput()
+	return strings.ReplaceAll(string(out), root, "<root>") + "value " + goTestValue(t, root, work, env...)
+}
+
+// treeOf copies the modules the walk reached into a scratch tree, as the
+// runner's copy plan does, with the links the walk passed through, and gives
+// the tree its go.work and points its copies of the members' go.mod files at
+// it, as the runner does.
+func treeOf(t *testing.T, root string, w GoWorkspace) string {
+	t.Helper()
+	tree := t.TempDir()
+	for _, directory := range w.Directories {
+		if err := os.CopyFS(filepath.Join(tree, directory), os.DirFS(filepath.Join(root, directory))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.CopyLinks(tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(tree, tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Mirror(t.Context(), tree); err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+// resolvesAsCheckout checks that Go resolves app's build in a scratch tree of
+// the workspace at root as it does in the checkout, where the resolution holds
+// want, and that the go.work the package listing writes, which reads the
+// modules in place, gives want too.
+func resolvesAsCheckout(t *testing.T, root string, want string, env ...string) {
+	t.Helper()
+	checkout := goResolution(t, root, "", env...)
+	if !strings.Contains(checkout, want) {
+		t.Fatalf("control: the checkout resolves as\n%s\nwant %q", checkout, want)
+	}
+	w, err := Workspace(t.Context(), root, "app")
+	if err != nil {
+		t.Fatalf("the walk of a workspace Go resolves: %v", err)
+	}
+	tree := treeOf(t, root, w)
+	if got := goResolution(t, tree, filepath.Join(tree, "go.work"), env...); got != checkout {
+		work, _ := os.ReadFile(filepath.Join(tree, "go.work"))
+		t.Errorf("the scratch tree resolves as\n%s\nwant as the checkout does\n%s\nwith go.work:\n%s", got, checkout, work)
+	}
+	listing := t.TempDir()
+	if err := w.Write(listing, root); err != nil {
+		t.Fatal(err)
+	}
+	if got := goResolution(t, root, filepath.Join(listing, "go.work"), env...); !strings.Contains(got, want) {
+		t.Errorf("the package listing's workspace resolves as\n%s\nwant %q", got, want)
+	}
+}
+
+// The root go.work is part of the build: a module it uses is a member
+// although no go.mod names it, and Go applies its replacement over the
+// go.mod replacement of the same module. The walk copies both targets, lib
+// too, which Go never reads, and the scratch tree resolves as the checkout.
+func TestWorkspaceReadsGoWorkUseAndReplace(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "app/go.mod", "module example.com/app\ngo 1.22\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
+	put(t, root, "app/app_test.go", libTest)
+	put(t, root, "lib/go.mod", "module example.com/lib\ngo 1.23\n")
+	put(t, root, "lib/lib.go", libSource("lib"))
+	put(t, root, "fork/go.mod", "module example.com/lib\ngo 1.25\n")
+	put(t, root, "fork/lib.go", libSource("fork"))
+	put(t, root, "other/go.mod", "module example.com/other\ngo 1.24\n")
+	put(t, root, "go.work", "go 1.24\n\nuse (\n\t./app\n\t./other\n)\n\nreplace example.com/lib => ./fork\n")
+	w, err := Workspace(t.Context(), root, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"app", "lib", "other", "fork"}; !slices.Equal(w.Directories, want) || w.Go != "1.25" {
+		t.Fatalf("closure %v at go %s, want %v at the highest version 1.25", w.Directories, w.Go, want)
+	}
+	resolvesAsCheckout(t, root, "value fork")
+}
+
+// A go.mod replacement whose target does not exist is left out of the walk,
+// and the path is recorded as missing, so a tree lacks it as the checkout
+// does. Go reads no such replacement where the go.work stands over it (with
+// or without a version) and builds; where Go reads it, it reports the
+// missing go.mod, in the tree as in the checkout.
+func TestGoWorkReplacementStandsOverTheGoModReplacementsGoSkips(t *testing.T) {
+	for _, tc := range []struct{ name, work, mod, want string }{
+		{"go.work without a version", "replace example.com/lib => ./fork", "replace example.com/lib v1.2.3 => ../gone", "value fork"},
+		{"go.work with a version", "replace example.com/lib v1.2.3 => ./fork", "replace example.com/lib => ../gone", "value fork"},
+		{"no go.work replacement", "", "replace example.com/lib => ../gone", "gone/go.mod: no such file or directory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\n"+tc.mod+"\n")
+			put(t, root, "app/app_test.go", libTest)
+			put(t, root, "fork/go.mod", "module example.com/lib\ngo 1.23\n")
+			put(t, root, "fork/lib.go", libSource("fork"))
+			put(t, root, "go.work", "go 1.23\n\nuse ./app\n\n"+tc.work+"\n")
+			w, err := Workspace(t.Context(), root, "app")
+			if err != nil {
+				t.Fatalf("a replacement whose target does not exist is refused: %v", err)
+			}
+			dirs := []string{"app"}
+			if tc.work != "" {
+				dirs = append(dirs, "fork")
+			}
+			if !slices.Equal(w.Directories, dirs) || !slices.Equal(w.Missing, []string{"gone"}) || !slices.Contains(w.Inputs, "gone") {
+				t.Fatalf("the walk reaches %v, missing %v, inputs %v; want %v, missing gone, and gone an input", w.Directories, w.Missing, w.Inputs, dirs)
+			}
+			resolvesAsCheckout(t, root, tc.want)
+		})
+	}
 }
 
 // The workspace Go builds has as members the test's module and the modules
 // the root go.work uses; a replacement's target is reached through its replace
 // line alone, and only a member's go.mod replacements apply. So the generated
-// workspace uses only the members and writes only their replacements, and the
-// walk reads and copies only the targets Go reads: not the target of a
-// non-member's replacement, which may not exist.
+// workspace uses only the members, and the walk reads and copies only the
+// targets of their replacements: not the target of a non-member's
+// replacement, which may not exist.
 func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
-	const test = "package app\nimport (\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T) { t.Log(\"value\", lib.Value) }\n"
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -176,9 +221,9 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			"go.work":    "go 1.23\n\nuse ./app\n\nreplace example.com/lib v1.2.3 => ./a\n",
 			"app/go.mod": "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.4\nreplace example.com/lib v1.2.4 => ../b\n",
 			"a/go.mod":   "module example.com/lib\ngo 1.23\n",
-			"a/lib.go":   "package lib\nconst Value = \"a\"\n",
+			"a/lib.go":   libSource("a"),
 			"b/go.mod":   "module example.com/lib\ngo 1.23\n",
-			"b/lib.go":   "package lib\nconst Value = \"b\"\n",
+			"b/lib.go":   libSource("b"),
 		}, "b", []string{"app", "b", "a"}},
 		{"a target's own replacement", map[string]string{
 			"go.work":      "go 1.23\n\nuse ./app\n",
@@ -194,7 +239,7 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			"go.work":    "go 1.23\n\nuse ./app\n",
 			"app/go.mod": "module example.com/app\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n",
 			"lib/go.mod": "module example.com/lib\ngo 1.23\nreplace example.com/unrelated => ../missing\n",
-			"lib/lib.go": "package lib\nconst Value = \"lib\"\n",
+			"lib/lib.go": libSource("lib"),
 		}, "lib", []string{"app", "lib"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -202,10 +247,7 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			for name, text := range tc.files {
 				put(t, root, name, text)
 			}
-			put(t, root, "app/app_test.go", test)
-			if got := goTestValue(t, root, ""); got != tc.want {
-				t.Fatalf("control: the original workspace builds with %q, want %q", got, tc.want)
-			}
+			put(t, root, "app/app_test.go", libTest)
 			w, err := Workspace(t.Context(), root, "app")
 			if err != nil {
 				t.Fatalf("the walk of a workspace Go builds: %v", err)
@@ -213,14 +255,7 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			if !slices.Equal(w.Directories, tc.dirs) {
 				t.Errorf("the walk reaches %v, want %v, the modules Go reads", w.Directories, tc.dirs)
 			}
-			tree := t.TempDir()
-			if err := w.Write(tree, root); err != nil {
-				t.Fatalf("the generated workspace: %v", err)
-			}
-			if got := goTestValue(t, root, filepath.Join(tree, "go.work")); got != tc.want {
-				data, _ := os.ReadFile(filepath.Join(tree, "go.work"))
-				t.Fatalf("the generated workspace builds with %q, want %q as the original does:\n%s", got, tc.want, data)
-			}
+			resolvesAsCheckout(t, root, "value "+tc.want)
 		})
 	}
 }
@@ -240,7 +275,7 @@ func fileProxy(t *testing.T) (env []string, sums string) {
 		t.Fatal(err)
 	}
 	z := zip.NewWriter(archive)
-	for name, text := range map[string]string{"go.mod": mod, "lib.go": "package lib\nconst Value = \"fork\"\n"} {
+	for name, text := range map[string]string{"go.mod": mod, "lib.go": libSource("fork")} {
 		w, err := z.Create("example.com/fork@v1.2.3/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -268,51 +303,94 @@ func fileProxy(t *testing.T) (env []string, sums string) {
 }
 
 // A member's go.mod replaces example.com/lib v1.2.3 with the module version
-// example.com/fork v1.2.3, and every other version with ../local. Go takes the
-// exact entry for v1.2.3 (measured: the build reads fork); in the generated
-// go.work the wildcard stands over every version of the go.mod's, so the exact
-// entry must be carried there too, or the test builds from ../local. Without a
-// local replacement of the module, Go reads the exact entry from the member's
-// go.mod, so the go.work carries none.
-func TestGeneratedWorkspaceKeepsAMembersModuleReplacement(t *testing.T) {
+// example.com/fork v1.2.3, and, in one case, every other version with
+// ../local. Go takes the exact entry for v1.2.3 (the build reads fork), from
+// the member's go.mod, which the tree copies as it is.
+func TestTreeResolvesAMembersModuleReplacement(t *testing.T) {
 	env, sums := fileProxy(t)
-	for _, tc := range []struct {
-		name, local string
-		carried     bool
-	}{
-		{"beside a local replacement of the module", "replace example.com/lib => ../local\n", true},
-		{"alone", "", false},
+	for _, tc := range []struct{ name, local string }{
+		{"beside a local replacement of the module", "replace example.com/lib => ../local\n"},
+		{"alone", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			put(t, root, "go.work", "go 1.23\n\nuse ./app\n")
 			put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\nreplace example.com/lib v1.2.3 => example.com/fork v1.2.3\n"+tc.local)
 			put(t, root, "app/go.sum", sums)
-			put(t, root, "app/app_test.go", "package app\nimport (\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T) { t.Log(\"value\", lib.Value) }\n")
+			put(t, root, "app/app_test.go", libTest)
 			put(t, root, "local/go.mod", "module example.com/lib\ngo 1.23\n")
-			put(t, root, "local/lib.go", "package lib\nconst Value = \"local\"\n")
-			if got := goTestValue(t, root, "", env...); got != "fork" {
-				t.Fatalf("control: the original workspace builds with %q, want fork", got)
-			}
-			w, err := Workspace(t.Context(), root, "app")
-			if err != nil {
-				t.Fatal(err)
-			}
-			tree := t.TempDir()
-			if err := w.Write(tree, root); err != nil {
-				t.Fatal(err)
-			}
-			data, err := os.ReadFile(filepath.Join(tree, "go.work"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := goTestValue(t, root, filepath.Join(tree, "go.work"), env...); got != "fork" {
-				t.Fatalf("the generated workspace builds with %q, want fork as the original does:\n%s", got, data)
-			}
-			if carried := strings.Contains(string(data), `"example.com/fork" v1.2.3`); carried != tc.carried {
-				t.Errorf("the generated workspace carries the module replacement: %t, want %t:\n%s", carried, tc.carried, data)
-			}
+			put(t, root, "local/lib.go", libSource("local"))
+			resolvesAsCheckout(t, root, "value fork", env...)
 		})
+	}
+}
+
+// Go looks a module version up in the go.work's replacements, then member by
+// member in the order of the use lines (replacementFrom in
+// cmd/go/internal/modload): a later member's replacement without a version
+// stands over an earlier member's exact one. And its eager check of the
+// members' replacements skips every replacement of a path the go.work
+// replaces (replacedByWorkFile), so two members' different targets for one
+// unused version build. The tree leaves each of those to Go.
+func TestTwoMembersReplacingOneModuleResolveAsGoDoes(t *testing.T) {
+	env, sums := fileProxy(t)
+	for _, tc := range []struct {
+		name, use, work, app, other, want string
+	}{
+		{"a module version, then a member's wildcard", "./app ./other", "",
+			"replace example.com/lib v1.2.3 => example.com/fork v1.2.3\n", "replace example.com/lib => ../local\n", "value local"},
+		{"a directory, then a member's wildcard", "./app ./other", "",
+			"replace example.com/lib v1.2.3 => ../a\n", "replace example.com/lib => ../local\n", "value local"},
+		{"two targets for an unused version, beside a go.work replacement", "./app ./other", "replace example.com/lib v1.2.3 => ./a\n",
+			"replace example.com/lib v1.9.9 => ../local\n", "replace example.com/lib v1.9.9 => ../b\n", "value a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, "go.work", "go 1.23\n\nuse ("+strings.ReplaceAll(" "+tc.use, " ", "\n\t")+"\n)\n\n"+tc.work)
+			put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\n"+tc.app)
+			put(t, root, "app/go.sum", sums)
+			put(t, root, "app/app_test.go", libTest)
+			put(t, root, "other/go.mod", "module example.com/other\ngo 1.23\n"+tc.other)
+			for _, name := range []string{"a", "b", "local"} {
+				put(t, root, name+"/go.mod", "module example.com/lib\ngo 1.23\n")
+				put(t, root, name+"/lib.go", libSource(name))
+			}
+			resolvesAsCheckout(t, root, tc.want, env...)
+		})
+	}
+}
+
+// A member's go.mod replaces modules with absolute paths in the repository.
+// The tree copies the go.mod as it is but for those paths, which go mod edit
+// -replace points at the tree's copies, so the tree builds from its own copy
+// of lib, not the checkout's. An absolute path outside the repository is
+// refused (TestWorkspaceBoundaryAndClosureControls).
+func TestTreePointsAMembersAbsoluteReplacementsAtTheTree(t *testing.T) {
+	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "go.work", "go 1.23\n\nuse ./app\n")
+	put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\nreplace example.com/lib v1.2.3 => "+filepath.Join(root, "lib")+"\nreplace example.com/unused => "+filepath.Join(root, "unused")+"\n")
+	put(t, root, "app/app_test.go", libTest)
+	put(t, root, "lib/go.mod", "module example.com/lib\ngo 1.23\n")
+	put(t, root, "lib/lib.go", libSource("lib"))
+	put(t, root, "unused/go.mod", "module example.com/unused\ngo 1.23\n")
+	resolvesAsCheckout(t, root, "value lib")
+	w, err := Workspace(t.Context(), root, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := treeOf(t, root, w)
+	data, err := os.ReadFile(filepath.Join(tree, "app", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"example.com/lib v1.2.3 => " + filepath.Join(tree, "lib"), "example.com/unused => " + filepath.Join(tree, "unused")} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the tree's app/go.mod lacks %q:\n%s", want, data)
+		}
 	}
 }
 

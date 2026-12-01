@@ -136,6 +136,25 @@ func TestLinkedGoModIsReadAtItsTarget(t *testing.T) {
 	}
 }
 
+// Validation walks every local replacement of the test's module, so where a
+// target does not exist, a change there can make it a module of the
+// workspace; like any missing read it is covered by its nearest existing
+// directory.
+func TestMissingReplacementTargetIsReadAtItsNearestDirectory(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	test["module"], test["package"] = "packages/example", "."
+	addComparison(f.model, "goAgrees", "replay")
+	f.write("packages/example/go.mod", "module example.com/example\ngo 1.23\nreplace example.com/lib => ../targets/gone\n")
+	f.write("packages/example/example_test.go", "package example\n")
+	f.write("packages/targets/README.md", "")
+	f.save()
+	reads := readGlobs(t, f.root)
+	if !slices.Contains(reads, validationRead{"packages/targets/**", "fixture", "Go replacement target"}) {
+		t.Errorf("reads %v lack packages/targets/**, where the walk found gone missing", reads)
+	}
+}
+
 func readGlobs(t *testing.T, root string) []validationRead {
 	t.Helper()
 	found, err := manifestReads(t.Context(), root)

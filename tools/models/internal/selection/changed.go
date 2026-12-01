@@ -113,9 +113,13 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				}
 				// The go.mod and go.sum of every module of the workspace, the
 				// test's own, each one the root go.work uses and each one a
-				// local replacement of those or of the go.work names, are part
-				// of the test's build list; Go reads no replacement in the
-				// go.mod of a module it reached through one. They are read
+				// local replacement in the root go.work or in one of those
+				// modules' go.mod files names, at any version, are read as
+				// part of the test's build list. Go decides which of those
+				// replacements apply, so a target Go never reads selects the
+				// model too: a selection too many, never one missed. Go reads
+				// no replacement in the go.mod of a module it reached through
+				// one, so a replacement there selects nothing. They are read
 				// where the kernel reads them, so a module under a linked
 				// directory selects the model there too, as its package does,
 				// and so does the target of a pin that is itself a link, with
@@ -137,6 +141,14 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 					}
 				}
 				if slices.ContainsFunc(workspace.Inputs, func(input string) bool { return paths[input] }) {
+					return true
+				}
+				// A target the checkout does not hold as a module is left out
+				// of the build, so a change that makes it one, at or under
+				// the path the walk found missing, selects the model.
+				if slices.ContainsFunc(workspace.Missing, func(missing string) bool {
+					return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(missing, p) })
+				}) {
 					return true
 				}
 				if slices.ContainsFunc(changed, func(p string) bool {
@@ -302,12 +314,21 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 		}
 		parts := strings.Split(line, "\t")
 		directory := parts[0]
-		if !filepath.IsAbs(directory) || !slices.ContainsFunc(workspace.Directories, func(local string) bool { return manifest.Within(filepath.Join(root, local), directory) }) {
+		if !filepath.IsAbs(directory) || !manifest.Within(root, directory) {
 			continue
 		}
+		// Go names a replacement's packages under the path the replacement
+		// names, which may pass through links, so each is taken where the
+		// kernel reads it, as the walk resolves it.
 		local, err := filepath.Rel(root, directory)
+		if err == nil {
+			local, err = workspace.Resolve(local)
+		}
 		if err != nil {
 			return nil, err
+		}
+		if !slices.ContainsFunc(workspace.Directories, func(module string) bool { return manifest.Within(module, local) }) {
+			continue
 		}
 		packages[local] = append(packages[local], parts[1:]...)
 	}
