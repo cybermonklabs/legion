@@ -113,8 +113,10 @@ A run refuses a case whose text has moved since the descriptors were built, and 
 `score_set.py` measures the relevance of Dispatch search results against a frozen labelled set.
 
 - `read-set` validates a frozen set and reports its query counts and agreement with the second judge.
+With `--show-prompt`, it checks that the selected set contains the query before reading the prompt or context. It does not read the second-judge sample.
 
 - `run` sends the set's queries to one Dispatch server in one search mode and saves the ranked answers.
+Before searching, it checks the URL, bearer file, mode, pace, output path, and local set.
 It retries a failed request once.
 A final HTTP 5xx response counts as a failed search and the runner continues.
 A final 4xx response, redirect, or transport error stops the run without writing an answer file.
@@ -139,8 +141,10 @@ Neither judge can share a model family with a model under test or with the other
 Bedrock IDs can include a numeric version suffix and a region prefix of `us.`, `eu.`, or `apac.`.
 Bedrock provider aliases use the same family table as bare model names, so `bedrock/qwen.qwen3-32b-v1:0` belongs to the Alibaba family.
 
-All four scoring commands check the judge selection before reading item metadata, writing artifacts, or searching.
-When judging is on, they also load the judge prompt and check the gateway URL and key before those operations.
+All four scoring commands validate their set, judge selection, and scoring inputs before reading result items, writing artifacts, or searching.
+They load the prompt for a Dispatch-backed set even with `--no-judge`.
+The exceptions are local scoring with the set's judge and a non-reference gate set with no published prompt, both with `--no-judge`.
+When judging is on, they also check the gateway URL and key.
 `--judge-workers` must be at least 1, including with `--no-judge`.
 
 To grade missing pairs, set the gateway URL with `--gateway-url` or `ANTHROPIC_BASE_URL`.
@@ -171,12 +175,16 @@ Every write to Dispatch uses the `dispatch` CLI, or the executable named by `DIS
 `run` saves answers only to the local path given by `--out`.
 `score` uploads each `--run LABEL=PATH` as `answers-<label>.jsonl.gz` to the set's issue unless you pass `--no-save`.
 It does not upload the baseline.
+When `score` uses a local set and uploads answers, it checks that the upload issue exists first.
 `production` uploads `answers-production-full.jsonl.gz` and `answers-production-keywords_only.jsonl.gz` to the set's issue.
+Before the first search, it checks the server URL, bearer file, pace, frozen set version, and baseline.
 It saves each mode as soon as that mode finishes, before starting the next one.
 `outcome` reads saved answers but does not upload them.
 Answers uploads create new versions without a precondition token.
 
-`gate` and its dry run validate the runs, then upload the original files to the set's issue before grading or scoring.
+`gate` and its dry run validate the runs and check that the change issue exists before uploading any answers.
+A dry run also checks that its record issue exists before uploading any answers.
+Both commands upload the original run files before grading or scoring.
 They use `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`, not the label in the saved run header.
 The change key is the lowercase `--issue` key, or the lowercase `--record-issue` key in a dry run.
 The side is `main`, `change`, or the step name, and the mode is `full` or `keywords_only`.
@@ -189,7 +197,8 @@ The gate does not upload any runs if an input run has missing queries or an inva
 A dry run writes `search-gate-dry-run.json` to the issue named by `--record-issue` instead.
 
 Each saved run and each baseline mode must have one answer line per query in the scored set.
-`score`, `outcome`, and `gate` (including a dry run) refuse a run with missing or extra queries.
+`score`, `outcome`, and `gate` (including a dry run) refuse a run with missing or extra queries before reading result items.
+`production` checks both baseline modes for missing or extra queries before searching.
 They print the offending query IDs to stderr, exit non-zero, and report no scores or verdict.
 A saved run's last request for each query must be HTTP 200 or 5xx.
 Otherwise, the reader refuses the run and reports each affected query ID with its last status or transport error class.

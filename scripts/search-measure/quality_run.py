@@ -2,8 +2,10 @@
 
 import gzip
 import http.client
+import io
 import json
 import math
+import os
 import sys
 import time
 import urllib.error
@@ -102,11 +104,23 @@ def baseline_label(mode):
 
 
 def read_baseline_answers(path) -> dict[str, SavedRun]:
+    return _read_baseline(path)
+
+
+def read_baseline_data(data):
+    """Read the baseline directly from a downloaded artifact."""
+    return _read_baseline(io.BytesIO(data))
+
+
+def _read_baseline(path):
     by_query = {}
     for number, row in _gzip_rows(path, "baseline"):
         qid, mode = row.get("id"), row.get("mode")
-        if not isinstance(qid, str) or mode not in (*MODES, "full_rerun"):
+        if not isinstance(qid, str) or not qid or mode not in (*MODES, "full_rerun"):
             raise RunRefused(f"baseline line {number}: expected a query id and mode")
+        if (not {"ts", "status", "took_ms", "degraded"} <= row.keys()
+                or (row["status"] is not None and type(row["status"]) is not int)):
+            raise RunRefused(f"baseline query {qid} ({mode}): invalid answer")
         attempts = by_query.setdefault(qid, {})
         if mode in attempts:
             raise RunRefused(f"baseline query {qid}: duplicate {mode} answer")
@@ -127,13 +141,37 @@ def read_baseline_answers(path) -> dict[str, SavedRun]:
                 for row in rows
             ]}
             if standing_request(line) is not None:
-                for rank, (key, owner) in enumerate(rows[-1]["results"], 1):
+                hits = rows[-1].get("results")
+                if not isinstance(hits, list) or any(
+                        not isinstance(hit, list) or len(hit) != 2 or not isinstance(hit[0], str)
+                        or (hit[1] is not None and not isinstance(hit[1], str)) for hit in hits):
+                    raise RunRefused(f"baseline query {qid} ({mode}): invalid results")
+                for rank, (key, owner) in enumerate(hits, 1):
                     kind, _, item_id = key.partition(":")
                     line["results"].append({"kind": "document" if kind == "doc" else kind,
                                             "id": item_id, "owner": owner, "rank": rank,
                                             "score": None, "block_id": None})
             run.lines.append(line)
     return runs
+
+
+def check_search_query(qid, text, filters):
+    if not qid:
+        raise RunRefused("set: query id is empty")
+    if not isinstance(text, str) or not isinstance(filters, dict):
+        raise RunRefused(f"query {qid}: expected text and filters")
+    unknown = filters.keys() - {"project"}
+    if unknown:
+        raise RunRefused(f"query {qid}: unknown filter {', '.join(sorted(unknown))}")
+    project = filters.get("project")
+    if project is not None and not isinstance(project, str):
+        raise RunRefused(f"query {qid}: expected a project string")
+    try:
+        text.encode("utf-8")
+        if project is not None:
+            project.encode("utf-8")
+    except UnicodeError as error:
+        raise RunRefused(f"query {qid}: cannot encode search parameters as UTF-8") from error
 
 
 def _run_input(path):
@@ -148,11 +186,7 @@ def _run_input(path):
         qid, text, filters = row.get("id"), row.get("text"), row.get("filters")
         if not isinstance(qid, str) or not qid or qid in seen:
             raise RunRefused(f"set line {number}: expected a unique query id")
-        if not isinstance(text, str) or not isinstance(filters, dict):
-            raise RunRefused(f"query {qid}: expected text and filters")
-        unknown = filters.keys() - {"project"}
-        if unknown:
-            raise RunRefused(f"query {qid}: unknown filter {', '.join(sorted(unknown))}")
+        check_search_query(qid, text, filters)
         seen.add(qid)
         queries.append((qid, text, filters))
     return version, queries
@@ -205,6 +239,42 @@ def _result(row, rank):
             "rank": rank, "score": row.get("rank"), "block_id": row.get("block_id")}
 
 
+def check_search_url(url, label):
+    try:
+        parts = urllib.parse.urlsplit(url)
+        valid = (parts.scheme in ("http", "https") and parts.hostname
+                 and parts.username is None and parts.password is None
+                 and not parts.query and not parts.fragment
+                 and (parts.port is None or parts.port > 0)
+                 and all("!" <= character <= "~" for character in url))
+    except ValueError:
+        valid = False
+    if not valid:
+        raise RunRefused(f"{label}: expected an HTTP(S) server URL")
+
+
+def read_search_token(path, label):
+    try:
+        token = Path(path).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError) as error:
+        raise RunRefused(f"{label}: cannot read bearer file {path}") from error
+    if not token:
+        raise RunRefused(f"{label}: bearer file is empty")
+    if not all("!" <= character <= "~" for character in token):
+        raise RunRefused(f"{label}: invalid bearer file contents")
+    return token
+
+
+def _check_output(path):
+    path = Path(path).resolve()
+    if not path.parent.is_dir():
+        raise RunRefused(f"--out: parent directory does not exist: {path.parent}")
+    if path.exists() and (not path.is_file() or not os.access(path, os.W_OK)):
+        raise RunRefused(f"--out: not a writable file: {path}")
+    if not path.exists() and not os.access(path.parent, os.W_OK | os.X_OK):
+        raise RunRefused(f"--out: cannot write to {path.parent}")
+
+
 def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, commit=None, settings=None,
             limit=50, retry_wait_s=10.0):
     if mode not in MODES:
@@ -215,12 +285,10 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
         raise RunRefused("limit must be an integer from 1 to 50")
     if settings is not None and not isinstance(settings, dict):
         raise RunRefused("settings: expected a JSON object")
+    check_search_url(base_url, "--url")
+    token = read_search_token(bearer_file, "--bearer-file")
+    _check_output(out_path)
     version, queries = _run_input(set_path)
-    token = Path(bearer_file).read_text(encoding="utf-8").strip()
-    if not token:
-        raise RunRefused("bearer file is empty")
-    if not base_url:
-        raise RunRefused("base URL is empty")
     dispatch = _SearchDispatch(base_url, token)
     header = {"label": label, "set_version": version, "mode": mode,
               "program_version": SEARCH_QUALITY_VERSION, "started_at": _now(),

@@ -120,7 +120,11 @@ class OutcomeTest(unittest.TestCase):
 
     def test_production_keeps_finished_mode_when_second_mode_stops(self):
         slug = "set-v1-jsonl-gz"
-        self.client.routes[self.artifacts] = [{"kind": "file", "slug": slug, "versions": [{"number": 1}]}]
+        self.client.routes[self.artifacts] = [
+            {"kind": "file", "slug": slug, "versions": [{"number": 1}]},
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"},
+        ]
+        self.client.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": PROMPT}
         self.client.routes[f"{self.artifacts}/{slug}/versions/1"] = self.set_file.read_bytes()
         bearer = self.directory / "bearer"
         bearer.write_text("stand-in-token\n", encoding="utf-8")
@@ -141,7 +145,8 @@ class OutcomeTest(unittest.TestCase):
               patch("score_set.ReadOnlyDispatch", return_value=self.client), patch("score_set.time"),
               patch("score_set.run_set", side_effect=run_mode),
               patch("score_set.write_artifact", side_effect=upload)):
-            _, err = self.invoke(["production", "--set-issue", ISSUE, "--model-under-test", "none", "--no-judge"],
+            _, err = self.invoke(["production", "--set-issue", ISSUE, "--model-under-test", "none", "--no-judge",
+                                  "--baseline", str(self.baseline), "--cache", str(self.directory / "cache")],
                                  expected=1)
         self.assertIn("query A052: last try HTTPError 429", err)
         self.assertEqual(events, [("search", "full"), ("save", "full"), ("search", "keywords_only")])
@@ -341,6 +346,8 @@ class OutcomeTest(unittest.TestCase):
             f"{self.artifacts}/{slug}/versions/1": self.set_file.read_bytes(),
             "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
         })
+        bearer = self.directory / "bearer"
+        bearer.write_text("stand-in-token\n", encoding="utf-8")
         for gateway_env, message in (
             ({"ANTHROPIC_BASE_URL": "https://example.invalid"},
              "set the gateway key environment variable PARCEL_KEY"),
@@ -348,7 +355,7 @@ class OutcomeTest(unittest.TestCase):
              "give an HTTP(S) gateway URL with --gateway-url or ANTHROPIC_BASE_URL"),
         ):
             env = dict(gateway_env, DISPATCH_URL="https://example.invalid",
-                       DISPATCH_TOKEN_FILE=str(self.directory / "bearer"))
+                       DISPATCH_TOKEN_FILE=str(bearer))
             with (self.subTest(gateway_env=tuple(gateway_env)), patch.dict(os.environ, env, clear=True),
                   patch("score_set.ReadOnlyDispatch", return_value=self.client),
                   patch("score_set.run_set", side_effect=RunRefused("unexpected search")) as search,
