@@ -191,6 +191,51 @@ func TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy(t *testing.T) {
 	}
 }
 
+// capturedResultsHost is the host the results name of result-grant-answer.json binds: the broker
+// of cmd/cipherd's results tests binds Dispatch there.
+const capturedResultsHost = "dispatch.ci-results.test"
+
+// TestResultGrantGivesGitTheRunsProxy: result-grant's command is a child of an airlock release as
+// the exec form's is, so git under it takes the run's proxy for the host the results name binds
+// (gitProxyPairs): one pair at index 0, whose value is the command's HTTPS_PROXY, a
+// GIT_CONFIG_COUNT of 1, and no credential pair, since the results name binds no GitHub host. The
+// stand-in token endpoint answers what a real broker answered the trade (result-grant-answer.json,
+// its placeholder one of the test's own, readCapture), and DISPATCH_URL names the host it binds.
+func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
+	var answer map[string]any
+	if err := json.Unmarshal(readCapture(t, "result-grant-answer.json"), &answer); err != nil {
+		t.Fatalf("decode result-grant-answer.json: %v", err)
+	}
+	broker := startResultBroker(t, http.StatusOK, answer)
+	stdout, stderr, exit := runResultGrant(t, broker, "DISPATCH_URL=https://"+capturedResultsHost)
+	if exit != 0 {
+		t.Fatalf("result-grant exited %d: %s", exit, stderr)
+	}
+	if got, _ := childVar(stdout, oauthwire.AirlockResultsName); got != captureResultPlaceholder {
+		t.Fatalf("the child's %s = %q, want the captured answer's placeholder", oauthwire.AirlockResultsName, got)
+	}
+	proxy, _ := childVar(stdout, "HTTPS_PROXY")
+	if proxy == "" {
+		t.Fatal("the child has no HTTPS_PROXY")
+	}
+	if got, _ := childVar(stdout, "GIT_CONFIG_COUNT"); got != "1" {
+		t.Errorf("the child's GIT_CONFIG_COUNT = %q, want 1", got)
+	}
+	if got, _ := childVar(stdout, "GIT_CONFIG_KEY_0"); got != "http.https://"+capturedResultsHost+"/.proxy" {
+		t.Errorf("the child's GIT_CONFIG_KEY_0 = %q, want http.https://%s/.proxy", got, capturedResultsHost)
+	}
+	// The proxy URL carries the placeholder as its password, so neither value is printed.
+	if got, _ := childVar(stdout, "GIT_CONFIG_VALUE_0"); got != proxy {
+		t.Errorf("the child's GIT_CONFIG_VALUE_0 is a value of %d bytes, want the child's HTTPS_PROXY, of %d", len(got), len(proxy))
+	}
+	for _, line := range strings.Split(stdout, "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		if (strings.HasPrefix(key, "GIT_CONFIG_KEY_") && key != "GIT_CONFIG_KEY_0") || strings.HasPrefix(value, "credential.") {
+			t.Errorf("the child holds %s=%s, want no pair but the proxy's", key, value)
+		}
+	}
+}
+
 // TestResultGrantsCommandGetsNoOIDCRequest: result-grant asks GitHub for the run's token with the
 // job's OIDC token request (the stand-in runner answers the request bearer alone, and the broker
 // got the token it answered), and its command gets neither variable of that request, with which

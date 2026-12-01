@@ -127,7 +127,9 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	// ask GitHub for the run's token itself. Its one name goes in its environment by the exec form's
 	// variable rule (releasedVariables), and it is released no value, so the trust decided and
 	// written is its inherited environment's with the placeholder in it, as the exec form decides it
-	// (prepareProxyTrustForCommand).
+	// (prepareProxyTrustForCommand). Its git takes the run's proxy for the hosts the results name
+	// binds, as the exec form's does (gitProxyPairs), so a git call of the command to Dispatch goes
+	// through the proxy as its HTTPS_PROXY says.
 	environ := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return slices.Contains(oidcRequestVars, name)

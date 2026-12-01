@@ -63,6 +63,19 @@ func sessionKeepsLine(name, variable string) string {
 	return "agent-secrets: " + name + " would change the variable " + variable + ", which the command keeps as this session's own; nothing was run\n"
 }
 
+// gitSetsLine is the refusal of name, which would go in variable, one the run sets itself for git
+// (gitProxyPairs): GIT_CONFIG_COUNT, or a pair below the count the run gives git.
+func gitSetsLine(name, variable string) string {
+	return "agent-secrets: " + name + " would go in the variable " + variable + ", which the run sets itself for git; nothing was run\n"
+}
+
+// gitKeepsLine is the refusal of name, whose release would change variable, a setting of git's
+// the command keeps as the parent holds it: an inherited pair below the inherited count, any
+// inherited GIT_CONFIG_* under a count git refuses, and GIT_CONFIG_PARAMETERS.
+func gitKeepsLine(name, variable string) string {
+	return "agent-secrets: " + name + " would change the variable " + variable + ", which the command keeps as git's own configuration; nothing was run\n"
+}
+
 // bundleClashText is the refusal of name, which would go in variable, one the trust bundle is
 // named in, as prepareProxyTrustForCommand answers it.
 func bundleClashText(name, variable string) string {
@@ -848,11 +861,14 @@ func TestATargetedReleaseFillsItsVariables(t *testing.T) {
 
 // TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides: a release may fill a variable the run
 // itself writes only where the run does not write it. With an airlock entry the run writes the
-// proxy's variables, and keeps the session's own; a value-only grant writes neither, so its value
-// may go there. A trust variable collides only where the command needs the bundle, which the trust
-// decision says from the command's environment, with what the release fills and takes away in
-// it, while the airlock root stays where the inherited environment places it. The trust rows run
-// in this process: they change the system store, a variable of this process.
+// proxy's variables and git's pairs, and keeps the session's own and git's inherited
+// configuration; a value-only grant writes neither, so its value may go there. A release that
+// names such a variable for a name an alias moves elsewhere writes nothing there, and collides
+// only where the drop would take away a value the run keeps. A trust variable collides only where
+// the command needs the bundle, which the trust decision says from the command's environment, with
+// what the release fills and takes away in it, while the airlock root stays where the inherited
+// environment places it. The trust rows run in this process: they change the system store, a
+// variable of this process.
 func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 	// Not parallel: its trust rows set a package variable the package's other tests read (useSystemTrustFiles) and change the working directory (t.Chdir).
 	binary := buildAgentSecrets(t)
@@ -1008,5 +1024,79 @@ func TestAVariableTheRunWritesIsRefusedOnlyWhenItCollides(t *testing.T) {
 		t.Parallel()
 		s := proxyRelease(t, "UONE", "ANTHROPIC_ADMIN_TOKEN")
 		requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, runSetsLine("UONE", "HTTPS_PROXY"), "UONE=HTTPS_PROXY")
+	})
+
+	// git's configuration (C5): an inherited GIT_CONFIG_COUNT of 1 with a whole pair at index 0,
+	// which the run keeps, a count git refuses, under which the run keeps every GIT_CONFIG_* as it
+	// is, and GIT_CONFIG_PARAMETERS, which the run never rewrites.
+	inherited := pairEntries("1", inheritedPairs(1))
+	t.Run("UONE=OTHER whose release names GIT_CONFIG_VALUE_0, an inherited pair's value", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "GIT_CONFIG_VALUE_0")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, inherited, gitKeepsLine("UONE", "GIT_CONFIG_VALUE_0"), "UONE=OTHER")
+	})
+	t.Run("a name behind the proxy requested as GIT_CONFIG_VALUE_0=OTHER, an inherited pair's value", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "GIT_CONFIG_VALUE_0", "ANTHROPIC_ADMIN_TOKEN")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, inherited, gitKeepsLine("GIT_CONFIG_VALUE_0", "GIT_CONFIG_VALUE_0"), "GIT_CONFIG_VALUE_0=OTHER")
+	})
+	t.Run("a name behind the proxy requested as GIT_CONFIG_COUNT=OTHER, a count the run raises", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "GIT_CONFIG_COUNT", "ANTHROPIC_ADMIN_TOKEN")
+		child := s.requireChild(t, binary, keyDir, inherited, "GIT_CONFIG_COUNT=OTHER")
+		requireChildValue(t, child, "OTHER", capturePlaceholder(1))
+		requireGitPairs(t, child, inheritedPairs(1)[0], proxyPair("api.anthropic.com", proxyOf(t, child)))
+	})
+	t.Run("a value named GIT_CONFIG_VALUE_0, an inherited pair's value, beside a name behind the proxy", func(t *testing.T) {
+		t.Parallel()
+		s := newCipherStandIn(t)
+		s.answerReleaseCapture(t, "release-mixed.json", map[string]string{"GIT_CONFIG_VALUE_0": "AIRLOCK_PLAIN_GITHUB", "UONE": "AIRLOCK_DEMO_TOKEN"})
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, inherited, gitKeepsLine("GIT_CONFIG_VALUE_0", "GIT_CONFIG_VALUE_0"), "GIT_CONFIG_VALUE_0", "UONE")
+	})
+	t.Run("a value named GIT_CONFIG_VALUE_0, an inherited pair's value, granted alone", func(t *testing.T) {
+		t.Parallel()
+		s := newCipherStandIn(t)
+		s.answerReleaseCapture(t, "release-value-only.json", map[string]string{"GIT_CONFIG_VALUE_0": "AIRLOCK_PLAIN_GITHUB"})
+		child := s.requireChild(t, binary, keyDir, inherited, "GIT_CONFIG_VALUE_0")
+		requireChildValue(t, child, "GIT_CONFIG_VALUE_0", captureValue(t, "release-value-only.json", "AIRLOCK_PLAIN_GITHUB"))
+	})
+	t.Run("UONE=OTHER whose release names GIT_CONFIG_PARAMETERS, which the parent does not hold", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "GIT_CONFIG_PARAMETERS")
+		child := s.requireChild(t, binary, keyDir, nil, "UONE=OTHER")
+		requireChildValue(t, child, "OTHER", capturePlaceholder(1))
+		requireNoChildKey(t, child, "GIT_CONFIG_PARAMETERS")
+	})
+	t.Run("UONE=OTHER whose release names GIT_CONFIG_COUNT, a count git takes", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "GIT_CONFIG_COUNT")
+		child := s.requireChild(t, binary, keyDir, inherited, "UONE=OTHER")
+		requireChildValue(t, child, "OTHER", capturePlaceholder(1))
+		requireGitPairs(t, child, inheritedPairs(1)[0], proxyPair("api.anthropic.com", proxyOf(t, child)))
+	})
+	t.Run("UONE=OTHER whose release names GIT_CONFIG_COUNT, a count git refuses", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "GIT_CONFIG_COUNT")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, pairEntries("abc", nil), gitKeepsLine("UONE", "GIT_CONFIG_COUNT"), "UONE=OTHER")
+	})
+	t.Run("UONE=OTHER whose release names GIT_CONFIG_VALUE_0, under a count git refuses", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "GIT_CONFIG_VALUE_0")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, pairEntries("abc", inheritedPairs(1)), gitKeepsLine("UONE", "GIT_CONFIG_VALUE_0"), "UONE=OTHER")
+	})
+	t.Run("UONE=GIT_CONFIG_KEY_0 on an airlock grant, with GIT_CONFIG_COUNT unset", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "ANTHROPIC_ADMIN_TOKEN")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, nil, gitSetsLine("UONE", "GIT_CONFIG_KEY_0"), "UONE=GIT_CONFIG_KEY_0")
+	})
+	t.Run("UONE=GIT_CONFIG_VALUE_0 on an airlock grant, an inherited pair's value", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "ANTHROPIC_ADMIN_TOKEN")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, inherited, gitKeepsLine("UONE", "GIT_CONFIG_VALUE_0"), "UONE=GIT_CONFIG_VALUE_0")
+	})
+	t.Run("UONE=GIT_CONFIG_PARAMETERS on an airlock grant, under an inherited GIT_CONFIG_PARAMETERS", func(t *testing.T) {
+		t.Parallel()
+		s := proxyRelease(t, "UONE", "ANTHROPIC_ADMIN_TOKEN")
+		requireRefusedAfterTheRelease(t, s, binary, keyDir, []string{"GIT_CONFIG_PARAMETERS='core.unrelated'='kept'"}, gitKeepsLine("UONE", "GIT_CONFIG_PARAMETERS"), "UONE=GIT_CONFIG_PARAMETERS")
 	})
 }

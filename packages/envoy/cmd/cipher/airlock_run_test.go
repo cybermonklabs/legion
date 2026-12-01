@@ -212,26 +212,42 @@ func (s *cipherStandIn) answerReleaseCapture(t *testing.T, file string, served m
 
 // releaseEntry is one entry a row's release serves under a name the row requests (answerRelease):
 // the value or the airlock entry a capture holds for the captured name from, in the file the
-// release is answered from, or in file where file is not "". A row edits an airlock entry three
+// release is answered from, or in file where file is not "". A row edits an airlock entry five
 // ways: variables, where it is not nil, takes the place of the entry's variables member (an empty
-// list is []); noVariables leaves that member out; and shift adds to the number of each
-// placeholder the entry holds (capturePlaceholder), so two entries served from one captured entry
-// each hold placeholders of their own, as two names a broker holds back do.
+// list is []); noVariables leaves that member out; hosts, where it is not nil, takes the place of
+// its hosts member; shift adds to the number of each placeholder the entry holds
+// (capturePlaceholder), so two entries served from one captured entry each hold placeholders of
+// their own, as two names a broker holds back do; and placeholder, where it is not "", takes the
+// place of each placeholder the entry holds, for an entry whose value is its one placeholder
+// rather than a document that holds it. A row edits a value a capture hands over one way:
+// handedOver, where it is not "", takes its place.
 type releaseEntry struct {
 	file        string
 	from        string
 	variables   []string
 	noVariables bool
+	hosts       []string
 	shift       int
+	placeholder string
+	handedOver  string
 }
 
 // answerRelease makes every release answer the release capture file, with the stand-in's own
 // address as its proxy_url and each entry of served under the name the row requests, in values or
-// in airlock.names as its capture holds it. A capture fixes the shape of an entry, not its name,
-// and a release that lacks a requested name exits 1 before the command starts (cmdExec's check
-// for a name that was not released). A release that serves no airlock entry carries no airlock
-// member, as the broker answers a grant it holds no name of back for.
+// in airlock.names as its capture holds it (answerReleaseThrough).
 func (s *cipherStandIn) answerRelease(t *testing.T, file string, served map[string]releaseEntry) {
+	t.Helper()
+	s.answerReleaseThrough(t, file, served, s.srv.URL, "")
+}
+
+// answerReleaseThrough makes every release answer the release capture file, with proxyURL as its
+// proxy_url, caCertificate as its ca_certificate where it is not "" (a capture's parses as no
+// root), and each entry of served under the name the row requests, in values or in airlock.names
+// as its capture holds it. A capture fixes the shape of an entry, not its name, and a release that
+// lacks a requested name exits 1 before the command starts (cmdExec's check for a name that was
+// not released). A release that serves no airlock entry carries no airlock member, as the broker
+// answers a grant it holds no name of back for.
+func (s *cipherStandIn) answerReleaseThrough(t *testing.T, file string, served map[string]releaseEntry, proxyURL, caCertificate string) {
 	t.Helper()
 	capture, _, _, airlock := captureRelease(t, file)
 	servedValues, servedNames := map[string]json.RawMessage{}, map[string]json.RawMessage{}
@@ -239,6 +255,9 @@ func (s *cipherStandIn) answerRelease(t *testing.T, file string, served map[stri
 		from := cmp.Or(entry.file, file)
 		_, values, names, _ := captureRelease(t, from)
 		if value, ok := values[entry.from]; ok {
+			if entry.handedOver != "" {
+				value = mustJSON(t, entry.handedOver)
+			}
 			servedValues[requested] = value
 		} else if held, ok := names[entry.from]; ok {
 			servedNames[requested] = entry.edit(t, held)
@@ -255,7 +274,10 @@ func (s *cipherStandIn) answerRelease(t *testing.T, file string, served map[stri
 		t.Fatalf("the capture %s holds no airlock member to serve %d airlock entries in", file, len(servedNames))
 	default:
 		airlock["names"] = mustJSON(t, servedNames)
-		airlock["proxy_url"] = mustJSON(t, s.srv.URL)
+		airlock["proxy_url"] = mustJSON(t, proxyURL)
+		if caCertificate != "" {
+			airlock["ca_certificate"] = mustJSON(t, caCertificate)
+		}
 		answer["airlock"] = mustJSON(t, airlock)
 	}
 	body := mustJSON(t, answer)
@@ -301,7 +323,16 @@ func (e releaseEntry) edit(t *testing.T, held json.RawMessage) json.RawMessage {
 	case e.variables != nil:
 		entry["variables"] = mustJSON(t, e.variables)
 	}
+	if e.hosts != nil {
+		entry["hosts"] = mustJSON(t, e.hosts)
+	}
 	edited := mustJSON(t, entry)
+	if e.placeholder != "" {
+		// The placeholder as a JSON string's content, so a newline, a NUL or a carriage return in
+		// it is served escaped, as the broker's encoder writes one.
+		quoted := mustJSON(t, e.placeholder)
+		return filledPlaceholder.ReplaceAllLiteral(edited, quoted[1:len(quoted)-1])
+	}
 	if e.shift == 0 {
 		return edited
 	}
@@ -427,12 +458,40 @@ func requireRan(t *testing.T, s *cipherStandIn, binary, keyDir string, signed []
 	}
 }
 
-// runChild runs agent-secrets words -- env against s, in the parent environment runAgentSecrets
-// gives it with parent after it, and answers what env printed: the command's environment, every
-// KEY=VALUE entry it holds (nil where no command ran), with the run's stderr and exit status.
+// runIsolated runs agent-secrets args against s, from the directory dir where it is not "", in the
+// parent environment runAgentSecrets gives it with parent after it, less each git setting (a GIT_*
+// variable) of the test process's own that parent does not give. An airlock run writes its pairs
+// for git after the GIT_CONFIG_COUNT pairs it inherits (gitProxyPairs), and a Legion pod hands
+// every process pairs of its own, so a row's command holds the git configuration its parent gives
+// and no other. env -C and env -u place and strip it, as runChildFromTheSettingsFile strips the
+// broker's URL.
+func (s *cipherStandIn) runIsolated(t *testing.T, binary, keyDir, dir string, parent []string, args ...string) (stdout, stderr string, exit int) {
+	t.Helper()
+	var wrap []string
+	if dir != "" {
+		wrap = append(wrap, "-C", dir)
+	}
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "GIT_") && !slices.ContainsFunc(parent, func(given string) bool { return strings.HasPrefix(given, key+"=") }) {
+			wrap = append(wrap, "-u", key)
+		}
+	}
+	return runAgentSecrets(t, "env", s.URL(), keyDir, parent, slices.Concat(wrap, []string{binary}, args)...)
+}
+
+// runChild runs agent-secrets words -- env against s, in the parent environment runIsolated gives
+// it, and answers what env printed: the command's environment, every KEY=VALUE entry it holds (nil
+// where no command ran), with the run's stderr and exit status.
 func (s *cipherStandIn) runChild(t *testing.T, binary, keyDir string, parent []string, words ...string) (child []string, stderr string, exit int) {
 	t.Helper()
-	stdout, stderr, exit := runAgentSecrets(t, binary, s.URL(), keyDir, parent, slices.Concat(words, []string{"--", "env"})...)
+	return s.runChildIn(t, binary, keyDir, "", parent, words...)
+}
+
+// runChildIn is runChild from the directory dir, the directory the command starts in.
+func (s *cipherStandIn) runChildIn(t *testing.T, binary, keyDir, dir string, parent []string, words ...string) (child []string, stderr string, exit int) {
+	t.Helper()
+	stdout, stderr, exit := s.runIsolated(t, binary, keyDir, dir, parent, slices.Concat(words, []string{"--", "env"})...)
 	return envEntries(stdout), stderr, exit
 }
 
@@ -467,7 +526,13 @@ func envEntries(stdout string) []string {
 // unless the command ran and the run exited 0.
 func (s *cipherStandIn) requireChild(t *testing.T, binary, keyDir string, parent []string, words ...string) []string {
 	t.Helper()
-	child, stderr, exit := s.runChild(t, binary, keyDir, parent, words...)
+	return s.requireChildIn(t, binary, keyDir, "", parent, words...)
+}
+
+// requireChildIn is requireChild from the directory dir (runChildIn).
+func (s *cipherStandIn) requireChildIn(t *testing.T, binary, keyDir, dir string, parent []string, words ...string) []string {
+	t.Helper()
+	child, stderr, exit := s.runChildIn(t, binary, keyDir, dir, parent, words...)
 	if exit != 0 || child == nil {
 		t.Fatalf("%q: exit %d, stderr %q; want exit 0 and the command run", words, exit, stderr)
 	}
@@ -475,14 +540,13 @@ func (s *cipherStandIn) requireChild(t *testing.T, binary, keyDir string, parent
 }
 
 // requireRefusedAfterTheRelease fails t unless the run of words against s, in the parent
-// environment runAgentSecrets gives it with parent after it, exited 2 with exactly line on stderr,
-// ran no command, took one POST /v1/requests and one release, and made nothing in the airlock root
-// of its runtime directory: a refusal of the variable rule writes no file, a trust bundle's
-// included.
+// environment runIsolated gives it, exited 2 with exactly line on stderr, ran no command, took one
+// POST /v1/requests and one release, and made nothing in the airlock root of its runtime
+// directory: a refusal of the variable rule writes no file, a trust bundle's included.
 func requireRefusedAfterTheRelease(t *testing.T, s *cipherStandIn, binary, keyDir string, parent []string, line string, words ...string) {
 	t.Helper()
 	runtime := t.TempDir()
-	stdout, stderr, exit := runAgentSecrets(t, binary, s.URL(), keyDir, append(slices.Clone(parent), "XDG_RUNTIME_DIR="+runtime),
+	stdout, stderr, exit := s.runIsolated(t, binary, keyDir, "", append(slices.Clone(parent), "XDG_RUNTIME_DIR="+runtime),
 		slices.Concat(words, []string{"--", "sh", "-c", "echo the-child-ran"})...)
 	if exit != exitUsageError || stdout != "" || stderr != line {
 		t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit %d, no command run, and stderr %q", words, exit, stdout, stderr, exitUsageError, line)

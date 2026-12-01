@@ -22,6 +22,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"net/netip"
 	"net/url"
 	"os"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/fileowner"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // The slots of an airlock name, spelled as the broker's answer spells them
@@ -790,16 +792,18 @@ var airlockBundleVars = []string{
 
 // airlockVars are the environment variables an airlock release adds to the command's
 // environment for the grant itself: the proxy, the NO_PROXY the proxy needs, Node's switch for
-// reading them (airlockProxyVars), and, where prepareProxyFilesFor wrote one, the bundle every
-// client family reads. Where each name held back goes, its placeholder and an AWS pair's slots, is
-// the variable rule's (releasedVariables), which refuses a release that would put a name in one of
-// these.
+// reading them (airlockProxyVars), git's pairs for the proxy and the GitHub name's credential
+// (gitProxyPairs), and, where prepareProxyFilesFor wrote one, the bundle every client family
+// reads. Where each name held back goes, its placeholder and an AWS pair's slots, is the variable
+// rule's (releasedVariables), which refuses a release that would put a name in one of these.
+// environ is the inherited environment, before the variable rule's drop.
 func airlockVars(environ []string, release *AirlockRelease, files airlockFiles) (map[string]string, error) {
-	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1)
 	proxy, err := airlockProxyURL(release)
 	if err != nil {
 		return nil, err
 	}
+	git := gitProxyPairs(environ, release, proxy)
+	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1+len(git))
 	vars["HTTPS_PROXY"], vars["https_proxy"] = proxy, proxy
 	// Node 24 reads HTTPS_PROXY only when this is set; every other client family reads the
 	// proxy variables on their own.
@@ -814,6 +818,7 @@ func airlockVars(environ []string, release *AirlockRelease, files airlockFiles) 
 		}
 		vars["WGETRC"] = files.wgetrc
 	}
+	maps.Copy(vars, git)
 	return vars, nil
 }
 
@@ -833,6 +838,234 @@ func airlockProxyURL(release *AirlockRelease) (string, error) {
 	}
 	parsed.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)
 	return parsed.String(), nil
+}
+
+// The variables git reads its configuration from in the environment (git-config(1),
+// "ENVIRONMENT"): GIT_CONFIG_COUNT, the key and the value of each pair it counts, which git reads
+// after every configuration file, and the options of `git -c`, which git reads after the pairs.
+const (
+	gitConfigCountVar      = "GIT_CONFIG_COUNT"
+	gitConfigKeyPrefix     = "GIT_CONFIG_KEY_"
+	gitConfigValuePrefix   = "GIT_CONFIG_VALUE_"
+	gitConfigParametersVar = "GIT_CONFIG_PARAMETERS"
+)
+
+// gitConfigMaxCount is the largest GIT_CONFIG_COUNT git reads, C's INT_MAX (git v2.47.3, config.c,
+// git_config_from_parameters).
+const gitConfigMaxCount = math.MaxInt32
+
+// githubHost is the host a GitHub name binds (githubPlaceholder).
+const githubHost = "github.com"
+
+// gitProxyPairs are the variables an airlock release adds to the command's environment for git
+// (R3 and R4): from n, the inherited GIT_CONFIG_COUNT as git reads it (readInheritedGitConfig),
+// GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n for each pair of the release's gitPlan, in order, with
+// proxy, the command's HTTPS_PROXY, as the value of each proxy pair; then GIT_CONFIG_COUNT, the
+// final n. git reads these pairs after every configuration file, so for a URL of the same length
+// the run's proxy wins over a file's, and the run's empty helper empties every helper a file or an
+// inherited pair names before the run's own helper answers. git reads GIT_CONFIG_PARAMETERS after
+// the pairs, and the run leaves it as it is (D3). An inherited pair keeps its index and its value,
+// and no file is written.
+//
+// environ is the inherited environment, as it was before the variable rule's drop (buildChildEnv
+// passes it so), so a drop never moves where the run's pairs start. Under an inherited count that
+// git refuses, git refuses every command, and the run writes nothing and leaves every inherited
+// GIT_CONFIG_* as it is. Nor does it write anything where its pairs would take the count past what
+// git reads, which releasedVariables refuses before any file is written.
+func gitProxyPairs(environ []string, release *AirlockRelease, proxy string) map[string]string {
+	inherited := readInheritedGitConfig(environ)
+	plan := planGitPairs(release)
+	pairs := plan.pairs()
+	if !inherited.takes || pairs == 0 || pairs > gitConfigMaxCount-inherited.count {
+		return nil
+	}
+	vars := make(map[string]string, 2*pairs+1)
+	n := inherited.count
+	add := func(key, value string) {
+		index := strconv.Itoa(n)
+		vars[gitConfigKeyPrefix+index], vars[gitConfigValuePrefix+index] = key, value
+		n++
+	}
+	for _, host := range plan.hosts {
+		add("http.https://"+host+"/.proxy", proxy)
+	}
+	if len(plan.githubHosts) > 0 {
+		helper := gitCredentialHelper(plan.placeholder)
+		for _, host := range plan.githubHosts {
+			key := "credential.https://" + host + ".helper"
+			add(key, "")
+			add(key, helper)
+		}
+	}
+	vars[gitConfigCountVar] = strconv.Itoa(n)
+	return vars
+}
+
+// gitPlan is what a run gives git for a release, before the proxy URL that is the value of each
+// proxy pair is known: the hosts of those pairs, and its GitHub name's hosts and placeholder, for
+// the credential pairs after them.
+type gitPlan struct {
+	hosts       []string // every host the release binds, in lower case, once, sorted: a proxy pair each
+	githubHosts []string // the GitHub name's hosts, read so too: two credential pairs each
+	placeholder string   // the GitHub name's placeholder, which its helper answers
+}
+
+// planGitPairs is release's gitPlan. A host is read in lower case, as the proxy reads one
+// (fold.ASCII), and written so, a "*." pattern among them, which git matches one label deep. A
+// release of no GitHub name gets no credential pair, and neither does one of two, which
+// releasedVariables refuses.
+func planGitPairs(release *AirlockRelease) gitPlan {
+	var plan gitPlan
+	var hosts []string
+	github := 0
+	for _, held := range release.Names {
+		hosts = append(hosts, held.Hosts...)
+		if placeholder, ok := githubPlaceholder(held); ok {
+			github++
+			plan.githubHosts, plan.placeholder = foldedHosts(held.Hosts), placeholder
+		}
+	}
+	plan.hosts = foldedHosts(hosts)
+	if github != 1 {
+		plan.githubHosts, plan.placeholder = nil, ""
+	}
+	return plan
+}
+
+// pairs is how many pairs the run writes for git under p: one for each host, and two for each of
+// the GitHub name's.
+func (p gitPlan) pairs() int { return len(p.hosts) + 2*len(p.githubHosts) }
+
+// foldedHosts is hosts, each in lower case (fold.ASCII), once, in sorted order.
+func foldedHosts(hosts []string) []string {
+	folded := make([]string, len(hosts))
+	for i, host := range hosts {
+		folded[i] = fold.ASCII(host)
+	}
+	slices.Sort(folded)
+	return slices.Compact(folded)
+}
+
+// githubPlaceholder is held's placeholder where held is a GitHub name (D2, R4): a name behind the
+// proxy whose hosts include github.com, read in lower case, and whose value is one placeholder, the
+// one of its one slot. The release names no kind, and the broker serves each GitHub profile under
+// a kind of its own (githubxwrite for GITHUB_WRITE), so a GitHub name is found by its hosts. A
+// document, such as a github-app's installations map, is no password, and an AWS key pair has more
+// than one slot.
+func githubPlaceholder(held AirlockName) (string, bool) {
+	if len(held.Slots) != 1 || !slices.ContainsFunc(held.Hosts, func(host string) bool { return fold.ASCII(host) == githubHost }) {
+		return "", false
+	}
+	for _, placeholder := range held.Slots {
+		if placeholder == held.Value {
+			return placeholder, true
+		}
+	}
+	return "", false
+}
+
+// gitCredentialHelper is the helper of a GitHub name's credential pairs: a shell function that
+// answers git's get with the username x-access-token and placeholder as the password. It holds the
+// placeholder as data, single-quoted, each quote in it closed, escaped and opened again (POSIX
+// quoting), so any character of a kind's placeholder_prefix, which placeholder.Mint puts before the
+// drawn characters unchecked, reaches git as it is; the characters git's credential protocol cannot
+// carry are releasedVariables' refusal (gitUncarried).
+func gitCredentialHelper(placeholder string) string {
+	return `!f() { test "$1" = get && printf 'username=x-access-token\npassword=%s\n' '` + strings.ReplaceAll(placeholder, "'", `'\''`) + `'; }; f`
+}
+
+// gitUncarried are the characters git's credential protocol cannot carry in a value, each with the
+// words a refusal names it in: a newline ends the line the value is on and a NUL ends the value,
+// and git 2.47.3 exits 128 on a carriage return unless credential.protectProtocol is false, which
+// the run does not set.
+var gitUncarried = []struct{ char, words string }{{"\n", "a newline"}, {"\x00", "a NUL"}, {"\r", "a carriage return"}}
+
+// inheritedGitConfig is the GIT_CONFIG_COUNT a command inherits as git reads it: count, the index
+// the run's own pairs start at, where git takes it (takes). An unset count is 0.
+type inheritedGitConfig struct {
+	count int
+	takes bool
+}
+
+// readInheritedGitConfig is environ's GIT_CONFIG_COUNT as git reads it (gitConfigCount).
+func readInheritedGitConfig(environ []string) inheritedGitConfig {
+	if !envHas(environ, gitConfigCountVar) {
+		return inheritedGitConfig{takes: true}
+	}
+	count, takes := gitConfigCount(envValue(environ, gitConfigCountVar))
+	return inheritedGitConfig{count: count, takes: takes}
+}
+
+// gitConfigCount reads value as git v2.47.3 reads GIT_CONFIG_COUNT (config.c,
+// git_config_from_parameters): C's strtoul(value, &end, 10), which skips leading white space and
+// takes one sign, with nothing after the number, and at most INT_MAX. So an empty value is 0, and
+// git takes ` 3`, `007`, `+1` and `-0`, while it refuses `abc`, `0x1`, `1 `, `+` and a lone space
+// as bogus, and `-1`, which strtoul wraps to the largest unsigned long, and `2147483648` as too
+// many; under either, every git command fails.
+func gitConfigCount(value string) (int, bool) {
+	digits := strings.TrimLeft(value, " \t\n\v\f\r")
+	negative := false
+	if digits != "" && (digits[0] == '+' || digits[0] == '-') {
+		negative, digits = digits[0] == '-', digits[1:]
+	}
+	if digits == "" || strings.TrimLeft(digits, "0123456789") != "" {
+		// strtoul read no digit, and so ends at value's first byte, or stopped before the end:
+		// only an empty value is a count then.
+		return 0, value == ""
+	}
+	n, err := strconv.ParseUint(digits, 10, 64)
+	if err != nil || (negative && n != 0) || n > gitConfigMaxCount {
+		return 0, false
+	}
+	return int(n), true
+}
+
+// gitPairIndex is the index of variable where it is a pair variable as git names one,
+// GIT_CONFIG_KEY_<n> or GIT_CONFIG_VALUE_<n> with n in decimal, unsigned and with no leading zero.
+func gitPairIndex(variable string) (int, bool) {
+	digits, ok := strings.CutPrefix(variable, gitConfigKeyPrefix)
+	if !ok {
+		digits, ok = strings.CutPrefix(variable, gitConfigValuePrefix)
+	}
+	if !ok || digits == "" || strings.TrimLeft(digits, "0123456789") != "" || (len(digits) > 1 && digits[0] == '0') {
+		return 0, false
+	}
+	index, err := strconv.Atoi(digits)
+	return index, err == nil
+}
+
+// keeps reports whether the command keeps variable as environ holds it for git, so that a release
+// with an airlock entry may neither fill it nor take it away: an inherited GIT_CONFIG_PARAMETERS,
+// which the run never rewrites (D3); an inherited pair variable below a count git takes, whose pair
+// keeps its index and its value (R3); and, under a count git refuses, after which the run leaves
+// every inherited GIT_CONFIG_* as it is, the count and each inherited pair variable.
+func (g inheritedGitConfig) keeps(environ []string, variable string) bool {
+	if !envHas(environ, variable) {
+		return false
+	}
+	index, pair := gitPairIndex(variable)
+	switch {
+	case variable == gitConfigParametersVar:
+		return true
+	case !g.takes:
+		return pair || variable == gitConfigCountVar
+	default:
+		return pair && index < g.count
+	}
+}
+
+// writes reports whether the run, writing pairs pairs of its own, sets variable itself for git
+// under a count git takes: GIT_CONFIG_COUNT, which it raises, and each pair variable below the
+// count it raises it to.
+func (g inheritedGitConfig) writes(variable string, pairs int) bool {
+	if !g.takes {
+		return false
+	}
+	if variable == gitConfigCountVar {
+		return true
+	}
+	index, pair := gitPairIndex(variable)
+	return pair && (index < g.count || index-g.count < pairs)
 }
 
 // airlockNoProxy is the child's NO_PROXY: the inherited list, less everything that would take a
@@ -1382,9 +1615,16 @@ func (n releasedName) kindVariables() ([]string, bool) {
 }
 
 // keptVariable reports whether variable is one the command keeps as the parent holds it on every
-// run, a variable of sessionIdentityVars the parent holds (buildChildEnv): a release that would fill
-// it or take it away collides with the session's own.
+// run: a variable of sessionIdentityVars the parent holds (keptSessionVariable), or a setting of
+// git's the run keeps (inheritedGitConfig.keeps). A release that would fill it or take it away
+// collides with the session's own or with git's.
 func keptVariable(environ []string, variable string) bool {
+	return keptSessionVariable(environ, variable) || readInheritedGitConfig(environ).keeps(environ, variable)
+}
+
+// keptSessionVariable reports whether variable is a variable of sessionIdentityVars the parent
+// holds, which buildChildEnv keeps as the parent holds it on every run.
+func keptSessionVariable(environ []string, variable string) bool {
 	return sessionIdentityVars[variable] && envHas(environ, variable)
 }
 
@@ -1398,15 +1638,20 @@ func keptVariable(environ []string, variable string) bool {
 // placeholder among them, and two AWS key pairs, which both fill AWS_ACCESS_KEY_ID; then two names
 // behind the proxy, one of them at least uppercase, whose entries name one set of variables that is
 // not empty, which are two secrets of one kind (two dotted names are judged by their kind labels
-// before the request, refuseNameArgs). The refusals of one name come after them: a VARIABLE for an
-// entry that names more than one variable, or for an AWS key pair; then a dotted name handed over
-// as a value with no VARIABLE, which nothing names a variable for; then, on a release with an
-// airlock entry, a name that would go in a variable the run sets for the proxy (airlockProxyVars),
-// or would fill or take away a variable the command keeps (keptVariable). A value-only release
-// writes neither, so its value may go there. So a pair the rule refuses whatever its VARIABLEs is
-// named whole. The last refusal, a name that would go in a variable the trust bundle is named in,
-// holds only where the command needs the bundle, and is answered with the trust decision
-// (releasedEnv.bundleClash).
+// before the request, refuseNameArgs); then two GitHub names (githubPlaceholder), since git under
+// one run takes one credential for github.com. The refusals of one name come after them: a
+// VARIABLE for an entry that names more than one variable, or for an AWS key pair; then a dotted
+// name handed over as a value with no VARIABLE, which nothing names a variable for; then, on a
+// release with an airlock entry, a name that would go in a variable the run sets for the proxy
+// (airlockProxyVars) or for git (inheritedGitConfig.writes), or would fill or take away a variable
+// the command keeps as the session's own or as git's (keptSessionVariable,
+// inheritedGitConfig.keeps, and GIT_CONFIG_PARAMETERS, which a release may never fill); then a
+// GitHub name whose placeholder holds a character git's credential protocol cannot carry
+// (gitUncarried); and last an inherited GIT_CONFIG_COUNT that leaves no room below git's bound for
+// the run's pairs (gitProxyPairs). A value-only release writes none of these, so its value may go
+// there. So a pair the rule refuses whatever its VARIABLEs is named whole. The last refusal, a name
+// that would go in a variable the trust bundle is named in, holds only where the command needs the
+// bundle, and is answered with the trust decision (releasedEnv.bundleClash).
 func releasedVariables(environ []string, args []nameArg, values map[string]string, release *AirlockRelease) (releasedEnv, error) {
 	names := releasedNames(environ, args, values, release)
 	filledBy := map[string]string{}
@@ -1432,6 +1677,19 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			}
 		}
 	}
+	var github []releasedName
+	for _, n := range names {
+		if n.held == nil {
+			continue
+		}
+		if _, ok := githubPlaceholder(*n.held); ok {
+			github = append(github, n)
+		}
+	}
+	if len(github) > 1 {
+		return releasedEnv{}, refuseRelease("%s and %s are two GitHub names, each bound to github.com with one placeholder, and git under one run takes one GitHub credential",
+			github[0].Name, github[1].Name)
+	}
 	for _, n := range names {
 		if n.held == nil || n.Variable == "" {
 			continue
@@ -1451,17 +1709,38 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 		}
 	}
 	if release != nil {
+		git, pairs := readInheritedGitConfig(environ), planGitPairs(release).pairs()
 		for _, n := range names {
 			for _, f := range n.fills {
-				if slices.Contains(airlockProxyVars, f.variable) {
+				switch {
+				case slices.Contains(airlockProxyVars, f.variable):
 					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for the airlock's proxy", n.Name, variableWords(f.variable))
+				case f.variable == gitConfigParametersVar || git.keeps(environ, f.variable):
+					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as git's own configuration", n.Name, variableWords(f.variable))
+				case git.writes(f.variable, pairs):
+					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for git", n.Name, variableWords(f.variable))
 				}
 			}
 			for _, variable := range n.drops {
-				if keptVariable(environ, variable) {
+				switch {
+				case keptSessionVariable(environ, variable):
 					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as this session's own", n.Name, variableWords(variable))
+				case git.keeps(environ, variable):
+					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as git's own configuration", n.Name, variableWords(variable))
 				}
 			}
+		}
+		for _, n := range github {
+			placeholder, _ := githubPlaceholder(*n.held)
+			for _, uncarried := range gitUncarried {
+				if strings.Contains(placeholder, uncarried.char) {
+					return releasedEnv{}, refuseRelease("%s is a GitHub name whose placeholder holds %s, which git's credential protocol cannot carry", n.Name, uncarried.words)
+				}
+			}
+		}
+		if git.takes && pairs > gitConfigMaxCount-git.count {
+			return releasedEnv{}, refuseRelease("the inherited GIT_CONFIG_COUNT of %d leaves no room for the %d pairs the run writes for git, which reads at most %d",
+				git.count, pairs, gitConfigMaxCount)
 		}
 	}
 	released := releasedEnv{set: make(map[string]string, len(filledBy)), drop: make(map[string]bool, len(filledBy))}
