@@ -663,6 +663,17 @@ type server struct {
 	// Only a test sets it, so a budget that ends before every selected session is read is the
 	// test's choice rather than a race against five seconds of wall clock (INFRA-249).
 	broadcastResolveBudget time.Duration
+	// searchFallbackBudget overrides the budget the keyword fallback after a meaning timeout of a
+	// search of the present runs under (searchFallbackAllowance); zero, which every server the
+	// deployment builds leaves it, means searchTimeoutFallbackBudget. A search at a cut keeps its
+	// own share of the bound (searchBoundsAtACut). Only a test sets it, so a row whose verdict
+	// needs the fallback to run is not a race against one second of wall clock.
+	searchFallbackBudget time.Duration
+	// sweepBatch overrides deliverySweepBatch, how many attempts of each kind one pass of the
+	// delivery sweep reads (sweepBatchSize); zero, which every server the deployment builds leaves
+	// it, means deliverySweepBatch. Only a test sets it, so a row that fills a batch to prove what a
+	// full one leaves out seeds a batch of its own size rather than a hundred rows of each kind.
+	sweepBatch int
 	// mentionLookupBound replaces mentionLookupTimeout, the bound on each try of each listener
 	// lookup a comment's creation makes, for the target that lookup is of (commentLookupBound);
 	// nil, which every server the deployment builds leaves it, keeps mentionLookupTimeout for every
