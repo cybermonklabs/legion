@@ -380,10 +380,13 @@ func (list *artifactList) where(condition string) {
 	list.conditions = append(list.conditions, condition)
 }
 
-// bySlugOrName keeps the artifacts at slug and the documents whose file name it is, the
-// steps a /api/v1 read by slug resolves (resolveDocumentReference) as one filter.
-func (list *artifactList) bySlugOrName(slug string) {
+// bySlugOrStanding keeps the artifacts at slug and the documents whose file name it is, the
+// steps a /api/v1 read by slug resolves (resolveDocumentReference) as one filter, and with no
+// slug the artifacts that stand: a retired document is in no list of its owner's documents, as
+// the /api/v1 lists leave it out (issueArtifactsStatement), while its slug still reads it.
+func (list *artifactList) bySlugOrStanding(slug string) {
 	if slug == "" {
+		list.where("retired_at is null")
 		return
 	}
 	placeholder := list.argument(slug)
@@ -483,7 +486,7 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var list artifactList
 	list.where("issue_key = " + list.argument(key))
-	list.bySlugOrName(query.Slug)
+	list.bySlugOrStanding(query.Slug)
 	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
 }
 
@@ -512,7 +515,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	case query.Issue.Set:
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
-	list.bySlugOrName(query.Slug)
+	list.bySlugOrStanding(query.Slug)
 	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
 }
 

@@ -261,3 +261,35 @@ func TestACommentsMarkOnARetiredDocumentIsRefusedAsItsEditIs(t *testing.T) {
 		t.Fatalf("the retired document reads version %d after the refused mark, want 1", versions.Number)
 	}
 }
+
+// A retired document is in no /api/v2 list of its owner's documents, as the /api/v1 lists leave it
+// out, while a list filtered by its slug still reads it, as a read by its slug does: GET
+// /api/v2/issues/{key}/artifacts and GET /api/v2/projects/{key}/artifacts alike.
+func TestTheV2DocumentListsLeaveARetiredDocumentOutUnlessItsSlugIsNamed(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "The spec.\n")
+	notes := uploadIssueDocument(t, handler, issue.Key, "notes.md", "What we found.\n")
+	retireTestDocument(t, database, notes.ID)
+	listed := func(path string) []string {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
+		}
+		var ids []string
+		for _, item := range decodeBody[page[model.Artifact]](t, response).Items {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+	for _, base := range []string{"/api/v2/issues/" + issue.Key + "/artifacts", "/api/v2/projects/CORE/artifacts"} {
+		if ids := listed(base + "?limit=200"); slices.Contains(ids, notes.ID) {
+			t.Errorf("GET %s lists the retired document %s: %v", base, notes.ID, ids)
+		}
+		if ids := listed(base + "?slug=" + notes.Slug); !slices.Equal(ids, []string{notes.ID}) {
+			t.Errorf("GET %s?slug=%s lists %v, want the retired document %s alone", base, notes.Slug, ids, notes.ID)
+		}
+	}
+}
