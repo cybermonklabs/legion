@@ -109,7 +109,7 @@ test("clamp returns the nearest bound outside the range", () => {
   expect(clamp(-1, 0, 10)).toBe(0);
 });
 `;
-const CI = (testFile?: string) => `name: Checks
+const CI = (testFile?: string, { persistCredentials = true } = {}) => `name: Checks
 on: [pull_request]
 permissions:
   contents: read
@@ -117,7 +117,7 @@ jobs:
   unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1${persistCredentials ? "" : "\n        with:\n          persist-credentials: false"}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
@@ -188,7 +188,8 @@ function repository(
           "greet.ts": greet(caseName === "cleanup"),
           "greet.test.ts": GREET_TEST,
           ".github/workflows/checks.yml": CI(
-            caseName === "cleanup" || caseName === "own-pass" ? "greet.test.ts" : undefined
+            caseName === "own-pass" ? "greet.test.ts" : undefined,
+            { persistCredentials: caseName !== "cleanup" }
           ),
           ...(caseName === "own-pass" ? { "farewell.ts": FAREWELL, "shout.ts": shout(false) } : {}),
           ...(caseName === "own-pass-added"
