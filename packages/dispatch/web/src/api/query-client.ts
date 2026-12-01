@@ -92,8 +92,8 @@ function fetchOut(query: Query): Promise<unknown> | undefined {
 }
 
 /** The promise of the in-flight read for this exact key, if any. */
-export function readOut(client: QueryClient, key: QueryKey): Promise<unknown> | undefined {
-  const query = client.getQueryCache().find({ exact: true, queryKey: key });
+export function readOut(client: QueryClient, queryKey: QueryKey): Promise<unknown> | undefined {
+  const query = client.getQueryCache().find({ exact: true, queryKey });
   return query === undefined ? undefined : fetchOut(query);
 }
 
