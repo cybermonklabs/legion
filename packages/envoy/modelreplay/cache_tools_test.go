@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Not parallel: these probes replace PATH/QUINT_HOME and the run's cache setting.
@@ -54,18 +52,6 @@ func TestCacheKeysExecutableContents(t *testing.T) {
 			}
 		})
 	}
-}
-
-func runFailure(t *testing.T, q QuintRunner, opts RunOptions) string {
-	t.Helper()
-	tb := &failingTB{t: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		q.Run(tb, opts)
-	}()
-	testwait.Receive(t, "model replay result", done)
-	return tb.failed
 }
 
 func copyExecutable(t *testing.T, from, to string) {
