@@ -302,7 +302,8 @@ class ScoreCommandTest(unittest.TestCase):
             with self.subTest(setting=missing), patch.dict(os.environ, env, clear=True):
                 stderr = io.StringIO()
                 with redirect_stderr(stderr):
-                    self.assertEqual(main(["read-set", "--file", str(local), "--show-prompt", "A001"]), 1)
+                    self.assertEqual(main(["read-set", "--issue", "ACME-10", "--file", str(local),
+                                           "--show-prompt", "A001"]), 1)
                 self.assertRegex(stderr.getvalue(), rf"^{missing}\b[^\n]*\n$")
 
     def test_key_error_is_not_reported_as_a_refusal(self):
@@ -366,7 +367,7 @@ class ScoreCommandTest(unittest.TestCase):
         set_path.write_bytes(data(agent(pool={"issue:ACME-1": 2}, opened=[], unreadable=[])))
         for path, key in ((a_path, "issue:ACME-2"), (b_path, "issue:ACME-3")):
             write_saved_run(path, {"mode": "full", "set_version": 1}, [answer("A001", key)])
-        client = FixtureReads({})
+        client = FixtureReads({"/api/v1/issues/ACME-10/artifacts": []})
         arguments = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
                      "--run", f"a={a_path}", "--run", f"b={b_path}", "--cache", str(directory),
                      "--model-under-test", "none", "--no-judge"]

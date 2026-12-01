@@ -6,16 +6,21 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from http.server import HTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from dispatch_read import DispatchRefused
+from measure_test import FakeClock
 from quality_gate import DRY_RECORD, GATE_RECORD, METRIC, mode_numbers, start_check
 from quality_judge import Judge, JudgePrompt
 from quality_judge_test import OTHER_MODEL, PROMPT
+from quality_outcome_test import baseline_row
 from quality_run import MODES, write_saved_run
+from quality_run_test import SearchHandler, write_rows
 from quality_score import Estimate, boot_ci
 from quality_score_test import answer, request
 from quality_set import REFERENCE_SET_ISSUE
@@ -72,11 +77,12 @@ class DispatchFixture:
         self.reads = []
         self.slugs = {}
         self.names = {}
-        self.answer_tokens = []
         self.set_rows(rows)
 
     def set_rows(self, rows):
         self.routes = {f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
+                       f"/api/v1/issues/{CHANGE}/artifacts": [],
+                       f"/api/v1/issues/{DRY_ISSUE}/artifacts": [],
                        f"/api/v1/issues/{ISSUE}/artifacts": [
                            {"kind": "file", "slug": f"set-v{n}-jsonl-gz", "versions": [{"number": 1}]}
                            for n in (1, 2, 3)]}
@@ -90,6 +96,8 @@ class DispatchFixture:
         if path in self.routes and not path.endswith("/artifacts"):
             return self.routes[path]
         if path.endswith("/artifacts"):
+            if path not in self.routes:
+                raise DispatchRefused(404, "not found")
             return [*self.routes.get(path, []), *(
                 {"kind": "file", "slug": root.rsplit("/", 1)[1], "name": self.names[root],
                  "versions": self.versions(versions)}
@@ -123,12 +131,9 @@ class DispatchFixture:
         path = self.record_path(values["--issue"], values["--name"])
         self.names[path] = values["--name"]
         versions = self.records.setdefault(path, [])
-        expected = {"document": f"token-{len(versions)}"} if versions else None
+        is_answer = values["--name"].startswith("answers-")
+        expected = {"document": f"token-{len(versions)}"} if versions and not is_answer else None
         token = json.loads(values.get("--precondition-json", "null"))
-        if values["--name"].startswith("answers-"):
-            self.answer_tokens.append(token)
-            if token is None:
-                expected = None
         if token != expected:
             raise AssertionError("incorrect file version precondition")
         versions.append(Path(values["--path"]).read_bytes())
@@ -238,11 +243,6 @@ class GateCommandTest(unittest.TestCase):
                         self.assertIn(f"{side} opened items graded 2 or 3: 101 of 202 graded", block)
                         self.assertIn(f"{side} named items graded 2 or 3: 1 of 2 graded", block)
                         self.assertEqual(numbers["agreement"][side], {"opened": [101, 202], "named": [1, 2]})
-
-    def test_gate_versions_answers_without_precondition_tokens(self):
-        self.gate()
-        self.gate()
-        self.assertEqual(self.client.answer_tokens, [None] * 8)
 
     def test_gate_refuses_invalid_step_names_before_any_write(self):
         files = f"{self.options['--change-full']},{self.options['--change-keywords']}"
@@ -511,6 +511,258 @@ class GateCommandTest(unittest.TestCase):
         _, err = self.gate(status=1, options=self.options | {"--main-full": old})
         self.assertIn("set version 1 does not match frozen version 2", err)
         self.assertEqual(self.client.records, {})
+
+
+class EarlyRefusalTest(unittest.TestCase):
+    def test_bad_inputs_refuse_before_search_item_reads_or_writes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), SearchHandler))
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+
+        qid = "A001"
+        rows = [agent(qid, pool={ITEM: 3})]
+        set_file = root / "set.gz"
+        set_file.write_bytes(data(*rows))
+        baseline = root / "baseline.gz"
+        write_rows(baseline, *(baseline_row(qid, mode, ITEM) for mode in MODES))
+        short_baseline = root / "short-baseline.gz"
+        write_rows(short_baseline, baseline_row(qid, "full", ITEM))
+        malformed_baseline = root / "malformed-baseline.gz"
+        write_rows(malformed_baseline, {"id": qid, "mode": "full"})
+        invalid = root / "invalid"
+        invalid.write_bytes(b"not a valid input\n")
+        missing = root / "missing"
+        bearer = root / "bearer"
+        bearer.write_text("fixture-token\n", encoding="utf-8")
+        empty = root / "empty-bearer"
+        empty.write_text(" \n", encoding="utf-8")
+        multiline = root / "multiline-bearer"
+        multiline.write_text("fixture-token\nsecond-line\n", encoding="utf-8")
+        out = root / "run-output.gz"
+        blocked_out = missing / "run-output.gz"
+        cache = root / "cache"
+        item = "doc:parcel-extra"
+        saved_line = answer(qid, ITEM, item)
+
+        def saved(name, mode="full", version=2, lines=(saved_line,)):
+            path = root / f"{name}.gz"
+            write_saved_run(path, {"mode": mode, "set_version": version}, lines)
+            return path
+
+        full, keywords = saved("full"), saved("keywords", mode="keywords_only")
+        v1_full = saved("v1-full", version=1)
+        v1_keywords = saved("v1-keywords", mode="keywords_only", version=1)
+        old = saved("wrong-version", version=3)
+        no_lines = saved("no-lines", lines=())
+        bad_try = saved("bad-try", lines=[answer(qid, requests=[request(429)])])
+        bad_keywords = saved("bad-keyword-try", mode="keywords_only", lines=[answer(qid, requests=[request(429)])])
+        set_index = f"/api/v1/issues/{ISSUE}/artifacts"
+        prompt_path = "/api/v1/artifacts/parcel-rubric/text"
+        item_path = "/api/v1/artifacts/parcel-extra"
+        absent_issue = "ACME-404"
+        env = {"DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": str(bearer),
+               "ANTHROPIC_BASE_URL": url, "PARCEL_TEST_KEY": "fixture-key",
+               "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        scoring = {"--model-under-test": "none", "--set-issue": ISSUE, "--cache": cache,
+                   "--gateway-key-env": "PARCEL_TEST_KEY"}
+        gate = scoring | {"--issue": CHANGE, "--commit": "deadbeef", "--aim": "short",
+                          "--main-full": full, "--main-keywords": keywords,
+                          "--change-full": full, "--change-keywords": keywords}
+        defaults = {
+            "score": scoring | {"--run": f"trial={full}"},
+            "outcome": scoring | {"--later-full": full, "--later-keywords": keywords, "--baseline": baseline},
+            "production": scoring | {"--baseline": baseline},
+            "gate": gate,
+            "gate dry run": gate | {"--dry-run": True, "--record-issue": DRY_ISSUE},
+            "read-set": {"--issue": ISSUE},
+            "run": {"--set": set_file, "--url": url, "--bearer-file": bearer, "--mode": "full",
+                    "--pace": "0", "--label": "trial", "--out": out},
+        }
+
+        # Each row changes one input or its source. None removes an option.
+        cases = []
+
+        def case(command, bad_input, message, options=None, *, fixture=None, variables=None, status=1):
+            cases.append((command, bad_input, message, options or {}, fixture, variables or {}, status))
+
+        for command in ("score", "outcome", "production", "gate", "gate dry run"):
+            case(command, "missing model under test", "--model-under-test", {"--model-under-test": None})
+            case(command, "unknown model under test", "parcel-model", {"--model-under-test": "parcel-model"})
+            case(command, "model family conflict", "model under test", {"--model-under-test": "claude-sonnet"})
+            case(command, "unknown judge model", "parcel-judge", {"--judge-model": "parcel-judge"})
+            case(command, "invalid judge workers", "--judge-workers", {"--judge-workers": "0"})
+            case(command, "missing judge prompt", "judge-prompt.md", fixture="no prompt")
+            case(command, "unreadable judge prompt", "judge-prompt.md", fixture="unreadable prompt")
+            case(command, "malformed judge prompt", "judge prompt", {"--no-judge": True}, fixture="bad prompt")
+            case(command, "missing gateway URL", "gateway URL", variables={"ANTHROPIC_BASE_URL": ""})
+            case(command, "invalid gateway URL", "gateway URL", {"--gateway-url": url + "?query=parcel"})
+            case(command, "missing gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": ""})
+            case(command, "invalid gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": "a\nb"})
+            case(command, "missing set issue", absent_issue, {"--set-issue": absent_issue})
+            case(command, "no frozen set", "frozen set", fixture="no set")
+            case(command, "invalid seeded items", "items", {"--items": invalid})
+            case(command, "unreadable local judgments", missing.name, {"--judgments": missing})
+            case(command, "invalid local judgments", "judgments", {"--judgments": invalid})
+            case(command, "invalid saved second-judge judgments", "judgments", fixture="bad second judgments")
+            case(command, "invalid cache location", "--cache", {"--cache": invalid})
+        for command in ("score", "outcome"):
+            case(command, "unreadable local set", missing.name, {"--set-file": missing})
+            case(command, "invalid local set", "set", {"--set-file": invalid})
+        for command in ("score", "outcome", "production"):
+            case(command, "missing prompt with judging off", "judge-prompt.md",
+                 {"--no-judge": True}, fixture="no prompt")
+            case(command, "missing set version", "set-v99-jsonl-gz", {"--set-version": "99"})
+            case(command, "unreadable baseline", missing.name, {"--baseline": missing})
+            case(command, "malformed baseline", "baseline", {"--baseline": malformed_baseline})
+            case(command, "baseline missing a query", "baseline-keywords_only", {"--baseline": short_baseline})
+            v1_options = {"score": {"--run": f"trial={v1_full}"},
+                          "outcome": {"--later-full": v1_full, "--later-keywords": v1_keywords}}
+            case(command, "invalid context file", "context file",
+                 {"--set-version": "1", "--context-file": set_file} | v1_options.get(command, {}))
+        case("score", "no runs", "--run", {"--run": None})
+        case("score", "bad --run syntax", "--run", {"--run": "trial"})
+        case("score", "unreadable run", missing.name, {"--run": f"trial={missing}"})
+        case("score", "invalid saved run", "saved run", {"--run": f"trial={invalid}"})
+        case("score", "run set version mismatch", "set version", {"--run": f"trial={old}"})
+        case("score", "run missing a query", "trial", {"--run": f"trial={no_lines}"})
+        case("score", "run invalid last try", "last try", {"--run": f"trial={bad_try}"})
+        case("score", "invalid compare labels", "--compare", {"--compare": ("trial", "unknown")})
+        case("score", "duplicate run label", "duplicate run label", {"--run": f"baseline-full={full}",
+                                                                    "--baseline": baseline})
+        case("score", "missing upload issue with local set", absent_issue,
+             {"--set-file": set_file, "--no-judge": True, "--set-issue": absent_issue,
+              "--run": f"trial={saved('v1-stored', version=1, lines=[answer(qid, ITEM)])}"})
+        for flag, bad_status in (("--later-full", bad_try), ("--later-keywords", bad_keywords)):
+            case("outcome", f"missing {flag}", flag, {flag: None}, status=2)
+            case("outcome", f"unreadable {flag}", missing.name, {flag: missing})
+            case("outcome", f"bad last try in {flag}", "last try", {flag: bad_status})
+        case("outcome", "later mode mismatch", "expected mode", {"--later-full": keywords})
+        case("outcome", "later version mismatch", "set version", {"--later-full": old})
+        case("outcome", "later run missing a query", "later-full", {"--later-full": no_lines})
+        for command in ("outcome", "production"):
+            case(command, "missing baseline artifact", "baseline-answers-jsonl-gz", {"--baseline": None})
+        case("production", "missing DISPATCH_URL", "DISPATCH_URL", variables={"DISPATCH_URL": ""})
+        case("production", "invalid DISPATCH_URL", "DISPATCH_URL", variables={"DISPATCH_URL": "invalid"})
+        case("production", "missing DISPATCH_TOKEN_FILE", "DISPATCH_TOKEN_FILE", variables={"DISPATCH_TOKEN_FILE": ""})
+        for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
+            case("production", f"{name} bearer file", "DISPATCH_TOKEN_FILE", variables={"DISPATCH_TOKEN_FILE": str(path)})
+        case("production", "invalid pace", "--pace", {"--pace": ".5"})
+        case("production", "unfrozen set version", "not frozen", {"--set-version": "3"})
+        case("production", "invalid query filter", "unknown filter", fixture="bad filter")
+        for command in ("gate", "gate dry run"):
+            case(command, "missing change issue", absent_issue, {"--issue": absent_issue})
+            case(command, "invalid gate history", GATE_RECORD, fixture="bad history")
+            case(command, "unreadable saved run", missing.name, {"--main-full": missing})
+            case(command, "invalid saved run", "saved run", {"--change-full": invalid})
+            case(command, "run mode mismatch", "expected mode", {"--main-full": keywords})
+            case(command, "run version mismatch", "set version", {"--main-full": old})
+            case(command, "run missing a query", "missing quer", {"--main-full": no_lines})
+            case(command, "run invalid last try", "last try", {"--main-full": bad_try})
+            case(command, "bad --step syntax", "--step", {"--step": "parcels"})
+            case(command, "reserved step name", "step name", {"--step": f"main={full},{keywords}"})
+            case(command, "unreadable step run", missing.name, {"--step": f"parcels={missing},{keywords}"})
+        for flag, what in (("--main-full", "main's full-search"),
+                           ("--main-keywords", "main's keyword-only"),
+                           ("--change-full", "change's full-search"),
+                           ("--change-keywords", "change's keyword-only")):
+            case("gate", f"missing {flag}", what, {flag: None})
+        case("gate", "missing aimed class", "--aim", {"--aim": None})
+        case("gate", "unexpected record issue", "--record-issue", {"--record-issue": DRY_ISSUE})
+        case("gate dry run", "no complete pair", "saved runs", {"--change-full": None, "--change-keywords": None})
+        case("gate dry run", "missing record option", "--record-issue", {"--record-issue": None})
+        case("gate dry run", "record issue returns 404", absent_issue, {"--record-issue": absent_issue})
+        case("read-set", "missing issue", absent_issue, {"--issue": absent_issue})
+        case("read-set", "missing set version", "set-v99-jsonl-gz", {"--set-version": "99"})
+        case("read-set", "no frozen set", "frozen set", fixture="no set")
+        case("read-set", "unreadable local set", missing.name, {"--file": missing, "--show-prompt": qid})
+        case("read-set", "invalid local set", "invalid gzip", {"--file": invalid, "--show-prompt": qid})
+        case("read-set", "local version mismatch", "header version", {"--file": set_file, "--set-version": "2"})
+        case("read-set", "unknown prompt query", "ACME-Q404",
+             {"--file": set_file, "--show-prompt": "ACME-Q404", "--context-file": missing})
+        case("read-set", "missing prompt document", "judge-prompt.md",
+             {"--set-version": "1", "--show-prompt": qid}, fixture="no prompt")
+        case("read-set", "invalid context file", "context file", {"--file": set_file, "--context-file": set_file})
+        case("read-set", "invalid local sample", "sample", {"--set-version": "1", "--sample": invalid})
+        case("run", "missing URL", "--url", {"--url": None}, status=2)
+        case("run", "invalid URL", "--url", {"--url": "invalid"})
+        case("run", "missing bearer option", "--bearer-file", {"--bearer-file": None}, status=2)
+        for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
+            case("run", f"{name} bearer file", "bearer file", {"--bearer-file": path})
+        case("run", "invalid mode", "--mode", {"--mode": "unknown"}, status=2)
+        case("run", "invalid pace", "pace", {"--pace": "nan"})
+        case("run", "unreadable set", missing.name, {"--set": missing})
+        case("run", "invalid set", "set", {"--set": invalid})
+        case("run", "invalid settings", "settings", {"--settings": "{"})
+        case("run", "missing output directory", "--out", {"--out": blocked_out})
+
+        for index, (command, bad_input, message, options, fixture, variables, status) in enumerate(cases):
+            with self.subTest(command=command, bad_input=bad_input):
+                client = DispatchFixture(rows)
+                client.routes[item_path] = {"project": "ACME", "name": "Parcel label",
+                                            "created_at": "2026-11-01T00:00:00Z"}
+                client.routes[item_path + "/text"] = {"markdown": "A parcel label"}
+                item_issue = f"/api/v1/issues/{ITEM.split(':', 1)[1]}"
+                client.routes[item_issue] = {"status": "todo", "title": "Parcel label",
+                                             "created_at": "2026-11-01T00:00:00Z"}
+                if fixture != "no prompt":
+                    client.routes[set_index].append({"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+                if fixture != "unreadable prompt":
+                    client.routes[prompt_path] = {"markdown": "No rubric" if fixture == "bad prompt" else PROMPT}
+                if fixture == "no set":
+                    client.routes[set_index] = []
+                if fixture == "bad filter":
+                    client.routes[f"{set_index}/set-v2-jsonl-gz/versions/1"] = data(
+                        dict(rows[0], filters={"kind": "issue"}, context=context()), meta=header(2))
+                if fixture in ("bad history", "bad second judgments"):
+                    judge = Judge(OTHER_MODEL, JudgePrompt.parse(PROMPT))
+                    issue, name = (CHANGE, GATE_RECORD) if fixture == "bad history" else (ISSUE, judge.filename)
+                    path = artifact_path(issue, name)
+                    client.names[path], client.records[path] = name, [b"{}\n"]
+
+                argv = [command.split()[0]]
+                case_cache = cache / str(index)
+                case_out = out.with_name(f"run-output-{index}.gz")
+                flags = defaults[command] | options
+                if flags.get("--cache") == cache:
+                    flags["--cache"] = case_cache
+                if flags.get("--out") == out:
+                    flags["--out"] = case_out
+                for flag, value in flags.items():
+                    if value is not None:
+                        argv.append(flag)
+                        if value is not True:
+                            argv.extend(value if isinstance(value, tuple) else (str(value),))
+                stdout, stderr = io.StringIO(), io.StringIO()
+                server.requests = []
+                server.answers = [(200, {"results": []})] * 2
+                upload = Mock()
+                with (redirect_stdout(stdout), redirect_stderr(stderr),
+                      patch.dict(os.environ, env | variables),
+                      patch("quality_dispatch.ReadOnlyDispatch", return_value=client),
+                      patch("score_set.ReadOnlyDispatch", return_value=client),
+                      patch("score_set.write_artifact", upload), patch("quality_gate.write_artifact", upload),
+                      patch("quality_judge.write_artifact", upload),
+                      patch("quality_judge._gateway_grade", return_value=({"grade": 2}, 1)) as judge_call,
+                      patch("quality_run.time", FakeClock()), patch("score_set.time", FakeClock())):
+                    try:
+                        result = main(argv)
+                    except SystemExit as error:
+                        result = error.code
+                    except (KeyError, ValueError) as error:
+                        result = type(error).__name__
+                owner_root = f"/api/v1/issues/{REFERENCE_SET_ISSUE}"
+                item_reads = [path for path in client.reads
+                              if path.startswith(item_path) or path in (item_issue, owner_root)]
+                self.assertEqual((result, message in stderr.getvalue(), server.requests, upload.call_count,
+                                  judge_call.call_count, item_reads, case_out.exists(), case_cache.exists()),
+                                 (status, True, [], 0, 0, [], False, False), stderr.getvalue())
+                if command == "read-set":
+                    unneeded = (set_index if options.get("--file") else f"{set_index}/set-v2-jsonl-gz/versions/1")
+                    self.assertNotIn(unneeded, client.reads)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,10 @@ class SetArtifacts:
         self.issue = issue
         self.client = client if client is not None else ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
         self.path = f"/api/v1/issues/{quote(issue, safe='')}/artifacts"
-        artifacts = self.client.get(self.path)
+        try:
+            artifacts = self.client.get(self.path)
+        except DispatchRefused as error:
+            raise DispatchRefused(error.status, f"{issue}: {error.body}") from error
         self.documents = {row["name"]: row["id"] for row in artifacts if row["kind"] == "doc"}
         self.files = {row.get("name"): row["slug"] for row in artifacts if row["kind"] == "file"}
         self._histories = {
@@ -58,7 +61,10 @@ class SetArtifacts:
     def read_document(self, name):
         if name not in self.documents:
             raise SetRefused(f"{self.issue}: no {name} document")
-        return self.client.get(f"/api/v1/artifacts/{quote(self.documents[name], safe='')}/text")["markdown"]
+        try:
+            return self.client.get(f"/api/v1/artifacts/{quote(self.documents[name], safe='')}/text")["markdown"]
+        except DispatchRefused as error:
+            raise DispatchRefused(error.status, f"{self.issue}: {name}: {error.body}") from error
 
     def read_judgments(self, name):
         slug = self.files.get(name)
@@ -131,8 +137,11 @@ def reference_tree(client, root=REFERENCE_SET_ISSUE):
 
 
 def jsonl_objects(path, label):
-    with open(path, encoding="utf-8") as stream:
-        yield from jsonl_object_lines(stream, label, SetRefused)
+    try:
+        with open(path, encoding="utf-8") as stream:
+            yield from jsonl_object_lines(stream, label, SetRefused)
+    except UnicodeError as error:
+        raise SetRefused(f"{label}: expected UTF-8 in {path}") from error
 
 
 def read_seeded_items(path):
