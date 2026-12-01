@@ -402,3 +402,39 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		t.Fatalf("the log of the release = %q, want the act children_done", line)
 	}
 }
+
+// A pull request GitHub merged while its issue stood in accepting leaves the merger nothing to
+// merge: the owner's sign-off moves the issue into merging, starts no merger (record.MergedInMerging)
+// and closes it at once, in the same transition that gives the implementer the retro beside the
+// merge. The retro's task must not tell its agent that the issue is not closed and that the merger
+// merges its pull request beside the retro: no merger runs, the pull request is merged already, and
+// the issue is done when the task is delivered.
+func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	r := newRetroRig(t)
+	r.root(t, phase.Admitted)
+	r.runTo(t, key, phase.Accepting)
+	r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
+	issueStandsIn(t, r.pool, key, phase.Accepting)
+
+	mark := r.mark(t)
+	if result := signsOff(t, r.pool, r.engine, key); result.Refusal != nil {
+		t.Fatalf("the sign-off was refused: %+v", result.Refusal)
+	}
+	issueStandsIn(t, r.pool, key, phase.Done)
+	supervises := supervisesSince(t, r.pool, key, mark)
+	if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 0 {
+		t.Fatalf("starts of the merger of a pull request merged before the sign-off = %+v, want none", mergers)
+	}
+	retros := retroStartsOf(supervises)
+	if len(retros) != 1 {
+		t.Fatalf("starts of the retro at the sign-off = %+v, want one", retros)
+	}
+	for _, wrong := range []string{"This issue is not closed", "the merger merges its pull request beside this retro"} {
+		if strings.Contains(retros[0].Task, wrong) {
+			t.Fatalf("the retro's task of %s, whose pull request merged before the sign-off and which is done, = %q; want it not to say %q",
+				key, retros[0].Task, wrong)
+		}
+	}
+}
