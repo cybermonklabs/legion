@@ -42,6 +42,7 @@ import (
 // listener's own client holds no subscription of the durable there, so /healthz answers 503
 // "subscription inactive".
 func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnection(t *testing.T) {
+	t.Parallel()
 	hub := startDispatchGrantHub(t)
 	ctx := t.Context()
 	client, err := bus.ConnectOwningStream([]string{hub.url},

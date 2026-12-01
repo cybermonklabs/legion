@@ -12,6 +12,7 @@ import (
 // process that connects a client again after one stopped keeps no entry, and no closed connection,
 // for the stopped one. The control is a client still running, whose entry stays.
 func TestTheDurableConnectionRegistryForgetsAStoppedClient(t *testing.T) {
+	t.Parallel()
 	url := testnats.URL(t)
 	connect := func() *bus.Client {
 		t.Helper()

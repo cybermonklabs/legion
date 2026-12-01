@@ -42,6 +42,7 @@ import (
 // listener's own connection rather than its generation's (startListenerSubscription), whose
 // acknowledgement Dispatch's grant refuses.
 func TestTheListenerBesideDispatchStartsOnDispatchsGrantInTheFreshMode(t *testing.T) {
+	t.Parallel()
 	hub := startDispatchGrantHub(t)
 	client, err := bus.ConnectOwningStream([]string{hub.url},
 		bus.WithReplicas(1),
@@ -110,6 +111,7 @@ func TestTheListenerBesideDispatchStartsOnDispatchsGrantInTheFreshMode(t *testin
 // listenerSelection), fails the row: the refused read counts as no marker, the fixed start goes on,
 // and the start recreates listener-<machine id> over the converted bucket.
 func TestTheListenerBesideDispatchRefusesAConvertedBucketInTheFixedMode(t *testing.T) {
+	t.Parallel()
 	hub := startDispatchGrantHub(t)
 	client, err := bus.ConnectOwningStream([]string{hub.url},
 		bus.WithReplicas(1),
@@ -237,6 +239,7 @@ func (h *dispatchGrantHub) connect(t *testing.T, name string) *natsgo.Conn {
 // Dispatch's grant refuses (bus.ErrPublishDenied), so it cannot even bind the bucket, where the
 // admin's full grant binds it and kvs.Create recreates a deleted key.
 func TestTwoWritersOnDispatchsGrantRaceOnTheListenersRecord(t *testing.T) {
+	t.Parallel()
 	hub := startDispatchGrantHub(t)
 	ctx := t.Context()
 	key := consumernames.DurableKey(bus.ListenerDurable(hub.machine))

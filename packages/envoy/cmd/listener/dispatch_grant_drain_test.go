@@ -24,6 +24,8 @@ import (
 // fix the generation connection drained within 10 s of which bus.Client.Drain keeps drainHookReserve
 // (3 s) from the deliveries, so the handler was cut off at 7 s and its acknowledgement was lost.
 func TestAFreshListenersStopLetsAHandlerEightSecondsInAcknowledge(t *testing.T) {
+	// Not parallel: it holds a handler 8 s into the stop and requires its acknowledgement inside the
+	// generation connection's 10 s drain (stopDeliveriesDrain), a 2 s margin a loaded run can spend.
 	hub := startDispatchGrantHub(t)
 	client, err := bus.ConnectOwningStream([]string{hub.url},
 		bus.WithReplicas(1),
