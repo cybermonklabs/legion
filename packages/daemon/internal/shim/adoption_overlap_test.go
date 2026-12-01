@@ -1,16 +1,14 @@
 package shim_test
 
 import (
-	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -222,22 +220,6 @@ func TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdi
 	}
 }
 
-// awaitLockFile waits until the file at lock exists, which is jj's working-copy lock held,
-// failing the test where ended says the jj command meant to hold it ended first. It asks every
-// millisecond, since on a fast machine that command holds the lock for a fraction of a second.
-func awaitLockFile(t *testing.T, lock string, ended func() bool) {
-	t.Helper()
-	testwait.WithinPolling(t, testwait.Remaining(t), time.Millisecond, "jj status to take its working-copy lock "+lock, func() bool {
-		if _, err := os.Stat(lock); err == nil {
-			return true
-		}
-		if ended() {
-			t.Fatalf("jj status ended before the test saw its working-copy lock %s exist", lock)
-		}
-		return false
-	})
-}
-
 // newSeparateWorkspace is a jj repository whose git store is jj's own (`jj git init
 // --no-colocate`), with README.md committed under an empty @, its commands run under a home of
 // the test's own. In a workspace that shares its tree with git, as an issue pod's does, every
@@ -263,14 +245,17 @@ func newSeparateWorkspace(t *testing.T, jj string) podWorkspace {
 }
 
 // The adoption waits for a snapshot that holds jj's working-copy lock, so the snapshot commits
-// first. A `jj status` over many new files holds that lock while the adoption starts, in an issue
-// pod's workspace: the adoption waits before its first jj command, says so in one line of the
-// shim's log, then loads the repository after the snapshot, and runs every command with
-// --ignore-working-copy and no `jj workspace update-stale`. Or the snapshot loaded the repository
-// before the adoption's change and still holds the lock after it (newSeparateWorkspace): the
-// adoption waits before the check after its change, which then reads the snapshot's operation,
-// merged with the change's in either order. Either way R1 and R4 hold, as
-// TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdit holds them.
+// first. In an issue pod's workspace, a `jj status` over many new files records them, and then the
+// test holds that lock as a snapshot does while the adoption starts, and lets it go only once the
+// shim has logged that the adoption waits, so the adoption's first try finds it held: a snapshot
+// that held it alone could end before that try on a loaded machine. The adoption waits before its
+// first jj command, says so in one line of the shim's log, then loads the repository after the
+// snapshot, and runs every command with --ignore-working-copy and no `jj workspace update-stale`.
+// Or the snapshot loaded the repository before the adoption's change and still holds the lock
+// after it (newSeparateWorkspace): the adoption waits before the check after its change, which
+// then reads the snapshot's operation, merged with the change's in either order. Either way R1 and
+// R4 hold, as TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdit holds
+// them.
 func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
 	jj := fixturegit.PinnedJJ(t)
 	edits := map[string]string{"many/f1.txt": "file 1\n"}
@@ -279,8 +264,9 @@ func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		// atTheCheck is whether the snapshot starts at the adoption's change rather than before
-		// the adoption, with order its operation's time and the change's.
+		// atTheCheck is whether the snapshot starts at the adoption's change, with order its
+		// operation's time and the change's, rather than ending before the adoption, which then
+		// finds jj's working-copy lock held by the test.
 		atTheCheck bool
 		order      overlapOrder
 		// when is where the shim's line says the adoption waited.
@@ -311,33 +297,32 @@ func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
 			bin, log := recordingJJ(t, jj, cases)
 			p, shim := w.startShim(bin)
 
-			var snapshot *exec.Cmd
-			var output bytes.Buffer
-			ended := make(chan error, 1)
-			if !tc.atTheCheck {
-				snapshot = exec.Command(jj, "status")
-				snapshot.Dir = w.dir
-				snapshot.Env = w.runner("implementer").Env
-				snapshot.Stdout, snapshot.Stderr = &output, &output
-				if err := snapshot.Start(); err != nil {
-					t.Fatalf("start jj status: %v", err)
-				}
-				go func() { ended <- snapshot.Wait() }()
-				awaitLockFile(t, lock, func() bool { return len(ended) > 0 })
-			}
-			got := w.askAdoption(p, "tester", 120_000)
-			if snapshot != nil {
-				if err := testwait.Receive(t, "jj status to end", ended); err != nil {
-					t.Fatalf("jj status: %v\n%s", err, output.String())
-				}
-			} else {
+			waits := "the adoption waits for jj's working-copy lock " + lock + ", which a jj command that snapshots the workspace holds, " + tc.when + ":"
+			var got shimwire.AdoptWorkingCopyResult
+			if tc.atTheCheck {
+				got = w.askAdoption(p, "tester", 120_000)
 				testwait.Eventually(t, "the snapshot the wrapper started to end", func() bool {
 					_, err := os.Stat(done)
 					return err == nil
 				})
+			} else {
+				// The snapshot records the edits and ends; the test then holds jj's working-copy
+				// lock as a snapshot does, since `jj status` holds it only as long as its snapshot
+				// takes, which a loaded machine can spend before the adoption's first try. The
+				// lock goes only once the shim has logged that the adoption waits for it.
+				w.as("implementer", "jj", "status")
+				release := holdWorkingCopyLock(t, lock)
+				p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: 120_000})
+				shim.log.await(t, waits, 1)
+				release()
+				frame := p.next(t)
+				var ok bool
+				if got, ok = frame.(shimwire.AdoptWorkingCopyResult); !ok {
+					t.Fatalf("the shim answered %#v, want the adoption's result", frame)
+				}
 			}
 
-			if shim.log.count("the adoption waits for jj's working-copy lock "+lock+", which a jj command that snapshots the workspace holds, "+tc.when+":") != 1 {
+			if shim.log.count(waits) != 1 {
 				t.Errorf("the shim's log does not say once that the adoption waited for jj's working-copy lock %s; log:\n%s", tc.when, shim.log)
 			}
 			if tc.atTheCheck {
@@ -388,6 +373,31 @@ func holdLock(t *testing.T, path string) {
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatalf("flock %s: %v", path, err)
 	}
+}
+
+// holdWorkingCopyLock takes jj's working-copy lock, the exclusive flock of the file at path, as a
+// jj command that snapshots the workspace holds it, and answers its release, which lets it go as
+// jj and takeLock do: it removes the file, then unlocks and closes it, so a wait that opened the
+// removed file tries again on a new one. The release runs at the test's end too, so a test that
+// fails lets the lock go; a second call does nothing.
+func holdWorkingCopyLock(t *testing.T, path string) (release func()) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd := int(file.Fd())
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		t.Fatalf("flock %s: %v", path, err)
+	}
+	release = sync.OnceFunc(func() {
+		_ = os.Remove(path)
+		_ = syscall.Flock(fd, syscall.LOCK_UN)
+		_ = file.Close()
+	})
+	t.Cleanup(release)
+	return release
 }
 
 // The adoption, the workspace read and the start at the branch each hold the workspace lock
