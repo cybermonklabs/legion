@@ -60,7 +60,7 @@ func (h *heldCopies) register(registry *metrics.Registry) {
 	}
 	h.registered.Do(func() {
 		registry.NewGaugeFunc("envoy_dispatch_outbox_fallback_copies_held",
-			"Fallback copies of comment mentions that wait behind an earlier event of their owner the outbox still owes a send their session may take",
+			"Fallback copies of comment mentions that wait behind an earlier event of their owner the outbox still owes a send their recipient may take",
 			func() int64 { count, _ := h.samples(h.clock.Now()); return count })
 		registry.NewGaugeFunc("envoy_dispatch_outbox_fallback_copy_held_oldest_seconds",
 			"How long the oldest fallback copy of a comment mention has waited behind an earlier event of its owner, in whole seconds",

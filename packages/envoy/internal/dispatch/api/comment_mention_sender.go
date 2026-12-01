@@ -90,17 +90,19 @@ type mentionSend struct {
 	// parks is how many times this send has waited for an earlier event of its comment's owner,
 	// which paces its lane's next try (mentionOrderRetry).
 	parks int
-	// heldFor is the session this send last waited to reach, behind an earlier event or, its read of
-	// the rule having failed, behind none; heldBy is the earlier event it last waited behind, and
-	// heldSince when it first waited behind one, both zero until it has; warned is that a park
-	// logged its WARN (mentionSender.park, reportLate). A send that waited reads the rule again
-	// for heldFor, alone, before it tries once more (sendCommentMention). heldFor is the session the
-	// send's attempt is pinned to: the one its last whole delivery resolved and recorded on the
-	// attempt's row. A later whole delivery rechecks that session and resolves no role again
-	// (mentionResolutionFor), so for a role: mention whose role has moved since, heldFor names the
-	// role's previous holder, and the send still goes to that holder. The lone read waits on the
-	// events owed to the send's own recipient, and a WARN may name it.
-	heldFor   string
+	// heldFor is the recipient this send last waited to reach (mentionCopyRecipient), behind an
+	// earlier event or, its read of the rule having failed, behind none; heldBy is the earlier
+	// event it last waited behind, and heldSince when it first waited behind one, all zero until
+	// it has; warned is that a park logged its WARN (mentionSender.park, reportLate). A send that
+	// waited reads the rule again for heldFor, alone, before it tries once more
+	// (sendCommentMention). heldFor is the recipient its last whole delivery resolved: the session
+	// it recorded on the attempt's row, or, for a mention kept for a role's first holder, which
+	// pins no session, that role, whose rule is keyed on the role's topic. A later whole delivery
+	// rechecks a pinned session and resolves no role again (mentionResolutionFor), so for a role:
+	// mention whose role has moved since, heldFor names the role's previous holder, and the send
+	// still goes to that holder. The lone read waits on the events owed to the send's own
+	// recipient, and a WARN may name it.
+	heldFor   mentionCopyRecipient
 	heldBy    model.MentionCopyHolder
 	heldSince time.Time
 	warned    bool
@@ -110,15 +112,16 @@ type mentionSend struct {
 	unread bool
 }
 
-// held records what h says the send waited for: to reach the session h names, behind h.by, from
-// now when it had not waited behind an event before; or, when h's read of the rule failed
-// (h.unread), behind no event, which leaves what the send last waited behind as it was and stamps
-// no wait. Either way its next try reads the rule alone for that session (sendCommentMention),
-// so a send whose read keeps failing makes the whole delivery no more than one the rule holds.
+// held records what h says the send waited for: to reach the recipient h names
+// (mentionCopyRecipientOf), behind h.by, from now when it had not waited behind an event before;
+// or, when h's read of the rule failed (h.unread), behind no event, which leaves what the send
+// last waited behind as it was and stamps no wait. Either way its next try reads the rule alone
+// for that recipient (sendCommentMention), so a send whose read keeps failing makes the whole
+// delivery no more than one the rule holds.
 func (m *mentionSend) held(h *mentionHeldForOrder) {
 	m.unread = h.unread
-	if h.target.SessionID != nil {
-		m.heldFor = *h.target.SessionID
+	if recipient := mentionCopyRecipientOf(h.target); recipient != (mentionCopyRecipient{}) {
+		m.heldFor = recipient
 	}
 	if h.unread {
 		return
@@ -159,7 +162,9 @@ type laneKey struct {
 // lane is the recipient a send is ordered by: the session the mention pinned when its lookup
 // found one, and the target as written otherwise. role:X shares session:<X's holder>'s lane only
 // when its lookup found the holder; an unanswered role:X is keyed by its string, so two comments
-// to one recipient, one naming it by role and one by session, can then arrive in either order.
+// to one recipient, one naming it by role and one by session, can then arrive in either order. A
+// role:X kept for the role's first holder pins no session, so it is keyed by its string too, on a
+// lane apart from every session's: its send is published for the role, not sent to a session.
 func (m mentionSend) lane() laneKey {
 	if m.mention.SessionID != nil {
 		return laneKey{recipient: "session:" + *m.mention.SessionID}
@@ -182,15 +187,16 @@ func (m mentionSend) lane() laneKey {
 // sender's). That is what keeps a held lane in order: however long a recipient's first send
 // takes, the comments queued behind it are not owed to the delivery sweep, which would otherwise
 // send them past it (resumeOwedDeliveries). The outbox counts each of them live for the first
-// model.DeliveryClaimLapse of its attempt's life, holding the mentioned session's copy back; past
+// model.DeliveryClaimLapse of its attempt's life, holding the recipient's copy back; past
 // that lease it counts the attempt resumed (model.MentionResumedSQL) and keeps that copy as a
 // comment_fallback_copies row, which the outbox's fallback pass settles with nothing published
 // once the lane's send lands, and publishes should that send fail (publishFallbackCopies in
 // internal/dispatch/outbox).
 //
 // A send also waits for every earlier event of its comment's owner that the outbox still owes the
-// mentioned session (mentionHeldForOrder, model.MentionCopyHolderSQL), so the session takes the
-// comment after them. Such a send makes no try: it hands its claim back and goes, with every send
+// mentioned session, or, for a mention kept for a role's first holder, the role's topic
+// (mentionHeldForOrder, model.MentionCopyHolderSQL), so the recipient takes the comment after
+// them. Such a send makes no try: it hands its claim back and goes, with every send
 // of the same owner queued behind it on its lane, to a held lane of that owner and recipient
 // (heldLane), which parks, with no goroutine on it, until mentionOrderRetry of that send's parks
 // has passed (park, unpark). The owner's later sends to the recipient queue behind it there; the
@@ -261,8 +267,8 @@ type mentionSender struct {
 	// served, waiting in ready or parked - no goroutine on it, its timer to run (park, unpark) -
 	// even once its last send has started.
 	lanes map[laneKey][]mentionSend
-	// waits is, for each held lane (heldLane), what its sends wait behind: the session and the
-	// earlier event its head send last found the session must take first (park). It goes with the
+	// waits is, for each held lane (heldLane), what its sends wait behind: the recipient and the
+	// earlier event its head send last found the recipient must take first (park). It goes with the
 	// lane (next); the held gauges count its lanes' sends (heldSamples), and each send's WARN names
 	// it (warnHeld).
 	waits map[laneKey]heldWait
@@ -580,7 +586,7 @@ func (m *mentionSender) park(lane laneKey, item mentionSend, claimed, waited boo
 	}
 	// A send parked because its claim could not be read waited behind no event: it is no held
 	// copy the gauges count, and it logs no WARN naming an earlier event.
-	wait := heldWait{session: item.heldFor, by: item.heldBy}
+	wait := heldWait{recipient: item.heldFor, by: item.heldBy}
 	var warned []mentionSend
 	if waited {
 		m.waits[held] = wait
@@ -667,22 +673,23 @@ func (m *mentionSender) wait() {
 // starts (mentionSend.takeover), since its wait there has no bound.
 //
 // A send that waited before - behind an earlier event, or behind none because its read of the rule
-// failed - reads the rule alone first, for the session it waited to reach (mentionCopyHolderFor),
-// and parks again while the earlier event still owes its send, or while that read fails: a parked
-// lane's try then costs the rule's one statement (copyrule.Holder) and, for each role route the
-// earlier events owe, one listener lookup of the role's holder (roleHolderMayBe, within
+// failed - reads the rule alone first, for the recipient it waited to reach (mentionCopyHolderFor):
+// the session, or, for a mention kept for a role's first holder, the role's topic. It parks again
+// while the earlier event still owes its send, or while that read fails: a parked lane's try then
+// costs the rule's one statement (copyrule.Holder) and, for a session, one listener lookup of the
+// role's holder for each role route the earlier events owe (roleHolderMayBe, within
 // mentionLookupTimeout); no claim and no write, while its claim is the one the sender writes again
 // for every queued send. A read that fails parks the send as one whose whole delivery could not
 // read the rule does (mentionSend.unread): behind no event, keeping its claim and its place, so
-// the owner's later comments to the session stay behind it. Only a send the rule lets go makes the
-// whole delivery, which claims, resolves and asks the rule once more.
+// the owner's later comments to the recipient stay behind it. Only a send the rule lets go makes
+// the whole delivery, which claims, resolves and asks the rule once more.
 func (s *server) sendCommentMention(ctx context.Context, item mentionSend) (mentionSend, bool) {
 	ctx = store.WithTransactionTracking(ctx)
-	if item.heldFor != "" {
+	if item.heldFor != (mentionCopyRecipient{}) {
 		by, err := s.mentionCopyHolderFor(ctx, item.created, item.heldFor)
 		switch {
 		case err != nil:
-			slog.Error("dispatch: read whether a comment mention's session must take an earlier event first; the send waits",
+			slog.Error("dispatch: read whether a comment mention's recipient must take an earlier event first; the send waits",
 				"comment", item.comment.ID, "target", item.mention.Target, "attempt", item.attempt, "error", err)
 			item.unread = true
 			return item, true

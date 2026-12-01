@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // setting is one row of envoy-dispatch's settings table: a Dispatch setting, an environment
@@ -106,14 +107,16 @@ var settings = []setting{
 		Description: "Byte limit of the `ENVOY_NOTIFICATIONS` stream, a positive whole number of bytes: once the stream holds that much it refuses every new publish, and the sender gets an error it can retry (`stream ENVOY_NOTIFICATIONS is full`: the outbox retries the event with its backoff, and the listener answers a GitHub webhook 503), while a stored message leaves only by age, after 72 hours. Size it above what the stream takes in 72 hours at its busiest. Set, Dispatch raises a smaller limit, or none, to it at start and again every 30 seconds, and never lowers a deployed limit, so an operator's raise of a full stream stands. Unset, Dispatch creates the stream with no byte limit and keeps the one a deployed stream has. Programs with different values do not fight: the largest stands, so a clustered deployment sets the same value in every envoy-listener and in Dispatch. A concurrent start can put back a smaller limit it read until a program with the larger one raises it back. Lowering or removing the limit needs every program's value lowered or removed first. Any other value refuses startup; a limit the NATS server cannot reserve does not, since Dispatch connects in the background and reconciles the stream on its first connection, retrying until that reconcile succeeds, and is logged with `ENVOY_STREAM_MAX_BYTES=<n>` as the warning `envoy nats reconnect hook failed; it is retried` while that reconcile has been due for less than a minute, and as the error `envoy nats reconnect hooks have not succeeded` from a minute on; the minute runs from Dispatch's first connection to NATS, not from the first retry, and `stall_ms` on both lines is how long the reconcile has been due."},
 	{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 		Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off."},
+	{Name: "DISPATCH_MERGE_WINDOW_REPOS", Required: "no",
+		Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
 	{Name: "ENVOY_URL", Default: "`" + defaultEnvoyURL + "`", Required: "no",
 		Description: "Base URL of the Envoy listener Dispatch delivers mentions and messages through and reads live sessions from: an absolute http(s) URL. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "ENVOY_TOKEN", Required: "no",
-		Description: "Bearer token Dispatch sends on every Envoy listener call; unset, it sends none. Beside Dispatch's identity (`ENVOY_ACCOUNT_TOKEN_FILE` or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`) it is sent only on a call that carries no role mark and whose identity token the listener did not take on two tries (401, or a token that could not be read): a listener that does not verify Dispatch's account yet, as one of the release before does while a deploy rolls it. A send for a `role:` route is never made on it."},
+		Description: "Bearer token Dispatch sends on every Envoy listener call; unset, it sends none. Beside Dispatch's identity (`ENVOY_ACCOUNT_TOKEN_FILE` or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`) it is sent only on a call that carries nothing the listener takes from that identity alone and whose identity token the listener did not take on two tries (401, or a token that could not be read): a listener that does not verify Dispatch's account yet, as one of the release before does while a deploy rolls it. A send marked with its role, and a publish for a role's first holder, which names the post it delivers, are never made on it."},
 	{Name: "ENVOY_ACCOUNT_TOKEN_FILE", Required: "no",
-		Description: "File holding Dispatch's own projected Kubernetes service-account token for the Envoy listener's audience, which every listener call presents as its bearer in `ENVOY_TOKEN`'s place. The listener verifies it and takes a send's role mark from that account alone (`ENVOY_DISPATCH_PRINCIPAL`), so with this set a message or mention for a `role:` route carries its role, and the session that takes the role from the one Dispatch sent it to receives it and may answer it. The file is read at each call, and once more after a 401 or a read that failed, so the kubelet's rotation of it needs no restart; a token whose own expiry has passed, or is ten seconds away, is not presented. With neither it nor `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, every message or mention for a `role:` route is refused, its attempt recording why (deploy/README.md, \"Dispatch's identity at the Envoy listener\"). In the cluster it is the projected-token volume's path."},
+		Description: "File holding Dispatch's own projected Kubernetes service-account token for the Envoy listener's audience, which every listener call presents as its bearer in `ENVOY_TOKEN`'s place. The listener verifies it and takes a send's role mark from that account alone (`ENVOY_DISPATCH_PRINCIPAL`), so with this set a message or mention for a `role:` route sent to a session Dispatch resolved for the role - the role's holder, or the session the attempt recorded - carries its role, and the session that takes the role from the one Dispatch sent it to receives it and may answer it. The file is read at each call, and once more after a 401 or a read that failed, so the kubelet's rotation of it needs no restart; a token whose own expiry has passed, or is ten seconds away, is not presented. With neither it nor `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, every such send is refused, its attempt recording why, and so is a publish to a role that has no Legion agent registry entry while its project answers, which names the post it delivers and which the listener keeps for that role's first holder only on this identity; a send to a role's stopped newest agent the registry names needs no identity, and the listener hands it to that agent's daemon (deploy/README.md, \"Dispatch's identity at the Envoy listener\"). In the cluster it is the projected-token volume's path."},
 	{Name: "ENVOY_ACCOUNT_GOOGLE_AUDIENCE", Required: "no",
-		Description: "On Google Cloud, the audience of the identity token Dispatch's machine's service account presents to the Envoy listener in `ENVOY_TOKEN`'s place: the listener's `ENVOY_OIDC_GOOGLE_AUDIENCE`, with that account's address its `ENVOY_DISPATCH_PRINCIPAL` and among its `ENVOY_OIDC_GOOGLE_ACCOUNTS`. The metadata server mints the token, which Dispatch keeps until ten seconds before its own expiry. A machine no Google metadata server answers for has no identity, and every message or mention for a `role:` route is then refused, never sent unmarked. Set it or `ENVOY_ACCOUNT_TOKEN_FILE`, not both: both refuse startup."},
+		Description: "On Google Cloud, the audience of the identity token Dispatch's machine's service account presents to the Envoy listener in `ENVOY_TOKEN`'s place: the listener's `ENVOY_OIDC_GOOGLE_AUDIENCE`, with that account's address its `ENVOY_DISPATCH_PRINCIPAL` and among its `ENVOY_OIDC_GOOGLE_ACCOUNTS`. The metadata server mints the token, which Dispatch keeps until ten seconds before its own expiry. A machine no Google metadata server answers for has no identity, and a message or mention for a `role:` route sent to a session Dispatch resolved for the role is then refused, never sent unmarked. Set it or `ENVOY_ACCOUNT_TOKEN_FILE`, not both: both refuse startup."},
 	{Name: "ENVOY_SESSION_LIVE_WINDOW", Default: "`5m`", Required: "no",
 		Description: "How long after its last registration a session counts as live, as a positive Go duration. Dispatch judges a role route's holder by it, as the Envoy listener judges every session: within it the holder is live and the event is forwarded. Give the listeners of a deployment and Dispatch the same value, or Dispatch calls a holder the listener still serves lapsed, and the other way round. A value that is not a positive duration refuses startup; one no Go duration can be read from is a warning and the default."},
 	{Name: "ENVOY_SESSION_GONE_HORIZON", Default: "`1h`", Required: "no",
@@ -395,4 +398,31 @@ func writeSettings(w io.Writer) error {
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(map[string]any{"settings": entries})
+}
+
+// mergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS as the boot takes it: each `owner/name`
+// lowercased, once, in the order given, and none when the value is empty. A name
+// refs.SplitGitHubRepo refuses, or a list beside DISPATCH_NATS_DISABLED=1, refuses the start:
+// the window's facts come through NATS.
+func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
+	if raw == "" {
+		return nil, nil
+	}
+	if natsDisabled {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
+	}
+	var repos []string
+	seen := map[string]bool{}
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if _, _, err := refs.SplitGitHubRepo(value); err != nil {
+			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: %w", err)
+		}
+		if !seen[value] {
+			repos = append(repos, value)
+			seen[value] = true
+		}
+	}
+	return repos, nil
 }

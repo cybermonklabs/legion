@@ -52,7 +52,7 @@ import type {
   Subscriber,
   UserState,
 } from "../../api/types";
-import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
+import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1945,6 +1945,37 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     listIssueMessages.mockRestore();
     createCommentDelivery.mockRestore();
     createMessageDelivery.mockRestore();
+  }
+});
+
+// A queued mention of a role that names no session is one Dispatch kept for the role's first
+// session, so its line says it was kept for the role, naming the role by its address, and who
+// gets it within the keep window rather than calling the role a stopped session. A queued mention
+// that names the role's holder is still one stored for that stopped session.
+test("a queued mention kept for a role reads as kept for the role's next session", async () => {
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("role:legion-p-core-1-reviewer", { state: "queued" }),
+        attempt("role:legion-p-core-1-tester", { session_id: "tester-7", state: "queued" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    await waitFor(() =>
+      expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(2)
+    );
+    const [kept, stored] = [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")];
+    expect(kept?.textContent).toContain(
+      `Kept for role:legion-p-core-1-reviewer: ${keptForRoleWait}`
+    );
+    expect(kept?.textContent).not.toContain(queuedWait);
+    expect(stored?.textContent).toContain(`Queued: `);
+    expect(stored?.textContent).toContain(queuedWait);
+    expect(stored?.textContent).not.toContain(keptForRoleWait);
+  } finally {
+    facts.unmount();
   }
 });
 

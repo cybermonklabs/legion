@@ -267,9 +267,10 @@ export const duplicateText = `Delivered by an earlier attempt, so not delivered 
 export const endedByDeleteText = "Ended by the post's delete";
 
 /** What a queued attempt's session is and when it gets the message, said after the session's
- *  name: the one wording of a queued attempt, which `queuedParts` and the Activity tab's mention
- *  and message lines (`activityDescription`) read. The hours are the stream's retention, the
- *  same window in which a repeat is recognised (`DELIVERY_DUPLICATE_WINDOW_MS`). */
+ *  name: the one wording of a queued attempt stored for a session, which `queuedParts` and the
+ *  Activity tab's mention and message lines (`activityDescription`) read. The hours are the
+ *  stream's retention, the same window in which a repeat is recognised
+ *  (`DELIVERY_DUPLICATE_WINDOW_MS`). An attempt kept for a role reads `keptForRoleWait` instead. */
 export const queuedWait = `is stopped; it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
 
 /** What a queued attempt reads as on the Agents page's card (`TargetedMessageCard`), the
@@ -281,16 +282,55 @@ export function queuedParts(session: AgentPart): AgentPart[] {
   return ["Queued: ", session, ` ${queuedWait}`];
 }
 
+/** Who gets a message kept for a role, and until when, said after the role: the one wording of a
+ *  queued attempt kept for a role (`keptForRole`), which `keptForRoleParts` and the Activity tab's
+ *  mention and message lines read. The hour is how long the listener keeps a message for a role
+ *  no live session holds, from the moment it stored it (`roleKeepWindow` in
+ *  packages/envoy/cmd/listener/role_keep.go, answered as the publish's `kept_until`). No contract
+ *  carries that window, so it is stated here. */
+export const keptForRoleWait =
+  "the role's next session gets it if one takes the role within one hour";
+
+/** Whether a queued attempt was kept for its role rather than stored for a session. Dispatch
+ *  records a queued attempt that names no session for one target only: a role no live session
+ *  holds and the Legion agent registry holds no entry for, whose project's daemon answers, so the
+ *  listener keeps the message on the role's kept lane for the role's first session. A queued
+ *  attempt stored for a session always names that session, a role's holder included. `target` is
+ *  the delivery's address, and `sessionId` the session its attempt recorded, empty or null for
+ *  none. */
+export function keptForRole(
+  target: string | null | undefined,
+  sessionId: string | null | undefined
+): boolean {
+  return (sessionId ?? "") === "" && target?.startsWith("role:") === true;
+}
+
+/** What a queued attempt kept for a role reads as on the targeted-message card
+ *  (`TargetedMessageCard`), the Conversation tab's mention line (`ConversationTab`) and the issue
+ *  page's delivery facts (`FocusedNodeFacts`): the listener holds the message for the role, and the
+ *  role's next session gets it inside the keep window. `role` is the role's address as the surface
+ *  draws it. */
+export function keptForRoleParts(role: AgentPart): AgentPart[] {
+  return ["Kept for ", role, `: ${keptForRoleWait}`];
+}
+
+/** What a queued attempt reads as: kept for its role (`keptForRoleParts`) when `kept`, where
+ *  `recipient` is the role's address as the surface draws it, else stored for a session
+ *  (`queuedParts`), where `recipient` is that session. */
+export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPart[] {
+  return kept ? keptForRoleParts(recipient) : queuedParts(recipient);
+}
+
 /**
  * The guidance a failed attempt earns while a same-mode retry is still safe.
  *
  * "Retry won't deliver it twice" holds for any in-window failure but a restarted session's: if
  * the send landed, its repeat is recognised and dropped, and if it never landed there is nothing
  * to duplicate. The second clause does not. "Sending in a different mode delivers it again" is
- * only true of a send that may already have reached the recipient — a receipt timeout, or a send
- * whose store the listener could not confirm (`POSSIBLY_DELIVERED_CAUSES`) — so it is keyed on
- * those causes. It is also withheld on the mention surface, which has no mode-change button to
- * name.
+ * only true of a send that may already have reached the recipient — a receipt timeout, a send
+ * whose store the listener could not confirm, or a copy kept for a role whose forward to the
+ * role's holder was never confirmed (`POSSIBLY_DELIVERED_CAUSES`) — so it is keyed on those
+ * causes. It is also withheld on the mention surface, which has no mode-change button to name.
  */
 export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
   const safe = `Retry won't deliver it twice ${unlessRestarted}`;

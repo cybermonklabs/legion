@@ -13,6 +13,7 @@ import type {
   StepRecord,
 } from "../../api/types";
 import { dayLabel } from "../activity/activity-model";
+import { keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { buildIssuePath, parseNodeReference, referenceHref } from "../refs/routes";
 import { stepRecord } from "../steps/step-record-fixture";
 import * as stepsModel from "../steps/steps-model";
@@ -945,6 +946,65 @@ test("a delivery of an agents' thread names its agent, never its address", () =>
     ["delivered a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }],
     ["delivered a comment mention to ", { sessionId: "reviewer", storedTitle: undefined }],
   ]);
+});
+
+// An attempt Dispatch kept for a role no live session holds, for the role's first holder, reads
+// `queued` with no session: `session_id` null on a mention's attempt, "" on a message's. No agent
+// holds it yet, so its line names the role by its address, as the focused row's deliveries and
+// the Conversation tab's mention line do, and never the page's word for an agent nothing names.
+// A queued attempt stored for a session still names that session, and a failure aimed at a role
+// no session held still reads as that word.
+test("a delivery kept for a role names the role by its address, never an agent", () => {
+  seq = 0;
+  const role = "role:legion-p-core-1-tester";
+  const among = comment("among", "2026-11-15T09:00:00Z", AGENT);
+  const daemon = message("daemon", "2026-11-15T09:00:00Z", DAEMON, { target: role });
+  const mention = (at: string, target: string, sessionId: string | null, state: string) =>
+    event("comment.delivery", at, {
+      attempt: 1,
+      comment_id: "among",
+      delivery: "btw",
+      duplicate: false,
+      ...(state === "failed" ? { error: "no live session" } : {}),
+      reply_id: null,
+      session_id: sessionId,
+      state,
+      target,
+    });
+  const events = [
+    event("comment.created", "2026-11-15T09:00:00Z", { id: "among" }),
+    mention("2026-11-15T09:01:00Z", role, null, "queued"),
+    event("message.delivery", "2026-11-15T09:02:00Z", {
+      attempt: 1,
+      delivery: "steer",
+      message_id: "daemon",
+      session_id: "",
+      state: "queued",
+      target: role,
+      title: "",
+    }),
+    mention("2026-11-15T09:03:00Z", "session:reviewer", "reviewer", "queued"),
+    mention("2026-11-15T09:04:00Z", role, null, "failed"),
+  ];
+  const lines = flat(daysOf(events, 0, [among], [{ message: daemon, replies: [] }])).flatMap(
+    (entry) => (entry.kind === "event" ? [entry.description] : [])
+  );
+  expect(lines).toEqual([
+    ["could not deliver a comment mention to ", CONTROL_LABELS.unnamed_recipient],
+    [
+      "queued a comment mention for ",
+      { sessionId: "reviewer", storedTitle: undefined },
+      `, which ${queuedWait}`,
+    ],
+    ["kept a message for ", role, `; ${keptForRoleWait}`],
+    ["kept a comment mention for ", role, `; ${keptForRoleWait}`],
+  ]);
+  for (const kept of lines.slice(2)) {
+    expect(kept, "a kept attempt's line does not name its role").toContain(role);
+    expect(kept, "a kept attempt's line names an agent nothing names").not.toContain(
+      CONTROL_LABELS.unnamed_recipient
+    );
+  }
 });
 
 // The page draws a stored text by its words, never the markup its author typed or an address.

@@ -250,7 +250,7 @@ test("an Activity row whose comment event carried the body in part links to the 
     const row = page
       .getByRole("list", { name: "Issue activity" })
       .getByRole("listitem")
-      .filter({ hasText: "commented on" });
+      .filter({ hasText: "commented" });
     await expect(row).toHaveCount(1);
     await row.getByRole("button", { name: "Pin" }).click();
 

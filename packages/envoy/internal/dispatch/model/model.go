@@ -2819,9 +2819,20 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges) AskEventPayload {
 // AskAnsweredEventPayload is an ask.answered payload. PreviousAnswer is set only when a human
 // replaces their earlier answer; the asker and every follower receive it through the same event
 // path as the first answer.
+//
+// NamedTargets is the route of each agent (`session:<id>`) and each role (`role:<token>`) the
+// answer's text names, each once and in the order the text names them, read by the rules of a
+// comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
+// told, and a reference no route reads names nobody. The outbox sends the event to each of them
+// as it sends it to a follower (outbox.addAnswerParties). Only a person's answer records them
+// (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
+// not one an approve-only token makes, so the review route's answer of an approval request, a
+// settlement's restored answer and a carried approval tell no party their text names. Absent when
+// the answer names nobody.
 type AskAnsweredEventPayload struct {
 	AskEventPayload
 	PreviousAnswer *AskAnswer `json:"previous_answer,omitempty"`
+	NamedTargets   []string   `json:"named_targets,omitempty"`
 }
 
 // IssueEventPayload is the wire payload of every `issue.*` event: the issue's own fields, flat,
@@ -3731,9 +3742,13 @@ type CommentDelivery struct {
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a mention the listener handed to a
 	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or "failed". A reader that asks whether the
-	// listener took the message counts "sent" and "queued" alike (api/envoy_resolve.go,
-	// deliveryOutcome).
+	// and hands over when that session runs again, or kept for a role's first holder - a role no
+	// live session holds and the Legion agent registry holds no entry for while its project
+	// answers (api/comment_delivery.go publishForRole) - or "failed". A queued attempt kept for a
+	// role names no session; its reply is taken from the session the listener names as the
+	// role's holder when the reply comes, which the reply pins as SessionID (keptRoleReplier). A
+	// reader that asks whether the listener took the message counts "sent" and "queued" alike
+	// (api/envoy_resolve.go, deliveryOutcome).
 	State        string    `json:"state"`
 	Error        *string   `json:"error"`
 	ResolveError *string   `json:"resolve_error"`
@@ -4162,9 +4177,13 @@ type MessageDelivery struct {
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a message the listener handed to a
 	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or "failed". A reader that asks whether the
-	// listener took the message counts "sent" and "queued" alike (api/envoy_resolve.go,
-	// deliveryOutcome).
+	// and hands over when that session runs again, or kept for a role's first holder - a role no
+	// live session holds and the Legion agent registry holds no entry for while its project
+	// answers (api/comment_delivery.go publishForRole) - or "failed". A queued attempt kept for a
+	// role names no session; its reply is taken from the session the listener names as the
+	// role's holder when the reply comes, which the reply pins as SessionID (keptRoleReplier). A
+	// reader that asks whether the listener took the message counts "sent" and "queued" alike
+	// (api/envoy_resolve.go, deliveryOutcome).
 	State     string    `json:"state"`
 	Error     *string   `json:"error"`
 	ReplyID   *string   `json:"reply_id"`
@@ -4503,11 +4522,15 @@ type SetModelSteps struct {
 	Unknown int `json:"unknown"`
 }
 
-// ProjectPlans is GET /api/v1/projects/{key}/plans: each finished issue of the project, newest
-// close first.
+// ProjectPlans is GET /api/v1/projects/{key}/plans: each finished issue of the project the query
+// keeps, newest close first. Total and FinishedTotal are answered with ?limit= alone: Total counts
+// every issue the window and ?planned_or_rated= keep, those the limit leaves out among them, and
+// FinishedTotal every finished issue of the window; a read without ?limit= carries neither.
 type ProjectPlans struct {
-	Project string          `json:"project"`
-	Issues  []FinishedIssue `json:"issues"`
+	Project       string          `json:"project"`
+	Issues        []FinishedIssue `json:"issues"`
+	Total         *int            `json:"total,omitempty"`
+	FinishedTotal *int            `json:"finished_total,omitempty"`
 }
 
 // ReferencedBy identifies a post or artifact that mentions an artifact.

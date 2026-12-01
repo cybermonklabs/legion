@@ -254,9 +254,16 @@ A pair is judged from its status in `receipts.tsv`:
      `mention`, joined with `+`.
   3. `mention-failed:<error>`: the newest attempt of a mention to the pair failed. The error is
      `session-not-live`, `receipt-timeout` or `other`.
-  4. `mention-queued`: the newest attempt of a mention to the pair is `queued`. The Envoy
-     listener took the mention and stored it for the session, which it knows and which was not
-     running; the session reads it when it runs again, within the 72 hours the stream keeps it.
+  4. `mention-queued`: the newest attempt of a mention to the pair is `queued`, and the pair is a
+     session or that attempt names one (`mention_attempt_session_id`). The Envoy listener took the
+     mention and stored it for the session, which it knows and which was not running; the session
+     reads it when it runs again, within the 72 hours the stream keeps it. `mention-kept`: the
+     newest attempt of a mention to the pair is `queued` and names no session, and the pair is a
+     role. Dispatch published the mention for the role's first holder, and the listener keeps it
+     on the role's kept lane for the first session that holds the role live, within one hour; when
+     no session takes it, Dispatch records the attempt `failed`, and a person can retry it. The
+     session that the mention resolved to when the comment was created (`mention_session_id`)
+     does not decide either: a later attempt can name another session, or none.
   5. `not-running`: the comment's `published_at` is not between the session's
      `target_started_at` and `target_ended_at`. These are the transcript store's recorded start
      and end of the session's transcript file, not the times that the session's process was up.

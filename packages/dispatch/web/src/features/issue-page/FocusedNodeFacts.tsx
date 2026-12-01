@@ -32,7 +32,8 @@ import {
   duplicateText,
   failureGuidance,
   isSafeRetry,
-  queuedParts,
+  keptForRole,
+  queuedAttemptParts,
   rowAnsweredWithError,
   withGuidance,
 } from "../conversation/delivery";
@@ -297,6 +298,10 @@ function AskThreadFacts({
 interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
   readonly key: string;
+  /** The role address the attempt, read while it is queued, was kept for, where the listener kept
+   *  it for that role's next session rather than storing it for a session (`keptForRole`): its
+   *  line names the role by that address, as the Conversation tab's mention line does. */
+  readonly keptFor: string | undefined;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
   readonly surface: "card" | "mention";
@@ -424,6 +429,7 @@ function ItemControls({
         duplicate: row.duplicate,
         error: row.error,
         key: `${row.target}:${row.attempt}`,
+        keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
         recipient: recipient(row.session_id, undefined, row.target),
         retry: (bounds: WriteBounds) =>
           api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
@@ -433,13 +439,15 @@ function ItemControls({
     }),
     ...(message?.deliveries ?? []).map((row, index) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
+      const target = message?.target ?? undefined;
       return {
         answeredWithError: rowAnsweredWithError(row),
         createdAt: row.created_at,
         duplicate: row.duplicate,
         error: row.error,
         key: `${row.message_id}:${index}`,
-        recipient: recipient(row.session_id, undefined, message?.target ?? undefined),
+        keptFor: keptForRole(target, row.session_id) ? target : undefined,
+        recipient: recipient(row.session_id, undefined, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
         state: deliveryOutcomeState(row.state),
         surface: "card" as const,
@@ -575,10 +583,16 @@ function ItemControls({
               >
                 <span>
                   <AgentParts parts={[delivery.recipient]} /> ·{" "}
-                  {/* A queued attempt waits for a session that is not running, which is what
-                      the sender acts on, so it is read before a duplicate. */}
+                  {/* A queued attempt waits for a session that is not running, or for its role's
+                      next session, which is what the sender acts on, so it is read before a
+                      duplicate. */}
                   {delivery.state === "queued" ? (
-                    <AgentParts parts={queuedParts(delivery.recipient)} />
+                    <AgentParts
+                      parts={queuedAttemptParts(
+                        delivery.keptFor ?? delivery.recipient,
+                        delivery.keptFor !== undefined
+                      )}
+                    />
                   ) : delivery.duplicate === true ? (
                     duplicateText
                   ) : (
