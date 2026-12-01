@@ -8411,12 +8411,20 @@ It writes both manifests outside the checkout, into a directory `mktemp` makes u
 the workspace is a jj working copy of this public repository, so a manifest left there is snapshotted into the role's working-copy commit and the password in it can reach the branch.
 It runs as a `bash` of its own, from a file, and detached from the command that starts it, because its clean-up is a trap and a role's bash tool ends a command that runs past its timeout by killing that command and every process under it, too fast for any trap to run (below).
 Detached, the sequence is outside what the tool kills; the last line holds the call until the sequence has ended and then prints what it printed.
-The three lines in angle brackets are the only ones a role fills in: the issue key, and the two lines it reads from the deployment's declaration.
+The four lines in angle brackets are the only ones a role fills in: the issue key, the owner, and the two lines it reads from the deployment's declaration.
+The owner is the login of the person who answers for the run, and it has no default.
+The project is the key of the project the run is for, which `LEGION_PROJECT` gives in a Legion pod; a role that runs outside one writes the key in its place.
+The sequence writes both as the labels `owner` and `project` on the Job and on its pod template, and it stops before it creates anything when either is missing or breaks the rule of a label value: a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters.
 
 ```sh
 sequence=$(mktemp "${TMPDIR:-/tmp}/sequence.XXXXXX")              # not the checkout: see above
 cat > "$sequence" <<'SEQUENCE'
 set -euo pipefail
+owner=<the login of the person who answers for the run>
+project=${LEGION_PROJECT:-}
+label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+[[ $owner =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || { echo "sequence: the owner '$owner' breaks the rule of a label value: $label_rule" >&2; exit 2; }
+[[ $project =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || { echo "sequence: the project '$project' (LEGION_PROJECT) is missing or breaks the rule of a label value: $label_rule" >&2; exit 2; }
 echo "sequence: process $$; a deliberate stop is: kill -TERM -- -$$"
 workload=""                                    # the Job's create sets it; the trap reads it
 run=$(python3 -c 'import secrets; print(secrets.token_hex(4))')
@@ -8468,7 +8476,10 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   generateName: <issue key lowercased>-postgres-   # the API server adds five characters
-  labels: { sequence-run: "$run" }      # on the Job alone, not its pods: how the trap finds it unnamed
+  labels:
+    sequence-run: "$run"                # on the Job alone, not its pods: how the trap finds it unnamed
+    owner: "$owner"                     # on the Job and on its pod template
+    project: "$project"
 spec:
   activeDeadlineSeconds: 3600           # on the Job, at most 43200
   ttlSecondsAfterFinished: 3600         # at most 86400
@@ -8476,6 +8487,8 @@ spec:
   template:
     metadata:
       labels:
+        owner: "$owner"
+        project: "$project"
         <the pod label the deployment's declaration names for a workload that asks to be reachable>
     spec:
       restartPolicy: Never
