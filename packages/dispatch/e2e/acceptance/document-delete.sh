@@ -1155,9 +1155,10 @@ mint_session() {
   pass "$row" "minted a token of the fake broker naming $2${3:+, of project $3 alone}"
 }
 
-# other-project: a token of another project is refused 403 PROJECT_SCOPE by both deletes and both
-# restores of a document of a private project it does not name, and the document stays live; the
-# same kind of token naming the document's own project deletes it.
+# other-project: on a public project, a token of another project deletes and restores a document
+# at both /api/v1 and /api/v2; once the project is private, that same token is refused 403
+# PROJECT_SCOPE by both deletes and both restores and the document stays live, while the same kind
+# of token naming the document's own project deletes it.
 row_other_project() {
   tree
   written "issue:$key" design.md
@@ -1165,10 +1166,14 @@ row_other_project() {
   make_project "$other"
   mint_session other "019a1c09-0e0e-7000-8000-$(printf '%012d' "$number")" "$other"
   mint_session own "019a1c09-0f0f-7000-8000-$(printf '%012d' "$number")" "$project"
+  checks
+  delete_doc v1 broker:other "$doc_id" "design.md on a public project, by a token of $other"
+  restore_doc v1 broker:other "$doc_id" "design.md on a public project, by a token of $other"
+  delete_doc v2 broker:other "$doc_id" "design.md on a public project, by a token of $other"
+  restore_doc v2 broker:other "$doc_id" "design.md on a public project, by a token of $other"
   query "$row" "make $project private" "update projects set visibility = 'private' where key = '$project' returning key"
   [[ "$answer" == "$project" ]] || fail "$row" "make $project private" "updated '$answer'"
   pass "$row" "made $project private, as no route does"
-  checks
   request broker:other DELETE "/api/v1/artifacts/$doc_id"
   answers 403 PROJECT_SCOPE "DELETE /api/v1/artifacts/{id} with a token of $other is refused PROJECT_SCOPE on a private project"
   request broker:other DELETE "/api/v2/artifacts/$doc_id"

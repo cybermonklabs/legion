@@ -574,6 +574,26 @@ function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget 
   return referencePanels(({ node }) => node.kind === "block" && node.id.startsWith(prefix));
 }
 
+/**
+ * Every read of a block of the document at `document` (`blockQuery`, `["references", "to",
+ * "<document>#b-<block>[@vN]"]`, pinned or not), matched by the document's address in the query
+ * key rather than its answer data. A block read made while its document was deleted answered
+ * `410 ARTIFACT_DELETED` and holds no data, so matching by the key reaches both live reads on a
+ * delete and failed reads on a restore, while leaving blocks of another document, a comment or a
+ * message alone (a comment on a project document has `/comment/` between the document address and
+ * `#b-`).
+ */
+function documentBlockReads(document: string): RefreshTarget {
+  const prefix = `${document}#b-`;
+  return {
+    queryKey: ["references", "to"],
+    when: (_data, query) => {
+      const reference = query.queryKey[2];
+      return typeof reference === "string" && reference.startsWith(prefix);
+    },
+  };
+}
+
 /** The read of the block of a comment or message a reply names (`reply_block`, its node id),
  *  which lists the reply under the block. */
 function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): void {
@@ -1295,6 +1315,16 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
         (data as DocumentReferenceSummary | undefined)?.id === id,
     });
   }
+  if (event.type === "artifact.removed" || event.type === "artifact.restored") {
+    const { slug } = event.payload.artifact;
+    if (slug !== undefined) {
+      targets.push(
+        documentBlockReads(
+          buildDispatchReference({ kind: "document", project: event.project, slug })
+        )
+      );
+    }
+  }
   if (isAskEvent(event)) {
     appendAskReads(targets, event);
     // A copy of the ask on another of the project's documents reads its source's state from that
@@ -1602,7 +1632,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // `attached_to` edge the issue's backlink panel lists. None touches a version, so the
     // coverage and the results stand. A delete and a restore also move the mark the document's
     // own node carries, which its Referenced by reads.
-    const { id } = event.payload.artifact;
+    const { id, slug } = event.payload.artifact;
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", id] },
@@ -1611,6 +1641,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     );
     if (event.type === "artifact.removed" || event.type === "artifact.restored") {
       targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+      if (slug !== undefined) {
+        targets.push(documentBlockReads(buildDispatchReference({ key, kind: "artifact", slug })));
+      }
     }
     return targets;
   }

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
+import { blockQuery } from "../features/refs/reference-target";
 
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
@@ -142,6 +143,137 @@ test("a project document's restore refreshes a reference summary read while it w
     eventRefreshTargets(wayBackEvent("artifact.restored", null), "alice")
   );
   expect(reached).toEqual([JSON.stringify(deleted)]);
+  for (const owner of owners) owner.stop();
+  queryClient.clear();
+});
+// A link to a block of an issue's document reads its block graph entry (`blockQuery`,
+// `staleTime: Infinity`), pinned or not. A delete makes that block read `410 ARTIFACT_DELETED`
+// and a restore brings its text back, so both events refresh every block read of that document,
+// leaving block reads of another document, a comment or a message alone.
+test("an issue document's delete and restore refresh its pinned and unpinned block reads and leave other blocks alone", () => {
+  const unpinned = blockQuery("dispatch://CORE-1/artifact/launch-notes#b-intro").queryKey;
+  const pinned = blockQuery("dispatch://CORE-1/artifact/launch-notes#b-intro@v2").queryKey;
+  const otherDocument = blockQuery("dispatch://CORE-1/artifact/release-notes#b-intro").queryKey;
+  const otherIssue = blockQuery("dispatch://CORE-2/artifact/launch-notes#b-intro").queryKey;
+  const commentBlock = blockQuery("dispatch://CORE-1/comment/comment-1#b-b1").queryKey;
+  const messageBlock = blockQuery("dispatch://CORE-1/message/message-1#b-b1").queryKey;
+  const blockData = (id: string, parentId: string) => ({
+    edges: [],
+    node: { id, kind: "block", parent: { id: parentId, kind: "artifact" } },
+  });
+  const reads = [
+    [unpinned, blockData("CORE-1/launch-notes#intro", "artifact-3")],
+    [pinned, blockData("CORE-1/launch-notes#intro", "artifact-3")],
+    [otherDocument, blockData("CORE-1/release-notes#intro", "artifact-4")],
+    [otherIssue, blockData("CORE-2/launch-notes#intro", "artifact-5")],
+    [commentBlock, { edges: [], node: { id: "comment/comment-1#b1", kind: "block" } }],
+    [messageBlock, { edges: [], node: { id: "message/message-1#b1", kind: "block" } }],
+  ] as const;
+  for (const type of ["artifact.removed", "artifact.restored"] as const) {
+    expect(staleAfter(wayBackEvent(type), reads)).toEqual([
+      JSON.stringify(unpinned),
+      JSON.stringify(pinned),
+    ]);
+  }
+});
+
+// A block link to a project's document is keyed by `dispatch://<PROJECT>/artifact/<slug>#b-...`,
+// pinned or not. A delete and a restore refresh every block read of that document and leave
+// another document's, another project's, or a comment's block on the document alone.
+test("a project document's delete and restore refresh its pinned and unpinned block reads and leave other blocks alone", () => {
+  const unpinned = blockQuery("dispatch://CORE/artifact/launch-notes#b-intro").queryKey;
+  const pinned = blockQuery("dispatch://CORE/artifact/launch-notes#b-intro@v2").queryKey;
+  const otherDocument = blockQuery("dispatch://CORE/artifact/release-notes#b-intro").queryKey;
+  const otherProject = blockQuery("dispatch://OPS/artifact/launch-notes#b-intro").queryKey;
+  const documentCommentBlock = blockQuery(
+    "dispatch://CORE/artifact/launch-notes/comment/comment-1#b-b1"
+  ).queryKey;
+  const blockData = (id: string, parentId: string) => ({
+    edges: [],
+    node: { id, kind: "block", parent: { id: parentId, kind: "artifact" } },
+  });
+  const reads = [
+    [unpinned, blockData("CORE/launch-notes#intro", "artifact-3")],
+    [pinned, blockData("CORE/launch-notes#intro", "artifact-3")],
+    [otherDocument, blockData("CORE/release-notes#intro", "artifact-4")],
+    [otherProject, blockData("OPS/launch-notes#intro", "artifact-5")],
+    [documentCommentBlock, { edges: [], node: { id: "comment/comment-1#b1", kind: "block" } }],
+  ] as const;
+  for (const type of ["artifact.removed", "artifact.restored"] as const) {
+    expect(staleAfter(wayBackEvent(type, null), reads)).toEqual([
+      JSON.stringify(unpinned),
+      JSON.stringify(pinned),
+    ]);
+  }
+});
+
+// A block read made while its document was deleted answered `410 ARTIFACT_DELETED` and holds no
+// data. A restore reaches both the pinned and the unpinned failed block reads of that document -
+// on an issue's document and on a project's - by the document's address in the query key, while
+// leaving another document's failed block read alone.
+test("a document's restore refreshes pinned and unpinned block reads that answered 410 while it was deleted", async () => {
+  const cases = [
+    {
+      issueKey: "CORE-1",
+      other: blockQuery("dispatch://CORE-1/artifact/release-notes#b-intro").queryKey,
+      pinned: blockQuery("dispatch://CORE-1/artifact/launch-notes#b-intro@v2").queryKey,
+      unpinned: blockQuery("dispatch://CORE-1/artifact/launch-notes#b-intro").queryKey,
+    },
+    {
+      issueKey: null,
+      other: blockQuery("dispatch://CORE/artifact/release-notes#b-intro").queryKey,
+      pinned: blockQuery("dispatch://CORE/artifact/launch-notes#b-intro@v2").queryKey,
+      unpinned: blockQuery("dispatch://CORE/artifact/launch-notes#b-intro").queryKey,
+    },
+  ] as const;
+  for (const { issueKey, other, pinned, unpinned } of cases) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const reached: string[] = [];
+    const keys = [unpinned, pinned, other];
+    const owners = keys.map((queryKey) =>
+      ownQuery(queryClient, queryKey, () => reached.push(JSON.stringify(queryKey)))
+    );
+    for (const queryKey of keys) {
+      await queryClient
+        .fetchQuery({
+          queryFn: () =>
+            Promise.reject(new ApiError(410, { code: "ARTIFACT_DELETED", error: "deleted" })),
+          queryKey,
+        })
+        .catch(() => undefined);
+    }
+    refreshQueries(
+      queryClient,
+      eventRefreshTargets(wayBackEvent("artifact.restored", issueKey), "alice")
+    );
+    expect(reached).toEqual([JSON.stringify(unpinned), JSON.stringify(pinned)]);
+    for (const owner of owners) owner.stop();
+    queryClient.clear();
+  }
+});
+
+// A block read with no data (for instance a failed read before the delete) is reached on
+// `artifact.removed` too by its query key, while a rename leaves block reads alone.
+test("a document's delete refreshes a block read with no data and a rename leaves block reads alone", async () => {
+  const unpinned = blockQuery("dispatch://CORE-1/artifact/launch-notes#b-intro").queryKey;
+  const pinned = blockQuery("dispatch://CORE-1/artifact/launch-notes#b-intro@v2").queryKey;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reached: string[] = [];
+  const owners = [unpinned, pinned].map((queryKey) =>
+    ownQuery(queryClient, queryKey, () => reached.push(JSON.stringify(queryKey)))
+  );
+  for (const queryKey of [unpinned, pinned]) {
+    await queryClient
+      .fetchQuery({
+        queryFn: () => Promise.reject(new ApiError(500, { code: "INTERNAL", error: "boom" })),
+        queryKey,
+      })
+      .catch(() => undefined);
+  }
+  refreshQueries(queryClient, eventRefreshTargets(wayBackEvent("artifact.renamed"), "alice"));
+  expect(reached).toEqual([]);
+  refreshQueries(queryClient, eventRefreshTargets(wayBackEvent("artifact.removed"), "alice"));
+  expect(reached).toEqual([JSON.stringify(unpinned), JSON.stringify(pinned)]);
   for (const owner of owners) owner.stop();
   queryClient.clear();
 });

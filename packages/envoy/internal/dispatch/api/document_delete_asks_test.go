@@ -3,11 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -822,10 +826,90 @@ func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
 	}
 }
 
-// Restoring a document with a withdrawn block ask on a two-process fleet must not ask the other
-// room-sync member for a flush while holding the document's advisory lock, on an open issue or a
-// closed one: the restore joins the document's live write before taking the room lock, so no ERROR
-// line names a skipped flush and the restored block shows the ask's state as it now stands.
+// awaitRoomSyncMember waits until processID appears in pg_stat_activity under
+// docs.ListenerApplicationPrefix on database, matching docs' roomQueryMembersStatement.
+func awaitRoomSyncMember(t *testing.T, database *store.Store, processID string) {
+	t.Helper()
+	want := docs.ListenerApplicationPrefix + processID
+	testwait.Until(t, fmt.Sprintf("room-sync member %s to appear in pg_stat_activity", processID), func() ([]string, bool) {
+		rows, err := database.Pool.Query(context.Background(), `
+			select application_name from pg_stat_activity
+			where datname = current_database() and application_name like $1
+			order by application_name
+		`, docs.ListenerApplicationPrefix+"%")
+		if err != nil {
+			t.Fatalf("read room-sync members: %v", err)
+		}
+		defer rows.Close()
+		var names []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				t.Fatalf("scan room-sync member: %v", err)
+			}
+			names = append(names, name)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read room-sync members: %v", err)
+		}
+		return names, slices.Contains(names, want)
+	})
+}
+
+// runDocumentRoomSyncWithFlushSpy is runDocumentRoomSync with an extra listener on
+// dispatch_doc_query (the same pglisten.Hub as room sync) that appends every flush query the
+// process receives once armed to the returned stream, so a test can observe positively that
+// another process asked this member for a flush during the operation under test.
+func runDocumentRoomSyncWithFlushSpy(t *testing.T, database *store.Store, documentService *docs.Service) (flushes *testwait.Stream[string], arm func()) {
+	t.Helper()
+	hub := &pglisten.Hub{Owner: "dispatch test", Dial: documentListenerDial(database, documentService)}
+	run := documentService.RegisterRoomSync(hub)
+	flushes = &testwait.Stream[string]{}
+	var armed atomic.Bool
+	hub.Handle("dispatch_doc_query", func(payload string) {
+		if !armed.Load() {
+			return
+		}
+		var query struct {
+			Sender string `json:"s"`
+			Room   string `json:"room"`
+			Kind   string `json:"kind"`
+		}
+		if json.Unmarshal([]byte(payload), &query) == nil && query.Kind == "flush" && query.Sender != documentService.ProcessID() {
+			flushes.Add(query.Room)
+		}
+	})
+	connected := make(chan struct{}, 1)
+	hub.OnConnected(func() {
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	running.Add(2)
+	go func() {
+		defer running.Done()
+		run(ctx)
+	}()
+	go func() {
+		defer running.Done()
+		hub.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		running.Wait()
+	})
+	testwait.Receive(t, "the document service's listener hub to listen", connected)
+	return flushes, func() { armed.Store(true) }
+}
+
+// Restoring a document with a withdrawn block ask on a two-process, two-build fleet must not ask
+// the other room-sync member for a flush while holding the document's advisory lock, on an open
+// issue or a closed one: the restore joins the document's live write before taking the room lock,
+// so the second member receives the restore's flush query, no ERROR line names a skipped flush,
+// and the restored block shows the ask's state as it now stands.
 func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	for _, test := range []struct {
@@ -843,13 +927,21 @@ func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 			if !ok {
 				t.Fatalf("the test server's document service is %T, want *docs.Service", deps.Docs)
 			}
+			// While two builds serve, WriteDocumentAskStates writes the ask blocks' attributes
+			// into the document tree and therefore joins the live write and asks the other
+			// room-sync member for a flush.
+			registerTwoBuilds(t, database)
 			runDocumentRoomSync(t, database, documentService)
 			// The second envoy-dispatch process: its own pool and room sync, so it is a room-sync
 			// member of this database and every flush is asked of it.
 			second := storetest.SecondProcess(t, database)
 			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour})
 			t.Cleanup(func() { _ = other.Shutdown(context.Background()) })
-			runDocumentRoomSync(t, second, other)
+			otherFlushes, recordFlushes := runDocumentRoomSyncWithFlushSpy(t, second, other)
+			// Require both processes to be visible as room-sync members in pg_stat_activity before
+			// the restore runs, so askMembers finds the second process and asks it for a flush.
+			awaitRoomSyncMember(t, database, documentService.ProcessID())
+			awaitRoomSyncMember(t, database, other.ProcessID())
 
 			issue := createInteractionIssue(t, handler, "FLSH", "Restore with a second room-sync member", "The spec.\n").Key
 			design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
@@ -860,18 +952,24 @@ func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 			if test.closed {
 				closeArtifactIssue(t, handler, issue)
 			}
+			// Arm the flush spy right before the restore so earlier flushes from upload,
+			// settlement or close cannot satisfy the check.
+			recordFlushes()
 
 			restoredDocument(t, handler, design.ID)
 			if logged := logs.String(); strings.Contains(logged, "flush was asked for while holding") || strings.Contains(logged, skippedFlushLog) {
 				t.Fatalf("the restore asked for a room flush while holding the document's advisory lock:\n%s", logged)
 			}
+			testwait.Next(t, "the second process to receive the restore's flush query for design.md", otherFlushes, func(room string) bool {
+				return room == design.ID
+			})
 			if test.closed {
 				requireAskReads(t, handler, askID, "the block ask on the closed issue after the restore", "resolved", model.AskResolutionWithdrawn)
-				requireLiveText(t, handler, design.ID, `#restore_q urgency="med" multiple="false" state="resolved"`)
+				requireLiveTree(t, documentService, design.ID, `#restore_q urgency="med" multiple="false" state="resolved"`)
 				return
 			}
 			requireAskReads(t, handler, askID, "the block ask on the open issue after the restore", "open", "")
-			requireLiveText(t, handler, design.ID, `#restore_q urgency="med" multiple="false" state="open"`)
+			requireLiveTree(t, documentService, design.ID, `#restore_q urgency="med" multiple="false" state="open"`)
 		})
 	}
 }

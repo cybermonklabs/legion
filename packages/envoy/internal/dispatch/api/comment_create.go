@@ -832,7 +832,7 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved co
 // suggestion: that is a proposed document edit, and accepting it, its only outcome, is refused
 // on a closed issue, which is what write says (refuseClosed).
 func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite) (*string, error) {
-	status, err := s.lockOwnerForWrite(ctx, tx, owner, write, refusesDeleted)
+	status, err := s.lockOwnerForWrite(ctx, tx, owner, write)
 	if err != nil {
 		return nil, err
 	}

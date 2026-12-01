@@ -141,20 +141,20 @@ func (s *server) requireOpenOwner(ctx context.Context, tx pgx.Tx, owner owner) e
 // it waited (store.LockOwner), and the write it guards would land on a closed issue or a deleted
 // document. The two go in one round trip (store.LockOwnerAndRead).
 func (s *server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner owner) (*string, error) {
-	return s.lockOwnerForWrite(ctx, tx, owner, refusedWhenClosed, refusesDeleted)
+	return s.lockOwnerForWrite(ctx, tx, owner, refusedWhenClosed)
 }
 
-// lockOwnerForWrite locks the owner and refuses a closed issue when write says so and a deleted
-// project document when deleted says so. Every writer of a project document's own rows - asks,
-// comments, versions, reviews - calls this (through requireOpenOwnerStatus or lockCommentOwner)
-// with refusesDeleted so a delete that committed before the lock is refused 410 ARTIFACT_DELETED
-// under it; a change to an existing comment that writes no document text (resolve, reopen, edit,
-// delete, delivery) calls it with readsDeleted (lockOwnerOfComment) and refuses the document only
-// when an action writes it (accept, reject).
+// lockOwnerForWrite locks the owner, refuses a deleted project document 410 ARTIFACT_DELETED,
+// and refuses a closed issue when write says so. Every writer of an issue's or project
+// document's own rows - asks, comments, versions, reviews - calls this (through
+// requireOpenOwnerStatus or lockCommentOwner) so a delete that committed before the lock is
+// refused under it; a change to an existing comment that writes no document text (resolve,
+// reopen, edit, delete, delivery) calls ownerStatus with readsDeleted itself (lockOwnerOfComment)
+// and refuses the document only when an action writes it (accept, reject).
 func (s *server) lockOwnerForWrite(
-	ctx context.Context, tx pgx.Tx, owner owner, write closedWrite, deleted deletedDocument,
+	ctx context.Context, tx pgx.Tx, owner owner, write closedWrite,
 ) (*string, error) {
-	status, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), deleted)
+	status, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), refusesDeleted)
 	if err != nil {
 		return nil, err
 	}
