@@ -101,9 +101,10 @@
 # gateway-token check mints it into a key file of the run's own scratch, mode 600, before anything
 # is built, and a refresher in the background mints it again whenever the token in that file has
 # gateway_keep_seconds left, until the script ends (mint_gateway_token, refresh_gateway_token). A
-# run of part two with no key in the file and no audience is refused with exit 2. The driver reads
-# the key file at the start of each run of part two and gives the key to that run's panes'
-# environment alone, so a run that starts late reads the token minted last. This script exports
+# run of part two with no key in the file and no audience is refused with exit 2. Part two's
+# driver reads the key file in its counting proxy at each model request and adds the key to the
+# request it forwards, so a request made late carries the token minted last; each pane holds only
+# a placeholder, so a session that prints its environment shows no key. This script exports
 # no key and prints no token, and it unsets the caller's ANTHROPIC_API_KEY before either part, so
 # no build, broker or service it starts holds one. Each function it runs that holds the key or the
 # token turns the shell's xtrace off for itself (jwt_exp, mint_gateway_token, and key_leaks,
@@ -836,8 +837,8 @@ check_jj
 # the variable and not its value (require_loopback_env), so a run under `bash -x` traces no DSN.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # A caller's own model key reaches nothing the run starts, in either part: no build, no Dispatch
-# and no daemon holds it, and part two's driver reads the key file and gives the key to each pane
-# alone.
+# and no daemon holds it. Part two's driver reads the key file in its counting proxy alone, which
+# adds the key to each model request; a pane holds only a placeholder.
 unset ANTHROPIC_API_KEY
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"

@@ -15,10 +15,11 @@
 // packed into an Oh My Pi profile of the run's own, and this checkout's `dispatch` command first on
 // its PATH. Its model is the real one: the model gateway ANTHROPIC_BASE_URL names, reached through
 // a counting proxy of the driver's own, with the key the file APPROVED_VERSION_NEWS_MODEL_KEY_FILE
-// names, which this driver reads at the start of each run and gives to that run's panes' own
-// environment and to nothing else. The script can write a new key into that file while part two
-// runs, the pod's identity token it mints again before the hour it lasts ends, so a run that starts
-// late reads the key the file holds then. The Envoy listener the panes register with, claim their
+// names, which the proxy reads at each model request and adds to the request it forwards; each
+// pane's environment holds only a placeholder (sessionsProxyKey), so a session that prints its
+// environment shows no key. The script can write a new key into that file while part two runs, the
+// pod's identity token it mints again before the hour it lasts ends, so a request made late
+// carries the key the file holds then. The Envoy listener the panes register with, claim their
 // roles at and publish to is `packages/envoy/cmd/listener`, on a broker of this driver's own, natsd
 // (`packages/envoy/internal/testnats/cmd/natsd`), as scripts/e2e/envoy-session-delivery.sh runs
 // them: the listener is built and tested against the checkout's nats-server, which the pinned one
@@ -251,8 +252,9 @@ type sessionsLive struct {
 	legion   string
 	home     string
 	overlays []string
-	// keyFile is the file of the model key, which each run reads at its start (modelKey) and gives
-	// to its panes' environment and to nothing else: no line this driver prints holds the key.
+	// keyFile is the file of the model key. The counting proxy reads it at each model request and
+	// adds the key to the request it forwards (newSessionsModelProxy), and nothing else holds the
+	// key: no pane, no transcript and no line this driver prints.
 	keyFile string
 	model   string
 	calls   *sessionsModelProxy
@@ -351,13 +353,15 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 		t.Fatal("ANTHROPIC_BASE_URL is unset, so there is no model gateway for a session to reach")
 	}
 	s.keyFile = keyFile
-	// A file that holds no key fails the test here, before anything starts; each run reads the
-	// file again at its start.
-	s.modelKey(t)
+	// A file that holds no key fails the test here, before anything starts; the counting proxy
+	// reads the file again at each model request.
+	if _, err := modelKey(s.keyFile); err != nil {
+		t.Fatal(err)
+	}
 	if s.model = os.Getenv(s.modelEnv); s.model == "" {
 		s.model = sessionsDefaultModel
 	}
-	s.calls = newSessionsModelProxy(t, gateway)
+	s.calls = newSessionsModelProxy(t, gateway, s.keyFile)
 	logs := t.TempDir()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		logs = filepath.Dir(daemonLog)
@@ -399,26 +403,29 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	return s
 }
 
-// modelKey is the model key keyFile holds now. The script can mint the key again while part two
-// runs (the pod's identity token, which lasts an hour), so each run reads it at its start (newRun)
-// rather than once for every run. A file that cannot be read or holds no key fails t.
-func (s *sessionsLive) modelKey(t *testing.T) string {
-	t.Helper()
-	key, err := os.ReadFile(s.keyFile)
+// modelKey is the model key keyFile holds now, or why it holds none: the file cannot be read or is
+// empty. The script can mint the key again while a proof runs (the pod's identity token, which
+// lasts an hour), so the counting proxy reads it at each model request (newSessionsModelProxy)
+// rather than once for every run, and newSessionsLive reads it once before anything starts, where
+// a file that holds no key fails the test.
+func modelKey(keyFile string) (string, error) {
+	key, err := os.ReadFile(keyFile)
 	if err != nil {
-		t.Fatalf("read the model key file %s: %v", s.keyFile, err)
+		return "", fmt.Errorf("read the model key file %s: %w", keyFile, err)
 	}
 	trimmed := strings.TrimSpace(string(key))
 	if trimmed == "" {
-		t.Fatalf("the model key file %s is empty", s.keyFile)
+		return "", fmt.Errorf("the model key file %s is empty", keyFile)
 	}
-	return trimmed
+	return trimmed, nil
 }
 
 // writeProfile writes the profile every pane shares, and the overlays each is told: the one
 // provider, the gateway's anthropic-messages API behind the counting proxy, whose key a pane reads
-// from its own ANTHROPIC_API_KEY, so the key is written to no file; the one model for every model
-// role, so no role reaches another; and the setup wizard off, which a pane would otherwise wait on.
+// from its own ANTHROPIC_API_KEY, which holds only the placeholder the proxy puts the model key in
+// place of (sessionsProxyKey), so the key is written to no file and held by no pane; the one model
+// for every model role, so no role reaches another; and the setup wizard off, which a pane would
+// otherwise wait on.
 func (s *sessionsLive) writeProfile(work string) {
 	t := s.t
 	t.Helper()
@@ -588,7 +595,9 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = cfg.DaemonURL, s.listener, []string{s.natsURL}
 	r.rt.overlays = func(claim.Token) []string { return s.overlays }
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = s.dispatch.base, cfg.DispatchTokenFile
-	r.rt.environment = []string{"ANTHROPIC_API_KEY=" + s.modelKey(t)}
+	// ANTHROPIC_API_KEY (claudeKeyVariable) holds the placeholder alone; the counting proxy adds the
+	// key to each model request.
+	r.rt.environment = []string{claudeKeyVariable + "=" + sessionsProxyKey}
 	return r
 }
 

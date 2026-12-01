@@ -118,16 +118,18 @@
 # output (panes/) and each run's session transcripts (transcripts/). Nothing reaches github.com or
 # a deployed Dispatch.
 #
-# The driver gives the key file's key to each run's panes' environment alone. The driver reads the
-# file at each run's start, so a caller whose key is a token that ends keeps a fresh one in the
-# file, as a Job of the builds namespace, which mounts no key, does with the pod's own identity
-# token for the gateway's audience. This script exports no key and prints none, and it unsets the
-# caller's ANTHROPIC_API_KEY, so no build, broker or service it starts holds one. key_leaks
-# (lib/live-daemon-proof.sh's), the one function the script runs that reads the key, turns the
-# shell's xtrace off for itself, and the loopback guard reads LEGION_TEST_PG_DSN by its name
-# (require_loopback_env), so a run under `bash -x` traces no part of the key or the DSN. After the
-# runs, the key-leak check counts in the evidence directory, without printing them, the key's
-# first 8 characters, or, for a key that is a JWT, its header, and fails the run on any.
+# The driver's counting proxy reads the key file at each model request and adds the key to the
+# request it forwards; each pane holds only a placeholder, so a session that prints its environment
+# shows no key. Since the proxy reads the file at each request, a caller whose key is a token that
+# ends keeps a fresh one in the file, as a Job of the builds namespace, which mounts no key, does
+# with the pod's own identity token for the gateway's audience. This script exports no key and
+# prints none, and it unsets the caller's ANTHROPIC_API_KEY, so no build, broker or service it
+# starts holds one. key_leaks (lib/live-daemon-proof.sh's), the one function the script runs that
+# reads the key, turns the shell's xtrace off for itself, and the loopback guard reads
+# LEGION_TEST_PG_DSN by its name (require_loopback_env), so a run under `bash -x` traces no part
+# of the key or the DSN. After the runs, the key-leak check counts in the evidence directory,
+# without printing them, the key's first 8 characters, or, for a key that is a JWT, its header,
+# and fails the run on any.
 #
 # Exit 0 is a pass, or a measurement that reached its end; exit 2 is an input of the caller's the
 # run refuses, here, in the plan check or in the lib's prerequisites; exit 1 is every other
@@ -366,7 +368,8 @@ check_jj
 # the variable and not its value (require_loopback_env), so a run under `bash -x` traces no DSN.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # A caller's own model key reaches nothing the run starts: no build, no Dispatch and no daemon
-# holds it, and the driver reads the key file and gives the key to each pane alone.
+# holds it. The driver reads the key file in its counting proxy alone, which adds the key to each
+# model request; a pane holds only a placeholder.
 unset ANTHROPIC_API_KEY
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
