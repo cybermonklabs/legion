@@ -903,6 +903,39 @@ test("Retired: the re-attach picker starts from the issue's surviving live compo
   }
 });
 
+// The scope line's retired toggle: off, it says so and no list of retired links is drawn; a press
+// turns it on and draws the issues that point at retired components under the components, and a
+// second press turns it off again.
+test("the retired toggle turns the list of issues pointing at retired components on, and a second press turns it off", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(
+    fixture({
+      retired_links: [{ ids: ["legacy-ui"], key: "CORE-2", status: "in_progress", title: "Two" }],
+      totals: { ...fixture().totals, retired_links: 1 },
+    })
+  );
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    const toggle = screen.getByRole("button", { name: "1 issue points at retired components" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("retired-list")).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("location").textContent).toBe("?view=retired");
+    const list = screen.getByTestId("retired-list");
+    expect(within(list).getByText("Pointing at retired components")).toBeTruthy();
+    expect(within(list).getByText("retired: legacy-ui")).toBeTruthy();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("location").textContent).toBe("");
+    expect(screen.queryByTestId("retired-list")).not.toBeInTheDocument();
+  } finally {
+    pane.restore();
+  }
+});
+
 test("the no-tracked-work link filters the tree to those components, wherever they sit", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture());

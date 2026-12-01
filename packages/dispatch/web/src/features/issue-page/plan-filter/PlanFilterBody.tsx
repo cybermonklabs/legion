@@ -297,10 +297,20 @@ export function PlanFilterBody({
           data-plan-switch=""
           role="group"
         >
-          <Chip hooks={{ "data-plan-view": "chart" }} onClick={() => show(false)} selected={!steps}>
+          <Chip
+            hooks={{ "data-plan-view": "chart" }}
+            onClick={() => show(false)}
+            pageShape="pill"
+            selected={!steps}
+          >
             <span {...pageChrome}>{PLAN_WORDS.chart}</span>
           </Chip>
-          <Chip hooks={{ "data-plan-view": "steps" }} onClick={() => show(true)} selected={steps}>
+          <Chip
+            hooks={{ "data-plan-view": "steps" }}
+            onClick={() => show(true)}
+            pageShape="pill"
+            selected={steps}
+          >
             <span {...pageChrome}>{PLAN_WORDS.steps}</span>
           </Chip>
         </div>

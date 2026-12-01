@@ -48,7 +48,8 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
   - `components/Pager.tsx`: a table's pager.
 
   - `components/Chip.tsx`: the interactive chip the controls draw: a toggle, a removable value, or the control row's `+N more`, which opens a panel.
-    Inside `NoTooltips` it draws one of the new issue page's own chips, which its host picks (`pageShape`): the page's chip, or the composer's kind chip.
+    Inside `NoTooltips` it draws the new issue page's colours.
+    Its shape is its host's: `Chip`'s own by default, or, by `pageShape`, the page's pill or the composer's kind chip.
 
 - `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the seven features in `ADDRESS_FEATURES`; `features/architecture/` still reads the router itself.
 
