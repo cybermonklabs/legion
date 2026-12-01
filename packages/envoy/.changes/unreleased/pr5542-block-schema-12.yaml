@@ -5,9 +5,10 @@ body: |-
     `medium` or `high`), `uncertainty_reason`, `shaped`, `from_ask` and `replaced`, and the
     `reading` type, which holds paragraphs and stands only at the end of a `decision` or an `ask`,
     after that block's own content. The `ask` type gains `shaped`, a list of the spec blocks the
-    ask shaped. Version 12 reads these new elements but does not create them. A write at version
-    12 that adds a `decision` block, a `reading` block or an ask's `shaped` to a document that
-    holds none is refused and stores nothing, with
+    ask shaped. Version 12 reads these new elements but does not create them. Version 14 is the
+    first version that can create them. A write in version 12 or 13 that adds a `decision` block,
+    a `reading` block or an ask's `shaped` to a document that holds none is refused and stores
+    nothing, with
     `this Dispatch build reads typed block "decision" but cannot write it yet` (the same words
     name `typed block "reading"` and `attribute "shaped" of typed block "ask"`). A document that
     already holds one stays editable, and a stored version that holds one is read and drawn. The

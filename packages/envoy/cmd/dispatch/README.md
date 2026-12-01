@@ -1840,7 +1840,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  This build serves manifest version 13 and reads `check.branches` from version 13.
+  This build serves manifest version 13 and reads `check.branches` and the `plan_role` block.
   It reads `decision`, `reading`, the `decision` attributes, and `ask.shaped` from version 12.
   All these elements stay staged until version 14.
   Version 13 refuses a write that adds one to a document that does not already hold it.
@@ -4739,7 +4739,17 @@ The attribute nodes of `plan_task`'s `parent`, `owner` and `merges` stay as `202
 Migration `20261201075000` follows `20261129151022`.
 It adds the `check/branches` attribute node, read from version 13 and created from 14.
 It moves all seven block types to version 13 and appends a version-13 tuple to each, leaving the version-12 tuples in history.
-It moves the creation gate for `decision`, `reading`, `decision`'s attributes and `ask/shaped` to version 14 because their writer is not on `main`.
+Migration `20261201075933` also requires `20261129151022` to be applied first.
+It adds the typed block `plan_role` after `reading`, with its `type` and `model` attribute nodes.
+Version 13 reads `plan_role`, and version 14 creates it.
+This migration also writes version 13 on the existing block types.
+Both migrations set `creatable_since` to 14 on `decision`, `reading`, `decision`'s eight attribute nodes and `ask/shaped`, leaving `since` at 12.
+A raise by a change that is not an element's writer sets the element's `creatable_since` to the new version plus one.
+The `plan_role` migration also requires `20261129073743_pull_request_window_facts` to be applied first.
+Its `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does.
+The release that contains it, `legion-envoy-v35.69.0`, must therefore be applied first.
+`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census with the migrations through `20261129073743` applied first.
+`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` exercises the migration over a backfilled store migrated through `releaseBeforePlanRole` in `supertag_nodes_test.go`.
 
 ### The view over the store
 
@@ -7722,8 +7732,9 @@ Each item below names a path with its method and identity, then its purpose.
 
   - Every answer carries `coverage`, one line per requirement of the issue's spec with no check, or the single line `the spec marks no requirements` for a spec that marks none (`GET /api/v1/issues/{key}/coverage`), and no line at all for a covered spec;
     it is empty for a document that is not a spec.
-    It never names a missing plan task, since the plan comes after the approval;
-    a spec with gaps still opens the request, and a coverage read that failed answers `coverage_unread: true` with no lines.
+    It never names a missing plan task, even for an issue that already holds a plan.
+    A spec with gaps still opens the request.
+    A coverage read that failed answers `coverage_unread: true` with no lines.
 
   - The form of The Spec: `DISPATCH_SPEC_ROOTS` names the roots of The Spec, issue keys separated by commas.
     A document is covered when its issue has a root as its nearest named ancestor and the document is the issue's spec or Verification document.
@@ -8298,7 +8309,7 @@ What each node type weighs:
 | `table_header_row`, `table_row` | a row | 3 | block id |
 | `table_header`, `table_cell` | a cell and its paragraph | 4 | block id, alignment, spans |
 | `footnote_definition` | a footnote definition | 3, and 3 when empty | block id, label |
-| `callout`, `ask`, `requirement`, `plan_task`, `check` (typed blocks) | a `:::name{…}` block | 3, and 3 when empty | block id and the schema's attributes |
+| `callout`, `ask`, `requirement`, `plan_task`, `plan_role`, `check` (typed blocks) | a `:::name{…}` block | 3, and 3 when empty | block id and the schema's attributes |
 | `text` | a run of text; each mark a run carries is the inline syntax that opens it | 1 | none (marks) |
 | `hardbreak` | a hard line break | 3, beside its line's 1 | isInline |
 | `image` | an image; its alt text's nodes weigh 1 each | 3 | source, alt, title |

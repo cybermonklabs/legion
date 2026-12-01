@@ -57,12 +57,12 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. The manifest reads `check.branches` from its own version. It reads `decision`,
-// `reading` and `ask.shaped` from version 12. It creates those elements from the next version.
-// It creates `plan_task.merges`, `plan_task.owner`, `plan_task.parent`, `check.subject` and
-// `check.program`. R is `merges`'s `since`, the newest of the attributes it creates. Removing
-// the newest created attribute drops R to the next one's `since`. The staged elements leave R
-// below V until the next version.
+// computes it. The manifest reads `check.branches` and `plan_role` from its own version and
+// reads `decision`, `reading` and `ask.shaped` from version 12. It creates those elements from
+// the next version. It already creates `plan_task.merges`, `plan_task.owner`, `plan_task.parent`,
+// `check.subject` and `check.program`. R is `merges`'s `since`, the newest of these attributes.
+// Removing the newest created attribute drops R to the next one's `since`. The staged elements
+// leave R below V today. At the next version, either `check.branches` or `plan_role` sets R to V.
 test("the compiled manifest creates plan and check attributes and stages new blocks and attributes", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
@@ -73,6 +73,7 @@ test("the compiled manifest creates plan and check attributes and stages new blo
     "check",
     "decision",
     "reading",
+    "plan_role",
   ]);
   const version = compiledBlockSchema.version;
   expect(version).toBe(13);
@@ -122,12 +123,20 @@ test("the compiled manifest creates plan and check attributes and stages new blo
   const ask = compiledBlockSchema.types.find(({ name }) => name === "ask");
   const decision = compiledBlockSchema.types.find(({ name }) => name === "decision");
   const reading = compiledBlockSchema.types.find(({ name }) => name === "reading");
+  const planRole = compiledBlockSchema.types.find(({ name }) => name === "plan_role");
   const shaped = ask?.attributes.shaped;
-  if (decision === undefined || reading === undefined || shaped === undefined) {
+  if (
+    decision === undefined ||
+    reading === undefined ||
+    planRole === undefined ||
+    shaped === undefined
+  ) {
     throw new Error(
-      "the compiled manifest declares the decision and reading blocks and the ask block's shaped"
+      "the compiled manifest declares the decision, reading and plan_role blocks and the ask block's shaped"
     );
   }
+  expect(planRole.since).toBe(version);
+  expect(planRole.creatable_since).toBe(version + 1);
   for (const element of [decision, reading, shaped]) {
     expect(element.since).toBe(12);
     expect(element.creatable_since).toBe(version + 1);
@@ -136,16 +145,25 @@ test("the compiled manifest creates plan and check attributes and stages new blo
     const withoutShaped = withoutAttributes(schema, "ask", ["shaped"]);
     return {
       ...withoutShaped,
-      types: withoutShaped.types.filter(({ name }) => name !== "decision" && name !== "reading"),
+      types: withoutShaped.types.filter(
+        ({ name }) => name !== "decision" && name !== "reading" && name !== "plan_role"
+      ),
     };
   };
   const withoutBranches = withoutAttributes(compiledBlockSchema, "check", ["branches"]);
   const withoutNewBlocks = withoutTheNewBlocks(compiledBlockSchema);
+  const withoutPlanRole = {
+    ...compiledBlockSchema,
+    types: compiledBlockSchema.types.filter(({ name }) => name !== "plan_role"),
+  };
+  const withoutVersion13Elements = withoutAttributes(withoutPlanRole, "check", ["branches"]);
   const withoutStaged = withoutTheNewBlocks(withoutBranches);
   expect(schemaCreatable(compiledBlockSchema)).toBe(schemaCreatable(withoutStaged));
   expect(schemaCreatable(compiledBlockSchema)).toBeLessThan(version);
   expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(version);
-  expect(schemaCreatable(raisedByOne(withoutBranches))).toBe(12);
+  expect(schemaCreatable(raisedByOne(withoutBranches))).toBe(version);
+  expect(schemaCreatable(raisedByOne(withoutPlanRole))).toBe(version);
+  expect(schemaCreatable(raisedByOne(withoutVersion13Elements))).toBe(12);
   expect(schemaCreatable(raisedByOne(withoutNewBlocks))).toBe(version);
   expect(schemaCreatable(raisedByOne(withoutStaged))).toBeLessThan(version);
 });
