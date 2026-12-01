@@ -279,7 +279,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const reason = optionalString(args, "reason");
   const title = optionalString(args, "title");
   const route = optionalString(args, "route");
-  const parent = optionalString(args, "parent");
+  const parent = optionalNullableString(args, "parent");
   const components = optionalComponents(args, "components");
   const repo = optionalString(args, "repo");
   const rankBefore = optionalString(args, "before");
@@ -389,6 +389,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
       ...(route === undefined ? {} : { route }),
+      // `--parent ''` clears as `--clear-parent` does: the server clears a parent on JSON null and
+      // refuses a blank one (400 PARENT_INPUT), so an empty value goes out as null. The tool's
+      // description names only null, since the going catalogue sends `""` as given.
       ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
       ...(blockedBy === undefined ? {} : { blocked_by: blockedBy }),
       ...advancesWrite,
@@ -969,7 +972,7 @@ export async function resultsCommand(
     })
   );
   return {
-    text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf }),
+    text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf, at }),
     details: {
       issue,
       checks: checks.length,

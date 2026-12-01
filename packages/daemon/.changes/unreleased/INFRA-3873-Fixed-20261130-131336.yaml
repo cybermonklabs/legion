@@ -7,9 +7,7 @@ body: |-
     14.5 to 20 s, since a push reads all refs three times. A pack that outlasts its bound of 30 s
     gets SIGTERM, then SIGKILL 1 s later, and the launcher removes the files that pack left in the
     same pass. The git lock sweep and `workspace-init` also remove a `packed-refs.new` that a
-    killed git left, which made every later pack and every delete of a packed ref fail. The leak
-    guard's pre-push read lists only the refs of the remotes it holds, under
-    `refs/remotes/<remote>/`, and no longer every ref of the clone.
+    killed git left, which made every later pack and every delete of a packed ref fail.
 time: 2026-11-30T13:13:36Z
 custom:
     Issue: INFRA-3873

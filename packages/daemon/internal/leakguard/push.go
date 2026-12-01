@@ -7,13 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -63,6 +59,11 @@ func (u Update) ref() string {
 	return u.LocalRef
 }
 
+// deletion reports whether this update has no local commit to push.
+func (u Update) deletion() bool {
+	return u.LocalSHA == "" || zeroSHA(u.LocalSHA)
+}
+
 // ParseUpdates reads git's pre-push lines, four fields a line, as a `legion leak-check` standing
 // in for a pre-push hook reads them from its own standard input. A line with another field count
 // is refused rather than guessed at: a check that misread its input would scan the wrong commits.
@@ -90,7 +91,8 @@ func ParseUpdates(r io.Reader) ([]Update, error) {
 // would move there.
 type PushRequest struct {
 	// Dir is the repository the push is made from, which the shared check and the git commands
-	// that read the records both run in.
+	// that read the records both run in, and which a URL that is a relative local path is read
+	// against (againstDir).
 	Dir string
 	// Remote is the remote's name, as git hands it to a pre-push hook ("origin"): for a push to a
 	// URL rather than to a remote (`git push <url>`), git hands the URL as typed here.
@@ -122,6 +124,12 @@ func PushName(remote string) string {
 // author, the committer, the message, each added or renamed path, and each added line. Where no
 // rule is named, no visibility is read and no git reads a commit. Under a deployment that runs no
 // shared check (sharedCheck) the rules are the whole of it.
+//
+// What the destination already holds is read from the destination itself, once, where an update
+// is no deletion (Guard.advertised), and a read that fails refuses the push as a setup failure
+// naming the URL. No ref of the repository's own says what it holds: git moves
+// refs/remotes/<remote>/* for a push to whatever URL the remote pushes to at the time, a
+// rehearsal's pushurl included, and a ref can be written by hand.
 //
 // The records are scanned one at a time as git writes them (pass), so the rule pass never holds
 // the push's whole diff.
@@ -162,8 +170,15 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	if !public {
 		return nil
 	}
+	var not string
+	if slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
+		not, err = g.advertised(ctx, req.Dir, req.URL)
+		if err != nil {
+			return &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
+		}
+	}
 	pass := rules.newPass(ctx)
-	if err := g.pushRecords(ctx, req, pass.add); err != nil && pass.err == nil {
+	if err := g.pushRecords(ctx, req, not, pass.add); err != nil && pass.err == nil {
 		return &SetupFailure{What: what, Why: "the push's commits could not be read", Err: err}
 	}
 	return pass.end(what)
@@ -171,47 +186,22 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 
 // pushRecords hands emit everything a push would publish, as records: one per ref name, and for
 // each commit the push would add, one for the author identity, one for the committer identity,
-// one for the message, one for each added or renamed path and one for each added line. A commit
-// reached by two of the push's refs is read once. What the destination holds is read once for
-// the push, at its first update that adds a commit: the remotes held (heldRemotes) and the
-// commits their remote-tracking refs name (heldTips). A deletion adds no commit, and a push of
-// deletions alone reads nothing of the repository. An error of emit stops the read and is the
-// answer.
-func (g *Guard) pushRecords(ctx context.Context, req PushRequest, emit func(Record) error) error {
+// one for the message, one for each added or renamed path and one for each added line. not is
+// what the destination holds, as rev-list's exclusions (Guard.advertised). A commit reached by two
+// of the push's refs is read once. A deletion adds no commit, and a push of deletions alone reads
+// nothing of the repository. An error of emit stops the read and is the answer.
+func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, emit func(Record) error) error {
 	read := map[string]bool{}
-	// tipLines are rev-list's standard-input lines ^<id> for the commits the held remotes'
-	// remote-tracking refs name (heldTips), built once for the push.
-	var tipLines string
-	heldRead := false
-	// from is what the refusal of a shallow push names to fetch from: the remote the push names,
-	// or for a push to a URL, that URL as the URL rule prints it (redact.URLCredentials): an
-	// authority holding a userinfo written as its mark, and its query removed, since a token in
-	// either is not to be printed.
-	from := ""
 	for _, update := range req.Updates {
 		if ref := update.ref(); ref != "" {
 			if err := emit(RefRecord(ref)); err != nil {
 				return err
 			}
 		}
-		if update.LocalSHA == "" || zeroSHA(update.LocalSHA) {
+		if update.deletion() {
 			continue
 		}
-		if !heldRead {
-			held, named, err := g.heldRemotes(ctx, req)
-			if err != nil {
-				return err
-			}
-			if tipLines, err = g.heldTips(ctx, req.Dir, held); err != nil {
-				return err
-			}
-			from = redact.URLCredentials(req.URL)
-			if named {
-				from = req.Remote
-			}
-			heldRead = true
-		}
-		commits, err := g.commits(ctx, req.Dir, tipLines, from, update)
+		commits, err := g.commits(ctx, req, not, update)
 		if err != nil {
 			return err
 		}
@@ -228,248 +218,37 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, emit func(Reco
 	return nil
 }
 
-// heldRemotes are the remotes whose remote-tracking refs say what the push's destination holds:
-// each remote whose every URL, fetch and push, names the repository the push's URL names
-// (sameRepository), so that its tracking refs hold what the destination has, and among whose
-// refs no other remote's fetch can file one (filedByAnother). Where the push names a remote of the
-// repository, which named answers, that remote is the only one it can hold. git hands a pre-push
-// hook the URL where the remote's name goes for a push to a URL (`git push <url>`), and no
-// tracking ref is filed under a URL, so such a push can hold any remote. The URLs on both sides
-// are git's own, after its insteadOf rewriting. A push that holds no remote has every commit read
-// that the destination's ref does not reach: a remote that is not shown to be the destination
-// says nothing of what it holds.
-//
-// What is read is the repository as it is now, so two kinds of ref are held as a remote's
-// although its repository need not hold them, since the read of the remote's tips takes every
-// ref under refs/remotes/<name>/ (heldTips): refs the remote fetched before a `git remote
-// set-url` to another repository, and refs under refs/remotes/<name>/ that no configuration
-// files there, which a fetch given a refspec on its command line (`git fetch <url>
-// <src>:refs/remotes/<name>/<ref>`) and `git update-ref` write.
-//
-// The URLs are read with `git remote get-url`, which prints one URL a line and nothing else, and
-// not from `git remote -v`, which writes a blobless clone's filter after its fetch URL. The
-// refspecs are read from `git config -z --list`, which, unlike a `--get-regexp` that matches
-// nothing, exits 0 whatever the configuration holds, and from the legacy files under
-// .git/remotes (legacyFetchDestinations).
-func (g *Guard) heldRemotes(ctx context.Context, req PushRequest) (held []string, named bool, err error) {
-	out, err := g.git(ctx, req.Dir, "remote")
-	if err != nil {
-		return nil, false, err
-	}
-	// One name a line; a remote's name holds no space, since git refuses a remote whose tracking
-	// refs would have an invalid name.
-	names := strings.Fields(out)
-	candidates := names
-	if named = slices.Contains(names, req.Remote); named {
-		candidates = []string{req.Remote}
-	}
-	config, err := g.git(ctx, req.Dir, "config", "-z", "--list")
-	if err != nil {
-		return nil, false, err
-	}
-	files := fetchDestinations(config)
-	if err := g.legacyFetchDestinations(ctx, req.Dir, files); err != nil {
-		return nil, false, err
-	}
-	elsewhere := func(url string) bool { return url != "" && !sameRepository(url, req.URL) }
-	for _, name := range candidates {
-		if filedByAnother(name, files) {
-			continue
-		}
-		fetch, err := g.git(ctx, req.Dir, "remote", "get-url", "--all", "--", name)
-		if err != nil {
-			return nil, false, err
-		}
-		push, err := g.git(ctx, req.Dir, "remote", "get-url", "--push", "--all", "--", name)
-		if err != nil {
-			return nil, false, err
-		}
-		// A URL can hold a space (a path on this machine), so the URLs are split on the lines git
-		// prints them on, and the empty string after the last line is no URL.
-		urls := strings.Split(fetch+push, "\n")
-		if strings.TrimSpace(fetch+push) != "" && !slices.ContainsFunc(urls, elsewhere) {
-			held = append(held, name)
-		}
-	}
-	return held, named, nil
-}
-
-// sameRepository is whether two URLs git reaches name one repository: the same repository on
-// GitHub (RepoFromURL, letter case aside) where either names one there, so that a token in the
-// userinfo, ssh's scp syntax and the https form all name one repository, and the same URL where
-// neither does.
-func sameRepository(a, b string) bool {
-	if repoA, repoB := RepoFromURL(a), RepoFromURL(b); repoA != "" || repoB != "" {
-		return strings.EqualFold(repoA, repoB)
-	}
-	return a == b
-}
-
-// fetchDestinations are, for each remote, the refs its fetch refspecs (remote.<name>.fetch) file
-// what it fetches at, read from `git config -z --list` (fetchDestination).
-func fetchDestinations(config string) map[string][]string {
-	files := map[string][]string{}
-	for entry := range strings.SplitSeq(config, "\x00") {
-		key, refspec, _ := strings.Cut(entry, "\n")
-		name, ok := strings.CutPrefix(key, "remote.")
-		if !ok {
-			continue
-		}
-		if name, ok = strings.CutSuffix(name, ".fetch"); !ok {
-			continue
-		}
-		if destination, ok := fetchDestination(refspec); ok {
-			files[name] = append(files[name], destination)
-		}
-	}
-	return files
-}
-
-// legacyFetchDestinations adds to files the destinations of the fetch refspecs in the legacy
-// remote files, .git/remotes/<name>, which `git fetch <name>` still reads where the configuration
-// gives the remote no URL (git's read_remotes_file, which builds without WITH_BREAKING_CHANGES
-// keep), although `git remote` does not list such a remote. A fetch refspec is a line that begins
-// "Pull:", after the white space around it. Every file is read, whether or not the configuration
-// also names its remote: a refspec counted that git would not use only keeps a remote unheld. The
-// directory is the one git reads, under the common directory a linked worktree shares; where it
-// is not there, there is no file.
-func (g *Guard) legacyFetchDestinations(ctx context.Context, dir string, files map[string][]string) error {
-	path, err := g.git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "remotes")
-	if err != nil {
-		return err
-	}
-	remotes := strings.TrimSuffix(path, "\n")
-	entries, err := os.ReadDir(remotes)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		content, err := os.ReadFile(filepath.Join(remotes, entry.Name()))
-		if err != nil {
-			return err
-		}
-		for line := range strings.Lines(string(content)) {
-			refspec, ok := strings.CutPrefix(strings.TrimRightFunc(line, unicode.IsSpace), "Pull:")
-			if !ok {
-				continue
-			}
-			if destination, ok := fetchDestination(strings.TrimLeftFunc(refspec, unicode.IsSpace)); ok {
-				files[entry.Name()] = append(files[entry.Name()], destination)
-			}
-		}
-	}
-	return nil
-}
-
-// fetchDestination is the ref a fetch refspec files what it fetches at: its destination, a
-// pattern where it holds a "*". A refspec with no destination, and a negative one, files no ref.
-func fetchDestination(refspec string) (string, bool) {
-	if strings.HasPrefix(refspec, "^") {
-		return "", false
-	}
-	_, destination, ok := strings.Cut(strings.TrimPrefix(refspec, "+"), ":")
-	return destination, ok && destination != ""
-}
-
-// filedByAnother is whether a remote other than name has a fetch refspec that can file a ref under
-// refs/remotes/<name>/, every ref of which the read of the remote's tips takes (heldTips): a
-// destination there, as a remote named <name>/<more> has by default, or a pattern whose "*" can
-// reach there, such as a mirror's refs/*. A destination outside refs/ is one git qualifies by
-// rules of its own, and is taken to reach anywhere.
-func filedByAnother(name string, files map[string][]string) bool {
-	own := "refs/remotes/" + name + "/"
-	for other, destinations := range files {
-		if other == name {
-			continue
-		}
-		for _, destination := range destinations {
-			head, _, pattern := strings.Cut(destination, "*")
-			if !strings.HasPrefix(destination, "refs/") || strings.HasPrefix(head, own) || pattern && strings.HasPrefix(own, head) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// heldTips are the lines of rev-list's standard input (commits) for the commits the
-// remote-tracking refs of the held remotes (heldRemotes) name, which the destination is taken to
-// hold: a line ^<id> for each, once, in the order git lists them, and none where no remote is
-// held. They are read with one `git for-each-ref` for the push, one pattern refs/remotes/<name>/
-// for each held remote, and with no git at all where no remote is held. For a pattern that ends
-// in "/", git reads only that directory of loose refs, and no other ref of the repository: a
-// pod's clone holds a loose ref under refs/jj/keep for each commit jj wrote, thousands of small
-// files on a slow mount. A symref under refs/remotes/<name>/, such as refs/remotes/origin/HEAD,
-// names the commit of the ref it points at. A line that is no full object id is refused rather
-// than handed on, since rev-list would read it as a revision of some other kind.
-func (g *Guard) heldTips(ctx context.Context, dir string, held []string) (string, error) {
-	if len(held) == 0 {
-		return "", nil
-	}
-	patterns := make([]string, len(held))
-	for i, name := range held {
-		patterns[i] = "refs/remotes/" + name + "/"
-	}
-	out, err := g.git(ctx, dir, append([]string{"for-each-ref", "--format=%(objectname)"}, patterns...)...)
-	if err != nil {
-		return "", err
-	}
-	var lines strings.Builder
-	seen := map[string]bool{}
-	for line := range strings.Lines(out) {
-		id := strings.TrimSuffix(line, "\n")
-		if !objectID(id) {
-			return "", fmt.Errorf("git for-each-ref of %s printed %q, which is no full object id", strings.Join(patterns, " "), id)
-		}
-		if !seen[id] {
-			seen[id] = true
-			lines.WriteByte('^')
-			lines.WriteString(id)
-			lines.WriteByte('\n')
-		}
-	}
-	return lines.String(), nil
-}
-
 // commits are the commits one update would add to the destination, oldest first: the commits
-// the local side has, less the ones the destination is taken to hold already. It holds every
-// commit tipLines reach: the commits the held remotes' remote-tracking refs name, read once for
-// the push from refs/remotes/<name>/ of each held remote and handed on as rev-list's lines
-// (heldTips). A commit there was fetched from the destination, so the push does not publish it.
-// Where the destination has a commit at the ref and the repository has it too, it also holds
-// that commit and everything before it. The remote-tracking refs count for a ref the destination
-// has as much as for a new one. Without them, a forward merge (the default branch merged onto an
-// older tip of the branch) would read every commit of the default branch since that tip, not only
-// the merge and the branch's own commits.
+// the local side has, less the ones the destination holds already. It holds every commit a
+// branch or a tag the destination advertises reaches, where the repository has that tip (not,
+// Guard.advertised): a commit there is the destination's, so the push does not publish it. Where
+// the destination has a commit at the ref and the repository has it too, it also holds that
+// commit and everything before it. The advertised tips count for a ref the destination has as
+// much as for a new one. Without them, a forward merge (the default branch merged onto an older
+// tip of the branch) would read every commit of the default branch since that tip, not only the
+// merge and the branch's own commits. The revisions are fed to rev-list on its standard input,
+// since a destination can advertise thousands of refs.
 //
-// rev-list is handed each commit the destination holds as a line ^<id> of its standard input
-// (--stdin), and lists no ref itself: a --not on the command line does not reach the revisions
-// --stdin reads, so each line carries its own ^. The line for the destination's commit at the
-// ref, where the repository has it, comes before tipLines.
-//
-// In a shallow repository the walk from a remote-tracking ref stops at a shallow commit, whose
-// parents the repository does not hold, so the destination's commits beneath it read as the
-// push's own: a scan of history the destination has published, refused over a commit it already
-// holds. A commit of the push with parents the repository does not hold is therefore refused
-// rather than read (shallowFloor).
-func (g *Guard) commits(ctx context.Context, dir, tipLines, from string, update Update) ([]string, error) {
-	has, err := g.holds(ctx, dir, update.RemoteSHA)
+// In a shallow repository the walk from a held commit stops at a shallow commit, whose parents the
+// repository does not hold, so the destination's commits beneath it read as the push's own: a
+// scan of history the destination has published, refused over a commit it already holds. A
+// commit of the push with parents the repository does not hold is therefore refused rather than
+// read (shallowFloor).
+func (g *Guard) commits(ctx context.Context, req PushRequest, not string, update Update) ([]string, error) {
+	fed := update.LocalSHA + "\n"
+	has, err := g.holds(ctx, req.Dir, update.RemoteSHA)
 	if err != nil {
 		return nil, err
 	}
-	held := tipLines
 	if has {
-		held = "^" + update.RemoteSHA + "\n" + tipLines
+		fed += "^" + update.RemoteSHA + "\n"
 	}
 	// --parents writes each commit's parents after it, as the repository holds them: none for a
 	// root commit, and none for a shallow one.
-	out, err := g.gitWith(ctx, dir, strings.NewReader(held), nil, "rev-list", "--reverse", "--parents", "--stdin", update.LocalSHA)
+	out, err := g.gitFed(ctx, child{
+		dir:   req.Dir,
+		stdin: io.MultiReader(strings.NewReader(fed), strings.NewReader(not)),
+	}, nil, "rev-list", "--reverse", "--parents", "--stdin")
 	if err != nil {
 		return nil, err
 	}
@@ -480,7 +259,7 @@ func (g *Guard) commits(ctx context.Context, dir, tipLines, from string, update 
 			continue
 		}
 		if len(fields) == 1 {
-			if err := g.shallowFloor(ctx, dir, fields[0], from); err != nil {
+			if err := g.shallowFloor(ctx, req, fields[0]); err != nil {
 				return nil, err
 			}
 		}
@@ -492,9 +271,12 @@ func (g *Guard) commits(ctx context.Context, dir, tipLines, from string, update 
 // shallowFloor is an error where commit, which the repository holds no parent of, is a shallow
 // commit rather than a root commit: its own object names parents, which a fetch with a depth left
 // out. The error names the commit and the fetch that brings its parents in from the push's own
-// destination, from (pushRecords), and the default remote's fetch where from is empty.
-func (g *Guard) shallowFloor(ctx context.Context, dir, commit, from string) error {
-	object, err := g.git(ctx, dir, "cat-file", "commit", commit)
+// destination: the remote the push names where the repository has a remote of that name, and
+// otherwise the push's URL as the URL rule prints it (redact.URLCredentials), its userinfo
+// written as the mark and its query removed. The remotes are read only here, where the push is
+// refused.
+func (g *Guard) shallowFloor(ctx context.Context, req PushRequest, commit string) error {
+	object, err := g.git(ctx, req.Dir, "cat-file", "commit", commit)
 	if err != nil {
 		return err
 	}
@@ -502,18 +284,27 @@ func (g *Guard) shallowFloor(ctx context.Context, dir, commit, from string) erro
 	if !strings.HasPrefix(header, "parent ") && !strings.Contains(header, "\nparent ") {
 		return nil
 	}
+	remotes, err := g.git(ctx, req.Dir, "remote")
+	if err != nil {
+		return err
+	}
+	from := redact.URLCredentials(req.URL)
+	if slices.Contains(strings.Fields(remotes), req.Remote) {
+		from = req.Remote
+	}
 	fetch := strings.TrimSpace("git fetch --unshallow " + from)
 	return fmt.Errorf("commit %s is a shallow commit of this repository, which holds none of its parents, so which of the commits beneath it the destination holds cannot be read; `%s` fetches them, and the push can then be made again", short(commit), fetch)
 }
 
 // holds is whether the repository has the commit sha names: false for a ref the push creates
 // (a sha of all zeros), and false for a remote sha this repository has never fetched, where the
-// remote-tracking refs alone say what the destination holds.
+// destination's advertised refs alone say what it holds. It fetches nothing (fetchesNothing): in
+// a partial clone a commit the clone lacks would otherwise be fetched to be answered.
 func (g *Guard) holds(ctx context.Context, dir, sha string) (bool, error) {
 	if sha == "" || zeroSHA(sha) {
 		return false, nil
 	}
-	status, _, err := g.run(ctx, child{argv: gitArgv("cat-file", "-e", sha+"^{commit}"), dir: dir})
+	status, _, err := g.run(ctx, child{argv: gitArgv("cat-file", "-e", sha+"^{commit}"), dir: dir, env: fetchesNothing})
 	if err != nil {
 		return false, err
 	}
@@ -524,12 +315,6 @@ func (g *Guard) holds(ctx context.Context, dir, sha string) (bool, error) {
 // repository's hash is.
 func zeroSHA(sha string) bool {
 	return sha != "" && strings.Trim(sha, "0") == ""
-}
-
-// objectID is whether id is a full object id as git prints one: the lower-case hex of a SHA-1,
-// 40 characters, or of a SHA-256, 64.
-func objectID(id string) bool {
-	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }
 
 // commitRecords hands emit one commit as records. The identities and the message come from the
@@ -610,7 +395,7 @@ func (g *Guard) addedPaths(ctx context.Context, dir, commit string, parents int,
 	// pending is how many paths of the current entry are still to come; the last is the one the
 	// destination learns. Zero is a field that is a status.
 	pending := 0
-	_, err := g.gitWith(ctx, dir, nil, func(out io.Reader) error {
+	_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
 		return eachField(out, 0, func(field []byte) error {
 			field = bytes.TrimSuffix(field, []byte{0})
 			if pending == 0 {
@@ -660,7 +445,7 @@ func (g *Guard) addedLines(ctx context.Context, dir, commit string, parents int,
 	path, header := "", false
 	// next is the line of the new file the hunk's next line of that file stands at.
 	next := 0
-	_, err := g.gitWith(ctx, dir, nil, func(out io.Reader) error {
+	_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
 		return eachField(out, '\n', func(line []byte) error {
 			line = bytes.TrimRight(line, "\r\n")
 			switch {
@@ -779,16 +564,22 @@ func short(commit string) string {
 // failed on its standard error. Reading the two apart also keeps a warning git writes on its
 // standard error out of the records parsed from its output.
 func (g *Guard) git(ctx context.Context, dir string, args ...string) (string, error) {
-	return g.gitWith(ctx, dir, nil, nil, args...)
+	return g.gitWith(ctx, dir, nil, args...)
 }
 
-// gitWith is git with stdin as its standard input, where stdin is not nil, which is how rev-list
-// reads the commits the destination holds (Guard.commits); and with its standard output read by
-// stdout as git writes it (Guard.readOutput), where stdout is not nil, rather than answered
-// whole: a push's added paths and diff are read so.
-func (g *Guard) gitWith(ctx context.Context, dir string, stdin io.Reader, stdout func(io.Reader) error, args ...string) (string, error) {
+// gitWith is git with its standard output read by stdout as git writes it (Guard.readOutput),
+// where stdout is not nil, rather than answered whole: a push's added paths and diff are read so.
+func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) error, args ...string) (string, error) {
+	return g.gitFed(ctx, child{dir: dir}, stdout, args...)
+}
+
+// gitFed runs git with the given child settings. It sets the child's command and captures
+// standard error separately. Like gitWith, it passes standard output to stdout if set and
+// returns it whole otherwise.
+func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
 	var stderr bytes.Buffer
-	c := child{argv: gitArgv(args...), dir: dir, stdin: stdin, stderr: &stderr}
+	c.argv = gitArgv(args...)
+	c.stderr = &stderr
 	var status int
 	var out string
 	var err error
