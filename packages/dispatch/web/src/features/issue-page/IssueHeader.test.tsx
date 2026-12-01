@@ -60,6 +60,7 @@ import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { LABELS_MEASURE } from "./IssuePropertiesRow";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
@@ -1570,11 +1571,13 @@ test.each(["Cancel", "Escape"])(
 
 // The keeper finds the document's chip from where the lost control stood (`chipOfLostAction`):
 // the box `ApprovalChip` draws the chip in holds only the chip, its two actions and the dialogs it
-// opens. The Status select stands on the same line but outside that box, so when the issue's read
-// turns closed and disables it, the focus goes on to "Issue actions", not to the chip, whether the
-// document's request still waits on the reader or not.
+// opens. The Status select stands on the same line but outside that box, so when the reader's
+// press of it closes the issue and the issue's read turns closed and disables it, the focus goes
+// on to "Issue actions", not to the chip, whether the document's request still waits on the
+// reader or not. The press and the read it brings are drawn in one commit here, as a browser
+// draws the commit a press makes before the next frame.
 test.each(["waits on the reader", "is answered"])(
-  "the Status select disabled as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
+  "the Status select the reader's press disables as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
   async (request) => {
     const open =
       request === "is answered" ? answeredApprovalIssue("approved") : awaitingApprovalIssue();
@@ -1589,6 +1592,7 @@ test.each(["waits on the reader", "is answered"])(
       expect(headerReviewActions(stateActions).length).toBe(request === "is answered" ? 0 : 2);
       act(() => status.focus());
       act(() => {
+        status.click();
         queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
           ...open,
           closed_at: "2026-09-12T10:00:00Z",
@@ -1607,6 +1611,43 @@ test.each(["waits on the reader", "is answered"])(
     }
   }
 );
+
+// Decision 645: another session closes the issue, and its read disables the Status select the
+// reader had only focused. No act of theirs caused the loss, so the keeper moves nothing: the
+// focus falls to the page's body, as Chromium drops it (`emulateChromiumFocusFixup`).
+test("the Status select another session's close disables, with no press of the reader's, leaves the focus on the page's body", async () => {
+  const open = awaitingApprovalIssue();
+  const restore = stubHeader(open);
+  const stopFixup = emulateChromiumFocusFixup();
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+
+  try {
+    const stateActions = await screen.findByTestId("issue-state-actions");
+    const status = within(stateActions).getByRole("combobox", { name: "Status" });
+    act(() => status.focus());
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...open,
+        closed_at: "2026-09-12T10:00:00Z",
+        status: "done",
+      });
+    });
+    await waitFor(() => expect(status).toBeDisabled());
+    // The keeper's move, had it read the loss as the reader's, would run a task after it.
+    await act(() => nextFrame());
+    await act(async () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 0);
+      await promise;
+    });
+    expect(document.activeElement, "another session's close moved the focus").toBe(document.body);
+  } finally {
+    view.unmount();
+    stopFixup();
+    restore();
+  }
+});
 
 /** Edit title, the button laid over the title's heading that opens its editor, as the header
  *  draws it while the issue is open and its title is not being edited. */

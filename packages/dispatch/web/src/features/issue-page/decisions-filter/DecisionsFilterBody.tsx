@@ -34,7 +34,6 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
-import { focusOnDocument } from "../../shell/roving";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
@@ -150,9 +149,10 @@ const NOTHING = (): void => {};
  * Retry that asks that read alone again, in place of the entries it would give. Where the list
  * draws no row, the stage the view is drawn in (`slots/stage.tsx`) gives a Retry the focus the
  * tree holds or nothing holds, whether the read is refused before `t d` or after, and keeps the
- * focus in the list when a line leaves with it; where rows are drawn the tab stop takes it, and
- * Shift+Tab from a row goes up to the Retry. So the foot's control takes no focus until those
- * reads have both answered: until then a row or a Retry may yet come to take it.
+ * focus in the list when a line leaves with it after the reader's own Retry; where rows are drawn
+ * the tab stop takes it, and Shift+Tab from a row goes up to the Retry. So the foot's control
+ * takes no focus until those reads have both answered: until then a row or a Retry may yet come
+ * to take it.
  *
  * After those lines stands the outline's names line while the page's names reads stand failed
  * (`namesLine`), with a Retry that asks those reads again: every reference a row draws waits on
@@ -575,7 +575,7 @@ export function DecisionsFilterBody({
   // the asks read answers, and then draw its questions. The focus the body put on the foot's
   // control was for a list with no row: once one is drawn it goes to the tab stop, where the
   // stage would have put it, unless the reader has taken the control as their own. Where the
-  // control leaves the page with the focus, its own leave places it (`footRef`).
+  // control leaves the page with the focus, the focus stays on the page's body (`footRef`).
   useEffect(() => {
     if (!footPlaced.current || drawn.length === 0) return;
     footPlaced.current = false;
@@ -617,24 +617,17 @@ export function DecisionsFilterBody({
     footControl.current?.focus();
   };
   // The foot leaves the page where its last decision moves up to another part, as when a read
-  // ties it to a statement, and the browser moves the focus its control held to the page's
-  // body, where nothing says where it was. So the control says it while it still holds it:
-  // React runs this cleanup before it takes the control off the page. The focus goes to the
-  // list's tab stop, else to the tree, once the render that took the control away is on the
-  // page, unless something else took it in that render, as a failed read's line does for its
-  // own leave (`slots/failed-read-line.tsx`). A focus the body put on the control goes with it.
-  // One function for every render, so React runs the cleanup only when the control leaves.
+  // ties it to a statement: no act of the reader's on its control takes it away, since a press of
+  // the control only folds and unfolds the foot. So the focus the control held stays on the
+  // page's body, where the browser moves it, and nothing scrolls (decision 645). A focus the body
+  // put on the control goes with it. One function for every render, so React runs the cleanup
+  // only when the control leaves.
   const footRef = useCallback((control: HTMLButtonElement | null) => {
     footControl.current = control;
     if (control === null) return undefined;
     return () => {
       footControl.current = null;
       footPlaced.current = false;
-      if (document.activeElement !== control) return;
-      queueMicrotask(() => {
-        if (!focusOnDocument()) return;
-        (body.current?.querySelector<HTMLElement>(STOP_ROW) ?? tree.current)?.focus();
-      });
     };
   }, []);
 
@@ -644,23 +637,22 @@ export function DecisionsFilterBody({
   // under Your decisions, a decision of the foot that a read ties to a statement comes up to
   // the review list. A reader who kept or asked to change a decision on its row here is working
   // down the review list, so the focus goes to the decision that stood after it, else the one
-  // before it (the prototype's `keepDecision`), else to the decision where it now stands. That
-  // it was their review is read from the decision the server wrote back - kept by them, or
-  // with their change - after their press on its row, so a Keep the server refused and a
-  // Change sent empty, which write nothing, are none. An entry that moves by no act of the
-  // reader here - a read that says another person kept a decision or answered a question, or
-  // that a decision was replaced or ties to a statement - keeps the focus where it now stands:
-  // the reader asked to go nowhere, and the focus stays on the entry they were on (R6), the
-  // foot unfolded for it where it is one of the foot's own. A Keep or a Change the reader made
-  // elsewhere keeps the focus too, unless their own press on this row is still armed
-  // (`ownReview`): then the decision left by their own review, and the focus moves on as
-  // above. An entry the reader is on that is drawn nowhere now - another person deleted it, or
-  // the words filter took it out of the view - takes its row and the focus away: the focus goes
-  // to the entry that stood after it in its part, else the one before it, else to the tree,
-  // which hands it to the list's tab stop - the view's first row, since the entry the stop
-  // rested on is drawn nowhere - else to the foot's control, else keeps it, so it is never left
-  // on the page (decision 110). A reader who has moved somewhere else on the page keeps their
-  // place.
+  // before it (the prototype's `keepDecision`), else to the decision where it now stands, else,
+  // where the part the Filter menu has on (`?state=`) draws it nowhere now, to the tree, which
+  // hands it to the list's tab stop - the view's first row - else to the foot's control, else
+  // keeps it (decision 110). That it was their review is read from the decision the server
+  // wrote back - kept by them, or with their change - after their press on its row, so a Keep
+  // the server refused and a Change sent empty, which write nothing, are none. An entry that
+  // moves by no act of the reader here - a read that says another person kept a decision or
+  // answered a question, or that a decision was replaced or ties to a statement - keeps the
+  // focus where it now stands: the reader asked to go nowhere, and the focus stays on the entry
+  // they were on (R6), the foot unfolded for it where it is one of the foot's own. A Keep or a
+  // Change the reader made elsewhere keeps the focus too, unless their own press on this row is
+  // still armed (`ownReview`): then the decision left by their own review, and the focus moves
+  // on as above. An entry the reader is on that the reads hold nowhere now - another person
+  // deleted it - takes its row and the focus away by no act of the reader's, so the focus stays
+  // on the page's body, where the browser put it, and nothing scrolls (decision 645). A reader
+  // who has moved somewhere else on the page keeps their place.
   const stood = useRef(partOf);
   useLayoutEffect(() => {
     const before = stood.current;
@@ -674,14 +666,21 @@ export function DecisionsFilterBody({
     // The press is spent once the decision has left the review list, whatever it wrote.
     const pressedHere = was === "review" && ownReview.current === focused;
     if (pressedHere) ownReview.current = undefined;
-    const standing: readonly (DecisionsEntry | NamedEntry)[] = now === undefined ? [] : parts[now];
-    const entry = standing.find((held) => held.node.id === focused);
+    // The entry as the reads hold it now, wherever it stands: drawn in a part, or left out by the
+    // part the Filter menu has on. None where it is gone, as another person's delete takes it.
+    const entry = DECISIONS_PART_ORDER.flatMap<DecisionsEntry | NamedEntry>(
+      (part) => issueParts[part]
+    ).find((held) => held.node.id === focused);
     const reviewed =
       pressedHere &&
       entry?.kind === "decision" &&
       (isReader(entry.keptBy, reader) || isReader(entry.change?.by, reader));
-    if (now !== undefined && !reviewed) {
-      goTo(focused);
+    if (!reviewed) {
+      // No review of the reader's took the entry out of where it stood: one that moved keeps the
+      // focus where it now stands. One that is gone leaves it on the page's body, off every row,
+      // so what the row's focus opened is let go and the panel goes back to the issue's own facts.
+      if (now === undefined) footFocused();
+      else goTo(focused);
       return;
     }
     const next =
@@ -697,7 +696,7 @@ export function DecisionsFilterBody({
     // control, else keeps it.
     footFocused();
     tree.current?.focus();
-  }, [focused, footFocused, goTo, partOf, parts, reader]);
+  }, [focused, footFocused, goTo, issueParts, partOf, reader]);
 
   // What `q` and `w` walk (`tree-keys.ts`), in the order a reader reads this list: its entries
   // as it draws them, the foot's last whether it is unfolded or not, then every other node of

@@ -1,5 +1,5 @@
-import { expect, mock, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: the press case needs a press, a blur and a removal inside one task, and user-event's press awaits between its events; the tap cases need a tap's order, its pointer up before the blur its mousedown makes, and user-event moves the focus as its pointer goes down; the cancelled, right-button, clickless and window-blur press cases need a pointercancel, a press of another button that moves no focus, a contextmenu with no pointerup, a pointerup with no click after it, and a blur of the window with a press under way; the press reader's own cases need each way a press ends, a dragend and the window's blur among them, alone after a bare pointerdown, which user-event has no form for.
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+// biome-ignore lint/style/noRestrictedImports: the press case needs a press, a blur and a removal inside one task, and user-event's press awaits between its events; the tap cases need a tap's order, its pointer up before the blur its mousedown makes, and user-event moves the focus as its pointer goes down; the cancelled, right-button, clickless and window-blur press cases need a pointercancel, a press of another button that moves no focus, a contextmenu with no pointerup, a pointerup with no click after it, and a blur of the window with a press under way; the press reader's own cases need each way a press ends, a dragend and the window's blur among them, alone after a bare pointerdown, which user-event has no form for; the layer cases need the reader's key and the close it makes inside one task, as React draws a key's change in the key's own event, and user-event's key awaits between its events.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useRef, useState } from "react";
@@ -10,6 +10,22 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { type FocusFallback, hearPresses, useFocusKeeper } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
+
+/** Holds the page's animation frames for each case. happy-dom draws a frame as an immediate,
+ *  between any two steps of a case, while a browser draws the commit a press makes - which a case
+ *  makes as the change after its press - before the next frame: held, the reader's press of a
+ *  control stands as it does in a browser until the act it set off is answered (`watchPresses`,
+ *  which the keeper reads). Nothing else here waits for a frame. */
+let releaseFrames: () => void = () => undefined;
+beforeEach(() => {
+  const request = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  const cancel = spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
+  releaseFrames = () => {
+    cancel.mockRestore();
+    request.mockRestore();
+  };
+});
+afterEach(() => releaseFrames());
 
 /** What has become of the region's Save control: drawn, disabled, removed, or drawn anew under
  *  another key, which React draws as a new element in the old one's place. */
@@ -66,11 +82,15 @@ function button(name: string): HTMLElement {
   return screen.getByRole("button", { name });
 }
 
-test("a focused control that turns disabled hands the focus to the first fallback", async () => {
+// Decision 216, as decision 645 narrows it: a control the reader's own press takes away hands the
+// focus on inside the region. The press is Enter on Save, which the browser makes a click.
+test("a focused control the reader's press turns disabled hands the focus to the first fallback", async () => {
+  const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
   try {
     act(() => button("Save").focus());
+    await user.keyboard("{Enter}");
     view.rerender(<Region save="disabled" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
   } finally {
@@ -79,10 +99,12 @@ test("a focused control that turns disabled hands the focus to the first fallbac
   }
 });
 
-test("a focused control that is removed hands the focus to the first fallback", async () => {
+test("a focused control the reader's press removes hands the focus to the first fallback", async () => {
+  const user = userEvent.setup();
   const view = render(<Region />);
   try {
     act(() => button("Save").focus());
+    await user.keyboard("{Enter}");
     view.rerender(<Region save="removed" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
   } finally {
@@ -90,11 +112,13 @@ test("a focused control that is removed hands the focus to the first fallback", 
   }
 });
 
-test("a focused control drawn anew hands the focus to the replacement a fallback finds", async () => {
+test("a focused control the reader's press draws anew hands the focus to the replacement a fallback finds", async () => {
+  const user = userEvent.setup();
   const view = render(<Region />);
   try {
     const before = button("Save");
     act(() => before.focus());
+    await user.keyboard("{Enter}");
     view.rerender(<Region save="replaced" />);
     // Only the fallback that reads the change's added elements finds the new Save: without them,
     // the focus would land on the first fallback button.
@@ -106,13 +130,68 @@ test("a focused control drawn anew hands the focus to the replacement a fallback
 });
 
 test("a fallback that cannot hold the focus is passed over for the next one", async () => {
+  const user = userEvent.setup();
   const view = render(<Region firstFallbackDisabled />);
   try {
     act(() => button("Save").focus());
+    await user.keyboard("{Enter}");
     view.rerender(<Region firstFallbackDisabled save="removed" />);
     await waitFor(() => expect(button("Second fallback")).toHaveFocus());
   } finally {
     view.unmount();
+  }
+});
+
+// Decision 645: a loss the reader did not cause - another session's write, a live update, a read
+// that answers on its own - leaves the focus on the page's body, and the keeper moves nothing.
+test.each([
+  ["turns disabled", "disabled"],
+  ["is removed", "removed"],
+  ["is drawn anew", "replaced"],
+] as const)(
+  "a focused control that %s with no press of the reader's leaves the focus on the page's body",
+  async (_how, save) => {
+    const stopFixup = emulateChromiumFocusFixup();
+    const view = render(<Region />);
+    try {
+      await onFakeClock(async () => {
+        act(() => button("Save").focus());
+        view.rerender(<Region save={save} />);
+        // A move the keeper made of a loss it read would run one task after its check.
+        await jump(1);
+        expect(document.body).toHaveFocus();
+      });
+    } finally {
+      view.unmount();
+      stopFixup();
+    }
+  }
+);
+
+test("a control given its focus back holds no press of the reader's, so a removal no press made then leaves the focus on the page's body", async () => {
+  const user = userEvent.setup();
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(<Region />);
+  try {
+    act(() => button("Save").focus());
+    // The reader's press disables Save while its write is out, and the keeper moves the focus.
+    await user.keyboard("{Enter}");
+    view.rerender(<Region save="disabled" />);
+    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+    // The write fails, so Save is enabled again and has the focus back, with no press of it.
+    view.rerender(<Region />);
+    await waitFor(() => expect(button("Save")).toHaveFocus());
+    // Another session's write then takes Save away.
+    view.rerender(<Region save="removed" />);
+    await act(async () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 0);
+      await promise;
+    });
+    expect(document.body).toHaveFocus();
+  } finally {
+    view.unmount();
+    stopFixup();
   }
 });
 
@@ -122,6 +201,8 @@ test("a focus the reader put on the body stays there when the control is then di
   try {
     await onFakeClock(async () => {
       act(() => button("Save").focus());
+      // The reader's Enter on Save stands while the write it sent is out.
+      await userOnFakeClock().keyboard("{Enter}");
       act(() => button("Save").blur());
       // The keeper's check of the blur runs here.
       await act(async () => {});
@@ -155,6 +236,8 @@ test("a press on the page is the reader's move, even when the control then goes"
   try {
     await onFakeClock(async () => {
       act(() => button("Save").focus());
+      // The reader's Enter on Save stands while the write it sent is out.
+      await userOnFakeClock().keyboard("{Enter}");
       // A press on a blank part of the page blurs the control, and the blur's own handler may
       // remove it before the keeper's check runs. user-event cannot hold all three in one task:
       // its press awaits between its events, and the keeper's check would run in that gap.
@@ -211,8 +294,9 @@ test("a press that moves no focus is no move of the reader's when a write then d
   const view = render(<Region />);
   try {
     act(() => button("Save").focus());
-    // Details cancels its mousedown, so the press leaves the focus on Save. Another reader's write
-    // then disables Save, with no key pressed in between.
+    // The reader's Enter on Save starts its write. Details cancels its mousedown, so a press of it
+    // leaves the focus on Save, and the write then disables Save, with no key pressed in between.
+    await user.keyboard("{Enter}");
     await user.click(button("Details"));
     expect(button("Save")).toHaveFocus();
     view.rerender(<Region save="disabled" />);
@@ -224,13 +308,15 @@ test("a press that moves no focus is no move of the reader's when a write then d
 });
 
 test("a touch the browser cancels is no move of the reader's when a write then disables the control", async () => {
+  const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
   try {
     act(() => button("Save").focus());
+    await user.keyboard("{Enter}");
     // A touch on the page that the browser turns into a scroll: its pointer goes down and the
-    // browser cancels it, with no pointerup and no click, and the focus stays on Save. Another
-    // reader's write then disables Save. user-event has no form for a cancelled pointer.
+    // browser cancels it, with no pointerup and no click, and the focus stays on Save. The write
+    // the reader's Enter sent then disables Save. user-event has no form for a cancelled pointer.
     fireEvent.pointerDown(document.body, { button: 0, pointerType: "touch" });
     fireEvent.pointerCancel(document.body, { pointerType: "touch" });
     expect(button("Save")).toHaveFocus();
@@ -243,13 +329,15 @@ test("a touch the browser cancels is no move of the reader's when a write then d
 });
 
 test("a right press that moves no focus is no move of the reader's when a write then disables the control", async () => {
+  const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
   try {
     act(() => button("Save").focus());
+    await user.keyboard("{Enter}");
     // A press of the right button on the page goes down and up with the focus still on Save,
-    // and no click follows a press of any button but the primary one. Another reader's write
-    // then disables Save. user-event moves the focus as its pointer goes down.
+    // and no click follows a press of any button but the primary one. The write the reader's
+    // Enter sent then disables Save. user-event moves the focus as its pointer goes down.
     fireEvent.pointerDown(document.body, { button: 2 });
     fireEvent.pointerUp(document.body, { button: 2 });
     expect(button("Save")).toHaveFocus();
@@ -262,14 +350,16 @@ test("a right press that moves no focus is no move of the reader's when a write 
 });
 
 test("a right press whose context menu takes its pointerup is no move of the reader's when a write then disables the control", async () => {
+  const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
   try {
     act(() => button("Save").focus());
+    await user.keyboard("{Enter}");
     // Where the context menu opens as the right button goes down, the menu takes the pointerup,
     // so the page hears the press go down and the contextmenu and nothing after them, with the
-    // focus still on Save. Another reader's write then disables Save. user-event sends no
-    // contextmenu without a pointerup.
+    // focus still on Save. The write the reader's Enter sent then disables Save. user-event
+    // sends no contextmenu without a pointerup.
     fireEvent.pointerDown(document.body, { button: 2 });
     fireEvent.contextMenu(document.body, { button: 2 });
     expect(button("Save")).toHaveFocus();
@@ -282,14 +372,16 @@ test("a right press whose context menu takes its pointerup is no move of the rea
 });
 
 test("a press under way as the window blurs is no move of the reader's when a write then disables the control", async () => {
+  const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
   try {
     act(() => button("Save").focus());
+    await user.keyboard("{Enter}");
     // A press goes down on the page with the focus still on Save, and the reader leaves the window
     // before its release, which the page may then never hear. The window keeps Save as its focused
-    // element as it blurs. Another reader's write then disables Save. user-event has no form for
-    // a blur of the window.
+    // element as it blurs. The write the reader's Enter sent then disables Save. user-event has no
+    // form for a blur of the window.
     fireEvent.pointerDown(document.body);
     fireEvent.blur(window);
     expect(button("Save")).toHaveFocus();
@@ -306,6 +398,8 @@ test("a tap on the page is the reader's move, even when the control then goes", 
   try {
     await onFakeClock(async () => {
       act(() => button("Save").focus());
+      // The reader's Enter on Save stands while the write it sent is out.
+      await userOnFakeClock().keyboard("{Enter}");
       // A tap on a blank part of the page: its pointer goes down and up with the focus still on
       // Save, and only the mousedown the browser sends after it blurs Save to the body, before its
       // click. user-event moves the focus as its pointer goes down.
@@ -417,11 +511,13 @@ test.each([
   }
 });
 
-test("a control that turns disabled gets the focus back once it is enabled again", async () => {
+test("a control the reader's press turns disabled gets the focus back once it is enabled again", async () => {
+  const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
   try {
     act(() => button("Save").focus());
+    await user.keyboard("{Enter}");
     view.rerender(<Region save="disabled" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
     view.rerender(<Region />);
@@ -433,16 +529,19 @@ test("a control that turns disabled gets the focus back once it is enabled again
 });
 
 test("a Retry that fails twice has the focus back after each failure", async () => {
+  const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
   try {
     act(() => button("Save").focus());
     // The reader presses Retry: it is disabled while its read runs again, and that read fails.
+    await user.keyboard("{Enter}");
     view.rerender(<Region save="disabled" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
     view.rerender(<Region />);
     await waitFor(() => expect(button("Save")).toHaveFocus());
     // The reader presses it again, and the read fails again.
+    await user.keyboard("{Enter}");
     view.rerender(<Region save="disabled" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
     view.rerender(<Region />);
@@ -459,6 +558,7 @@ test("a key the reader presses where the keeper put the focus keeps it there", a
   const view = render(<Region />);
   try {
     act(() => button("Save").focus());
+    await user.keyboard("{Enter}");
     view.rerender(<Region save="disabled" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
     // The reader acts on the control the keeper gave them, inside the region: from then on that
@@ -525,6 +625,8 @@ test("a site that hands the focus on from a passive effect keeps its own choice"
   try {
     await onFakeClock(async () => {
       act(() => button("Save").focus());
+      // The reader presses Save, whose answer then takes it away.
+      await userOnFakeClock().click(button("Save"));
       // The answer lands outside `act`, so React draws its change and runs the effect in tasks of
       // its scheduler as a browser does, rather than all at once as `act` ends.
       reactGlobals.IS_REACT_ACT_ENVIRONMENT = false;
@@ -564,10 +666,12 @@ function BoxRegion({ shown = true }: { shown?: boolean }) {
   );
 }
 
-test("a control removed with its wrapper hands the focus to the one beside where it stood", async () => {
+test("a control the reader's press removes with its wrapper hands the focus to the one beside where it stood", async () => {
+  const user = userEvent.setup();
   const view = render(<BoxRegion />);
   try {
     act(() => button("Act").focus());
+    await user.keyboard("{Enter}");
     view.rerender(<BoxRegion shown={false} />);
     await waitFor(() => expect(button("Chip")).toHaveFocus());
   } finally {
@@ -701,7 +805,17 @@ async function openLayer(): Promise<void> {
   await act(async () => {});
 }
 
-test("a layer that closes after a write removed its opener hands the focus to the first fallback", async () => {
+/** The reader closes the layer with a key, as Escape closes Details: the key goes down where the
+ *  focus is, and `close` draws the change it makes in the same task, as React draws a key's change
+ *  in the key's own event. A browser then runs the task's microtasks, the keeper's observer among
+ *  them, before any timer; the held clock's next move would run a timer first, so they run here. */
+async function closeByKey(close: () => void): Promise<void> {
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  close();
+  await act(async () => {});
+}
+
+test("a layer the reader closes after a write removed its opener hands the focus to the first fallback", async () => {
   const view = render(<LayerRegion />);
   try {
     await onFakeClock(async () => {
@@ -710,8 +824,8 @@ test("a layer that closes after a write removed its opener hands the focus to th
       // One task after the write the layer is still open, and the focus stays on its Close.
       await jump(1);
       expect(button("Close")).toHaveFocus();
-      // The layer closes, and its Close takes the focus with it to the body.
-      view.rerender(<LayerRegion layer="removed" opener={false} />);
+      // The reader closes the layer, and its Close takes the focus with it to the body.
+      await closeByKey(() => view.rerender(<LayerRegion layer="removed" opener={false} />));
       expect(document.body).toHaveFocus();
       await jump(1);
       expect(button("First fallback")).toHaveFocus();
@@ -721,14 +835,40 @@ test("a layer that closes after a write removed its opener hands the focus to th
   }
 });
 
+// Decision 645: a layer that closes with no act of the reader's - a live update, another
+// session's change that takes it away - owes them no place, and the focus stays on the body.
+test.each([
+  ["removed", "removed", () => document.body],
+  // Chromium drops the focus off the hidden Close to the body some tasks later, and happy-dom
+  // leaves it there: the keeper moves it nowhere.
+  ["hidden", "hidden", () => screen.getByRole("button", { hidden: true, name: "Close" })],
+] as const)(
+  "a layer %s with no act of the reader's leaves the focus where the browser puts it, though its opener is gone",
+  async (_how, layer, where) => {
+    const view = render(<LayerRegion />);
+    try {
+      await onFakeClock(async () => {
+        await openLayer();
+        view.rerender(<LayerRegion opener={false} />);
+        await jump(1);
+        view.rerender(<LayerRegion layer={layer} opener={false} />);
+        await jump(1);
+        expect(where()).toHaveFocus();
+      });
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("a layer that closes while its opener stays moves no focus", async () => {
   const view = render(<LayerRegion />);
   try {
     await onFakeClock(async () => {
       await openLayer();
-      // Nothing here gives the focus back as the layer closes, so it is left on the body: the
-      // opener is still there to be given it, which is the layer's to do.
-      view.rerender(<LayerRegion layer="removed" />);
+      // The reader closes the layer, and nothing here gives the focus back as it does, so it is
+      // left on the body: the opener is still there to be given it, which is the layer's to do.
+      await closeByKey(() => view.rerender(<LayerRegion layer="removed" />));
       await jump(1);
       expect(document.body).toHaveFocus();
     });
@@ -748,7 +888,7 @@ test("a press on the page before the layer closes is the reader's move, though i
       // A press on a blank part of the page, outside the layer, puts the focus on the body.
       await user.click(document.body);
       expect(document.body).toHaveFocus();
-      view.rerender(<LayerRegion layer="removed" opener={false} />);
+      await closeByKey(() => view.rerender(<LayerRegion layer="removed" opener={false} />));
       await jump(1);
       expect(document.body).toHaveFocus();
     });
@@ -757,7 +897,7 @@ test("a press on the page before the layer closes is the reader's move, though i
   }
 });
 
-test("a layer that closes after a press on the page and a focus back in the layer hands the focus to the first fallback", async () => {
+test("a layer the reader closes after a press on the page and a focus back in the layer hands the focus to the first fallback", async () => {
   const view = render(<LayerRegion />);
   try {
     await onFakeClock(async () => {
@@ -769,7 +909,7 @@ test("a layer that closes after a press on the page and a focus back in the laye
       expect(document.body).toHaveFocus();
       // The reader comes back into the layer, so the press no longer put the focus where it is.
       act(() => button("Close").focus());
-      view.rerender(<LayerRegion layer="removed" opener={false} />);
+      await closeByKey(() => view.rerender(<LayerRegion layer="removed" opener={false} />));
       await jump(1);
       expect(button("First fallback")).toHaveFocus();
     });
@@ -795,16 +935,16 @@ test("a focus lost inside a layer still open stays where it fell, though its ope
   }
 });
 
-test("a layer hidden with the focus still on its Close hands the focus to the first fallback", async () => {
+test("a layer the reader hides with the focus still on its Close hands the focus to the first fallback", async () => {
   const view = render(<LayerRegion />);
   try {
     await onFakeClock(async () => {
       await openLayer();
       view.rerender(<LayerRegion opener={false} />);
       await jump(1);
-      // Details closes by hiding its aside, and Chromium drops the focus off the hidden Close to
-      // the body only some tasks later: one task on, the focus is still on the Close.
-      view.rerender(<LayerRegion layer="hidden" opener={false} />);
+      // The reader closes Details, which hides its aside, and Chromium drops the focus off the
+      // hidden Close to the body only some tasks later: one task on, the focus is still on it.
+      await closeByKey(() => view.rerender(<LayerRegion layer="hidden" opener={false} />));
       expect(screen.getByRole("button", { hidden: true, name: "Close" })).toHaveFocus();
       await jump(1);
       expect(button("First fallback")).toHaveFocus();
@@ -814,7 +954,7 @@ test("a layer hidden with the focus still on its Close hands the focus to the fi
   }
 });
 
-test("a layer closed after the focus left a dialog inside it for the layer's Close hands the focus to the first fallback", async () => {
+test("a layer the reader closes after the focus left a dialog inside it for the layer's Close hands the focus to the first fallback", async () => {
   const view = render(<LayerRegion />);
   try {
     await onFakeClock(async () => {
@@ -828,8 +968,8 @@ test("a layer closed after the focus left a dialog inside it for the layer's Clo
       view.rerender(<LayerRegion opener={false} />);
       await jump(1);
       expect(button("Close")).toHaveFocus();
-      // Details closes by hiding its aside, with the focus still on its Close.
-      view.rerender(<LayerRegion layer="hidden" opener={false} />);
+      // The reader closes Details, which hides its aside, with the focus still on its Close.
+      await closeByKey(() => view.rerender(<LayerRegion layer="hidden" opener={false} />));
       await jump(1);
       expect(button("First fallback")).toHaveFocus();
     });
@@ -838,7 +978,7 @@ test("a layer closed after the focus left a dialog inside it for the layer's Clo
   }
 });
 
-test("a layer that closes after a popover it opened gave the focus back hands the focus to the first fallback", async () => {
+test("a layer the reader closes after a popover it opened gave the focus back hands the focus to the first fallback", async () => {
   const view = render(<LayerRegion />);
   try {
     await onFakeClock(async () => {
@@ -854,7 +994,7 @@ test("a layer that closes after a popover it opened gave the focus back hands th
       // Done closes the popover and gives the focus back into the layer.
       await user.click(button("Done"));
       expect(button("Edit labels")).toHaveFocus();
-      view.rerender(<LayerRegion layer="hidden" opener={false} />);
+      await closeByKey(() => view.rerender(<LayerRegion layer="hidden" opener={false} />));
       await jump(1);
       expect(button("First fallback")).toHaveFocus();
     });
@@ -863,7 +1003,7 @@ test("a layer that closes after a popover it opened gave the focus back hands th
   }
 });
 
-test("a layer that closes with the focus in a popover it opened hands the focus to the first fallback", async () => {
+test("a layer the reader closes with the focus in a popover it opened hands the focus to the first fallback", async () => {
   const view = render(<LayerRegion />);
   try {
     await onFakeClock(async () => {
@@ -876,8 +1016,8 @@ test("a layer that closes with the focus in a popover it opened hands the focus 
       view.rerender(<LayerRegion opener={false} />);
       await jump(1);
       expect(button("Label two")).toHaveFocus();
-      // The layer closes with the focus still in its popover, which goes with it.
-      view.rerender(<LayerRegion layer="removed" opener={false} />);
+      // The reader closes the layer with the focus still in its popover, which goes with it.
+      await closeByKey(() => view.rerender(<LayerRegion layer="removed" opener={false} />));
       expect(document.body).toHaveFocus();
       await jump(1);
       expect(button("First fallback")).toHaveFocus();
@@ -897,8 +1037,9 @@ test("a layer that closes while a popover it opened keeps the focus moves no foc
       expect(button("Label one")).toHaveFocus();
       view.rerender(<LayerRegion opener={false} />);
       await jump(1);
-      // Details hides, and the popover, drawn on the page's body, stays open with the focus.
-      view.rerender(<LayerRegion layer="hidden" opener={false} />);
+      // The reader closes Details, which hides, and the popover, drawn on the page's body, stays
+      // open with the focus.
+      await closeByKey(() => view.rerender(<LayerRegion layer="hidden" opener={false} />));
       await jump(1);
       expect(button("Label one")).toHaveFocus();
     });
@@ -1015,7 +1156,7 @@ test("a press on the page that moved the focus by its pointerup is the reader's 
       act(() => button("Close").blur());
       fireEvent.pointerUp(region);
       expect(document.body).toHaveFocus();
-      view.rerender(<LayerRegion layer="removed" opener={false} />);
+      await closeByKey(() => view.rerender(<LayerRegion layer="removed" opener={false} />));
       await jump(1);
       expect(document.body).toHaveFocus();
     });
@@ -1036,7 +1177,7 @@ test("a layer that closes after the focus came back into the region moves no foc
       await act(async () => {});
       view.rerender(<LayerRegion opener={false} />);
       await jump(1);
-      view.rerender(<LayerRegion layer="removed" opener={false} />);
+      await closeByKey(() => view.rerender(<LayerRegion layer="removed" opener={false} />));
       await jump(1);
       expect(document.body).toHaveFocus();
     });
@@ -1058,8 +1199,8 @@ test("a layer that closes after the reader went on to the page moves no focus, t
       view.rerender(<LayerRegion opener={false} />);
       expect(document.body).toHaveFocus();
       await jump(1);
-      // Details hides with no press of the reader's.
-      view.rerender(<LayerRegion layer="hidden" opener={false} />);
+      // The reader closes Details with a key: no press of theirs put the focus on the body.
+      await closeByKey(() => view.rerender(<LayerRegion layer="hidden" opener={false} />));
       await jump(1);
       expect(document.body).toHaveFocus();
     });
@@ -1068,7 +1209,7 @@ test("a layer that closes after the reader went on to the page moves no focus, t
   }
 });
 
-test("a layer that closes after a dialog the app drew gave the focus back into it hands the focus to the first fallback", async () => {
+test("a layer the reader closes after a dialog the app drew gave the focus back into it hands the focus to the first fallback", async () => {
   const view = render(<LayerRegion />);
   try {
     await onFakeClock(async () => {
@@ -1084,8 +1225,8 @@ test("a layer that closes after a dialog the app drew gave the focus back into i
       act(() => button("Close").focus());
       await jump(1);
       expect(button("Close")).toHaveFocus();
-      // Details closes by hiding its aside, with the focus still on its Close.
-      view.rerender(<LayerRegion layer="hidden" opener={false} />);
+      // The reader closes Details, which hides its aside, with the focus still on its Close.
+      await closeByKey(() => view.rerender(<LayerRegion layer="hidden" opener={false} />));
       await jump(1);
       expect(button("First fallback")).toHaveFocus();
     });
@@ -1144,7 +1285,7 @@ test.each([
   ["alone", false],
   ["inside a wrapper that goes with it", true],
 ] as const)(
-  "a layer that closes after a write removed its opener, %s, hands the focus to the control beside where it stood",
+  "a layer the reader closes after a write removed its opener, %s, hands the focus to the control beside where it stood",
   async (_where, wrapped) => {
     const places: (HTMLElement | null)[] = [];
     const view = render(<PlaceLayerRegion places={places} wrapped={wrapped} />);
@@ -1154,8 +1295,10 @@ test.each([
         await openLayer();
         view.rerender(<PlaceLayerRegion opener={false} places={places} wrapped={wrapped} />);
         await jump(1);
-        view.rerender(
-          <PlaceLayerRegion layer="removed" opener={false} places={places} wrapped={wrapped} />
+        await closeByKey(() =>
+          view.rerender(
+            <PlaceLayerRegion layer="removed" opener={false} places={places} wrapped={wrapped} />
+          )
         );
         await jump(1);
         // The place is the box the Opener, or the wrapper it went with, was taken out of.

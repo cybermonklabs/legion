@@ -230,9 +230,10 @@ const SLOT_TREE = '[role="tree"]';
  * are drawn a focus on the tree stays there, since a press on what the tree draws outside its
  * rows focuses the tree and moves no row's focus.
  *
- * A failed read's line that leaves the page with the focus in it gives the focus back as every
- * stage's box does (`StageBox`), and the view draws its own measure. The stage draws one for each
- * view, keyed on it, so a view turned on is a new one, which takes the focus once.
+ * A failed read's line that leaves the page with the focus in it after the reader's own Retry
+ * gives the focus back as every stage's box does, and one a read nobody asked for takes away
+ * leaves it on the page's body (`StageBox`); the view draws its own measure. The stage draws one
+ * for each view, keyed on it, so a view turned on is a new one, which takes the focus once.
  *
  * A view opens at the top of the page (part N's R1) where `opensAtTop` says so (`StageSlot`,
  * `useOpensAtTop`): every way a view opens draws a new stage - a cold load of its address, its
@@ -361,10 +362,14 @@ function useOpensAtTop(opens: boolean): void {
  * What the stage draws a slot in, the outline or a view: a box that adds none
  * (`display: contents`), a place to look for the slot's tree, which draws its own measure. A
  * failed read's line drawn in it that leaves the page with the focus in it says so
- * (`FailedLineLeaves`), and the focus goes to the next failed read's Retry, to the tree's
- * tab-stop row, or to the tree itself, in that order, without scrolling. If something else
- * took the focus in the render the line left in, it stays there. Otherwise the browser has moved
- * the focus to the page's body, where nothing says where the reader was.
+ * (`FailedLineLeaves`). Where it leaves after the reader's own Retry - their press of its Retry
+ * stands while the read it asked again is out (`pressed`) - the focus goes to the next failed
+ * read's Retry, to the tree's tab-stop row, or to the tree itself, in that order, without
+ * scrolling (decisions 207 and 214); if something else took the focus in the render the line left
+ * in, it stays there. Where it leaves with no such press standing - a read the page asked again on
+ * its own, as an event's refresh or the window's focus does, answers - the reader did not cause
+ * it: the focus stays on the page's body, where the browser put it, and nothing scrolls (decision
+ * 645).
  */
 function StageBox({
   box: given,
@@ -377,9 +382,65 @@ function StageBox({
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
+  // The reader's own Retry: the failed read's Retry they pressed, recorded in the click that
+  // starts its act (a press, or Enter or Space, which the browser makes a click), and whether the
+  // read has run since, its Retry busy (`aria-busy`). The press stands while the read it asked
+  // again is out, as each Retry of the page's own follows it (`useRetryHandOff`,
+  // `details-error.tsx`): it is spent once that read is refused again with the line still drawn,
+  // its Retry idle again after it ran, and it belongs to the Retry it was made on, so it is
+  // forgotten once the focus moves to another control. A Retry's act is its read, so no count of
+  // frames answers it.
+  const pressed = useRef<{ ran: boolean; readonly retry: Element } | null>(null);
+  useEffect(() => {
+    const stage = box.current;
+    if (stage === null) return;
+    const listening = new AbortController();
+    const runs = new MutationObserver(() => {
+      const held = pressed.current;
+      if (held === null) return;
+      if (held.retry.getAttribute("aria-busy") === "true") held.ran = true;
+      else if (held.ran && held.retry.isConnected) forget();
+    });
+    const forget = () => {
+      pressed.current = null;
+      runs.disconnect();
+    };
+    const press = (event: Event) => {
+      const retry =
+        event.target instanceof Element ? event.target.closest(FAILED_READ_RETRY) : null;
+      if (retry === null) return;
+      forget();
+      // A press while the read runs joins that run, which answers it as it ends.
+      pressed.current = { ran: retry.getAttribute("aria-busy") === "true", retry };
+      runs.observe(retry, { attributeFilter: ["aria-busy"] });
+    };
+    const moved = (to: EventTarget | null) => {
+      if (pressed.current !== null && to !== pressed.current.retry) forget();
+    };
+    stage.addEventListener("click", press, { capture: true, signal: listening.signal });
+    stage.addEventListener("focusin", (event) => moved(event.target), {
+      signal: listening.signal,
+    });
+    stage.addEventListener(
+      "focusout",
+      (event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && !stage.contains(next)) moved(next);
+      },
+      { signal: listening.signal }
+    );
+    return () => {
+      listening.abort();
+      forget();
+    };
+  }, [box]);
   // The line calls this while React takes it off the page, before what replaces it is drawn: the
-  // focus is placed once that render is on the page.
+  // focus in it is on its Retry, and whether the reader's press of that Retry stands is read now.
+  // The focus is placed once that render is on the page.
   const lineLeaves = useCallback(() => {
+    const caused = pressed.current !== null && pressed.current.retry === document.activeElement;
+    pressed.current = null;
+    if (!caused) return;
     queueMicrotask(() => {
       const stage = box.current;
       if (stage === null || !focusOnDocument()) return;

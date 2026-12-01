@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
+import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
 import { focusOnDocument } from "../shell/roving";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
@@ -208,12 +209,16 @@ export function hearPresses<T>(
 /**
  * Watches `layer`, a layer outside `region` that the focus left the region for from `opener`,
  * and returns what ends the watch (decision 237). A write may take the opener away while the
- * layer is open, as the header's labels' count goes once every label fits; the layer, as it
- * closes, then has nothing to give the focus back to and leaves it on the body. So the watch
- * hears the changes that may close the layer, and one task after one it reads the layer. Once
- * the layer is closed - out of the page, or under a hidden or inert element - the watch ends,
+ * layer is open, as the header's labels' count goes once every label fits; the layer, as the
+ * reader closes it, then has nothing to give the focus back to and leaves it on the body. So the
+ * watch hears the changes that may close the layer, and one task after one it reads the layer.
+ * Once the layer is closed - out of the page, or under a hidden or inert element - the watch ends,
  * and it asks `fallbacks` about the opener and focuses the first answer that can hold the focus,
  * as for a loss inside the region, when all of these hold:
+ * - the reader closed the layer: the change that closed it came while a key or a click of theirs
+ *   was under way, as its Close, Escape and the header's Details control close it. A layer that
+ *   closes with no act of theirs - a live update, another session's change that takes it away -
+ *   leaves the focus on the page's body (decision 645);
  * - the focus is on the body or nowhere, or still on a control of the closed layer, which the
  *   browser is about to drop to the body;
  * - the opener can no longer hold the focus: it is removed, disabled, hidden or inert;
@@ -267,7 +272,22 @@ function watchLayer(
   /** The timer of the read of the layer, which waits one task after a change of the layer or of
    *  an ancestor, or undefined while no read waits. */
   let read: number | undefined;
-
+  /** Whether a key or a click of the reader's is under way: from its event, heard on the page in
+   *  the capture phase, until the task after it, by which what it changed is drawn. */
+  let acting = false;
+  /** The timer that ends `acting`, or undefined while no act is under way. */
+  let actEnds: number | undefined;
+  /** Whether a change of the layer or of an ancestor came while an act of the reader's was under
+   *  way, since the layer was last read open: the reader closed a layer such a change closed. */
+  let closedByAct = false;
+  const noteAct = () => {
+    acting = true;
+    window.clearTimeout(actEnds);
+    actEnds = window.setTimeout(() => {
+      acting = false;
+      actEnds = undefined;
+    }, 0);
+  };
   const readPress = (from: Element | null, outside: boolean) => {
     // A press that left the focus where it was is no move of the reader's, and leaves the mark as
     // it was. A fall to the body is the press's own only while the element the focus left is
@@ -294,6 +314,7 @@ function watchLayer(
     pressedOntoPage = false;
   };
   const observer = new MutationObserver(() => {
+    if (acting) closedByAct = true;
     // The read waits one task, as the region's move does: the layer's own code gives the focus
     // back as it closes, and the browser drops a focus the closing took away to the body.
     read ??= window.setTimeout(readLayer, 0);
@@ -301,22 +322,29 @@ function watchLayer(
   const stop = () => {
     window.clearTimeout(read);
     read = undefined;
+    window.clearTimeout(actEnds);
+    actEnds = undefined;
     observer.disconnect();
     page.removeEventListener("focusin", noteFocus, true);
+    page.removeEventListener("keydown", noteAct, true);
+    page.removeEventListener("click", noteAct, true);
     stopPresses();
   };
   const readLayer = () => {
     read = undefined;
     // A layer still open keeps the watch going: a loss inside it is the layer's own.
-    if (layer.isConnected && layer.closest(OUT_OF_REACH) === null) return;
+    if (layer.isConnected && layer.closest(OUT_OF_REACH) === null) {
+      closedByAct = false;
+      return;
+    }
     stop();
     const active = page.activeElement;
     // A focus still on a control of the closed layer is as good as nowhere: the browser drops it
     // to the body in a later task.
     const dropped = focusOnDocument() || layer.contains(active);
     // An opener that can still hold the focus is the layer's to give it back to, or the reader
-    // moved the focus off it.
-    if (!dropped || pressedOntoPage || canHoldFocus(opener)) return;
+    // moved the focus off it; a layer the reader did not close owes them no place.
+    if (!dropped || pressedOntoPage || canHoldFocus(opener) || !closedByAct) return;
     const place = around.find((element) => element.isConnected) ?? null;
     const loss: FocusLoss = { added: [], lost: opener, place, root: region };
     firstHolder(fallbacks.current, loss)?.focus();
@@ -327,6 +355,8 @@ function watchLayer(
   for (let node: Node | null = layer; node !== null; node = node.parentNode) {
     observer.observe(node, LAYER_CLOSINGS);
   }
+  page.addEventListener("keydown", noteAct, true);
+  page.addEventListener("click", noteAct, true);
   page.addEventListener("focusin", noteFocus, true);
   // Each press notes as it begins whether it fell outside the layer, which `readPress` reads.
   const stopPresses = hearPresses(
@@ -338,19 +368,25 @@ function watchLayer(
 }
 
 /**
- * Keeps a reader's place in a region when a change takes away the control that holds the focus
- * (decision 216). It remembers which element inside `root` holds the focus. When that element is
- * removed, disabled, hidden or made inert while it holds the focus, the browser drops the focus to
- * the page's body; the keeper then asks `fallbacks` in order and focuses the first answer that
- * can hold the focus, so a keyboard reader goes on from where they were rather than from the top
- * of the page. A fallback reads the loss: the lost element, where it stood and what the same
- * change added, so it can find the control drawn in the lost one's place.
+ * Keeps a reader's place in a region when their own act takes away the control that holds the
+ * focus (decision 216, as decision 645 narrows it). It remembers which element inside `root`
+ * holds the focus, and watches the reader's presses on it (`watchPresses`, the page's one rule of
+ * which loss is theirs): a click on it, or a key it takes as its act, stands until the act is
+ * answered with the control still standing. When that element is removed, disabled, hidden or
+ * made inert while it holds the focus and such a press stands, the browser drops the focus to the
+ * page's body; the keeper then asks `fallbacks` in order and focuses the first answer that can
+ * hold the focus, so a keyboard reader goes on from where they were rather than from the top of
+ * the page. A fallback reads the loss: the lost element, where it stood and what the same change
+ * added, so it can find the control drawn in the lost one's place. A loss no press of the
+ * reader's caused - a live update, another session's change, a read that answers on its own -
+ * leaves the focus on the page's body, where the page's keys work: the keeper lets the control go,
+ * and moves nothing and scrolls nothing.
  *
  * The keeper waits one task before it moves the focus, and moves it only if the focus is still on
  * the body or on the lost element then: a site that hands the focus on itself, even from a passive
  * effect that runs after the change, keeps its own choice.
  *
- * When the keeper moved the focus off a control because that control was disabled, and the
+ * When the keeper moved the focus off a control because the reader's press disabled it, and the
  * control is enabled again while the focus still rests where the keeper put it, the keeper gives
  * the focus back to it: a Retry that is disabled while its read runs again and enabled when that
  * read fails keeps the reader on the Retry. Any act of the reader in between ends that claim - a
@@ -368,14 +404,15 @@ function watchLayer(
  * Details does not narrow the watch to that dialog - the keeper stops watching the region as
  * above, and watches that layer for the control the focus left (`watchLayer`): a write may take
  * that control away while the layer is open, and the layer then has nothing to give the focus
- * back to as it closes. That watch ends in four ways: when the focus comes back into the region,
- * whose own watch keeps the focus from there, even where it comes back into a dialog the region
- * draws, which is a layer of its own; when it goes on to an element of the page that stands in no
- * layer, from which a later fall to the body is no loss of the control's; once the layer has
- * closed, whether the keeper placed the focus, the layer's own code gave it back to the control,
- * or the reader moved it; and on unmount. A focus in another layer - a dialog the app draws in its
- * root, or a popover the layer opened on the page's body - keeps it going, since that layer gives
- * the focus back as it closes.
+ * back to as the reader closes it; one that closes with no act of the reader's owes them no place.
+ * That watch ends in four ways: when the focus comes back into the region, whose own watch keeps
+ * the focus from there, even where it comes back into a dialog the region draws, which is a layer
+ * of its own; when it goes on to an element of the page that stands in no layer, from which a
+ * later fall to the body is no loss of the control's; once the layer has closed, whether the
+ * keeper placed the focus, the layer's own code gave it back to the control, or the reader moved
+ * it; and on unmount. A focus in another layer - a dialog the app draws in its root, or a popover
+ * the layer opened on the page's body - keeps it going, since that layer gives the focus back as
+ * it closes.
  *
  * `fallbacks` may be a new array on every render; the keeper always asks the latest one.
  */
@@ -406,8 +443,9 @@ export function useFocusKeeper(
      *  press's pointerup. A press that is done keeps the mark when it moved the focus and clears
      *  it when it moved none: a control that cancels its own mousedown, as the header's Details
      *  control does, leaves the focus on `held`, and a write that then takes `held` away is a loss
-     *  the keeper owes the reader. A press on `held` clears it as it begins, and so do a key,
-     *  which acts from where the focus is, and a focus on an element of the region (`hold`). */
+     *  the keeper owes the reader where their press on `held` stands (`press`). A press on `held`
+     *  clears it as it begins, and so do a key, which acts from where the focus is, and a focus on
+     *  an element of the region (`hold`). */
     let pointerMoved = false;
     /** Ends the hearing of the reader's presses (`hearPresses`), which runs while the keeper holds
      *  an element, or is undefined while it holds none. */
@@ -424,6 +462,10 @@ export function useFocusKeeper(
      *  or the reader goes on to the page, leaves it set: ending a watch that has ended does
      *  nothing. */
     let stopLayerWatch: (() => void) | undefined;
+    /** The watch of the reader's presses on `held` (`watchPresses`), or null while the keeper
+     *  holds nothing: a loss of `held` while a press of theirs on it stands is theirs, and the
+     *  keeper hands the focus on, and a loss while none stands leaves it on the page's body. */
+    let press: PressWatch<HTMLElement> | null = null;
 
     const notePress = (event: PointerEvent) => {
       // A press is the reader acting, which ends a claim to give a control its focus back.
@@ -439,9 +481,13 @@ export function useFocusKeeper(
       // the reader's.
       if (page.activeElement === from) pointerMoved = false;
     };
-    const noteKey = () => {
+    /** Hears a click or a key on the page, a press of `held` where it was made on it while it
+     *  holds the focus (`PressWatch.hear`). */
+    const hearAct = (event: Event) => press?.hear(event);
+    const noteKey = (event: KeyboardEvent) => {
       given = null;
       pointerMoved = false;
+      hearAct(event);
     };
     const hear = (records: readonly MutationRecord[]) => {
       for (const record of records) heard.push(record);
@@ -455,9 +501,16 @@ export function useFocusKeeper(
         observer.observe(region, LOSSES);
         stopPresses = hearPresses(page, notePress, readPress);
         page.addEventListener("keydown", noteKey, true);
+        page.addEventListener("click", hearAct, true);
       }
       held = element;
       pointerMoved = false;
+      // The focus come back to the control it was on, as the window is focused again, keeps the
+      // reader's press of it; a press belongs to the control it was made on.
+      if (press?.control !== element) {
+        press?.stop();
+        press = watchPresses(element);
+      }
     };
     const forget = () => {
       held = null;
@@ -469,7 +522,10 @@ export function useFocusKeeper(
       observer.disconnect();
       stopPresses?.();
       stopPresses = undefined;
+      press?.stop();
+      press = null;
       page.removeEventListener("keydown", noteKey, true);
+      page.removeEventListener("click", hearAct, true);
     };
     /** Whether the focus has moved from `lost` to an element outside the region: the reader has
      *  left the region, and the keeper stops watching it. Where that element stands in a layer
@@ -549,6 +605,13 @@ export function useFocusKeeper(
       const change = heard;
       heard = [];
       if (!isLost(lost)) return;
+      // A loss no press of the reader's on the control caused - a live update, another session's
+      // change, a read that answers on its own - leaves the focus on the page's body, and nothing
+      // scrolls (decision 645): the keeper lets the control go.
+      if (press?.stands() !== true) {
+        forget();
+        return;
+      }
       const loss: FocusLoss = {
         added: addedBy(change),
         lost,

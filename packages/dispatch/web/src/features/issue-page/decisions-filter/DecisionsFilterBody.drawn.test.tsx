@@ -924,9 +924,8 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
 
   // A refused read asked again by no Retry, as by a refetch the page makes of its own, stands
   // refused while it runs, as under a Retry: its line stays, the Retry busy and still holding
-  // the focus. The line leaves with the focus on its Retry once the read answers: the focus goes
-  // to the next refused read's Retry, and from the last one to the tree, never to the page's
-  // body.
+  // the focus. The line leaves with the focus on its Retry once the read answers, which the
+  // reader did not ask for, so the focus stays on the page's body (decision 645).
   const decisionsRefused = spyOn(api, "getIssueDecisions").mockRejectedValue(new Error("refused"));
   const asksRefused = spyOn(api, "listIssueAsks").mockRejectedValue(new Error("refused"));
   try {
@@ -950,16 +949,43 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
     expect(document.activeElement).toBe(retry);
     await act(async () => decisionsAnswer.resolve(decisionsRead([])));
     await waitFor(() => expect(failedLine(both, "decisions")).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(retryOf(both, "asks")));
-    asksRefused.mockResolvedValue([]);
-    await act(async () => {
-      void both.client.refetchQueries({ queryKey: ["asks", KEY] });
-    });
-    await waitFor(() => expect(failedLine(both, "asks")).toBeNull());
-    await waitFor(() =>
-      expect(document.activeElement).toBe(both.getByRole("tree", { name: CONTROL_LABELS.tree }))
-    );
+    await act(() => nextFrame());
+    expect(
+      document.activeElement,
+      "the line a read nobody asked for took away handed the focus on"
+    ).toBe(document.body);
     both.unmount();
+
+    // Where the reader's own Retry asked the read again, the line that leaves once it answers
+    // hands the focus to the next refused read's Retry, and from the last one to the tree, never
+    // to the page's body (decisions 207 and 214).
+    decisionsRefused.mockRejectedValue(new Error("refused"));
+    const pressed = renderBody(
+      { asks: null, children: [statement("s1")], made: null },
+      {},
+      { stage: true }
+    );
+    await waitFor(() => expect(retryOf(pressed, "decisions")).not.toBeNull());
+    await waitFor(() => expect(retryOf(pressed, "asks")).not.toBeNull());
+    const own = retryOf(pressed, "decisions");
+    await act(async () => own?.focus());
+    const ownAnswer = Promise.withResolvers<IssueDecisions>();
+    decisionsRefused.mockReturnValue(ownAnswer.promise);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(own?.getAttribute("aria-busy")).toBe("true"));
+    await act(async () => ownAnswer.resolve(decisionsRead([])));
+    await waitFor(() => expect(failedLine(pressed, "decisions")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(retryOf(pressed, "asks")));
+    const asksAnswer = Promise.withResolvers<never[]>();
+    asksRefused.mockReturnValue(asksAnswer.promise);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(retryOf(pressed, "asks")?.getAttribute("aria-busy")).toBe("true"));
+    await act(async () => asksAnswer.resolve([]));
+    await waitFor(() => expect(failedLine(pressed, "asks")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(pressed.getByRole("tree", { name: CONTROL_LABELS.tree }))
+    );
+    pressed.unmount();
   } finally {
     decisionsRefused.mockRestore();
     asksRefused.mockRestore();
@@ -1208,6 +1234,32 @@ test("a kept decision moves to the reader's own decisions and the focus to the n
   }
 });
 
+// The same Keep with the Filter menu's review part on (`?state=review`), which draws the review
+// list alone: the kept decision goes to the reader's own decisions, drawn nowhere now, and the
+// focus goes to the decision that stood after it all the same, since the reader's Keep took it
+// out (decision 110).
+test("a decision the reader keeps under ?state=review leaves the list, and the focus goes to the next", async () => {
+  const user = userEvent.setup();
+  const kept = spyOn(api, "keepDecision").mockResolvedValue({
+    ...KEPT,
+    block_id: "second",
+    kept_at: "2026-11-16T09:00:00Z",
+  } as never);
+  const view = renderBody(wholeIssue(), {}, { at: "/issues/CORE-1/decisions?state=review" });
+  try {
+    expect(rowsOfPart(view, "review")).toEqual([D("second"), D("first")]);
+    const keep = rowOf(view, D("second")).querySelector('button[data-row-action="keep"]');
+    if (keep === null) throw new Error("the review row draws no Keep");
+    await user.click(keep);
+    await waitFor(() => expect(kept).toHaveBeenCalled());
+    await waitFor(() => expect(rowsOfPart(view, "review")).toEqual([D("first")]));
+    expect(view.container.querySelector(`[data-node-id="${D("second")}"]`)).toBeNull();
+    await waitFor(() => expect(focusedRow(view)).toBe(D("first")));
+  } finally {
+    kept.mockRestore();
+  }
+});
+
 // R6: the focus goes on to the next decision for the reader's own Keep or Change alone. A
 // decision that leaves the review list by no act of the reader on this list - a Change sent
 // from another page, a read that says another person kept it, even after a Keep of the
@@ -1415,46 +1467,56 @@ test("a closed issue draws the review list with no Keep and no Change", () => {
   expect(view.container.querySelectorAll("button[data-row-action]").length).toBe(0);
 });
 
-// Decision 110 (2), R6: an entry the reader is on that another person deletes takes its row,
-// and the focus with it, off the page. The focus goes to the entry that stood after it in its
-// part, else to the one before it where it was the last, else, where its part is left empty,
-// to the view's first row, else, where no row is left, to the tree: never to the page.
-test("a focused entry that another person deletes gives the focus to its neighbour", async () => {
+// Decision 110 (2), as decision 645 narrows it, and R6: an entry the reader is on that another
+// person deletes takes its row, and the focus with it, off the page, by no act of the reader's.
+// The focus stays on the page's body, and nothing scrolls, wherever the entry stood: the newer or
+// the older of the review list, the only entry of its part, or the view's one entry.
+test("a focused entry that another person deletes leaves the focus on the page's body", async () => {
   /** Reads the issue again with `block`'s decision deleted: gone from the tree and from the
-   *  decisions read. */
+   *  decisions read. Says whether the page scrolled as the decision went, a frame on. */
   const deleted = async (
     view: Drawn,
     issue: { children: TreeNode[]; made: Decision[] },
     block: string
-  ) => {
-    await act(async () => {
-      view.client.setQueryData(
-        ["decisions", KEY],
-        decisionsRead(issue.made.filter((made) => made.block_id !== block))
-      );
-      view.again({ children: issue.children.filter((child) => child.id !== D(block)) });
-    });
+  ): Promise<boolean> => {
+    const scrolls = [
+      spyOn(window, "scrollBy").mockImplementation(() => {}),
+      spyOn(window, "scrollTo").mockImplementation(() => {}),
+      spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {}),
+    ];
+    try {
+      await act(async () => {
+        view.client.setQueryData(
+          ["decisions", KEY],
+          decisionsRead(issue.made.filter((made) => made.block_id !== block))
+        );
+        view.again({ children: issue.children.filter((child) => child.id !== D(block)) });
+      });
+      await act(() => nextFrame());
+      return scrolls.some((scroll) => scroll.mock.calls.length > 0);
+    } finally {
+      for (const scroll of scrolls) scroll.mockRestore();
+    }
   };
   const whole = wholeIssue();
 
-  // The newer of the two decisions that wait for review: the focus goes to the older, after it.
+  // The newer of the two decisions that wait for review, with the older after it.
   const next = renderBody(whole);
   await act(async () => rowOf(next, D("second")).focus());
-  await deleted(next, whole, "second");
+  expect(await deleted(next, whole, "second"), "the newer's delete scrolled the page").toBe(false);
   expect(rowsOfPart(next, "review")).toEqual([D("first")]);
-  await waitFor(() => expect(focusedRow(next)).toBe(D("first")));
+  expect(document.activeElement, "the newer's delete moved the focus").toBe(document.body);
   next.unmount();
 
-  // The older, the last of them: the focus goes to the newer, before it.
+  // The older, the last of them, with the newer before it.
   const last = renderBody(whole);
   await act(async () => rowOf(last, D("first")).focus());
-  await deleted(last, whole, "first");
+  expect(await deleted(last, whole, "first"), "the older's delete scrolled the page").toBe(false);
   expect(rowsOfPart(last, "review")).toEqual([D("second")]);
-  await waitFor(() => expect(focusedRow(last)).toBe(D("second")));
+  expect(document.activeElement, "the older's delete moved the focus").toBe(document.body);
   last.unmount();
 
-  // The reader's one decision, the only entry of its part: the part goes, and the focus goes to
-  // the view's first row, the open question, not to the decision drawn just before it.
+  // The reader's one decision, the only entry of its part: the part goes.
   const own = {
     children: [statement("s1"), openAsk("q-open"), decisionNode("first"), decisionNode("kept")],
     made: [
@@ -1465,22 +1527,23 @@ test("a focused entry that another person deletes gives the focus to its neighbo
   const only = renderBody(own);
   expect(rowsOfPart(only, "yours")).toEqual([D("kept")]);
   await act(async () => rowOf(only, D("kept")).focus());
-  await deleted(only, own, "kept");
+  expect(await deleted(only, own, "kept"), "the only entry's delete scrolled the page").toBe(false);
   expect(only.container.querySelector('[data-decisions-part="yours"]')).toBeNull();
-  await waitFor(() => expect(focusedRow(only)).toBe("q-open"));
+  expect(document.activeElement, "the only entry's delete moved the focus").toBe(document.body);
   only.unmount();
 
-  // The view's one entry: no row is left to take the focus, and the tree keeps it, which leaves
-  // it in the list.
+  // The view's one entry: no row is left.
   const lone = {
     children: [statement("s1"), decisionNode("first")],
     made: [decision("first", { links: [shaped(specRef("s1"))] })],
   };
   const alone = renderBody(lone);
   await act(async () => rowOf(alone, D("first")).focus());
-  await deleted(alone, lone, "first");
+  expect(await deleted(alone, lone, "first"), "the one entry's delete scrolled the page").toBe(
+    false
+  );
   expect(alone.container.querySelector("[data-node-row]")).toBeNull();
-  await waitFor(() => expect(document.activeElement).toBe(alone.getByRole("tree")));
+  expect(document.activeElement, "the one entry's delete moved the focus").toBe(document.body);
   // The focus is off every row, so what the deleted row's focus opened is let go: the same
   // decision read back draws as a row the reader is not on.
   await act(async () => {
@@ -2149,7 +2212,8 @@ test("a body drawn again does not act on a request the page already took", async
 // focus. A page opened on it with nothing focused gives the focus to the foot's control, and
 // so does a focus on the tree, which is where `t d` puts it when the tree holds no tab stop
 // (`useIssueKeymap.ts`): the tree element keeps no focus while the list draws a row or the
-// foot. The foot leaving the page with the focus on its control leaves that focus in the list.
+// foot. The foot a read takes off the page with the focus on its control leaves that focus on the
+// page's body (decision 645).
 test("a list that holds only the foot gives the focus to the foot's control", async () => {
   const user = userEvent.setup();
   expect(document.activeElement).toBe(document.body);
@@ -2172,9 +2236,9 @@ test("a list that holds only the foot gives the focus to the foot's control", as
   early.unmount();
 
   // A read ties the foot's one decision to a statement, which takes it up to the review list,
-  // and the foot leaves the page with the focus on its control. The focus goes to the
-  // decision's row there, never to the page's body, whether the reader put it on the control,
-  // by Tab, or the body did, on a page opened here.
+  // and the foot leaves the page with the focus on its control. No act of the reader's took the
+  // control away, so the focus stays on the page's body, and nothing scrolls, whether the reader
+  // put it on the control, by Tab, or the body did, on a page opened here.
   const tieable = { children: [statement("s1"), decisionNode("minor")], made: [decision("minor")] };
   const tied = decisionsRead([decision("minor", { links: [shaped(specRef("s1"))] })]);
   for (const placed of ["the reader", "the body"] as const) {
@@ -2190,12 +2254,27 @@ test("a list that holds only the foot gives the focus to the foot's control", as
       await user.tab();
       expect(document.activeElement).toBe(footControlOf(left));
     }
-    await act(async () => left.client.setQueryData(["decisions", KEY], tied));
-    await waitFor(() => expect(rowsOfPart(left, "review")).toEqual([D("minor")]));
-    expect(footControlOf(left)).toBeNull();
-    await waitFor(() =>
-      expect({ placed, row: focusedRow(left) }).toEqual({ placed, row: D("minor") })
-    );
+    const scrolls = [
+      spyOn(window, "scrollBy").mockImplementation(() => {}),
+      spyOn(window, "scrollTo").mockImplementation(() => {}),
+      spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {}),
+    ];
+    try {
+      await act(async () => left.client.setQueryData(["decisions", KEY], tied));
+      await waitFor(() => expect(rowsOfPart(left, "review")).toEqual([D("minor")]));
+      expect(footControlOf(left)).toBeNull();
+      await act(() => nextFrame());
+      expect({ body: document.activeElement === document.body, placed }).toEqual({
+        body: true,
+        placed,
+      });
+      expect(
+        { placed, scrolled: scrolls.some((scroll) => scroll.mock.calls.length > 0) },
+        "the foot's leave scrolled the page"
+      ).toEqual({ placed, scrolled: false });
+    } finally {
+      for (const scroll of scrolls) scroll.mockRestore();
+    }
     left.unmount();
   }
 

@@ -1593,10 +1593,12 @@ test("while a read is out the view draws nothing, and a read that failed says so
 // A read asked again that holds no answer runs again with its line still drawn
 // (`slots/view-plan.tsx`), and its Retry reads busy and keeps the focus: after a press of that
 // Retry, and after the page asked the read again with no press, on the window's focus or on an
-// event. The focus stays in the view all the while, and goes on to the Retry of a read refused
-// again, to the first row once the reads answer, or to the view's tree where they answer with no
-// task; with both reads refused, the second line's Retry gives it to the first's once its read
-// answers. The stage the view is drawn in moves it (`slots/stage.tsx`).
+// event. After the reader's press the focus stays in the view all the while, and goes on to the
+// Retry of a read refused again, to the first row once the reads answer, or to the view's tree
+// where they answer with no task; with both reads refused, the second line's Retry gives it to
+// the first's once its read answers. The stage the view is drawn in moves it (`slots/stage.tsx`).
+// A read the page asked again with no press that answers takes the line away by no act of the
+// reader's, and the focus stays on the page's body (decision 645).
 test("the focus stays in the view while a retried read is out, and goes on to a Retry or the first row", async () => {
   setViewport(1440);
   const root = issue([task("t1"), task("t2", { needs: ["t1"] })]);
@@ -1718,19 +1720,18 @@ test("the focus stays in the view while a retried read is out, and goes on to a 
     ).toBe(retryOf(view, "plan"));
   });
   // Asked again with no press, with the focus on its Retry - on the window's focus, or on an
-  // event - and answered.
+  // event - and answered: the line leaves by no act of the reader's.
   await from(["plan"], "plan", async (view, asked) => {
     view.redraw(root, planRunsAgain);
     inTheView(view, "the read the page asked again is out");
     runningAgain(view, "plan");
     view.redraw(root, ANSWERED);
     await settled();
-    inTheView(view, "the read the page asked again has answered");
     expect(asked).toEqual([]);
     expect(
-      focusedRow(),
-      "the read the page asked again answered leaves the focus off the first row"
-    ).toBe(D("t1"));
+      document.activeElement,
+      "the read the page asked again answered and its line's leave moved the focus"
+    ).toBe(document.body);
   });
 });
 
@@ -1872,9 +1873,10 @@ test("the view's tree reads busy while a read is out beside a refused one, and n
 });
 
 // A reader who moved the focus from the Retry onto the view's tree keeps it there, and the tree
-// leaves the page once the reads answer with tasks: the focus goes on to the first row, as it
-// does from a failed line that leaves with the focus in it (`slots/stage.tsx`).
-test("the view's tree leaving the page with the focus on it gives the focus to the first row", async () => {
+// leaves the page once the reads answer with tasks, which the reader did not ask for: as for a
+// failed line that a read nobody asked for takes away (`slots/stage.tsx`), the focus stays on the
+// page's body (decision 645).
+test("the view's tree a read nobody asked for takes off the page with the focus on it leaves the focus on the page's body", async () => {
   setViewport(1440);
   const root = issue([task("t1"), task("t2", { needs: ["t1"] })]);
   const view = renderBody(root, { reads: failed([], "plan") });
@@ -1890,14 +1892,11 @@ test("the view's tree leaving the page with the focus on it gives the focus to t
     expect(document.activeElement).toBe(tree);
     view.redraw(root, ANSWERED);
     await settled();
+    expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
     expect(
       document.activeElement,
-      "the view's tree leaving the page with the focus on it drops the focus to the page's body"
-    ).not.toBe(document.body);
-    expect(
-      focusedRow(),
-      "the view's tree leaving the page with the focus on it leaves the focus off the first row"
-    ).toBe(D("t1"));
+      "the view's tree leaving the page with the focus on it moved the focus"
+    ).toBe(document.body);
   } finally {
     view.unmount();
   }

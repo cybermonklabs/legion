@@ -1,5 +1,6 @@
 import { expect, type Mock, spyOn, test } from "bun:test";
 import { act, render, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
@@ -195,46 +196,94 @@ test("a view's opening row does not place itself on screen, and a row the reader
   }
 });
 
-test("a failed read line that leaves the page gives the focus to the next Retry with no scroll", async () => {
-  const drawn = (firstFailed: boolean) => (
+/** A view's two failed reads' lines: the statements', which runs again (`running`) once a press of
+ *  its Retry asks it again or the page asks it again with no press, and leaves once its read
+ *  answers (`answered`); and the results', whose read stays refused. */
+function FailedLines({ first }: { first: "answered" | "failed" | "running" }): ReactNode {
+  const [asked, setAsked] = useState(false);
+  return (
     <ViewStage>
-      {firstFailed ? (
+      {first === "answered" ? null : (
         <FailedReadLine
           message="Couldn't read the statements."
-          onRetry={() => {}}
-          retrying={false}
+          onRetry={() => setAsked(true)}
+          retrying={asked || first === "running"}
         />
-      ) : null}
+      )}
       <FailedReadLine message="Couldn't read the results." onRetry={() => {}} retrying={false} />
     </ViewStage>
   );
-  const view = render(drawn(true));
+}
+
+/** Draws `FailedLines` with the focus on the first line's Retry and the second's Retry above the
+ *  viewport, where bringing it on screen would scroll, and watches the page's scrolls and the
+ *  second Retry's focus. */
+function drawFailedLines() {
+  const view = render(<FailedLines first="failed" />);
   const [first, next] = view.getAllByRole("button", { name: CONTROL_LABELS.retry });
-  // The remaining Retry is above the viewport, where bringing it on screen would scroll.
+  if (first === undefined || next === undefined) throw new Error("the view drew no two Retries");
   const box = spyOn(next, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -100, 80, 24));
   const focus = spyOn(next, "focus");
   const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
   const scrollTo = spyOn(window, "scrollTo").mockImplementation(() => {});
   const scrollIntoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  act(() => first.focus({ preventScroll: true }));
+  expect(document.activeElement).toBe(first);
+  return {
+    first,
+    focus,
+    next,
+    scrolled: () => [scrollBy, scrollIntoView, scrollTo].some((spy) => spy.mock.calls.length > 0),
+    unmount: () => {
+      view.unmount();
+      box.mockRestore();
+      focus.mockRestore();
+      scrollBy.mockRestore();
+      scrollIntoView.mockRestore();
+      scrollTo.mockRestore();
+    },
+    view,
+  };
+}
+
+// Decisions 207 and 214, as decision 645 narrows them: the line that leaves after the reader's
+// own Retry - its read asked again by their press, and answered - hands the focus to the next
+// failed read's Retry, with no scroll.
+test("a failed read line that leaves after the reader's Retry gives the focus to the next Retry with no scroll", async () => {
+  const lines = drawFailedLines();
   try {
-    act(() => first.focus({ preventScroll: true }));
-    expect(document.activeElement).toBe(first);
-    await act(async () => view.rerender(drawn(false)));
-    expect(view.getByRole("button", { name: CONTROL_LABELS.retry })).toBe(next);
+    await userEvent.click(lines.first);
+    expect(lines.first.getAttribute("aria-busy"), "the pressed Retry's read is not out").toBe(
+      "true"
+    );
+    await act(async () => lines.view.rerender(<FailedLines first="answered" />));
+    expect(lines.view.getByRole("button", { name: CONTROL_LABELS.retry })).toBe(lines.next);
     await act(nextFrame);
 
-    expect(document.activeElement).toBe(next);
-    expect(scrollBy).not.toHaveBeenCalled();
-    expect(scrollIntoView).not.toHaveBeenCalled();
-    expect(scrollTo).not.toHaveBeenCalled();
-    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(document.activeElement).toBe(lines.next);
+    expect(lines.scrolled(), "the hand-on scrolled the page").toBe(false);
+    expect(lines.focus).toHaveBeenCalledWith({ preventScroll: true });
   } finally {
-    view.unmount();
-    box.mockRestore();
-    focus.mockRestore();
-    scrollBy.mockRestore();
-    scrollIntoView.mockRestore();
-    scrollTo.mockRestore();
+    lines.unmount();
+  }
+});
+
+// Decision 645: a line a read nobody asked for takes away - the page asked it again on its own, as
+// an event's refresh or the window's focus does, and it answered - leaves the focus on the page's
+// body, and nothing scrolls.
+test("a failed read line that a read nobody asked for takes away leaves the focus on the page's body with no scroll", async () => {
+  const lines = drawFailedLines();
+  try {
+    await act(async () => lines.view.rerender(<FailedLines first="running" />));
+    expect(document.activeElement, "the read running again moved the focus").toBe(lines.first);
+    await act(async () => lines.view.rerender(<FailedLines first="answered" />));
+    await act(nextFrame);
+
+    expect(document.activeElement, "the line's leave handed the focus on").toBe(document.body);
+    expect(lines.scrolled(), "the line's leave scrolled the page").toBe(false);
+    expect(lines.focus).not.toHaveBeenCalled();
+  } finally {
+    lines.unmount();
   }
 });
 

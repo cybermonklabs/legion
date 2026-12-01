@@ -1816,12 +1816,12 @@ test("the failed reads' lines stand in the body's own order whatever order they 
   }
 });
 
-// A line can leave with no press too, and the focus stays in the view all the same: on the view's
-// tree while the read is out, on the read's Retry when it is refused again, and on the tree's tab
-// stop, the issue's row, once it answers. The page asks a refused read again with no press, on
-// the window's focus and on an event that names its key. The case hands the body those reads by
-// hand, one after another, and presses nothing.
-test("a refused read's line that leaves with no press keeps the focus in the view: on the empty tree while the read is out, on its Retry when refused again, and on the issue's row once it answers", async () => {
+// A line can leave with no press too: the page asks a refused read again with no press, on the
+// window's focus and on an event that names its key. Such a line leaves by no act of the
+// reader's, so the focus stays on the page's body (decision 645): while the read is out, and once
+// it answers. Refused again, its line comes back, and the case puts the focus back on its Retry.
+// The case hands the body those reads by hand, one after another, and presses nothing.
+test("a refused read's line that leaves with no press leaves the focus on the page's body, while the read is out and once it answers", async () => {
   const met = passing("c-one");
   const statements = [statementNode("r1", "The page draws it.", [checkNode(met)])];
   const refused = refusedReads([], "results");
@@ -1842,18 +1842,16 @@ test("a refused read's line that leaves with no press keeps the focus in the vie
     expect(document.activeElement).toBe(retry());
     // Asked again with nothing pressed: the read is out, and its line is gone.
     await redraw({ state: "waiting" });
-    expect(document.activeElement, "the focus left the view while the read is out").toBe(
-      view.container.querySelector('[role="tree"]')
+    expect(document.activeElement, "the line's leave while the read is out moved the focus").toBe(
+      document.body
     );
-    // Refused again: its line comes back, and its Retry takes the focus from the tree.
+    // Refused again: its line comes back, and the reader puts the focus back on its Retry.
     await redraw(refused);
-    expect(document.activeElement, "the read refused again left the focus on the tree").toBe(
-      retry()
-    );
-    // Asked again once more, it answers: the tree's tab stop, the issue's row, takes the focus.
+    act(() => retry().focus());
+    // Asked again once more, it answers: its line leaves by no act of the reader's.
     await redraw({ state: "answered" });
-    expect(document.activeElement, "the read that answered left the focus off the view").toBe(
-      view.container.querySelector("[data-verification-issue]")
+    expect(document.activeElement, "the line's leave as the read answered moved the focus").toBe(
+      document.body
     );
   } finally {
     view.unmount();
