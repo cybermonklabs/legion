@@ -85,6 +85,50 @@ export const REFERENCE_CLOSURE_WORDS = freeze({
   truncated: "more references beyond 8 hops",
 } as const);
 
+/**
+ * The words the new issue page draws in a typed block's header (part N's R9, R12, spec version
+ * 131, `OpenedDocument.tsx` and `StagedDocument.tsx`), in place of the schema's tokens: each
+ * kind's eyebrow and each attribute's label, in sentence case. `plan_task` reads "Task" rather
+ * than "Plan task", and every other kind reads its word of `NODE_TYPE_NAMES` in sentence case;
+ * every attribute reads its label of `BLOCK_ATTRIBUTE_LABELS` in sentence case.
+ */
+export const TYPED_BLOCK_WORDS = freeze({
+  attributes: {
+    answer: "Answer",
+    answered_at: "Answered at",
+    answered_by: "Answered by",
+    ci_check: "CI check",
+    copied_from: "Copied from",
+    copied_from_document: "Copied from document",
+    invalid: "Problem",
+    kind: "Kind",
+    merges: "Merges",
+    multiple: "More than one answer",
+    needs: "Needs",
+    negative_control: "Negative control",
+    owner: "Task owner",
+    parent: "Stands under",
+    program: "Program",
+    run: "Run",
+    selected: "Selected",
+    serves: "Serves",
+    state: "State",
+    steps: "Steps",
+    subject: "Subject",
+    surface: "Surface",
+    title: "Title",
+    urgency: "Urgency",
+    when: "When",
+  },
+  types: {
+    ask: "Question",
+    callout: "Note",
+    check: "Check",
+    plan_task: "Task",
+    requirement: "Statement",
+  },
+} as const);
+
 export default {
   add: {
     EMPTY_STATE_LINES: {
@@ -161,6 +205,11 @@ export default {
       versions_for: "Versions for",
     },
   },
-  unasked: [VIEW_LOADING_LINES, PULL_REQUEST_STATE_WORDS, REFERENCE_CLOSURE_WORDS],
+  unasked: [
+    VIEW_LOADING_LINES,
+    PULL_REQUEST_STATE_WORDS,
+    REFERENCE_CLOSURE_WORDS,
+    TYPED_BLOCK_WORDS,
+  ],
   answers: [],
 } as const satisfies PartWords;

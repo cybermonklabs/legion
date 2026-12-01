@@ -957,6 +957,10 @@ html:has([data-issue-page])
   color: var(--color-page-quiet);
 }
 
+[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-proof-block-name] {
+  text-transform: none;
+}
+
 [data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-proof-block-badge] {
   background-color: var(--color-page-mark);
   color: var(--color-page-muted);

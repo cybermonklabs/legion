@@ -78,6 +78,7 @@ import {
   MARGIN_SECTION_NAMES,
   PROPERTY_LABELS,
 } from "./page-structure";
+import { TYPED_BLOCK_WORDS } from "./page-words-n";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 
 export * from "./page-words-dashboard";
@@ -1237,8 +1238,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
  * A plain label for every attribute that `blocks.json` declares, the server-owned ones too, keyed
  * by the attribute's own name there. The page shows a label where it names an attribute in its
  * own words: the facts of a check and of a result (`nodeFactLabel`) and the chip of a plan task's
- * `needs` (`tree-drafts.ts`, `plan-order.ts`). A typed block's header shows each attribute under
- * its own name, not under this label (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`).
+ * `needs` (`tree-drafts.ts`, `plan-order.ts`). A typed block's header on today's pages shows each
+ * attribute under its schema token (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`),
+ * while on the new issue page (`OpenedDocument.tsx` and `StagedDocument.tsx`) it draws the
+ * sentence-case label of `TYPED_BLOCK_WORDS.attributes` (`typedBlockAttributeWord`) through
+ * `renderNamedTypedBlock`.
  *
  * A label is lowercase, like the block name it sits under, and the stylesheet adds the colon.
  */
@@ -1289,6 +1293,28 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
 export function blockAttributeLabel(name: string): string {
   const labels: Readonly<Record<string, string>> = BLOCK_ATTRIBUTE_LABELS;
   return labels[name] ?? name.replaceAll("_", " ");
+}
+
+/**
+ * The word a typed block's header on the new issue page draws for block kind `token`
+ * (`TYPED_BLOCK_WORDS.types`), in sentence case. A kind the table does not declare falls back to
+ * `sentenceCase(nodeTypeName(token))`; `page-words.test.ts` reads the block schema and fails until
+ * the kind has a word there.
+ */
+export function typedBlockTypeWord(token: string): string {
+  const words: Readonly<Record<string, string>> = TYPED_BLOCK_WORDS.types;
+  return words[token] ?? sentenceCase(nodeTypeName(token));
+}
+
+/**
+ * The label a typed block's header on the new issue page draws for attribute `name`
+ * (`TYPED_BLOCK_WORDS.attributes`), in sentence case. An attribute the table does not declare
+ * falls back to `sentenceCase(blockAttributeLabel(name))`; `page-words.test.ts` reads the block
+ * schema and fails until the attribute has a word there.
+ */
+export function typedBlockAttributeWord(name: string): string {
+  const words: Readonly<Record<string, string>> = TYPED_BLOCK_WORDS.attributes;
+  return words[name] ?? sentenceCase(blockAttributeLabel(name));
 }
 
 /**

@@ -1,10 +1,10 @@
-import { type ReactNode, useContext, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import type { Artifact } from "../../api/types";
 import { pageColumn, pageHeaderControl } from "../../theme/classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import type { DocumentToolbar } from "../doc/ProofDocument";
-import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
+import { DocumentRuntime } from "../doc/runtime";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { IssueRoute } from "../refs/routes";
 import { ArtifactRoutePanel } from "./ArtifactRoutePanel";
@@ -13,13 +13,9 @@ import { DocumentStage, useDocumentStage } from "./document-stage";
 import { type FocusFallback, type FocusLoss, useFocusKeeper } from "./focus-keeper";
 import { focusInBlock } from "./node-caret";
 import { pageChrome } from "./page-structure";
-import { blockAttributeLabel, CONTROL_LABELS, nodeTypeName } from "./page-words";
-import { EditorBox } from "./StagedDocument";
+import { CONTROL_LABELS } from "./page-words";
+import { EditorBox, useNamedDocumentRuntime } from "./StagedDocument";
 import { useDocumentToolbars } from "./useDocumentToolbars";
-
-/** The page's words for a typed block's type and its attributes (`page-words.ts`), which the
- *  opened document draws in place of the schema's tokens (part N's R9, R12). */
-const BLOCK_NAMES = { attribute: blockAttributeLabel, type: nodeTypeName } as const;
 
 /**
  * The opened document's heading, its name as its head draws it: the region's first heading
@@ -116,24 +112,9 @@ export function OpenedDocument({
     return () => held.removeEventListener("keydown", leave, true);
   }, []);
 
-  // The document's typed blocks are drawn in the page's words: the editor this page's runtime
-  // makes is given them once it is made (`ask-block.ts`'s `nameTypedBlocks`). `ask-block.ts` is
-  // imported here as `editor.ts` imports it, with `import()`: it is written against the editor's
-  // library, which a static import would put in the page's own chunk before its first paint. By
-  // the time an editor is made, that lazy chunk is loaded.
-  const runtime = useContext(DocumentRuntime);
-  const namedRuntime = useMemo<DocumentRuntimeValue>(
-    () => ({
-      ...runtime,
-      createEditor: async (root, options) => {
-        const handle = await runtime.createEditor(root, options);
-        const { nameTypedBlocks } = await import("../doc/ask-block");
-        nameTypedBlocks(handle.view, options.blockSchema, BLOCK_NAMES);
-        return handle;
-      },
-    }),
-    [runtime]
-  );
+  // The document's typed blocks are drawn in the page's sentence-case words (`BLOCK_NAMES` through
+  // `ask-block.ts`'s `nameTypedBlocks`, shared with a row's editor in `StagedDocument.tsx`).
+  const namedRuntime = useNamedDocumentRuntime();
 
   return (
     <div className="flex min-w-0 flex-col gap-3 outline-none" ref={box} tabIndex={-1}>

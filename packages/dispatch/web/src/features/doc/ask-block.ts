@@ -360,6 +360,9 @@ export function installTypedBlocks(
  * each attribute's label. The new issue page calls it on the document it opens in place of its
  * outline (part N's R12, `features/issue-page/OpenedDocument.tsx`); no other page does, so they
  * draw the tokens as before. Every other node view stays as it was.
+ * A row's inline editor on the new issue page (`features/issue-page/StagedDocument.tsx`) calls it
+ * too, so both the opened document (`features/issue-page/OpenedDocument.tsx`) and a row's editor
+ * draw typed blocks in the page's words.
  */
 export function nameTypedBlocks(
   view: EditorView,
