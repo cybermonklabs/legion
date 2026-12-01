@@ -18,12 +18,12 @@ import { type EvalKind, itemsViewQuery } from "../../api/queries";
 import type { EvalItemRow, EvalItemsResponse, EvalLayoutItem, EvalListItem } from "../../api/types";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
-  textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { fieldClass } from "../delivery/WindowControl";
 import type { BoxView } from "./boxViews";
 import { type EvalRanges, everyEvalSizing, NO_DATA } from "./chart-model";

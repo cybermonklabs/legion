@@ -4,9 +4,9 @@ import { useLiveSocketState } from "../../api/live-socket";
 import {
   connectionDotConnected,
   connectionDotFailed,
-  dangerText,
   textMutedOnCanvas,
 } from "../../theme/classes";
+import { dangerText } from "../../theme/shell-classes";
 import { type DeliveryFreshness, sourceFreshness } from "./lib/freshness";
 
 /** The present in epoch milliseconds, moved every second, so the ages a line names move without

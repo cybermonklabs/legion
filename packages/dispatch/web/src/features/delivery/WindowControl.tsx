@@ -2,14 +2,14 @@ import { type ReactNode, useId, useState } from "react";
 
 import type { ControlSize } from "../../components/control-names";
 import { MultiSelect } from "../../components/MultiSelect";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderStrong,
   dangerText,
   secondaryButtonCompact,
   surfaceMutedBg,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   customRange,
   isPreset,

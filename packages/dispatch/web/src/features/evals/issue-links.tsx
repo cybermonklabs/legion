@@ -10,9 +10,9 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import type { EvalItemRow } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { linkText } from "../../theme/classes";
+import { linkText } from "../../theme/shell-classes";
 import { selectIssues } from "../project/issues-table-model";
-import { buildProjectPath } from "../refs/routes";
+import { buildProjectPath } from "../refs/page-routes";
 
 /** What of an eval's rows a group link reads: the window (the items route's own where unnamed),
  *  the repositories, and the series whose cut it keeps. */

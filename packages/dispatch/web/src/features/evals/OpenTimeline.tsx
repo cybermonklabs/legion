@@ -41,18 +41,20 @@ import {
   useAddressUpdate,
 } from "../../lib/page-address";
 import {
-  borderStrong,
-  linkText,
-  surfaceBg,
-  surfaceMutedBg,
   switchOffBg,
   switchOnBg,
   switchThumbBg,
   textMutedOnCanvas,
-  textMutedOnSurface,
-  textPrimaryOnCanvas,
   textPrimaryOnSurface,
 } from "../../theme/classes";
+import {
+  borderStrong,
+  linkText,
+  surfaceBg,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textPrimaryOnCanvas,
+} from "../../theme/shell-classes";
 import { DeliveryControls } from "../delivery/DeliveryControls";
 import { DrillDown } from "../delivery/DrillDown";
 import { rowTime } from "../delivery/lib/applyDelta";

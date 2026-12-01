@@ -11,12 +11,8 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { LinkList } from "../../../components/LinkList";
-import {
-  chartPlot,
-  textMutedOnSurface,
-  textPrimaryOnSurface,
-  textSecondaryOnCanvas,
-} from "../../../theme/classes";
+import { chartPlot, textPrimaryOnSurface } from "../../../theme/classes";
+import { textMutedOnSurface, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { type ChartRendererProps, type ChartValue, highestOf, lowestOf } from "../chart-model";
 import { EvalTable } from "../EvalTable";
 import { KeyDot, KeyList, niceStep, stepTicks } from "./chart-parts";

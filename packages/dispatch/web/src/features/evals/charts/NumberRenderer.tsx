@@ -7,7 +7,8 @@
 // and its change beside it. Each figure names itself as the chart's table names it (`FigureText`).
 import type { ReactNode } from "react";
 
-import { textMutedOnSurface, textPrimaryOnSurface } from "../../../theme/classes";
+import { textPrimaryOnSurface } from "../../../theme/classes";
+import { textMutedOnSurface } from "../../../theme/shell-classes";
 import type { ChartRendererProps } from "../chart-model";
 import { ComparedText, type FigurePlace, FigureText, placeOf } from "./FigureText";
 import { STATE_TEXT, toneClasses } from "./kind";

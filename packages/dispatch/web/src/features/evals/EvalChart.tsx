@@ -2,18 +2,20 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
 import {
+  dragHandleBg,
+  successText,
+  textPrimaryOnSurface,
+  textPrimaryOnSurfaceMuted,
+} from "../../theme/classes";
+import {
   borderDefault,
   borderStrong,
   dangerText,
-  dragHandleBg,
-  successText,
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-  textPrimaryOnSurfaceMuted,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   type ChartModel,
   type ChartPoint,

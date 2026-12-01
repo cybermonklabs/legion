@@ -1,7 +1,7 @@
 import { memo, type ReactNode, useMemo } from "react";
 
 import type { EvalKind } from "../../api/queries";
-import { surfaceBg, textMutedOnSurface } from "../../theme/classes";
+import { surfaceBg, textMutedOnSurface } from "../../theme/shell-classes";
 import { targetLabel } from "../delivery/lib/target";
 import { lastUtcDate, utcDate } from "../delivery/lib/window";
 import { TargetBadge } from "../delivery/TargetBadge";

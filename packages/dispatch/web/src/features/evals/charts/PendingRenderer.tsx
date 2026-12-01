@@ -6,7 +6,8 @@
 // `data-range`, `data-value`). It draws no compare: a pending chart takes none.
 import { type ReactNode, useId } from "react";
 
-import { chartPlot, textMutedOnSurface } from "../../../theme/classes";
+import { chartPlot } from "../../../theme/classes";
+import { textMutedOnSurface } from "../../../theme/shell-classes";
 import { type ChartModel, type ChartRendererProps, highestOf, lowestOf } from "../chart-model";
 import { Hatch, KeyDot, KeyList, MockupCover, MockupLine } from "./chart-parts";
 import { toneClasses } from "./kind";

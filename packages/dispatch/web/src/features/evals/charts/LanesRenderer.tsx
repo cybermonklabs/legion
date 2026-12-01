@@ -18,14 +18,16 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import {
-  borderDefault,
   chartGroupOther,
   chartLine,
   chartPlot,
-  textMutedOnSurface,
   textPrimaryOnSurface,
-  textSecondaryOnCanvas,
 } from "../../../theme/classes";
+import {
+  borderDefault,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+} from "../../../theme/shell-classes";
 import { DAY_MS } from "../../delivery/lib/window";
 import {
   type ChartModel,

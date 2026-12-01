@@ -7,13 +7,13 @@ import { type EvalKind, evalDetailQuery } from "../../api/queries";
 import type { EvalListItem, EvalListResponse } from "../../api/types";
 import { LinkList } from "../../components/LinkList";
 import { QueryError } from "../../components/QueryError";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderStrong,
   dismissButtonText,
   surfaceBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useDialog } from "../shell/useDialog";
 import { evalName, primarySeries } from "./chart-model";
 import { EvalRows } from "./EvalRows";

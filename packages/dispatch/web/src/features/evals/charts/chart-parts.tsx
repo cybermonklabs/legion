@@ -5,7 +5,8 @@
 // ticks, a log scale and the cut of a long name.
 import type { ReactNode } from "react";
 
-import { chartPlot, textMutedOnSurface, textSecondaryOnCanvas } from "../../../theme/classes";
+import { chartPlot } from "../../../theme/classes";
+import { textMutedOnSurface, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { highestOf, lowestOf } from "../chart-model";
 
 /** The step of about `count` ticks over `span`: 1, 2, 2.5 or 5 times a power of ten, a whole

@@ -1,4 +1,7 @@
-import { DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts";
+import {
+  DASHBOARD_ENTRY_CHUNK_PATTERN,
+  DISPATCH_WEB_BUILD_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
@@ -13,7 +16,7 @@ import {
   primaryButtonBg,
   primaryButtonHoverBg,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import * as markdownEngine from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
 import { deferBootWork } from "./boot-work";

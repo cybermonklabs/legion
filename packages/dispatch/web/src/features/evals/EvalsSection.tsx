@@ -2,7 +2,8 @@ import { type ReactNode, useId, useRef } from "react";
 
 import type { EvalKind } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnCanvas, textPrimaryOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { type BoxView, boxViewsOf, keepBoxViews } from "./boxViews";
 import { WINDOW_ONLY } from "./narrowing";
 import { SectionCharts, useSectionDraw } from "./sectionDraw";

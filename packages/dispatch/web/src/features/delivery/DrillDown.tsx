@@ -14,21 +14,20 @@ import type {
 } from "../../api/types";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { inlineWarningText, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderStrong,
   dangerText,
   dismissButtonText,
-  inlineWarningText,
   inputClasses,
   linkText,
   secondaryButtonCompact,
   surfaceBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";
 import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { NO_COMPONENT, NO_ISSUE, NO_SESSION, PLACEHOLDER_LABELS } from "./lib/facets";

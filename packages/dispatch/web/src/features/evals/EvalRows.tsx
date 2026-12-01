@@ -5,13 +5,13 @@ import { itemsViewQuery } from "../../api/queries";
 import type { EvalItemRow } from "../../api/types";
 import { LinkList } from "../../components/LinkList";
 import { QueryError } from "../../components/QueryError";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   linkText,
   secondaryButtonCompact,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { numberOf, textOf, timeLabel } from "./chart-model";
 import type { EvalsScope } from "./useEvalsViews";
 

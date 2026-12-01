@@ -11,15 +11,12 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { type ReactNode, useCallback, useMemo } from "react";
 
 import type { DataTableProps, PlainLayout } from "../../../components/DataTable";
+import { chartGroup, chartLine, chartPlot, textPrimaryOnSurface } from "../../../theme/classes";
 import {
   borderDefault,
-  chartGroup,
-  chartLine,
-  chartPlot,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import type { ChartModel, ChartRendererProps } from "../chart-model";
 import { PlainEvalTable } from "../EvalTable";
 import { cut, KeyList, MockupLine, MockupStamp, PlotEmpty, PlotNotes } from "./chart-parts";

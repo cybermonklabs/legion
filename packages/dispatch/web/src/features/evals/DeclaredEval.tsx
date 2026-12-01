@@ -24,7 +24,8 @@ import type {
   EvalListResponse,
 } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnSurface, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import { DAY_MS } from "../delivery/lib/window";
 import { type ChartModel, type ChartRenderer, evalName } from "./chart-model";
 import {

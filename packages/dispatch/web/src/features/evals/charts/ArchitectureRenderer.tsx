@@ -13,13 +13,8 @@
 import { type ReactNode, useId } from "react";
 
 import { LinkList } from "../../../components/LinkList";
-import {
-  chartGroup,
-  chartPlot,
-  chartState,
-  textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../../theme/classes";
+import { chartGroup, chartPlot, chartState, textPrimaryOnSurface } from "../../../theme/classes";
+import { textMutedOnSurface } from "../../../theme/shell-classes";
 import type { ChartPoint, ChartRendererProps } from "../chart-model";
 import {
   type ArchitectureBand,

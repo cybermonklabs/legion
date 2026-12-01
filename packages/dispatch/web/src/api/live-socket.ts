@@ -20,12 +20,13 @@
 // starts (`adoptLiveBoot`), and gives each view's query the head's subscription of it. A page of the
 // Evals tab keeps the frames of its two largest views unparsed until its first screen has painted
 // (`holdLiveFrames`), and reads them, in the order they arrived, once it has.
+
+import type { AgentStreamResponder } from "@legion/contracts";
+import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import {
-  type AgentStreamResponder,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-  LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_WEB_BUILD_PARAM,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 

@@ -10,8 +10,9 @@ import {
   projectDeliverySettingsQuery,
 } from "../../api/queries";
 import type { EvalLayoutResponse, EvalListResponse } from "../../api/types";
-import { linkText, textMutedOnCanvas } from "../../theme/classes";
-import { buildProjectPath } from "../refs/routes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { linkText } from "../../theme/shell-classes";
+import { buildProjectPath } from "../refs/page-routes";
 import { useLaterShellWorkGone } from "../shell/later-work";
 import { type BoxView, cardViewsOf } from "./boxViews";
 import { EvalPanelHost } from "./EvalPanel";

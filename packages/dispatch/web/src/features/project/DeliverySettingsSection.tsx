@@ -22,15 +22,15 @@ import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { sameAddressValue } from "../../lib/page-address";
 import { laterVersion } from "../../lib/timestamps";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import {
   ownerRepoPattern,
   settingsFieldLabel,

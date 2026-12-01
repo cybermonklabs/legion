@@ -14,14 +14,16 @@ import {
   chartLine,
   chartPlot,
   fillTransparent,
-  secondaryButtonCompact,
   strokeTransparent,
-  surfaceMutedBg,
-  textMutedOnSurface,
   textPrimaryOnSurface,
   textPrimaryOnSurfaceMuted,
-  textSecondaryOnCanvas,
 } from "../../../theme/classes";
+import {
+  secondaryButtonCompact,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+} from "../../../theme/shell-classes";
 import { DAY_MS } from "../../delivery/lib/window";
 import { type ChartRendererProps, type ChartValue, highestOf, lowestOf } from "../chart-model";
 import {

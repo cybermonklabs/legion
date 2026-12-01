@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useMemo } from "react";
 
 import { itemsViewQuery } from "../../api/queries";
 import type { EvalItemRow, EvalListItem, EvalListResponse } from "../../api/types";
-import { dangerText, linkText } from "../../theme/classes";
+import { dangerText, linkText } from "../../theme/shell-classes";
 import { formatDuration, formatRate } from "../delivery/lib/format";
 import { formatAge } from "../delivery/lib/freshness";
 import { numberOf, textOf } from "./chart-model";

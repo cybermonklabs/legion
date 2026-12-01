@@ -10,14 +10,12 @@
 // graph draws.
 import { type ReactNode, useId, useState } from "react";
 
+import { chartPlot, chartState, textPrimaryOnSurfaceMuted } from "../../../theme/classes";
 import {
-  chartPlot,
-  chartState,
   surfaceMutedBg,
   textMutedOnSurface,
-  textPrimaryOnSurfaceMuted,
   textSecondaryOnCanvas,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import type { ChartPoint, ChartRendererProps } from "../chart-model";
 import { ArrowMarker, cut, edgeTip, KeyDot, KeyList } from "./chart-parts";
 import { FigureTspan, placeOf } from "./FigureText";

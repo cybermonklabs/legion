@@ -48,7 +48,7 @@ test("loading the module makes no relative-time formatter; the first age words m
   Reflect.set(Intl, "RelativeTimeFormat", counted);
   try {
     // A copy of the module of its own, since the one this file imports has loaded already.
-    const copy: string = "./Timestamp.tsx?made-at-load";
+    const copy: string = "./relative-time.ts?made-at-load";
     const loaded: { relativeTimeLabel: (at: Date, now: number) => string | undefined } =
       await import(copy);
     expect(made).toBe(0);

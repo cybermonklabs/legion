@@ -1,7 +1,7 @@
 import { createContext, lazy, type ReactNode, Suspense, useContext, useState } from "react";
 
 import type { EvalKind } from "../../api/queries";
-import { focusVisibleRing } from "../../theme/classes";
+import { focusVisibleRing } from "../../theme/shell-classes";
 import type { EvalsScope } from "./useEvalsViews";
 
 /** The number's panel, loaded once a reader opens one (`EvalPanelDialog`). */

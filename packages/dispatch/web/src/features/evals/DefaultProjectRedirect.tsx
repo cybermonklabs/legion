@@ -5,8 +5,9 @@ import { Link } from "react-router-dom";
 import { legionDaemonQuery, projectDeliverySettingsQuery, projectsQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { AddressRedirect } from "../../lib/page-address";
-import { linkText, textMutedOnCanvas } from "../../theme/classes";
-import { buildProjectPath } from "../refs/routes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { linkText } from "../../theme/shell-classes";
+import { buildProjectPath } from "../refs/page-routes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
 /**

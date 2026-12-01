@@ -6,18 +6,17 @@ import { evalsAcrossProjectsQuery } from "../../api/queries";
 import type { EvalListItem, EvalListResponse } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   linkText,
   surfaceBg,
-  textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { compareRange, windowDays } from "../delivery/lib/window";
-import { buildProjectPath } from "../refs/routes";
+import { buildProjectPath } from "../refs/page-routes";
 import { evalName, everyEvalModel } from "./chart-model";
 import { PerDayLine } from "./chart-renderers";
 import { EvalChart } from "./EvalChart";

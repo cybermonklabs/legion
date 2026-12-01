@@ -1,7 +1,18 @@
 /**
  * The Dispatch HTTP and event-bus contract. This file is the entry every caller imports
- * (`@legion/contracts` re-exports it whole); nothing outside the package names a module of the
- * split by path.
+ * (`@legion/contracts` re-exports it whole). Outside the package, a module of the split is
+ * imported on its own only as a subpath of its own (the constants module below,
+ * `dispatch-api-graph.ts` and `dispatch-api-limits.ts`) or by its file path:
+ * `scripts/e2e/verification-results.ts` and
+ * `scripts/dispatch/__tests__/moved-approval-production-check.test.ts` read the constants
+ * module so, since the root package does not depend on this one, and
+ * `docs/site/generators/dispatch-api.ts` reads a type of `dispatch-api-core.ts`. Other files name
+ * an area module's path without importing it, and a move that takes what they look for elsewhere
+ * changes them too: among them, `.github/scripts/check-plugin-names.sh` lists
+ * `dispatch-api-search.ts`, and in `packages/envoy`
+ * `internal/dispatch/outbox/expects_reply_never_false_test.go` globs `dispatch-api*.ts` for the
+ * `DispatchEvent` union and a comment of `internal/dispatch/model/display_tree.go` names
+ * `dispatch-api-core.ts`.
  *
  * The wire shapes are generated from the Go route table through `schemas/dispatch-openapi.json`:
  * `dispatch-api.generated.ts` is the one definition of every HTTP request and response body of
@@ -40,14 +51,26 @@
  * unknown fields only where today's reading does, and leaves open the strings a frame may carry a
  * value of that this release does not know (`kind`, `urgency`, an actor's `kind`, a writer's
  * `id`).
+ *
+ * Most constants of the contract that the dashboard reads live in `dispatch-api-constants.ts`,
+ * published as `@legion/contracts/dispatch-api-constants`, beside other constants, header names,
+ * limits and small rules a reader may need without the schemas, and this file re-exports that
+ * module whole: a reader that needs one of them must not be given the zod schemas of the area
+ * modules with it, which is what any import of this module costs. The five others it reads are
+ * in `dispatch-api-limits.ts`, which builds no schema either and is published as
+ * `@legion/contracts/dispatch-api-limits`.
+ * Some constants the dashboard does not read stay in their area modules, most of them in
+ * `dispatch-api-limits.ts`. An area module that reads a constant of `dispatch-api-constants.ts`
+ * imports it from there. This module and the package index answer every name of the area modules
+ * and of `dispatch-api-constants.ts`.
  */
 export type * from "./dispatch-api.generated";
 export * from "./dispatch-api-asks";
 export * from "./dispatch-api-comments";
+export * from "./dispatch-api-constants";
 export * from "./dispatch-api-core";
 export * from "./dispatch-api-delivery";
 export * from "./dispatch-api-documents";
-export * from "./dispatch-api-event-types";
 export * from "./dispatch-api-events";
 export * from "./dispatch-api-graph";
 export * from "./dispatch-api-inbox";

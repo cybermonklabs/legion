@@ -1,12 +1,8 @@
 import { lazy, type ReactNode, Suspense, useId, useRef, useState } from "react";
 
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
-import {
-  linkText,
-  secondaryButtonCompact,
-  textMutedOnCanvas,
-  textPrimaryOnCanvas,
-} from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { linkText, secondaryButtonCompact, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import type { BrushWindow } from "./evals-url";
 import type { TimelineState } from "./OpenTimeline";
 import type { EvalsScope } from "./useEvalsViews";

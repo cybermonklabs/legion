@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DISPATCH_SCOPES } from "./dispatch-api-limits";
+import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
 
@@ -38,6 +38,16 @@ export const ActorOriginSchema = z
   .readonly();
 
 export type ActorOrigin = z.output<typeof ActorOriginSchema>;
+
+export type DispatchScope = (typeof DISPATCH_SCOPES)[number];
+
+/** The most characters, counted as Unicode code points, the reason of a request to the secrets
+ *  broker may carry (a machine login's, a Dispatch sign-in's, a secret request's): the broker
+ *  refuses a longer one (`record.MaxReasonRunes`), and a client refuses it before it asks.
+ *  `scripts/gen-go.ts` emits it as `contracts.BrokerRequestReasonMax`. */
+export const BROKER_REQUEST_REASON_MAX = 400;
+
+export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
 
 /** The agent that made an act for the person it acts for: the session a broker-issued token
  *  proved, and the personal token presented, by id and name. It is absent wherever the person

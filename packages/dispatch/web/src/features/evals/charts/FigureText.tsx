@@ -4,7 +4,7 @@
 // and text print each value's compare value and change beside it).
 import type { ReactNode } from "react";
 
-import { textMutedOnSurface } from "../../../theme/classes";
+import { textMutedOnSurface } from "../../../theme/shell-classes";
 import type { ChartModel, ChartPoint, ChartValue } from "../chart-model";
 
 /** Which of a point's figures: its own, the compare range's, or the change between them. */

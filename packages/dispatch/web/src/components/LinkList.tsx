@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { EvalLink } from "../api/types";
-import { linkText, textMutedOnSurface } from "../theme/classes";
+import { linkText, textMutedOnSurface } from "../theme/shell-classes";
 
 /** What a link list draws of one link: where it goes, what it is called and how it relates. */
 export type ListedLink = Pick<EvalLink, "href" | "label" | "rel">;

@@ -4,7 +4,7 @@
 // repositories alone.
 import type { ReactNode } from "react";
 
-import { textMutedOnSurface } from "../../theme/classes";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import type { EvalsViewFacets } from "./useEvalsViews";
 
 /** The evals a facet but the repository, or the search, narrows: those that count pull requests,

@@ -7,13 +7,8 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import {
-  borderStrong,
-  linkText,
-  surfaceBg,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+import { borderStrong, linkText, surfaceBg } from "../../theme/shell-classes";
 import { plural } from "../evals/chart-model";
 import {
   FACET_PARAMS,

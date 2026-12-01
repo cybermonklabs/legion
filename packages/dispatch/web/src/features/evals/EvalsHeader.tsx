@@ -3,12 +3,12 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { legionReadViewQuery } from "../../api/queries";
 import type { LegionReadResponse } from "../../api/types";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderStrong,
   secondaryButtonCompact,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { type DeliveryFreshness, formatAge } from "../delivery/lib/freshness";
 import { type CompareChoice, lastUtcDate, utcDate } from "../delivery/lib/window";
 import { FreshnessLine, SourceFreshness, useNowEachSecond } from "../delivery/SourceFreshness";

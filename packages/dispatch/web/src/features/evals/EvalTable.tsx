@@ -18,7 +18,8 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
-import { focusVisibleRing, surfaceMutedBg, surfaceMutedHoverBg } from "../../theme/classes";
+import { surfaceMutedHoverBg } from "../../theme/classes";
+import { focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
 import { ALL_ROWS } from "../project/issues-table-model";
 
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();

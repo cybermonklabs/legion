@@ -14,12 +14,14 @@ import {
   chartBar,
   chartLine,
   chartPlot,
-  surfaceMutedBg,
-  textMutedOnSurface,
   textPrimaryOnSurface,
   textPrimaryOnSurfaceMuted,
-  textSecondaryOnCanvas,
 } from "../../../theme/classes";
+import {
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+} from "../../../theme/shell-classes";
 import { DAY_MS } from "../../delivery/lib/window";
 import { type ChartRendererProps, highestOf, lowestOf } from "../chart-model";
 import { EVAL_ROW, PlainEvalTable } from "../EvalTable";

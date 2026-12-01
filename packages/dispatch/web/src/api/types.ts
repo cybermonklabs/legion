@@ -97,7 +97,6 @@ export type {
   DecisionKeep,
   DecisionLink,
   DecisionResponse,
-  DeliveryAttemptState,
   DeliveryCapability,
   DeliveryChangeFailRate,
   DeliveryColorFacet,
