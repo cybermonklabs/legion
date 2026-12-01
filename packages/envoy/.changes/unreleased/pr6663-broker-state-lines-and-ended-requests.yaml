@@ -13,15 +13,26 @@ body: |-
   is counted `cancelled`. A release of a grant's values whose store read or mint the caller's
   leaving cut short answers `503 REQUEST_ENDED` in place of `500 INTERNAL` or
   `502 MINT_FAILED`, and writes neither `broker: read grant values failed` nor
-  `broker: mint failed`. A read of the pending list answers `503 REQUEST_ENDED` and writes no
+  `broker: mint failed`, but a stored value its minter refuses is still logged and refused.
+  A read of the pending list answers `503 REQUEST_ENDED` and writes no
   `broker: list pending requests failed`, an OAuth request writes no
   `broker: OAuth request failed` or `broker: OAuth revocation failed`, and a reread, which
-  already wrote no line, is counted `cancelled` in place of `failed`. A request that reached
-  the broker's 45-second bound first waited on a store or an upstream too slow to answer: it
-  keeps its failure line and is counted `failed`, a reread that reached the bound now writes
+  already wrote no line, is counted `cancelled` in place of `failed`. The airlock proxy writes
+  `airlock proxy: the caller ended before a grant could be read` and
+  `airlock proxy: the caller ended before whether Dispatch holds a person could be read` at
+  INFO in place of its ERROR lines, and still answers `503`, counted `cancelled`.
+
+  Seven routes now end before their callers give up, so a store or an upstream that stalls
+  ends the request as the broker's own failure, with its line, while the caller still waits:
+  the release and the reread at 25 seconds, the pending list and the grant revoke Dispatch
+  relays at 4 seconds, and the device authorization, the token endpoint and the OAuth revoke
+  at 8 seconds. The airlock proxy's grant reads end at 25 seconds too. A request its bound
+  ended keeps its failure line and is counted `failed`: a reread now writes
   `broker: reread secret failed` with a `500`, and a mint call the bound ended is counted
   `upstream` in `broker_mint_attempts_total`, where it was counted `cancelled`, and its line
-  names class `upstream`.
+  names class `upstream`. A mint makes a retry only when the time left holds its wait and a
+  whole attempt of 5 seconds, so under the release's bound its three attempts all fit when it
+  starts less than 4 seconds in.
 time: 2026-12-01T11:46:53.000000000Z
 custom:
     Issue: pr6663
