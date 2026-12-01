@@ -133,7 +133,7 @@ type outboxDispatch struct {
 	messages     []string
 	getErr       error
 	statusErr    error
-	// statusApplied makes a SetStatus take the status on the issue the fake's reads answer with,
+	// statusApplied makes a SetStatusAt take the status on the issue the fake's reads answer with,
 	// whatever statusErr then answers: the write Dispatch committed and whose answer was lost.
 	statusApplied  bool
 	messageReadErr error
@@ -162,7 +162,11 @@ func (d *outboxDispatch) ListChildren(context.Context, string) ([]dispatch.Issue
 func (d *outboxDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
 	return d.issue, d.getErr
 }
-func (d *outboxDispatch) SetStatus(_ context.Context, _ string, status string) (dispatch.Issue, error) {
+
+// SetStatusAt is the fenced write the outbox's status row makes, which this stand-in takes at any
+// sequence: a test that drives the sequence fence runs against the real Dispatch
+// (status_scratch_dispatch_test.go).
+func (d *outboxDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.statuses = append(d.statuses, status)
 	if d.statusApplied {
 		d.issue.Status = status
@@ -170,19 +174,12 @@ func (d *outboxDispatch) SetStatus(_ context.Context, _ string, status string) (
 	return dispatch.Issue{}, d.statusErr
 }
 
-// SetStatusAt is the fenced write the outbox's status row makes, which this stand-in takes as any
-// other: a test that drives the sequence fence runs against the real Dispatch
-// (status_scratch_dispatch_test.go).
-func (d *outboxDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
-}
-
 // SetAcceptanceStatus records write, which no outbox row sends: a set-back settles its act's
 // request from Dispatch alone, and acceptanceWrites lets a test say so. It is answered as this
-// stand-in's own SetStatus.
+// stand-in's own SetStatusAt.
 func (d *outboxDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	d.acceptanceWrites = append(d.acceptanceWrites, write)
-	return d.SetStatus(ctx, write.Issue, write.Status)
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
 func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, status string) error {
 	d.handOvers = append(d.handOvers, fmt.Sprintf("%s %s %v", issue.Key, status, issue.Labels))

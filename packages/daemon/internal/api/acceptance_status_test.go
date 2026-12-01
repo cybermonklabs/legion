@@ -176,7 +176,7 @@ func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusConflict, "SIGNOFF_RESTING_ROOT_IN_WORKFLOW")
-	if want := []statusWrite{{"LEGION-208", "retro"}, {"LEGION-208", "needs_review"}}; !reflect.DeepEqual(statuses.writes, want) {
+	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
 	}
 
@@ -189,7 +189,7 @@ func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 	statuses.writes = nil
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusConflict, "SIGNOFF_RESTING_ROOT_IN_WORKFLOW")
-	if want := []statusWrite{{"LEGION-208", "retro"}}; !reflect.DeepEqual(statuses.writes, want) {
+	if want := []statusWrite{{"LEGION-208", "retro", 9}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes over an issue the record holds out of the workflow = %+v, want retro alone: %+v", statuses.writes, want)
 	}
 }
@@ -254,7 +254,7 @@ func TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles(t *testing.
 				// The first attempt: it lands or not, its answer is lost, and a message then moves
 				// the issue's sequence without changing its status.
 				if tc.firstLanded {
-					written, _ := statuses.SetStatus(t.Context(), write.Issue, write.Status)
+					written := statuses.write(write.Issue, write.Status)
 					statuses.acceptances = append(statuses.acceptances, write.Issue+"="+write.Status)
 					if statuses.keys == nil {
 						statuses.keys = map[string]keyedAnswer{}
@@ -531,7 +531,7 @@ func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
 	if at := recordedPhase(t, h, "LEGION-208"); at != phase.Accepting {
 		t.Fatalf("LEGION-208 is recorded in %s, want accepting still", at)
 	}
-	if want := []statusWrite{{"LEGION-208", "retro"}, {"LEGION-208", "needs_review"}}; !reflect.DeepEqual(statuses.writes, want) {
+	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
 	}
 }
@@ -552,7 +552,7 @@ func TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced(t *testing
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusConflict, "WAITING_ON_CHILDREN")
-	if want := []statusWrite{{"LEGION-208", "retro"}, {"LEGION-208", "needs_review"}}; !reflect.DeepEqual(statuses.writes, want) {
+	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
 	}
 }
@@ -562,10 +562,8 @@ func TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced(t *testing
 // the sign-off's own write, so nothing is written back over the person's done.
 func TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch(t *testing.T) {
 	var statuses *statusRecorder
-	h, facts, shown := newAcceptanceHarness(t, nil, func(ctx context.Context, issue string) {
-		if _, err := statuses.SetStatus(ctx, issue, "done"); err != nil {
-			t.Fatalf("the person's close: %v", err)
-		}
+	h, facts, shown := newAcceptanceHarness(t, nil, func(_ context.Context, issue string) {
+		statuses.moved(issue, "done")
 	})
 	statuses = shown
 	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_CHILD_IN_WORKFLOW", Message: "LEGION-209 is still in the workflow"}
@@ -742,9 +740,7 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead(t *testing.T) {
 				if tc.moved == "" {
 					return
 				}
-				if _, err := statuses.SetStatus(ctx, issue, tc.moved); err != nil {
-					t.Errorf("the person's %s: %v", tc.moved, err)
-				}
+				statuses.moved(issue, tc.moved)
 			}}
 			h, facts, shown := newAcceptanceHarness(t, judge, nil)
 			statuses = shown

@@ -332,6 +332,14 @@ type Options struct {
 	// any write back is made (acceptStatus). Nil, a test's server, takes a set of its own, which
 	// serializes this server's acceptances alone.
 	IssueLocks *issuelock.Locks
+	// StatusWriteRead is told of each status write a route makes for its caller (set_status,
+	// release_children, rerun_child: setDispatchStatus) once the route holds the reading it writes
+	// at and before the write goes to Dispatch: the route's name and the issue, on the route's own
+	// context and goroutine, so the write waits for it to return. set_status's reading is the
+	// request's own expectedSequence; each architect route's is its own read of the issue in the
+	// request. It is a test's seam alone, to act on Dispatch between a route's reading and its
+	// write; nil, the daemon's, tells no one.
+	StatusWriteRead func(ctx context.Context, route, issue string)
 	// Pause is the project's pause service (internal/pause's Service), which the four pause and
 	// resume routes act through and whose flag the claim routes read to refuse a turn while the
 	// project is paused (refusedWhilePaused). Nil is a daemon with no workflow, which has no pause:
@@ -462,9 +470,11 @@ type server struct {
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
-	// gateRead is Options.GateRegistrationRead, and signOffWritten Options.AfterSignOffStatusWrite.
-	gateRead       func(ctx context.Context, issue string)
-	signOffWritten func(ctx context.Context, issue string)
+	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead, and
+	// signOffWritten Options.AfterSignOffStatusWrite.
+	gateRead        func(ctx context.Context, issue string)
+	signOffWritten  func(ctx context.Context, issue string)
+	statusWriteRead func(ctx context.Context, route, issue string)
 	// acceptanceRetryWait is Options.AcceptanceRetryWait, a second where it is zero.
 	acceptanceRetryWait time.Duration
 	// acceptance is Options.Acceptance, nil for a server built with no workflow.
@@ -567,6 +577,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		claimActivity:       opts.ClaimActivity,
 		gateRead:            opts.GateRegistrationRead,
 		signOffWritten:      opts.AfterSignOffStatusWrite,
+		statusWriteRead:     opts.StatusWriteRead,
 		acceptanceRetryWait: cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:          opts.Acceptance,
 		issueLocks:          cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
