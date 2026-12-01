@@ -13,4 +13,4 @@ body: |-
   its header, with every daemon of the database stopped.
 time: 2026-12-01T07:20:42.000000000Z
 custom:
-  Issue: pr0000
+  Issue: pr6659
