@@ -14,9 +14,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // setup-ran: the root's first setup record witnesses the same checks `awaitRunning` applies to
@@ -105,8 +107,16 @@ func (r *liveRig) checkSetupRecord(c *liveClaim) error {
 	if setup.uid != wantUID || uid != wantUID {
 		return fmt.Errorf("setup uid %q and agent uid %q, want pod %s's RunAsUser %q", setup.uid, uid, pod.Name, wantUID)
 	}
-	if workingDir != cwd {
-		return fmt.Errorf("the %s container's WorkingDir is %q, want the agent cwd %q", runtime.IssuePodContainer, workingDir, cwd)
+	// Every role starts in the container's WorkingDir, the issue's workspace, but the reviewer, which
+	// works in its own clone of the issue beside it (workspace.ReviewLocation, issuePod.prepare).
+	want := workingDir
+	if c.role == claim.RoleReviewer {
+		if want, err = workspace.ReviewLocation(TreeRoot, r.claimRepository(c), c.issue); err != nil {
+			return err
+		}
+	}
+	if cwd != want {
+		return fmt.Errorf("%s's agent cwd is %q, want %q (the %s container's WorkingDir is %q)", c.name, cwd, want, runtime.IssuePodContainer, workingDir)
 	}
 	note("operator", "%s setup marker before its agent marker: cwd %s; uid %s; git ls-remote from the fresh %s succeeded with the role's helper and was refused without it; setup parent pid %s became the agent", c.name, setup.cwd, setup.uid, setup.gitFrom, setup.ppid)
 	return nil
