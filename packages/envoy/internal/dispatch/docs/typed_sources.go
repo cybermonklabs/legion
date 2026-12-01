@@ -44,9 +44,8 @@ func typedSources(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc
 //     that version's row records one author alone and that author is a session
 //     (firstVersionAuthors). A build without the typed-node pass records the authors of ask
 //     blocks alone, so a decision or a reading its write added is named this way when this
-//     build's block index reaches it. That writer is inferred, not recorded, and is not always
-//     the block's author, so only a session is named this way: a decided_by naming a person
-//     makes the decision that person's own, which waits for nobody's review (decisionread).
+//     build's block index reaches it. That writer is inferred, not recorded: firstVersionAuthors
+//     says when it is not the block's author, and why only a session is named this way.
 //
 // A block several browsers' update introduced is recorded under SettlementActor, who is nobody,
 // and a block whose first version several people wrote, or one person, is absent: its node takes
@@ -113,19 +112,15 @@ func blockAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []strin
 // version's authors are no JSON array (a row can hold the JSON null, which names nobody), and one
 // whose first version a person wrote, or a credential that names nobody.
 //
-// The one writer of that version is not always the block's author: the deferred index below can
-// state a block at a later version than the one that introduced it, and the earliest version
-// that states an id can hold an earlier block that used the same id and was deleted. A decision
-// credited that way to a session still waits for a person's review, as every decision a session
-// decided does; one credited to a person would be that person's own, which waits for nobody's
-// review (decisionread), although no write of theirs made it. So a version a person wrote names
-// nobody.
-//
-// Its limit is the deferred index: a version whose write left its blocks to the block-index
-// reconciliation (deferBlockIndexBlocks) has its texts stated at the version that reconciliation
-// indexes, which can be a later one, so a block such a version introduced can read a later
-// version's one writer as its author. That can be the wrong session, which lifts no decision's
-// review.
+// The one writer of that version is not always the block's author. A version whose write left its
+// blocks to the block-index reconciliation (deferBlockIndexBlocks) has its texts stated at the
+// version that reconciliation indexes, which can be a later one, so a block such a version
+// introduced can read a later version's one writer, perhaps the wrong session, as its author.
+// And the earliest version that states an id can hold an earlier block under the same id, one a
+// later write deleted. A decision credited that way to a session still waits for a person's
+// review, as every decision a session decided does; one credited to a person would be that
+// person's own, which waits for nobody's review (decisionread), although no write of theirs made
+// it. So a version a person wrote names nobody.
 //
 // The length is read inside a case, which computes jsonb_array_length only for a row whose
 // authors is an array: that function refuses a scalar or an object, and its error would fail the

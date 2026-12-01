@@ -184,13 +184,6 @@ type decisionStepCases struct {
 	pointerLines        []string
 }
 
-// any reports whether the version is the decisions step's own write.
-//
-// kept for one release: decisions-step
-func (steps decisionStepCases) any() bool {
-	return steps.restore || steps.conversion
-}
-
 // carryInput is what carryVerdict decides on: A's tree and the markdown it is stored with, whether
 // another renderer version stored that markdown or none stamped it (approvedOtherRenderer,
 // pmdoc.OtherRenderer; false for a version this renderer version stored), and N's tree, each as its

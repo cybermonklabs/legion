@@ -32,10 +32,8 @@ import { type TextSource, textSourceOf } from "../refs/text-references";
 import { isPersonDecision } from "./decision-entries";
 import { useDecisionHeadingWords } from "./decision-heading";
 import {
-  isPlainTitleBlock,
-  isPlainTitleMarkdown,
+  blocksBelowHeading,
   isUnsureBlock,
-  nameBlock,
   plainParagraph,
   UNSURE_PREFIX,
   wordsOf,
@@ -59,53 +57,29 @@ interface DecisionBlock {
   readonly references: string;
   readonly tree: DisplayTree | undefined;
   readonly unsure: boolean;
-  /** Whether the card's plain heading shows all of this naming block (`isPlainTitleBlock`): the
-   *  card omits it from the body. A naming block with a link, mark, image, reference, or block
-   *  structure is not marked `naming` and stays in the body. */
-  readonly naming?: true;
 }
 
 /** The blocks of a decision whose answer carried no reading of its text: a pod of the build
  *  before this one serves none during a rolling deploy, and the markdown split the browser has
  *  always made is what draws the decision then, as every other view falls back to parsing. The
- *  decision's name there is the first line of its markdown (`decisionName`), so the first block
- *  is marked `naming` only where it equals that name and holds plain text alone
- *  (`isPlainTitleMarkdown`). A multi-line paragraph, a directive fence, or a line with a link,
- *  mark, or reference stays in the body. A heading is dropped by the split, as before. */
+ *  blocks are those `blocksBelowHeading` keeps of the markdown. */
 function markdownBlocks(text: string, name: string | undefined): DecisionBlock[] {
-  return text
-    .split(/\n\s*\n/)
-    .map((block) => block.trim())
-    .filter((block) => block !== "")
-    .flatMap((markdown, index) =>
-      markdown.startsWith("#")
-        ? []
-        : [
-            {
-              ...(index === 0 && markdown === name && isPlainTitleMarkdown(markdown)
-                ? { naming: true as const }
-                : {}),
-              // The block's own markdown is its text here: with no reading there is nothing to
-              // flatten. It is what the references are read from as well, because it is what the
-              // browser parsed to draw this block: a reference some other block of the decision
-              // cites is no reference of this one.
-              text: markdown,
-              references: markdown,
-              tree: undefined,
-              unsure: markdown.startsWith(UNSURE_PREFIX),
-            },
-          ]
-    );
+  return blocksBelowHeading(text, name).map((markdown) => ({
+    // The block's own markdown is its text here: with no reading there is nothing to flatten. It
+    // is what the references are read from as well, because it is what the browser parsed to
+    // draw this block: a reference some other block of the decision cites is no reference of
+    // this one.
+    text: markdown,
+    references: markdown,
+    tree: undefined,
+    unsure: markdown.startsWith(UNSURE_PREFIX),
+  }));
 }
 
 /** The blocks of a decision's text, each marked unsure or not, taken from the tree Go read its
  *  text into: the top-level blocks of that tree are the paragraphs the markdown would have been
- *  split into, already divided, so the browser splits nothing and parses nothing. A heading is
- *  the decision's own, drawn by the card above its text, or one written inside it, which the
- *  markdown split dropped too. Where `name` is set, the naming block (`nameBlock`) is marked
- *  `naming` only when the plain heading shows all of it (`isPlainTitleBlock`), such as a
- *  converted section's plain-text heading paragraph. Any naming block with a link, inline code,
- *  mark, image, reference, or block structure stays in the body. */
+ *  split into, already divided, so the browser splits nothing and parses nothing. The blocks are
+ *  those `blocksBelowHeading` keeps of the tree. */
 function readDecisionBlocks(
   markdown: string,
   tree: DisplayTree | undefined,
@@ -115,22 +89,16 @@ function readDecisionBlocks(
   if (tree === undefined || !Array.isArray(content)) {
     return markdownBlocks(markdown, name);
   }
-  const nodes = content as DisplayTree[];
-  const naming = name === undefined ? undefined : nameBlock(nodes);
-  const hiddenName = naming !== undefined && isPlainTitleBlock(naming) ? naming : undefined;
-  return nodes
-    .filter((node) => node.type !== "heading")
-    .map((node) => ({
-      ...(node === hiddenName ? { naming: true as const } : {}),
-      // What this block draws is the block alone, so its text is the words that block holds and
-      // never the whole field's markdown: the field is passed beside it as the text the
-      // references are read from (`MarkdownBody`'s `referenceText`), since a link's target and
-      // the backticks that end a key are in the markdown alone.
-      text: wordsOf(node),
-      references: markdown,
-      tree: { ...tree, content: [node] },
-      unsure: isUnsureBlock(node),
-    }));
+  return blocksBelowHeading(content as DisplayTree[], name).map((node) => ({
+    // What this block draws is the block alone, so its text is the words that block holds and
+    // never the whole field's markdown: the field is passed beside it as the text the
+    // references are read from (`MarkdownBody`'s `referenceText`), since a link's target and
+    // the backticks that end a key are in the markdown alone.
+    text: wordsOf(node),
+    references: markdown,
+    tree: { ...tree, content: [node] },
+    unsure: isUnsureBlock(node),
+  }));
 }
 
 /** The in-app path of the node a dispatch:// address names - the node that holds an entry, which
@@ -203,8 +171,6 @@ function DecisionBlocks({
     return readDecisionBlocks(markdown, tree, name);
   }, [markdown, name, plainOptions, tree]);
   return blocks.map((block, index) => {
-    // A plain naming block is already shown in full by the heading above.
-    if (block.naming) return null;
     return block.unsure ? (
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}

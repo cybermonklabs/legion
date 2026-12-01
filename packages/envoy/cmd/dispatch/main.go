@@ -529,7 +529,7 @@ func main() {
 	// clears it.
 	if boot.CreateStaged {
 		pmdoc.CreateStagedForTest()
-		slog.Warn("dispatch: this test process creates the elements its block schema stages for the next version", "setting", "DISPATCH_TEST_CREATE_STAGED=1")
+		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
 	}
 	// A type is a node of the store, and the schema this process validates writes against and
 	// serves to an editor is built from those nodes (migration 20261109051232). The first
@@ -2602,6 +2602,11 @@ func apiV1End(env settingValues) (time.Time, error) {
 	}
 	return end, nil
 }
+
+// createStagedLine is the line a test process logs at boot when DISPATCH_TEST_CREATE_STAGED=1
+// makes every element its block schema stages for the next version creatable
+// (pmdoc.CreateStagedForTest).
+const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
 
 // searchFillDeferredLine is the line a process logs once at boot when DISPATCH_SEARCH_FILL=off
 // keeps it from starting the keyword fill.

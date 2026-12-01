@@ -137,7 +137,7 @@ export function decision(
   };
 }
 
-/** The decisions read over `made`, carrying this branch's `entries`. */
+/** The decisions read over `made`. */
 export function decisionsRead(made: readonly Decision[]): IssueDecisions {
   return {
     decisions: [],

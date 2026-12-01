@@ -1,8 +1,9 @@
 //go:build twobuild
 
-// The typed-node half of the two-build suite: what this build's block-index tick gives a version
-// that a build without the typed-node pass wrote of a document holding decisions, readings and an
-// ask's shaped (twobuild_harness_test.go holds the harness every half starts its builds with).
+// The typed-node half of the two-build suite: what this build's drain of the live queue
+// (refs_decisions_forms_owed) gives a version that a build without the typed-node pass wrote of a
+// document holding decisions, readings and an ask's shaped (twobuild_harness_test.go holds the
+// harness every half starts its builds with).
 
 package main
 
@@ -237,15 +238,11 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	uploadTypedSpec(t, previous, issue.Key, typedNodesMarkdown(issue.Key, transportAsk, true))
 	settled("the previous build's settlement of its write of the spec")
 	var version int
-	var event int64
-	if err := builds.database.Pool.QueryRow(ctx, `
-		select v.number, e.id from artifact_versions v
-		join events e on e.type = 'artifact.version' and e.payload->>'artifact_id' = $1 and (e.payload->'version'->>'number')::int = v.number
-		where v.artifact_id = $1::uuid order by v.number desc limit 1
-	`, issue.PrimaryArtifactID).Scan(&version, &event); err != nil {
-		t.Fatalf("read the version the previous build's write made and its event: %v", err)
+	if err := builds.database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1::uuid`,
+		issue.PrimaryArtifactID).Scan(&version); err != nil {
+		t.Fatalf("read the version the previous build's write made: %v", err)
 	}
-	t.Logf("the %s wrote version %d of the spec, recorded by event %d", builds.previousName(), version, event)
+	t.Logf("the %s wrote version %d of the spec", builds.previousName(), version)
 	read := typedNodesReads{t: t, builds: builds}
 	session := graphstore.KindSession + ":" + typedNodesSession
 	decision, reading, store := address("d2"), address("g2"), address("a2")

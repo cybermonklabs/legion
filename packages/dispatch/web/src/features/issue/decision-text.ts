@@ -54,7 +54,7 @@ export function nameBlock(content: readonly DisplayTree[]): DisplayTree | undefi
  *  text runs alone, no `Unsure:` doubt, and no reference a body links (`readTextReferences`).
  *  Any other block - a list, code block, quote, or paragraph with a link, code, mark, image,
  *  or hard break - stays in the body. */
-export function isPlainTitleBlock(node: DisplayTree): boolean {
+function isPlainTitleBlock(node: DisplayTree): boolean {
   if (node.type !== "paragraph") return false;
   if (Array.isArray(node.marks) && node.marks.length > 0) return false;
   if (!Array.isArray(node.content) || node.content.length === 0) return false;
@@ -76,7 +76,7 @@ const AUTOLINK_ADDRESS = /https?:\/\/|mailto:|www\./i;
 /** Whether a markdown block holds only plain text that a card's title shows in full. Used only
  *  in the rolling-deploy fallback with no server reading, so a formatted or reference-bearing
  *  first line stays in the body there too. */
-export function isPlainTitleMarkdown(markdown: string): boolean {
+function isPlainTitleMarkdown(markdown: string): boolean {
   if (markdown === "" || markdown.startsWith(UNSURE_PREFIX)) return false;
   if (!PLAIN_TITLE_MARKDOWN.test(markdown) || AUTOLINK_ADDRESS.test(markdown)) return false;
   return holdsNoReference(markdown);
@@ -85,6 +85,42 @@ export function isPlainTitleMarkdown(markdown: string): boolean {
 /** Whether `text` holds no reference that a body links (`readTextReferences`). */
 function holdsNoReference(text: string): boolean {
   return readTextReferences(text).references.length === 0;
+}
+
+/** The top-level blocks of a decision's text that a view draws below the card's heading (R21):
+ *  the Decisions tab, the margin and the Dashboard each draw these, so a decision's name is drawn
+ *  once, in the card's own heading. A heading is left out: the decision's own, which the card
+ *  draws above its text, or one written inside it. Where the card is named by the decision's own
+ *  words (`name`, undefined for an ask's question), the block that names it is left out too, if
+ *  the plain heading shows all of that block. In the server's reading of the text, its top-level
+ *  blocks (`text` as nodes), that is the naming block (`nameBlock`) where `isPlainTitleBlock`
+ *  holds, as a converted section's plain first paragraph is. Where the answer carried no reading -
+ *  a pod of the build before this one serves none during a rolling deploy - `text` is the
+ *  markdown: it is split at its blank lines, a block that opens with `#` is a heading, and the
+ *  first block names the decision where it equals `name` and holds plain text alone
+ *  (`isPlainTitleMarkdown`), since the name there is the first line of the markdown
+ *  (`decisionName`). A multi-line paragraph, a directive fence, or a block with a link, mark,
+ *  image or reference stays in the body. */
+export function blocksBelowHeading(text: string, name: string | undefined): string[];
+export function blocksBelowHeading(
+  text: readonly DisplayTree[],
+  name: string | undefined
+): DisplayTree[];
+export function blocksBelowHeading(
+  text: string | readonly DisplayTree[],
+  name: string | undefined
+): string[] | DisplayTree[] {
+  if (typeof text === "string") {
+    const blocks = text
+      .split(/\n\s*\n/)
+      .map((block) => block.trim())
+      .filter((block) => block !== "");
+    const named = name !== undefined && blocks[0] === name && isPlainTitleMarkdown(name);
+    return blocks.filter((block, index) => !block.startsWith("#") && !(named && index === 0));
+  }
+  const naming = name === undefined ? undefined : nameBlock(text);
+  const hidden = naming !== undefined && isPlainTitleBlock(naming) ? naming : undefined;
+  return text.filter((node) => node.type !== "heading" && node !== hidden);
 }
 
 /** A decision's name as the server's read of a decision names it (`decisionread`'s Heading): the

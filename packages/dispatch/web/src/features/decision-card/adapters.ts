@@ -1,12 +1,7 @@
 import type { Actor, Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { isPersonDecision } from "../issue/decision-entries";
 import { decisionHeading } from "../issue/decision-heading";
-import {
-  holdsUnsureParagraph,
-  isPlainTitleBlock,
-  isPlainTitleMarkdown,
-  nameBlock,
-} from "../issue/decision-text";
+import { blocksBelowHeading, holdsUnsureParagraph } from "../issue/decision-text";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath } from "../refs/page-routes";
 import { documentItemPath, parseDispatchReference, referenceHref } from "../refs/routes";
@@ -99,39 +94,22 @@ export function withStatementTexts(
   };
 }
 
-/** A decision's text as a card's host draws it below the heading the card draws (R21), by the
- *  Decisions tab's rule (`DecisionsPanel`'s `readDecisionBlocks`): its reading without its
- *  headings, and, where the card is named by the decision's own words (`name`, undefined for an
- *  ask's question), without the block that names it (`nameBlock`) where the plain heading shows
- *  all of it (`isPlainTitleBlock`), as a converted section's plain first paragraph is. Where the
- *  answer carried no reading - a pod of the build before this one serves none during a rolling
- *  deploy - its markdown's blocks by the same rule (`isPlainTitleMarkdown`).
- *  The margin and the Dashboard read it, so a decision's name is drawn once, in the card's own
- *  heading. */
+/** A decision's text as a card's host draws it below the heading the card draws (R21): its
+ *  top-level blocks by the rule the Decisions tab draws them by (`blocksBelowHeading`), over its
+ *  reading, or over its markdown where the answer carried no reading. The margin and the
+ *  Dashboard read it, so a decision's name is drawn once, in the card's own heading. */
 export function textBelowHeading(
   { markdown, tree }: DecisionText,
   name: string | undefined
 ): DecisionText {
   if (tree === undefined) {
-    const blocks = markdown
-      .split(/\n\s*\n/)
-      .map((block) => block.trim())
-      .filter((block) => block !== "");
-    const named = name !== undefined && blocks[0] === name && isPlainTitleMarkdown(blocks[0]);
-    return {
-      markdown: (named ? blocks.slice(1) : blocks)
-        .filter((block) => !block.startsWith("#"))
-        .join("\n\n"),
-    };
+    return { markdown: blocksBelowHeading(markdown, name).join("\n\n") };
   }
   const content = tree.content;
   if (!Array.isArray(content)) return { markdown, tree };
-  const nodes = content as DisplayTree[];
-  const naming = name === undefined ? undefined : nameBlock(nodes);
-  const hidden = naming !== undefined && isPlainTitleBlock(naming) ? naming : undefined;
   return {
     markdown,
-    tree: { ...tree, content: nodes.filter((node) => node.type !== "heading" && node !== hidden) },
+    tree: { ...tree, content: blocksBelowHeading(content as DisplayTree[], name) },
   };
 }
 

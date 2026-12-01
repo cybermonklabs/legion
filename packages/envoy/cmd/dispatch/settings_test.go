@@ -2542,29 +2542,12 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
 			// Its reader: a process started with it boots with every element its manifest stages
-			// for the next version creatable (pmdoc.CreateStagedForTest), and says so in its log;
-			// the same process started without it says nothing of the kind. This manifest stages
-			// no element past its own version, since it creates decision and reading, so no write
-			// can tell the two processes apart, and each takes a document holding a decision;
-			// pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a
-			// made-up element. This manifest creates plan_task's merges too, so each process takes
-			// a plan that puts merges into a document that holds none.
+			// for the next version creatable (pmdoc.CreateStagedForTest), and says so in its log
+			// (createStagedLine); the same process started without it says nothing of the kind.
+			// This manifest stages no element past its own version, since it creates decision and
+			// reading, so no write can tell the two processes apart: pmdoc's
+			// TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a made-up element.
 			t.Run("process", func(t *testing.T) {
-				const said = "this test process creates the elements its block schema stages for the next version"
-				document, err := json.Marshal(map[string]string{
-					"name":    "decision.md",
-					"content": "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n",
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				plan, err := json.Marshal(map[string]string{
-					"name":    "plan.md",
-					"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
 				for _, run := range []struct {
 					env  map[string]string
 					says bool
@@ -2575,17 +2558,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					database := storetest.Open(t)
 					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 					process.waitHealthy(t)
-					if got := strings.Contains(process.Output.String(), said); got != run.says {
-						t.Errorf("%v: the boot log holds %q: %t, want %t:\n%s", run.env, said, got, run.says, process.Output.String())
-					}
-					process.createProject(t, "ACME", "Acme")
-					key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
-					if answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(document), asUser(dispatchTestLogin)); answer.status != http.StatusCreated {
-						t.Errorf("%v: the post of a document holding a decision answered %s, want %d: this build creates decision", run.env, answer, http.StatusCreated)
-					}
-					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(plan), asUser(dispatchTestLogin))
-					if planned.status != http.StatusCreated {
-						t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)
+					if got := strings.Contains(process.Output.String(), createStagedLine); got != run.says {
+						t.Errorf("%v: the boot log holds %q: %t, want %t:\n%s", run.env, createStagedLine, got, run.says, process.Output.String())
 					}
 				}
 			})
