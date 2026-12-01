@@ -609,7 +609,12 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 			}
 		}
 		if p.has("timeout") {
-			if prop.kind == "hold" && !prop.temporal {
+			switch {
+			case prop.goTest || kind != "quint":
+				return nil, nil, v.error(field+".timeout", "a Go or Lean property has no TLC run")
+			case prop.stage == "simulate":
+				return nil, nil, v.error(field+".timeout", "a property checked only in simulate has no TLC run")
+			case prop.kind == "hold" && !prop.temporal:
 				return nil, nil, v.error(field+".timeout", "the hold properties share one run, whose bound is depths.<depth>.exhaustive.timeouts.hold")
 			}
 			prop.timeout = p.text("timeout")
@@ -678,8 +683,13 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 				return nil, nil, v.error(field+".stage", name+" is checked only in the "+bound+" stage, and a fault runs only in a stage that checks its property")
 			}
 		}
-		if f.has("timeout") && duration(f.text("timeout")) <= 0 {
-			return nil, nil, v.error(field+".timeout", "expected a positive Go duration")
+		if f.has("timeout") {
+			if m.text("kind") != "quint" || p.goTest || p.stage == "simulate" || f.text("stage") == "simulate" {
+				return nil, nil, v.error(field+".timeout", "this fault has no TLC run")
+			}
+			if duration(f.text("timeout")) <= 0 {
+				return nil, nil, v.error(field+".timeout", "expected a positive Go duration")
+			}
 		}
 		if tlcOnly[name] {
 			fields = append(fields, field+".violates")

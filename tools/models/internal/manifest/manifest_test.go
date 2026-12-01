@@ -324,6 +324,50 @@ func TestInvalidPerRunTimeoutNamesField(t *testing.T) {
 	}
 }
 
+func TestTimeoutRefusedWhereNoTLCRunReadsIt(t *testing.T) {
+	t.Run("witness in simulate", func(t *testing.T) {
+		f := newFixture(t)
+		f.prop(1)["stage"], f.prop(1)["timeout"] = "simulate", "90s"
+		f.refused("properties[1].timeout", "a property checked only in simulate has no TLC run")
+	})
+	t.Run("go property", func(t *testing.T) {
+		f := newFixture(t)
+		f.addGo(f.model, "replay")
+		addComparison(f.model, "replayed", "replay")
+		f.prop(2)["timeout"] = "90s"
+		f.refused("properties[2].timeout", "a Go or Lean property has no TLC run")
+	})
+	t.Run("lean theorem", func(t *testing.T) {
+		f := newFixture(t)
+		lean := f.addLean()
+		lean["properties"].([]fields)[0]["timeout"] = "90s"
+		f.refused("properties[0].timeout", "a Go or Lean property has no TLC run", "models[1] (lean)")
+	})
+	t.Run("fault in simulate", func(t *testing.T) {
+		f := newFixture(t)
+		f.fault()["stage"], f.fault()["timeout"] = "simulate", "90s"
+		f.refused("faults[0].timeout", "this fault has no TLC run")
+	})
+	t.Run("fault on a property checked only in simulate", func(t *testing.T) {
+		f := newFixture(t)
+		f.prop(0)["stage"], f.fault()["timeout"] = "simulate", "90s"
+		f.refused("faults[0].timeout", "this fault has no TLC run")
+	})
+	t.Run("fault on a Go property", func(t *testing.T) {
+		f := newFixture(t)
+		f.addGo(f.model, "replay")
+		addComparison(f.model, "replayed", "replay")
+		f.model["faults"] = append(f.model["faults"].([]fields), fields{"name": "go-fault", "patch": fixturePatch, "violates": "replayed", "timeout": "90s"})
+		f.refused("faults[1].timeout", "this fault has no TLC run")
+	})
+	t.Run("fault in a Lean model", func(t *testing.T) {
+		f := newFixture(t)
+		lean := f.addLean()
+		lean["faults"] = []fields{{"name": "lean-fault", "patch": fixturePatch, "violates": "verified", "timeout": "90s"}}
+		f.refused("faults[0].timeout", "this fault has no TLC run", "models[1] (lean)")
+	})
+}
+
 func TestDeepBudgetIsPerModel(t *testing.T) {
 	f := newFixture(t)
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "200m"}

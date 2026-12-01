@@ -119,17 +119,6 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 	return runs
 }
 
-func tlcRunCount(config, depth object, props []property, faults []fault, stages []string) map[string]int {
-	counts := make(map[string]int, len(tlcKinds))
-	for _, k := range tlcKinds {
-		counts[k] = 0
-	}
-	for _, run := range tlcRuns(config, depth, props, faults, stages) {
-		counts[run.kind]++
-	}
-	return counts
-}
-
 // SameQuintEntry compares the cleaned main paths and the Quint module names.
 func SameQuintEntry(main, module, otherMain, otherModule string) bool {
 	return filepath.Clean(main) == filepath.Clean(otherMain) && module == otherModule
