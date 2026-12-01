@@ -35,11 +35,11 @@ const (
 
 	// GraphQLTimePerMinute is the GraphQL processing time the pass allows itself in a minute.
 	// GitHub's secondary rate limit for the GraphQL API is 60 seconds of processing time a
-	// minute for the whole App, and this pass is not the only query the App pays for: the
-	// delivery reconcile's merged-pull-request search runs on the same budget. The pass waits
-	// after each query so its own queries never take more than this of any minute
-	// (graphQLWait).
-	GraphQLTimePerMinute = 45 * time.Second
+	// minute for the whole App, and this pass is not the only query the App pays for: the merge
+	// window reconcile takes 20 seconds of it (delivery.WindowGraphQLTimePerMinute), and the
+	// delivery reconcile's merged-pull-request search runs on the 10 left. The pass waits after
+	// each query so its own queries never take more than this of any minute (githubapp.GraphQLWait).
+	GraphQLTimePerMinute = 30 * time.Second
 )
 
 // headsQuery reads one page of a repository's open pull requests with every check suite and
@@ -284,7 +284,7 @@ type graphQLRun struct {
 //
 // It waits before the query rather than after it, as the REST pace does, so a pass of one query
 // waits for nothing and the time a query takes is paid for before the query that follows it
-// (graphQLWait).
+// (githubapp.GraphQLWait).
 func (r *Reconciler) query(ctx context.Context, repository reconciled, after string, c *counts) (queryPage, error) {
 	r.graphQLPace(ctx, c)
 	variables := map[string]any{"owner": repository.owner, "name": repository.repo}
@@ -681,10 +681,10 @@ func errorText(errors []graphQLError) string {
 
 // graphQLPace waits for what the query before it in this pass took, so the pass's queries never
 // take more than GraphQLTimePerMinute of a minute: a query of d seconds is followed by a wait of
-// d*(60-45)/45, which leaves GitHub processing the pass's queries for 45 seconds of every 60.
-// A pass of 16 repositories measured 53 queries and 178 seconds of GitHub's own time, so the
-// waits this leaves add about a minute to a pass and keep it well inside GitHub's own 60
-// seconds a minute.
+// d*(60-30)/30 (githubapp.GraphQLWait), which leaves GitHub processing the pass's queries for 30
+// seconds of every 60. A pass of 16 repositories measured 53 queries and 178 seconds of GitHub's
+// own time, so the waits this leaves add about three minutes to such a pass; one that reaches its
+// bound leaves the rest of its cycle to the next pass (cmd/dispatch/README.md, "CI reconcile").
 //
 // It waits before a query rather than after it, as Reconciler.pace does, so the pass's last
 // query is not followed by a wait that buys nothing and a pass of one query is as quick as that
@@ -696,15 +696,5 @@ func (r *Reconciler) graphQLPace(ctx context.Context, c *counts) {
 	if c.graphQLTook <= 0 {
 		return
 	}
-	r.waitForPace(ctx, graphQLWait(c.graphQLTook))
-}
-
-// graphQLWait is the pause one query of took earns: the time outside the budget, shared out in
-// the same proportion the budget shares out the minute.
-func graphQLWait(took time.Duration) time.Duration {
-	// The 45 s processing budget leaves 15 s for waiting, an exact 3:1 ratio. Reduce the
-	// constants first: multiplying two nanosecond durations overflows even for a 1 s query.
-	const processing = int64(GraphQLTimePerMinute / time.Second)
-	const waiting = int64((time.Minute - GraphQLTimePerMinute) / time.Second)
-	return time.Duration(int64(took) / (processing / waiting))
+	r.waitForPace(ctx, githubapp.GraphQLWait(c.graphQLTook, GraphQLTimePerMinute))
 }

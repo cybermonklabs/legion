@@ -190,8 +190,9 @@ type Service struct {
 	// device login moves its expiry.
 	CredentialLifetime time.Duration
 	// Clock is what an approval stamps its credential's expiry from, CredentialLifetime past its
-	// present; nil is the wall clock (clock.Real), and a test hands it a clocktest.Fake to read
-	// that expiry exactly.
+	// present, and what LoginDevice stamps a login's deadline from, PendingTTL past its present;
+	// nil is the wall clock (clock.Real), and a test hands it a clocktest.Fake to read either
+	// exactly.
 	Clock clock.Clock
 
 	// OAuth is the device grant a person's machine logs in through; nil when the broker runs none.
@@ -321,7 +322,7 @@ func (s *Service) CheckPersonLogin(compact, dpopJKT, scope string, now time.Time
 // transaction took and never waits for another, and a refused login leaves no jti behind. The
 // record's code is the user code; the machine polls with its device code. The record also carries
 // the request object, its approver, the credential lifetime an approval mints (CredentialLifetime),
-// the policy version, and an expiry PendingTTL after now.
+// the policy version, and an expiry PendingTTL past Clock's present.
 //
 // form's scope (DeviceScope, servedScope) decides what the record is, and the record keeps it in
 // its dispatch_scopes column (migration 0053), which credential_requests' append-only trigger
@@ -341,6 +342,8 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 	if scope, err = s.servedScope(scope); err != nil {
 		return err
 	}
+	// The request object is verified at the wall clock's now, against its own iat and exp; the
+	// login's deadline is stamped from Clock, as an approval's credential expiry is.
 	now := time.Now()
 	compact := form.Get("request")
 	obj, err := s.verifyPersonLogin(ctx, compact, now, form.Get("dpop_jkt"), scope)
@@ -361,7 +364,7 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 		Enrollment:      record.Enrollment{Kind: "-", RuntimeID: "-", Operator: ""},
 		LifetimeSeconds: new(int(s.CredentialLifetime.Seconds())),
 		RulesVersion:    s.Policy.Get().Version,
-		ExpiresAt:       now.Add(s.PendingTTL).UTC().Truncate(time.Second),
+		ExpiresAt:       s.clock().Now().Add(s.PendingTTL).UTC().Truncate(time.Second),
 		Code:            userCode,
 	}
 	_, err = tx.Exec(ctx, `insert into credential_requests (id, body, kind, approver, code, expires_at, dispatch_scopes) values ($1,$2,'launcher_credential',$3,$4,$5,$6)`,
@@ -608,7 +611,7 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 			}
 		}
 		id, err := s.Enroll.MintLauncherCredentialTx(ctx, tx, login, detail.Identifier, obj.Thumbprint, jwk, recordID,
-			s.credentialClock().Now().Add(time.Duration(*body.LifetimeSeconds)*time.Second), account, approvedScopes)
+			s.clock().Now().Add(time.Duration(*body.LifetimeSeconds)*time.Second), account, approvedScopes)
 		if enroll.KeyHeld(err) {
 			return "", "", ErrKeyHoldsLiveCredential
 		}
@@ -752,8 +755,9 @@ func (s *Service) Refreshed(ctx context.Context, credentialID string) (time.Time
 	return expires, err
 }
 
-// credentialClock is Clock, or the wall clock when it is nil.
-func (s *Service) credentialClock() clock.Clock {
+// clock is Clock, or the wall clock when it is nil: a login's deadline and an approved
+// credential's expiry are stamped from it.
+func (s *Service) clock() clock.Clock {
 	if s.Clock == nil {
 		return clock.Real()
 	}
