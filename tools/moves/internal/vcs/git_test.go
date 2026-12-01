@@ -160,8 +160,13 @@ func TestGitAdapter(t *testing.T) {
 		h := gitHistory(t)
 		co, _ := vcs.Detect(ctx, h.dir)
 		c := conflictOf(t, co, h)
-		if err := co.WriteConflict(ctx, c); err != nil {
+		c.Moved = func(string) bool { return false }
+		left, err := co.WriteConflict(ctx, c)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if len(left) != 1 || left[0] != "f.txt" {
+			t.Fatalf("WriteConflict left %v conflicted, want [f.txt]: git keeps every conflict merge-tree found", left)
 		}
 		stages := testrepo.Git(t, h.dir, "ls-files", "-u")
 		want := strings.Join([]string{

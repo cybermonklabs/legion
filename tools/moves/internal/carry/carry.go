@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -118,25 +119,44 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		if err := co.WriteClean(ctx, merged.Tree, head, upstream, o.NoCommit); err != nil {
 			return result, err
 		}
-		if o.NoCommit {
-			_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: the merge of %s (%s) into %s is left for you to commit\nNext: %s\n", target, short(upstream), short(head), co.Next(vcs.Staged, nil))
-		} else {
-			_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: merged %s (%s) into %s, parents %s then %s\nNext: %s\n", target, short(upstream), short(head), short(head), short(upstream), co.Next(vcs.Committed, nil))
+	} else {
+		// A path no applied map reads or writes is the ordinary merge there: a jj workspace may
+		// take jj's own merge of it. Inside a map's reads or writes, git's conflict stands.
+		moved := func(p string) bool {
+			return slices.ContainsFunc(moves, func(m manifest.Loaded) bool {
+				return manifest.MatchAny(m.Writes, p) || manifest.MatchAny(m.Reads, p)
+			})
 		}
-		return result, nil
+		left, err := co.WriteConflict(ctx, vcs.Conflict{Tree: merged.Tree, Head: head, Upstream: upstream, Stages: merged.Stages, Moved: moved, NoCommit: o.NoCommit})
+		if err != nil {
+			return result, err
+		}
+		var settled []string
+		for _, p := range merged.Conflicted {
+			if !slices.Contains(left, p) {
+				settled = append(settled, p)
+			}
+		}
+		if len(settled) > 0 {
+			_, _ = fmt.Fprintf(stdout, "legion-carry: %d path(s) that no move reads or writes, where git conflicts and jj's own merge does not, take jj's merge, as `jj new` would: %s\n", len(settled), strings.Join(settled, ", "))
+		}
+		if len(left) > 0 {
+			result.Conflicted = left
+			result.Exit = 2
+			_, _ = fmt.Fprintf(stdout, "legion-carry: CONFLICT: %d path(s) left for you to resolve:\n", len(left))
+			for _, p := range left {
+				_, _ = fmt.Fprintf(stdout, "  %s\n", p)
+			}
+			_, _ = fmt.Fprintf(stdout, "In each conflict's markers the first side (<<<<<<<) is %s (%s), the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied.\nNext: %s\n",
+				target, short(upstream), co.Next(vcs.Conflicted, left))
+			return result, nil
+		}
 	}
-
-	if err := co.WriteConflict(ctx, vcs.Conflict{Tree: merged.Tree, Head: head, Upstream: upstream, Stages: merged.Stages}); err != nil {
-		return result, err
+	if o.NoCommit {
+		_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: the merge of %s (%s) into %s is left for you to commit\nNext: %s\n", target, short(upstream), short(head), co.Next(vcs.Staged, nil))
+	} else {
+		_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: merged %s (%s) into %s, parents %s then %s\nNext: %s\n", target, short(upstream), short(head), short(head), short(upstream), co.Next(vcs.Committed, nil))
 	}
-	result.Conflicted = merged.Conflicted
-	result.Exit = 2
-	_, _ = fmt.Fprintf(stdout, "legion-carry: CONFLICT: %d path(s) left for you to resolve:\n", len(merged.Conflicted))
-	for _, p := range merged.Conflicted {
-		_, _ = fmt.Fprintf(stdout, "  %s\n", p)
-	}
-	_, _ = fmt.Fprintf(stdout, "In each conflict's markers the first side (<<<<<<<) is %s (%s), the middle (|||||||) the merge base with the moves applied, and the last (>>>>>>>) your branch with the moves applied.\nNext: %s\n",
-		target, short(upstream), co.Next(vcs.Conflicted, merged.Conflicted))
 	return result, nil
 }
 
