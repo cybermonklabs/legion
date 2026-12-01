@@ -5502,6 +5502,7 @@ describe("a kept notice", () => {
       const rigWork = path.join(noticeRoot, "work");
       mkdirSync(rigWork);
       const spawned: { control?: ReturnType<typeof Bun.spawn> } = {};
+      let dropFailures: string[] = [];
       try {
         await keptNotice(rigWork, omp, (control) => {
           spawned.control = control;
@@ -5510,32 +5511,51 @@ describe("a kept notice", () => {
         // A control batch left running by a failed expect would hold the services' lock and ports.
         spawned.control?.kill();
         await spawned.control?.exited;
-        dropRunDatabases(rigWork);
+        dropFailures = dropRunDatabases(rigWork);
         rmSync(rigWork, { recursive: true, force: true });
       }
+      expect(dropFailures).toEqual([]);
     },
     1_200_000
   );
 
-  /** On a given Postgres each run's database stays after the batch (services_down): the row drops
-   * the ones its runs made, as own_dispatch names them. The password goes to psql in its
-   * environment, never in its arguments. */
-  function dropRunDatabases(rigWork: string) {
+  /** Drop the databases each run recorded in dispatch.json on the given Postgres. Skip runs
+   * with no record, and return failures to read a record or drop its database. */
+  function dropRunDatabases(rigWork: string): string[] {
     const dsn = process.env.LEGION_TEST_PG_DSN;
     const runsDir = path.join(rigWork, "runs");
-    if (!podServices || dsn === undefined || !existsSync(runsDir)) return;
+    if (!podServices || dsn === undefined || !existsSync(runsDir)) return [];
     const login = new URL(dsn);
     const password = decodeURIComponent(login.password);
     login.password = "";
+    const failures: string[] = [];
     for (const name of readdirSync(runsDir)) {
-      const database = `run_${name}`.replaceAll("-", "_").toLowerCase();
-      const drop = `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`;
-      Bun.spawnSync(["psql", login.href, "-v", "ON_ERROR_STOP=1", "-qc", drop], {
+      const record = path.join(runsDir, name, "dispatch.json");
+      if (!existsSync(record)) continue;
+      let database: unknown;
+      try {
+        database = JSON.parse(readFileSync(record, "utf8"))?.database;
+      } catch {
+        failures.push(`Could not read or parse ${record}`);
+        continue;
+      }
+      if (typeof database !== "string") {
+        failures.push(`${record} does not record a database name`);
+        continue;
+      }
+      const drop = `DROP DATABASE IF EXISTS "${database.replaceAll('"', '""')}" WITH (FORCE)`;
+      const result = Bun.spawnSync(["psql", login.href, "-v", "ON_ERROR_STOP=1", "-qc", drop], {
         env: { ...process.env, PGPASSWORD: password },
         stdout: "ignore",
-        stderr: "ignore",
+        stderr: "pipe",
       });
+      if (!result.success) {
+        failures.push(
+          `Could not drop database ${database} (psql exit code ${result.exitCode}): ${result.stderr.toString().trimEnd()}`
+        );
+      }
     }
+    return failures;
   }
 
   /** The row's body, in RIGWORK: the positive run, then the control batch, which it hands to
