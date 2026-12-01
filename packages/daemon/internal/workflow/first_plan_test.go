@@ -42,9 +42,9 @@ func firstPhaseRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 // 0; and an issue whose group runs the default steps, whose owner's plan is passed over. Each row
 // also names the phase both must reach, so a rule both read wrong fails it too.
 //
-// The control: a choice of the first step that reads its sources in another order than admission
-// (the owner's newest plan before the plan of the run's own generation) fails the rows whose own
-// generation's plan and newest owner's plan start apart.
+// The control: a first step that takes the project's default steps without reading the plans in
+// force (record.ReadFirstPlan), where admission reads the plan, fails each row that gives a plan.
+// The order of the rule's sources is record's FirstPlan test's to hold.
 func TestAdmissionReadsThePhaseTheFirstStepStartsIn(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"

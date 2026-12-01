@@ -101,7 +101,7 @@ func (v PlanVersion) Givers() []claim.Token {
 // GivenByOwner says whether a giver of version (PlanVersion.Givers) is an architect of issue's tree
 // now, as store reads the tree (ArchitectOfTree): the one rule by which a version is its owners'.
 // A default plan has no giver and is nobody's. Each reader of an owner's plans judges by it through
-// the store its caller hands (GivenByEarlierOwners, OwnersNewestPlan, PlansOfEarlierOwners,
+// the store its caller hands (GivenByEarlierOwners, ReadFirstPlan, PlansOfEarlierOwners,
 // PlansOfOwners), so the workflow, which hands its own store, judges a give of a plan and the first
 // step of a run by the one tree the routes read too.
 func GivenByOwner(ctx context.Context, store Store, tx pgx.Tx, version PlanVersion, issue Issue) (bool, error) {
@@ -796,7 +796,7 @@ const inForce = `source = 'owner' and issue = $1
 // issue, and each copy a carry wrote to a later generation (CarryPlan) among them, in the order
 // they were given (PlanVersion.GivenAt, the first give of the giver the store added last), and of
 // two given at one moment the earlier generation's first. A default plan is nobody's, so none is
-// among them. It judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge
+// among them. It judges no giver: ReadFirstPlan, PlansOfEarlierOwners and PlansOfOwners judge
 // each version through the store their caller hands (GivenByOwner).
 func (s *Postgres) PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error) {
 	rows, err := tx.Query(ctx, "select "+planVersionColumns+` from issue_plans where `+inForce+`
@@ -809,29 +809,6 @@ func (s *Postgres) PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([
 		return nil, fmt.Errorf("read the plans in force of %s: %w", issue, err)
 	}
 	return given, nil
-}
-
-// OwnersNewestPlan is the newest plan in force that an owner of issue gave, of any generation
-// (Store.PlansInForce), generation 0 among them, which holds a plan given before the daemon
-// recorded the issue: the latest given of which a giver is an architect of the issue's tree now,
-// as store reads the tree (GivenByOwner), and of two given at one moment the later generation's.
-// nil where no owner gave a plan that is in force. The versions are read, and their rows closed,
-// before each giver is judged, since a transaction runs one statement at a time.
-func OwnersNewestPlan(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (*StoredPlan, error) {
-	given, err := store.PlansInForce(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	for _, version := range slices.Backward(given) {
-		owner, err := GivenByOwner(ctx, store, tx, version, issue)
-		if err != nil {
-			return nil, fmt.Errorf("read the newest plan an owner gave for %s: %w", issue.Key, err)
-		}
-		if owner {
-			return store.Plan(ctx, tx, issue.Key, version.Generation)
-		}
-	}
-	return nil, nil
 }
 
 // PlansOfEarlierOwners is each plan in force of issue (Store.PlansInForce) that only earlier owners
@@ -884,7 +861,7 @@ type PlanInForce struct {
 
 // FirstStepsInForce is the version in force of each generation of each issue of keys, whatever its
 // source, with the role of its task's first step, in one read: each issue's in the order
-// OwnersNewestPlan judges them, the latest given first and, of two given at one moment, the later
+// FirstPlan judges them, the latest given first and, of two given at one moment, the later
 // generation's. A generation with no plan rows is none of them. A plan of this release holds one
 // task (StoredPlan.Task), so the first step of the first task by id is the first step of the task
 // its run walks. It is apart from PlansInForce, which reads one issue's owners' versions alone,
@@ -925,8 +902,8 @@ func (s *Postgres) FirstStepsInForce(ctx context.Context, tx pgx.Tx, keys []stri
 // GivenByEarlierOwners). An issue whose experiment group runs the project's default steps
 // (takesNoPlan) takes no plan an owner gave, so only its own generation's plan of another source
 // stands, else the default steps. Any other issue takes the plan in force of its own generation,
-// else the newest plan in force an owner of the issue gave, of any generation (OwnersNewestPlan),
-// else the default steps. byOwner is asked only of an owner's version that can change the answer:
+// else the newest plan in force an owner of the issue gave, of any generation, else the default
+// steps. byOwner is asked only of an owner's version that can change the answer:
 // the own generation's, and, where that one is not taken, each other one in order until an owner's
 // is found, none of them where the issue takes no plan an owner gave.
 func FirstPlan(inForce []PlanInForce, generation uint64, takesNoPlan bool, byOwner func(PlanVersion) (bool, error)) (PlanInForce, bool, error) {
@@ -958,6 +935,26 @@ func FirstPlan(inForce []PlanInForce, generation uint64, takesNoPlan bool, byOwn
 		}
 	}
 	return PlanInForce{}, false, nil
+}
+
+// ReadFirstPlan is the plan the first step of a run of issue at its generation walks, read in tx:
+// FirstPlan over the issue's plans in force (Store.FirstStepsInForce), an owner's version judged by
+// GivenByOwner, the one reading of that plan, which the step takes (workflow's planFirstStep) and a
+// stop of a task before that step names the tasks of (workflow's taskStopped). nil where the run
+// takes the project's default steps. takesNoPlan is whether the issue's experiment group runs the
+// default steps, which this package cannot read.
+func ReadFirstPlan(ctx context.Context, store Store, tx pgx.Tx, issue Issue, takesNoPlan bool) (*StoredPlan, error) {
+	inForce, err := store.FirstStepsInForce(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	taken, takes, err := FirstPlan(inForce, issue.Generation, takesNoPlan, func(version PlanVersion) (bool, error) {
+		return GivenByOwner(ctx, store, tx, version, issue)
+	})
+	if err != nil || !takes {
+		return nil, err
+	}
+	return store.Plan(ctx, tx, issue.Key, taken.Version.Generation)
 }
 
 // ReadFirstPhases is the phase the run of each issue of issues starts in, by key, for each issue

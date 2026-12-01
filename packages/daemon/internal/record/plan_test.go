@@ -346,13 +346,14 @@ func TestAPlanTaskKeepsItsParentAcrossAWriteAndACarry(t *testing.T) {
 	})
 }
 
-// The owners' newest plan is the newest plan in force that an owner of the issue gave, in any
-// generation, the generation 0 of a plan given before the daemon recorded the issue among them.
-// An owner is an architect of the issue's tree now (ArchitectOfTree): a plan another tree's
-// architect gave is not an owner's, however new, until that architect's issue is a member of the
-// tree, and neither is a plan of the default steps, which nobody gave. An issue of a tree whose
-// architects gave none has none.
-func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
+// The first plan of a run at a generation that holds no plan of its own is the newest plan in force
+// that an owner of the issue gave, in any generation, the generation 0 of a plan given before the
+// daemon recorded the issue among them (ReadFirstPlan). An owner is an architect of the issue's
+// tree now (ArchitectOfTree): a plan another tree's architect gave is not an owner's, however new,
+// until that architect's issue is a member of the tree, and neither is a plan of the default steps
+// of another generation, which nobody gave. An issue of a tree whose architects gave none walks the
+// default steps.
+func TestTheFirstPlanOfARunReadsOnlyAnOwnersGift(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
@@ -368,28 +369,30 @@ func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
 	})
 	newest := func(t *testing.T, issue Issue) *StoredPlan {
 		t.Helper()
+		run := issue
+		run.Generation = 3
 		var got *StoredPlan
 		inTx(t, st, func(tx pgx.Tx) {
 			var err error
-			got, err = OwnersNewestPlan(ctx, NewStore(), tx, issue)
+			got, err = ReadFirstPlan(ctx, NewStore(), tx, run, false)
 			must(t, err)
 		})
 		return got
 	}
 
 	if got, want := newest(t, issue), storedOf(given, givenTasks, givenSteps); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the owners' newest plan = %#v, want the one the root's architect gave at generation 0: %#v", got, want)
+		t.Fatalf("the first plan of a run at generation 3 = %#v, want the one the root's architect gave at generation 0: %#v", got, want)
 	}
 	member := issueFixture("LEGION-300")
 	member.Tree = planIssue
 	inTx(t, st, func(tx pgx.Tx) { must(t, NewStore().PutIssue(ctx, tx, member)) })
 	if got, want := newest(t, issue), storedOf(another, anotherTasks, anotherSteps); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the owners' newest plan with LEGION-300 a member = %#v, want the one its sub-architect gave at generation 1: %#v", got, want)
+		t.Fatalf("the first plan with LEGION-300 a member = %#v, want the one its sub-architect gave at generation 1: %#v", got, want)
 	}
 	elsewhere := issue
 	elsewhere.Tree = "LEGION-400"
 	if got := newest(t, elsewhere); got != nil {
-		t.Fatalf("the owners' newest plan of %s in tree LEGION-400 = %#v, want none: no architect of that tree gave one", planIssue, got)
+		t.Fatalf("the first plan of %s in tree LEGION-400 = %#v, want none: no architect of that tree gave one", planIssue, got)
 	}
 }
 

@@ -3381,12 +3381,12 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		}
 		end = owners
 	case endsByWorkersVerdict(*issue, w, pr):
-		commit, refusal := reviewedCommitAt(*issue, fact.Requester, pr, fact.By, fact.Commit, true, fact.CommitRequired, true, string(actBackwardMove),
-			landedHere(*issue, pr))
+		end = reviewEnd{named: fact.Commit, required: fact.CommitRequired, act: string(actBackwardMove), direct: true, worker: true}
+		commit, refusal := reviewedCommitAt(*issue, fact.Requester, pr, fact.By, fact.Commit, end, landedHere(*issue, pr))
 		if refusal != nil {
 			return intake.Result{Refusal: refusal}, nil
 		}
-		end = reviewEnd{commit: commit, named: fact.Commit, required: fact.CommitRequired, act: string(actBackwardMove), worker: true}
+		end.commit = commit
 	}
 	if refusal, err := e.recordOwnersReview(ctx, tx, *issue, w, end); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
@@ -3414,6 +3414,9 @@ type reviewEnd struct {
 	required bool
 	// act is the call that ends the step, as a refusal names it.
 	act string
+	// direct says the end is a sign_off or a request_backward_move, whose commit is optional, and not
+	// the owner's report by complete_step, which names it wherever the step stands.
+	direct bool
 	// owner says the caller is the owner (record.OwnerClaim), which can also end its step by
 	// complete_step; an architect above signs off and moves back but reports no step of the owner's.
 	owner bool
@@ -3442,11 +3445,12 @@ func ownersEnd(issue record.Issue, w Walk, pr *record.PullRequest, by claim.Toke
 	if waits := ownersStepWaits(issue, w, pr, by, act); waits != nil {
 		return reviewEnd{}, intake.Result{Refusal: waits, Unspent: true}, false
 	}
-	recorded, refusal := ownersCommitAt(issue, w, pr, by, commit, direct, required, act)
+	end = reviewEnd{required: required, act: act, direct: direct, owner: record.IsOwnerClaim(issue, by)}
+	recorded, refusal := ownersCommitAt(issue, w, pr, by, commit, end)
 	if refusal != nil {
 		return reviewEnd{}, intake.Result{Refusal: refusal}, false
 	}
-	end = reviewEnd{commit: recorded, required: required, act: act, owner: record.IsOwnerClaim(issue, by)}
+	end.commit = recorded
 	if direct {
 		end.named = commit
 	} else {
@@ -3559,13 +3563,12 @@ func endsByWorkersVerdict(issue record.Issue, w Walk, pr *record.PullRequest) bo
 // where "" records the commit the step's task gave its agent to read), or the refusal of the end,
 // which records nothing. It is the one rule of both such ends: the owner's end of a review step of
 // its own (ownersCommitAt) and a worker's own request_backward_move of a review step that ends by
-// its verdict (backward, endsByWorkersVerdict), told apart by worker, which the refusal's words
-// read. by is the claim that ends the step and commit the commit the end names; direct says the
-// end is a sign_off or a request_backward_move (act), whose commit is optional, and not the owner's
-// report by complete_step, which names it wherever the step stands; required says the caller's
-// claim is on the contract that added that field (intake.SignOff.CommitRequired); landed is the
-// head a merge forward landed while the step ran, "" for none, as the caller read it for its step
-// (waitedLanding for the owner's, landedHere for a worker's).
+// its verdict (backward, endsByWorkersVerdict), told apart by end.worker, which the refusal's
+// words read. by is the claim that ends the step and commit the commit the end names; end is the
+// end as its caller built it before the commit is judged, whose direct, required, worker and act
+// this reads (reviewEnd); landed is the head a merge forward landed while the step ran, "" for
+// none, as the caller read it for its step (waitedLanding for the owner's, landedHere for a
+// worker's).
 //
 //   - A commit that names the head a merge forward of the record replaced is refused as every
 //     completion at a replaced head is (mergedForwardRefusal, HANDOFF_HEAD_MERGED_FORWARD), its
@@ -3579,8 +3582,9 @@ func endsByWorkersVerdict(issue record.Issue, w Walk, pr *record.PullRequest) bo
 //   - Elsewhere the report's commit is the one recorded, and a direct end records the step's one
 //     source, the commit it names only where that source holds none (recordOwnersReview,
 //     reviewEnd.named).
-func reviewedCommitAt(issue record.Issue, role claim.Role, pr *record.PullRequest, by claim.Token, commit string, direct, required, worker bool, act, landed string,
+func reviewedCommitAt(issue record.Issue, role claim.Role, pr *record.PullRequest, by claim.Token, commit string, end reviewEnd, landed string,
 ) (string, *intake.Refusal) {
+	direct, required, worker, act := end.direct, end.required, end.worker, end.act
 	if commit != "" {
 		if fence, fenced := mergedForwardRefusal(issue, role, by, issue.Phase, commit, pr); fenced {
 			if direct {

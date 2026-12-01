@@ -13,6 +13,9 @@ import (
 // whose group runs the default steps takes only its own generation's plan of another source than
 // an owner's. The judge of a giver is asked only of a version that can change the answer, and its
 // error ends the choice. The versions come the latest given first, as FirstStepsInForce reads them.
+//
+// The control: the newest plan an owner gave read before the plan of the run's own generation
+// fails the first row, whose newest owner's plan is of generation 0.
 func TestFirstPlanTakesItsOwnGenerationThenTheNewestOwnersThenTheDefaultSteps(t *testing.T) {
 	t.Parallel()
 	const owner, earlier claim.Token = "owner", "earlier"

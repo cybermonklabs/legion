@@ -3452,7 +3452,7 @@ type Store interface {
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 	// PlansInForce is each owner's version of issue's plan that is the plan in force of its
 	// generation, generation 0 and each carried copy included, in the order they were given. It
-	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
+	// judges no giver: ReadFirstPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
 	// the store their caller hands (GivenByOwner).
 	PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error)
 	// FirstStepsInForce is the version in force of each generation of each issue of keys, whatever

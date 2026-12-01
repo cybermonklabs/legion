@@ -17,9 +17,12 @@ import (
 // complete_step until the daemon tells it again (record.OwnersStepWaits). Each end drops the
 // owner-step of step 2's run still queued and queues one in its place, whose task says that the
 // merge forward ended without landing, the state the pull request is in, and the head the step
-// goes on at, and the issue stands at step 2 as it stood.
+// goes on at, and the issue stands at step 2 as it stood. A merge at a head the merge forward's push
+// moved the pull request to, whose synchronize the daemon never read, tells the step to go on at
+// that head, the merged code, and names it as the landed head.
 //
-// The control: an end by the merge that tells nothing (tellWaitingStepAgain answering at once for a
+// The controls: the merge at a moved head told to go on at the head the ask waited at fails the
+// last row; an end by the merge that tells nothing (tellWaitingStepAgain answering at once for a
 // merged pull request) leaves the owner-step of the step's start as the last one, which names no
 // end of the ask.
 func TestAMergeForwardThatEndsWithItsPullRequestTellsTheOwnersWaitingStepAgain(t *testing.T) {
@@ -28,9 +31,13 @@ func TestAMergeForwardThatEndsWithItsPullRequestTellsTheOwnersWaitingStepAgain(t
 		name  string
 		end   intake.Fact
 		state record.PullRequestState
+		// at is the head the step is told to go on at, the head the ask waited at where "".
+		at string
 	}{
 		{name: "closed unmerged", end: intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42}, state: record.PullRequestClosed},
 		{name: "merged", end: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, state: record.PullRequestMerged},
+		{name: "merged at the head the merge pushed", end: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: "head-forward"},
+			state: record.PullRequestMerged, at: "head-forward"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -57,11 +64,15 @@ func TestAMergeForwardThatEndsWithItsPullRequestTellsTheOwnersWaitingStepAgain(t
 			if again.Role != claim.RoleReviewer || again.Phase != phase.Reviewing {
 				t.Fatalf("the owner-step told again = %+v, want the reviewer's step at reviewing", again)
 			}
-			for _, want := range []string{
+			wants := []string{
 				"the merge of " + asked.Base + " forward onto head " + asked.Head + " of pull request sjawhar/legion#42 ended without landing",
 				"pull request #42 is " + string(tc.state),
 				"it goes on now at head " + asked.Head,
-			} {
+			}
+			if tc.at != "" {
+				wants = []string{"it goes on now at head " + tc.at, "name head " + tc.at + " as the commit you read"}
+			}
+			for _, want := range wants {
 				if !strings.Contains(again.Reason, want) {
 					t.Fatalf("the owner-step told again reads %q, want it to hold %q", again.Reason, want)
 				}

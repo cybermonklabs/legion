@@ -136,13 +136,11 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	inForce, err := e.store.FirstStepsInForce(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return err
-	}
-	taken, takes, err := record.FirstPlan(inForce, issue.Generation, takesNoPlan(group), func(version record.PlanVersion) (bool, error) {
-		return record.GivenByOwner(ctx, e.store, tx, version, issue)
-	})
+	noPlan := takesNoPlan(group)
+	// The plan taken is read before the pass-overs: FirstPlan takes no version that either deletes,
+	// since passOverEarlierOwners deletes only versions no owner gave, and passOverOwners runs only
+	// where the group takes no owner's plan.
+	stored, err := record.ReadFirstPlan(ctx, e.store, tx, issue, noPlan)
 	if err != nil {
 		return err
 	}
@@ -150,19 +148,11 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	var owners []record.PlanVersion
-	if takesNoPlan(group) {
-		if owners, err = e.passOverOwners(ctx, tx, issue); err != nil {
+	if noPlan {
+		owners, err := e.passOverOwners(ctx, tx, issue)
+		if err != nil {
 			return err
 		}
-	}
-	var stored *record.StoredPlan
-	if takes {
-		if stored, err = e.store.Plan(ctx, tx, issue.Key, taken.Version.Generation); err != nil {
-			return err
-		}
-	}
-	if takesNoPlan(group) {
 		// The group's one notice tells the earlier owners' versions with its owner's, so the plans of
 		// earlier owners go to tellNotTaken and none to tellPassedOver, whose text offers register_plan.
 		if err := e.takeFirstPlan(ctx, tx, issue, stored, nil, steps); err != nil {

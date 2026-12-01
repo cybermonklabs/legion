@@ -154,6 +154,12 @@ func (e *Engine) tellWaitingStepAgain(ctx context.Context, tx pgx.Tx, issue reco
 	if pr.MergeForward.Head == asked.Head {
 		landed = pr.MergeForward.Landed
 	}
+	// A pull request that merged at a head the merge's push moved it to, where that push's
+	// synchronize came after the merge or never came, records that head and no landing: the step goes
+	// on at the head that merged, not at the one the merge replaced.
+	if landed == "" && pr.State == record.PullRequestMerged && pr.HeadSHA != "" && pr.HeadSHA != asked.Head {
+		landed = pr.HeadSHA
+	}
 	task, err := e.toldAgainTask(ctx, tx, issue, w, step, asked, *pr, landed)
 	if err != nil {
 		return err
@@ -256,17 +262,16 @@ func waitedLanding(issue record.Issue, w Walk, pr *record.PullRequest) string {
 // ownersCommitAt is the commit an end of the owner's review step issue stands at on w records as
 // that step's reviewed commit, or the refusal of the end, which records nothing: the one rule of
 // that commit (reviewedCommitAt), at the head a merge forward landed while the step waited for it
-// (waitedLanding). commit is the commit the end names; direct says the end is the owner's own
-// sign_off or request_backward_move (act) and not its report by complete_step; required says the
-// caller's claim is on the contract that added that field (intake.SignOff.CommitRequired). An end
+// (waitedLanding). commit is the commit the end names, and end the end as ownersEnd built it, whose
+// direct, required and act reviewedCommitAt reads. An end
 // of a step of the owner's of another type, and one of no step of the owner's, records commit as
 // it is named.
-func ownersCommitAt(issue record.Issue, w Walk, pr *record.PullRequest, by claim.Token, commit string, direct, required bool, act string) (string, *intake.Refusal) {
+func ownersCommitAt(issue record.Issue, w Walk, pr *record.PullRequest, by claim.Token, commit string, end reviewEnd) (string, *intake.Refusal) {
 	step, ok := ownersStep(w, issue)
 	if !ok || step.typ != plan.TypeReview {
 		return commit, nil
 	}
-	return reviewedCommitAt(issue, claim.Role(step.role), pr, by, commit, direct, required, false, act, waitedLanding(issue, w, pr))
+	return reviewedCommitAt(issue, claim.Role(step.role), pr, by, commit, end, waitedLanding(issue, w, pr))
 }
 
 // openAskAgent is the claim the merge forward pr holds open was asked of
