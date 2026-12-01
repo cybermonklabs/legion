@@ -133,7 +133,7 @@ export interface HeldSendOutcome {
 
 /** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
  *  caches it is named by its own request. */
-function refreshAfter(client: QueryClient, { anchor, owner }: SentRequest): void {
+function refreshAfter(client: QueryClient, { anchor, kind, owner, replyTo }: SentRequest): void {
   if (owner.kind === "session") {
     void client.invalidateQueries({ queryKey: agentMessagesQuery(owner.sessionId).queryKey });
     return;
@@ -149,6 +149,9 @@ function refreshAfter(client: QueryClient, { anchor, owner }: SentRequest): void
     // The Conversation lists the issue's messages itself, so a message the reader just wrote is
     // a new card in that list; a comment is one already, through the issue's comments above.
     void client.invalidateQueries({ queryKey: ["issue-messages", owner.issueKey] });
+    if (kind === "ask" || replyTo?.parentKind === "ask") {
+      void client.invalidateQueries({ queryKey: ["asks", owner.issueKey] });
+    }
   } else {
     void client.invalidateQueries({ queryKey: ["artifact", owner.artifactId] });
     void client.invalidateQueries({ queryKey: ["project", owner.project, "artifacts"] });
