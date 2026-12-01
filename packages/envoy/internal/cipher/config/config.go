@@ -719,6 +719,20 @@ type Config struct {
 	// authenticates none of the routes a service calls as itself: serviceAuth refuses it
 	// 403 PERSON_ACCOUNT.
 	ServiceLogins map[string]string
+	// BROKER_SERVICE_ENROLLERS: the services whose logins may enrol, and end, the pods of another
+	// service, whitespace-separated <enroller service>=<pod service> entries, such as
+	// legion-daemon=legion-worker. A token login of service E (BROKER_SERVICE_LOGINS) enrols and
+	// ends a pod whose account BROKER_SERVICES binds to service S where S is E, as with the setting
+	// unset, or where an entry lists E=S (enroll.Service.launches). Keyed by the enroller service,
+	// each answering the pod services its entries list, in the order given. Refused at start,
+	// naming the entry: one not of that form, an E that no BROKER_SERVICE_LOGINS entry logs in as,
+	// and an S that no BROKER_SERVICES entry binds an account to. E is read from the logins and not
+	// from BROKER_SERVICES, since a launcher's service need own no pod account: Legion's worker
+	// split binds its workers' accounts to legion-worker and no account to legion-daemon, the
+	// service its daemon logs in as. An entry given twice is one pair. A person's pod login
+	// (BROKER_POD_OPERATORS) enrols its own pod alone, whatever this lists. Unset or empty, each
+	// login enrols and ends only the pods of its own service.
+	ServiceEnrollers map[string][]string
 	// BROKER_POD_REGISTRARS: who may register which pods at POST /v1/oauth/exchange/pod-sessions,
 	// whitespace-separated <registrar account>=<pod account> entries, such as
 	// system:serviceaccount:legion-system:legion-daemon-legion=system:serviceaccount:legion:legion-worker,

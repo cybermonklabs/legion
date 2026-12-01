@@ -362,6 +362,10 @@ type Service struct {
 	// requests.Machine reads the same setting to decide whether an enrolled pod is that service's.
 	// Unset, a token login enrols its own pod alone.
 	ServicesByAccount map[string]string
+	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS: each service a token login logs in as,
+	// answering the services whose pods (BROKER_SERVICES) that login may enrol and end beside its
+	// own (launches). Unset, a login launches only the pods of its own service.
+	ServiceEnrollers map[string][]string
 	// VMServicesByAccount is BROKER_VM_SERVICES, keyed by a Google service account's email: the
 	// service the machines of that account are listed as. AuthenticateLauncher reads it for
 	// every credential the token exchange minted for a machine, which keeps that credential

@@ -915,3 +915,93 @@ func TestASlotIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 		t.Fatalf("enrollments written by refused creates = %d (%v), want none", n, err)
 	}
 }
+
+// TestADaemonLoginEnrolsItsWorkerPods pins BROKER_SERVICE_ENROLLERS at an enrolment, on the
+// settings Legion's worker split leaves: BROKER_SERVICES binds the workers' account to
+// legion-worker and no account to legion-daemon, the service the daemon's login logs in as. With
+// the setting unset, or empty, the daemon's login enrols no worker pod (ErrPodNotLaunched): a
+// login launches only the pods of its own service, as before. With legion-daemon=legion-worker
+// it enrols one, and the enrollment records the account the pod's token proved. It is still
+// refused a pod of legion-cache, a service BROKER_SERVICES binds that the setting does not list
+// for legion-daemon, and a pod of an account no setting binds, so the setting admits the pairs it
+// lists and no other.
+func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
+	const cachePodAccount = "system:serviceaccount:legion:legion-cache"
+	r := newPodRig(t)
+	r.svc.ServiceLogins = map[string]string{launcherAccount: "legion-daemon"}
+	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker", cachePodAccount: "legion-cache"}
+	daemon := r.login(t, launcherAccount, "pod-uid-daemon")
+
+	for _, control := range []struct {
+		name      string
+		enrollers map[string][]string
+	}{
+		{name: "unset"},
+		{name: "empty", enrollers: map[string][]string{}},
+	} {
+		r.svc.ServiceEnrollers = control.enrollers
+		podUID := "pod-uid-worker-" + control.name
+		if enr, err := r.enrollSession(t, daemon, workerPodAccount, podUID, "worker-"+control.name); !errors.Is(err, ErrPodNotLaunched) {
+			t.Fatalf("Create(a worker pod under the daemon's login, the setting %s) = %+v, %v; want ErrPodNotLaunched", control.name, enr, err)
+		}
+	}
+
+	r.svc.ServiceEnrollers = map[string][]string{"legion-daemon": {"legion-worker"}}
+	enr, err := r.enrollSession(t, daemon, workerPodAccount, "pod-uid-worker", "worker-g1")
+	if err != nil || enr.Subject == nil || *enr.Subject != workerPodAccount {
+		t.Fatalf("Create(a worker pod under the daemon's login, legion-daemon=legion-worker listed) = %+v, %v; want it enrolled with subject %s", enr, err, workerPodAccount)
+	}
+	for i, account := range []string{cachePodAccount, strangerPodAccount} {
+		podUID := "pod-uid-unlisted-" + string(rune('a'+i))
+		if enr, err := r.enrollSession(t, daemon, account, podUID, "unlisted-"+string(rune('a'+i))); !errors.Is(err, ErrPodNotLaunched) {
+			t.Errorf("Create(a %s pod under the daemon's login, legion-daemon=legion-worker listed) = %+v, %v; want ErrPodNotLaunched", account, enr, err)
+		}
+	}
+}
+
+// TestADaemonLoginEndsTheWorkerPodsItEnrolled pins BROKER_SERVICE_ENROLLERS at a revoke: a pod a
+// login enrols under the setting is a pod it ends, since launches is the one lookup Create and
+// sameLauncher both read. On the per-pod schema (newPerPodRig) a replaced daemon pod holds a
+// credential of its own, so its end of a worker pod its predecessor enrolled goes through
+// sameLauncher, and with legion-daemon=legion-worker listed it ends that pod at once. Another
+// service's login, which the setting lists for nothing, enrols no worker pod (ErrPodNotLaunched)
+// and ends none (ErrNotEnrollingCredential), leaving it live. The two negative controls it
+// catches: a launches that reads the setting at an enrolment but not in sameLauncher (the second
+// login's end is refused), and a launches that admits any pair (the other-launcher login enrols
+// the worker pod).
+func TestADaemonLoginEndsTheWorkerPodsItEnrolled(t *testing.T) {
+	r := newPerPodRig(t)
+	ctx := context.Background()
+	r.svc.ServiceLogins = map[string]string{launcherAccount: "legion-daemon", otherLauncherAccount: "other-launcher"}
+	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker"}
+	r.svc.ServiceEnrollers = map[string][]string{"legion-daemon": {"legion-worker"}}
+
+	first := r.login(t, launcherAccount, "pod-uid-daemon-1")
+	worker, err := r.enrollSession(t, first, workerPodAccount, "pod-uid-worker", "worker-g1")
+	if err != nil {
+		t.Fatalf("Create(a worker pod under the daemon's first login) = %v", err)
+	}
+	id := worker.ID.String()
+
+	other := r.login(t, otherLauncherAccount, "pod-uid-other")
+	if enr, err := r.enrollSession(t, other, workerPodAccount, "pod-uid-worker-other", "worker-g2"); !errors.Is(err, ErrPodNotLaunched) {
+		t.Fatalf("Create(a worker pod under the other-launcher login) = %+v, %v; want ErrPodNotLaunched", enr, err)
+	}
+	if err := r.svc.Revoke(ctx, other, id, "launcher:"+other.ID.String()); !errors.Is(err, ErrNotEnrollingCredential) {
+		t.Fatalf("Revoke(the daemon's worker pod, by the other-launcher login) = %v, want ErrNotEnrollingCredential", err)
+	}
+	if r.revoked(t, id) {
+		t.Fatalf("enrollment %s ended, want it untouched by the other-launcher login", id)
+	}
+
+	second := r.login(t, launcherAccount, "pod-uid-daemon-2")
+	if second.ID == first.ID {
+		t.Fatalf("the second daemon pod's credential = %s, the first's: the row needs a credential of its own so the end goes through sameLauncher", second.ID)
+	}
+	if err := r.svc.Revoke(ctx, second, id, "launcher:"+second.ID.String()); err != nil {
+		t.Fatalf("the second daemon pod ends the worker pod its predecessor enrolled: %v", err)
+	}
+	if !r.revoked(t, id) {
+		t.Fatalf("enrollment %s is still live, want it ended by the second daemon pod", id)
+	}
+}
