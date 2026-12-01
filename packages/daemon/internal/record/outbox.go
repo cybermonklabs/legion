@@ -1221,15 +1221,8 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
 // says which architect is told, and for which claim none.
 //
-// A branch-refused notice names an issue whose branch create GitHub refused for good: its Role is
-// the issue's architect, and its Reason names the branch, the refusal's kind and the create's
-// error, with GitHub's answer quoted as data. It is told once for each generation of the issue,
-// the generation the refused create served (the daemon's branchRefusedNotice, Store.RefuseBranch):
-// a second refused create of the generation, and one run again after a restart, tell nobody. The
-// issue's roles start without the branch, so their first push must create it, and a later create
-// GitHub takes clears the refusal (Store.ClearBranchRefusals). No architect inside the tree acts
-// on it; the owning architect reads it and asks a person to fix the refusal, which the notice
-// names by its kind.
+// A branch-refused notice names an issue whose branch create GitHub refused for good
+// (validNoticeKinds says every meaning it carries).
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"
@@ -3875,6 +3868,16 @@ func designReview(decision DecisionKind) bool {
 // where the store refused the write itself — before it sent a statement, or as a retirement over
 // another delivery in the claim's row — and says what the architect and the controller do. No
 // earlier release decodes it, so a rollback deletes its unsent rows first.
+//
+// `branch-refused` names an issue whose branch create GitHub refused for good: its Role is the
+// issue's architect, and its Reason names the branch, the refusal's kind and the create's error,
+// with GitHub's answer quoted as data. It is told once for each generation of the issue, the
+// generation the refused create served (internal/daemon's branchRefusedNotice, Store.RefuseBranch):
+// a second refused create of the generation, and one run again after a restart, tell nobody. The
+// issue's roles start without the branch, so their first push must create it, and a later create
+// that ends with no error clears the refusal, the branch made or found standing
+// (Store.ClearBranchRefusals). No architect inside the tree acts on it; the owning architect reads
+// it and asks a person to fix the refusal, which the notice names by its kind.
 //
 // The three basis notices (basisNoticeKinds) are of a root's design-gate step on an ancestor's
 // approval (dispatch://INFRA-3320): `basis-ended` tells a root's architect that its step's wait on

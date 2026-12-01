@@ -442,7 +442,8 @@ Check, in order:
 
    `legion state` lists the refusal in its `refused issue branches` block. Fix what GitHub names,
    such as the implement App's permissions or a ruleset on `legion/*` branches. The issue's next
-   branch row then creates the branch and clears the refusal from `legion state`.
+   branch row then clears the refusal from `legion state`, the branch it makes or one the roles'
+   first push made already standing.
 6. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing
    and asks the holder, on the root, to release it or take the issue back; the tree keeps its slot

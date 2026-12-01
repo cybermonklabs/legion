@@ -1001,11 +1001,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return permanent
 	case record.OutboxKindIssueBranch:
 		// Permanent where GitHub, or the deployment's rules, refused the create in a way a retry
-		// meets again (ghbranch's refusalKind lists them): a 403 that is no rate limit, a 404, a
-		// 409 or a 422 of either the base read or the create, a base ref that names no commit, and
-		// a branch name the rules match. A rate limit, a 5xx, a 401, a token the daemon could not
-		// mint and a GitHub that answered nothing carry no refusal, and the row retries on its
-		// backoff.
+		// meets again (ghbranch.PermanentRefusal).
 		_, permanent := ghbranch.PermanentRefusal(err)
 		return permanent
 	case record.OutboxKindDesignGatesPublish:
@@ -1058,9 +1054,11 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 // start waiting for its tree to run again (childArchitectFirstStart), which a person's move of the
 // tree or of the child ends rather than an operator, and then for the branch row a re-admission
 // queued for the child (startRoot), whose own failures that row logs, a delivery row waiting for a
-// launch the wake pacing parked (parkedWait), which that launch's turn ends, and a role message a
+// launch the wake pacing parked (parkedWait), which that launch's turn ends, a role message a
 // pause held waiting for the role a pause stopped to hold its topic (roleMessage's wait on
-// notify.ErrNoHolder), which the role's return or an end of its debt ends (heldMessageOwed).
+// notify.ErrNoHolder), which the role's return or an end of its debt ends (heldMessageOwed), and a
+// notice held for an owning architect that is coming (noticeAnswered, architectComing), which the
+// queued start that brings the architect back ends.
 func routineWait(err error) bool {
 	var routine interface{ Routine() bool }
 	return errors.As(err, &routine) && routine.Routine()
@@ -5965,11 +5963,11 @@ func (r *outbox) phaseRow(ctx context.Context, issue string, role claim.Role) (r
 // ordering rule, record.Store.DueRows and ClaimRow), so a create GitHub fails holds back the
 // issue's roles, each attempt logged with GitHub's answer, until one passes. A refusal the same
 // create meets again ends the row instead, and tells its architect once (permanentRefusal,
-// finishRefused), so the roles start without the branch. A row whose create GitHub takes clears
-// the issue's refusals (record.Store.ClearBranchRefusals). A branch GitHub already has is no such
-// create (ghbranch.Create answers it not created), so a refusal of its create still stands. A row
-// of a generation the issue has left, or of a tree that lingers, finishes without acting: the
-// starts it held back act on neither.
+// finishRefused), so the roles start without the branch. A create that ends with no error clears
+// the issue's refusals (record.Store.ClearBranchRefusals), the branch made or found standing
+// ("Reference already exists"): GitHub then holds the branch under the issue's name. A row of a
+// generation the issue has left, or of a tree that lingers, finishes without acting: the starts it
+// held back act on neither.
 func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload record.IssueBranch) error {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -5988,18 +5986,15 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", issue.Tree)
 		return nil
 	}
-	created, err := r.createBranch(ctx, issue)
-	if err != nil {
+	if _, err := r.createBranch(ctx, issue); err != nil {
 		return fmt.Errorf("create the branch of %s, which its roles' starts wait for: %w", issue.Key, err)
-	}
-	if !created {
-		return nil
 	}
 	return r.branchWritten(ctx, issue.Key)
 }
 
 // branchWritten clears every refusal of issue's branch the record holds, in a transaction of its
-// own, once a row's create GitHub took: the state names no refusal of a branch Legion wrote since.
+// own, once a create of that branch ended with no error: GitHub holds the branch under the issue's
+// name, so the state names no refusal of it.
 func (r *outbox) branchWritten(ctx context.Context, issue string) error {
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.ClearBranchRefusals(ctx, tx, issue)

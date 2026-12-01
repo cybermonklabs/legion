@@ -143,19 +143,17 @@ func TestABranchRowCreatesTheBranchAtTheDefaultBranch(t *testing.T) {
 	}
 }
 
-// A refusal of the branch's create stands until a create of that branch GitHub takes: a create
-// GitHub takes clears it, and a create that writes nothing — a branch GitHub already has, which it
-// answers "Reference already exists" and takes no write of — leaves the refusal standing. The
-// control is the create, which clears it.
-func TestOnlyACreateGitHubTakesClearsTheBranchRefusal(t *testing.T) {
+// Every create of the issue's branch that ends with no error clears the issue's refusals, since
+// GitHub then holds the branch under the issue's name: the branch this create made, or one GitHub
+// already has, which it answers "Reference already exists" and takes no write of.
+func TestEveryCreateWithNoErrorClearsTheBranchRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		refs   map[string]string
-		clears bool
+		name string
+		refs map[string]string
 	}{
-		{name: "a create of a branch GitHub has", refs: map[string]string{"main": baseHead, issueBranchName: otherCommit}},
-		{name: "control: created", refs: map[string]string{"main": baseHead}, clears: true},
+		{name: "a branch GitHub already has", refs: map[string]string{"main": baseHead, issueBranchName: otherCommit}},
+		{name: "a branch this create makes", refs: map[string]string{"main": baseHead}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,8 +171,8 @@ func TestOnlyACreateGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 			if err := r.pool.QueryRow(context.Background(), `select count(*) from branch_refusals where issue = $1`, "LEGION-208").Scan(&left); err != nil {
 				t.Fatalf("count the refusals: %v", err)
 			}
-			if want := map[bool]int{true: 0, false: 1}[tc.clears]; left != want {
-				t.Fatalf("refusals of LEGION-208 after the row = %d, want %d", left, want)
+			if left != 0 {
+				t.Fatalf("refusals of LEGION-208 after the row = %d, want 0", left)
 			}
 		})
 	}

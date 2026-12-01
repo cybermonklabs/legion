@@ -247,17 +247,20 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	}
 	state := r.claimState(architect)
 	if ended := architectEnded(tree, state); ended != "" {
-		// An architect this daemon supervises no claim for may still be coming: its start can be
-		// queued, as a root's first start waits behind its branch row while that row's notice runs.
-		// Such a notice is held for it (errNoticeWaits), never finished as delivered to nobody. The
-		// claim is read once above and passed to both checks, so they judge one claim, and a start
-		// that makes its claim after that read is the second read's to see (architectComing).
+		// An architect whose claim has ended may still be coming: its start can be queued, as a
+		// root's first start waits behind its branch row while that row's notice runs, and a failed
+		// child architect starts again at its child's next phase start. Such a notice is held for
+		// it (errNoticeWaits), never finished as delivered to nobody. The claim is read once above
+		// and passed to both checks, so they judge one claim, and for a claim this daemon
+		// supervises none of, a start that makes its claim after that read is the second read's to
+		// see (architectComing).
 		coming, err := r.architectComing(ctx, tree, architect, state)
 		if err != nil {
 			return err
 		}
 		if coming {
-			return fmt.Errorf("%w: %s had no claim, and its start is queued or has just made it, for %s: %w", errNoticeWaits, architect, row.Issue, published)
+			return routineWaiting{err: fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
+				errNoticeWaits, architect, row.Issue, published)}
 		}
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
