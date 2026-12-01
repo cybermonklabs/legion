@@ -3,10 +3,11 @@
 // signed-in reader's page of the tab with the instrument that times it; the page's own live frames,
 // replayed into what each of its views holds, and the first payload's bytes split by frame, eval
 // item and member (splitPayload), each text's bytes on the wire counted by measure's `deflate`
-// (deflateWire); the server's debug lines, which time the server's
-// steps (its DISPATCH_LOG_LEVEL is debug under run.sh's `tab` in a split run, EVALBENCH_SPLIT=1);
-// and the database the bench's Postgres serves. paint.ts and recompute.ts are the two steps that
-// read it, run by evalbench/run.sh's `tab` command with bun.
+// (deflateWire); the server's log lines, which time the server's steps (LOGGED: the info lines
+// every run's server writes, and the debug lines of a split run's, whose DISPATCH_LOG_LEVEL is
+// debug under run.sh's `tab` with EVALBENCH_SPLIT=1) and its warnings and errors
+// (serverWarnings); and the database the bench's Postgres serves. paint.ts and recompute.ts are
+// the two steps that read it, run by evalbench/run.sh's `tab` command with bun.
 //
 // The split's instruments (each step's `--split 1`) explain a run's numbers and cost the page and
 // the server time of their own: a plain run, which judges every bound, runs none of them (the
@@ -72,20 +73,9 @@ export function numberOf(given: Map<string, string>, name: string, fallback: num
 /** Whether the step runs the split's instruments (`--split 1`; `--split 0` or none runs none): the
  *  page instrument's recording of the subscribes, the app's marks, the long tasks and the socket's
  *  opening (instrument), and the reads of the server's debug lines, which only a server at debug
- *  writes. */
+ *  writes: a split run's. Every run reads the server's info lines the log names (LOGGED). */
 export function splitOf(given: Map<string, string>): boolean {
   return switchOf(given, "split");
-}
-
-/** The server log a split run's step reads (`--server-log`), none where it names none; a plain run
- *  names none, since only a server at debug writes the lines it reads. */
-export function serverLogOf(given: Map<string, string>, split: boolean): string | undefined {
-  const serverLog = given.get("server-log");
-  if (serverLog !== undefined && !split)
-    throw new Error(
-      "--server-log is read by a split run alone (--split 1), whose server logs at debug"
-    );
-  return serverLog;
 }
 
 /** Whether a flag that is 1 or 0 is on (`--<name> 1`; `--<name> 0` or none is off). */
@@ -2863,17 +2853,22 @@ export class Replay {
 // ---------------------------------------------------------------------------------------------
 // The server's log lines
 
-/** The messages of the server's lines the steps read (cmd/dispatch/README.md, Logging): at debug,
- *  a page of the eval day-row refresher that read changes, a read of the change log by the live
- *  hub, a recompute of the hub, and a snapshot or delta a live socket wrote; and at info, the parts
- *  of a refresher pass of 100 ms or more (evals' refreshed.logSlow: its slowPass, a constant no
- *  setting of the server's moves, so a faster pass logs no parts). */
+/** The messages of the server's lines the steps read (cmd/dispatch/README.md, Logging). At info, in
+ *  every run: a page of the eval day-row refresher that read changes and ended 100 ms or more
+ *  after its pass began (evals' logPage; its slowPass), the parts of a refresher pass of 100 ms or
+ *  more (evals' refreshed.logSlow: the same slowPass, a constant no setting of the server's moves,
+ *  so a faster pass logs no parts), the parts of each settings rewrite the refresher ran (evals'
+ *  rewriteTimes.log), and a recompute of the live hub that ended 100 ms or more past its due
+ *  moment (api's slowRecompute, fixed as well). At debug, in a split run, every other page, a
+ *  read of the change log by the live hub, every other recompute of the hub, and a snapshot or
+ *  delta a live socket wrote. */
 export const LOGGED = {
   page: "dispatch: the eval day-row refresher read a page of changes",
   changes: "dispatch: delivery live hub read changes",
   recompute: "dispatch: delivery live hub timed a recompute",
   frame: "dispatch: live socket wrote a frame",
   slowPass: "dispatch: the eval day-row refresher's pass took 100 ms or more",
+  rewrote: "dispatch: the eval day-row refresher rewrote what a delivery settings change moved",
 } as const;
 
 /** One of slog's attributes in a line of its text form, `key=value` or `key="quoted value"`. */
@@ -2960,6 +2955,21 @@ export function passPartsText(line: Logged | null): string {
   return `[${parts.join(",")}]`;
 }
 
+/** A page line's settings rewrites on a trace line (the page ran them in its read of the changes,
+ *  evals' logPage): the rewrite's parts each as `<part>:<ms>`, in the line's order, for each
+ *  `rewrite_<part>_ms` that took more than 0 ms, total among them, `[<part>:<ms>,…]`; `none` where
+ *  no page line was matched or the page ran no rewrite (`rewrites` 0). */
+export function rewriteText(line: Logged | null): string {
+  if (line === null || (line.number("rewrites") ?? 0) === 0) return "none";
+  const parts = line
+    .keys()
+    .filter(
+      (key) => key.startsWith("rewrite_") && key.endsWith("_ms") && (line.number(key) ?? 0) > 0
+    )
+    .map((key) => `${key.slice("rewrite_".length, -"_ms".length)}:${line.number(key)}`);
+  return `[${parts.join(",")}]`;
+}
+
 /** How many bytes the server's log at path holds now, 0 where it does not exist yet: where a read
  *  of what the server logs from now on starts (serverLines). */
 export function logSize(path: string): number {
@@ -3002,6 +3012,54 @@ function unquote(value: string): string {
   } catch {
     return value.slice(1, -1);
   }
+}
+
+/** The most lines of the server's warnings and errors a step prints (serverWarningLines): a cut is
+ *  stated by the count line after them. */
+export const SERVER_WARNINGS_MAX = 200;
+
+/** A line of the server's log at WARN or ERROR, in slog's text form, which the log holds as the
+ *  server wrote it (`time=… level=WARN msg=…`, a level above or below a name as `WARN+2`): the
+ *  level is the attribute after the line's first, whatever a later attribute's text holds. */
+const WARNED = /^time=\S+ level=(?:WARN|ERROR)(?:[+-]\d+)?(?:\s|$)/;
+
+/** Every line of the server's log at path from byte `from` on that the server wrote at WARN or
+ *  ERROR, whole and in the order logged. A log that cannot be read throws, since a step that
+ *  printed none would read as a server that warned of nothing. */
+export async function serverWarnings(path: string, from: number): Promise<string[]> {
+  const text = await Bun.file(path).slice(from).text();
+  return text.split("\n").filter((line) => WARNED.test(line));
+}
+
+/** What a step prints of the warnings and errors its span wrote (serverWarnings): `SERVER <step>
+ *  <the line>` for each of the first SERVER_WARNINGS_MAX, then `SERVER <step> lines=<n>
+ *  printed=<m>`, how many there were and how many are printed above it, so a cut is never silent. */
+export function serverWarningLines(step: string, warned: readonly string[]): string[] {
+  const printed = warned.slice(0, SERVER_WARNINGS_MAX);
+  return [
+    ...printed.map((line) => `SERVER ${step} ${line}`),
+    `SERVER ${step} lines=${warned.length} printed=${printed.length}`,
+  ];
+}
+
+/** Prints, at the end of a step that ran a server, the warnings and errors its log at `path`
+ *  (`--server-log`) holds from byte `from` on, which is the span the step ran in (serverWarningLines);
+ *  nothing where the step names no log, a FAIL line where the log cannot be read. */
+export async function printServerWarnings(
+  step: string,
+  path: string | undefined,
+  from: number
+): Promise<void> {
+  if (path === undefined) return;
+  let warned: string[];
+  try {
+    warned = await serverWarnings(path, from);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    fail(`tab server warnings step=${step}: the server log ${path} cannot be read: ${why}`);
+    return;
+  }
+  for (const line of serverWarningLines(step, warned)) console.log(line);
 }
 
 /** The query of a view a page subscribed, as URL parameters: none where it names none. */

@@ -12,9 +12,11 @@
 // CPU profile of the first paint, recorded through the DevTools protocol (startProfile,
 // stopProfile), each frame placed in its source through a source map (sourceMapLookup,
 // sourceFileName, sourceMapsOf), its samples within the window summed by function and by source
-// file (profileOf), and its lines (profileLines), over a profile written by hand; and the
-// statements of most database time in a paint's reading (dbTopLines).
-import { describe, expect, test } from "bun:test";
+// file (profileOf), and its lines (profileLines), over a profile written by hand; the statements
+// of most database time in a paint's reading (dbTopLines); and the server's log lines, which every
+// run keeps (serverLines, slowPassOf, rewriteText) and whose warnings and errors every step
+// prints (serverWarnings, serverWarningLines, printServerWarnings).
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +43,7 @@ import {
   domAt,
   domLine,
   driverCpuLine,
+  exitStatus,
   framesIn,
   INBOX_DRAWN_MARK,
   type Instrumented,
@@ -63,6 +66,7 @@ import {
   passPartsText,
   payloadSplitLines,
   payloadTexts,
+  printServerWarnings,
   profileLines,
   profileOf,
   profileSpanLines,
@@ -70,6 +74,8 @@ import {
   readFrames,
   recomputedOf,
   recomputesWithin,
+  rewriteText,
+  SERVER_WARNINGS_MAX,
   type SectionPaint,
   type SourceLookup,
   type SourcePlace,
@@ -77,6 +83,8 @@ import {
   sectionsDrawn,
   sectionsPainted,
   serverLines,
+  serverWarningLines,
+  serverWarnings,
   slowPassOf,
   sourceFileName,
   sourceMapLookup,
@@ -1604,6 +1612,176 @@ describe("the refresher's slow passes", () => {
     );
     expect(passPartsText(slowPassOf(lines, T + 1000))).toBe("[settings:100,commit:20]");
     expect(passPartsText(null)).toBe("none");
+  });
+});
+
+describe("the server's warnings and errors, and the lines every run keeps", () => {
+  const T = Date.UTC(2026, 11, 1, 9, 0, 0, 0);
+  /** A line in slog's text form, as the server writes it. */
+  const logLine = (level: string, msg: string, attrs: Record<string, unknown> = {}) =>
+    [`time=${new Date(T).toISOString()}`, `level=${level}`, `msg=${JSON.stringify(msg)}`]
+      .concat(Object.entries(attrs).map(([key, value]) => `${key}=${value}`))
+      .join(" ");
+  /** Runs `use` on a server log holding `lines`, in a directory removed after it. */
+  const withLog = async <Result>(
+    lines: readonly string[],
+    use: (path: string) => Promise<Result>
+  ): Promise<Result> => {
+    const dir = mkdtempSync(join(tmpdir(), "evalbench-warnings-"));
+    try {
+      writeFileSync(join(dir, "server.log"), `${lines.join("\n")}\n`);
+      return await use(join(dir, "server.log"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const early = logLine("ERROR", "dispatch: written before the step began");
+  const warn = logLine("WARN", "dispatch: delivery live recompute failed; retrying", {
+    view: "timeline",
+    error: '"read: timeout"',
+  });
+  const error = logLine("ERROR", "dispatch: the eval day-row refresher pass failed", {
+    error: '"boom"',
+  });
+  const between = logLine("WARN+2", "dispatch: a level between warn and error");
+  const log = [
+    early,
+    logLine("INFO", "dispatch: serving"),
+    warn,
+    logLine("DEBUG", LOGGED.changes, { after: 1 }),
+    error,
+    // A line whose text names a level, and a line that is no slog line: neither is a warning.
+    logLine("INFO", "dispatch: a note", { detail: '"level=WARN time=1 level=ERROR"' }),
+    "panic: unrelated level=ERROR",
+    between,
+  ];
+
+  test("the lines at WARN and ERROR, whole and in the order logged, from the byte a step began at", async () => {
+    await withLog(log, async (path) => {
+      expect(await serverWarnings(path, 0)).toEqual([early, warn, error, between]);
+      const from = Buffer.byteLength(`${early}\n`);
+      expect(await serverWarnings(path, from)).toEqual([warn, error, between]);
+      expect(await serverWarnings(path, Buffer.byteLength(`${log.join("\n")}\n`))).toEqual([]);
+    });
+  });
+
+  test("a log that cannot be read is an error, not a server that warned of nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalbench-warnings-"));
+    try {
+      await expect(serverWarnings(join(dir, "missing.log"), 0)).rejects.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("each line behind SERVER <step>, then how many there were and how many are printed", () => {
+    expect(SERVER_WARNINGS_MAX).toBe(200);
+    expect(serverWarningLines("recompute", [])).toEqual(["SERVER recompute lines=0 printed=0"]);
+    expect(serverWarningLines("paint:28d", ["a", "b c"])).toEqual([
+      "SERVER paint:28d a",
+      "SERVER paint:28d b c",
+      "SERVER paint:28d lines=2 printed=2",
+    ]);
+    // A cut is stated: the first 200 are printed and the count says how many there were.
+    const many = Array.from({ length: SERVER_WARNINGS_MAX + 5 }, (_, n) => `line ${n}`);
+    const printed = serverWarningLines("recompute", many);
+    expect(printed).toHaveLength(SERVER_WARNINGS_MAX + 1);
+    expect(printed[0]).toBe("SERVER recompute line 0");
+    expect(printed.at(-2)).toBe(`SERVER recompute line ${SERVER_WARNINGS_MAX - 1}`);
+    expect(printed.at(-1)).toBe("SERVER recompute lines=205 printed=200");
+  });
+
+  test("a step prints them at its end, none where it names no log, and fails on a log it cannot read", async () => {
+    const printed: string[] = [];
+    const spy = spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      printed.push(parts.join(" "));
+    });
+    try {
+      await withLog(log, (path) => printServerWarnings("paint:inbox", path, 0));
+      expect(printed).toEqual([
+        `SERVER paint:inbox ${early}`,
+        `SERVER paint:inbox ${warn}`,
+        `SERVER paint:inbox ${error}`,
+        `SERVER paint:inbox ${between}`,
+        "SERVER paint:inbox lines=4 printed=4",
+      ]);
+      printed.length = 0;
+      await printServerWarnings("recompute", undefined, 0);
+      expect(printed).toEqual([]);
+      expect(exitStatus()).toBe(0);
+      await printServerWarnings("recompute", join(tmpdir(), "evalbench-no-such-dir", "x.log"), 0);
+      expect(printed).toHaveLength(1);
+      expect(printed[0]).toStartWith("FAIL tab server warnings step=recompute: the server log ");
+      expect(exitStatus()).toBe(3);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("the lines every run keeps: a slow recompute's and a settings rewrite's among the pass lines", async () => {
+    const page = (attrs: Record<string, unknown>) =>
+      logLine("DEBUG", LOGGED.page, {
+        after: 4,
+        through: 7,
+        pass_began_unix_us: T * 1000,
+        ...attrs,
+      });
+    const lines = await withLog(
+      [
+        logLine("INFO", "dispatch: serving"),
+        logLine("INFO", LOGGED.recompute, {
+          view: "evals",
+          cause: "change",
+          due_unix_us: T * 1000,
+          began_unix_us: (T + 130) * 1000,
+          ended_unix_us: (T + 190) * 1000,
+        }),
+        logLine("INFO", LOGGED.rewrote, { reads_ms: 12, total_ms: 70, days_built: 84 }),
+        page({
+          rewrites: 2,
+          rewrite_began_unix_us: (T + 5) * 1000,
+          rewrite_reads_ms: 12.5,
+          rewrite_deploys_read_ms: 0,
+          rewrite_containment_ms: 3.25,
+          rewrite_days_ms: 0,
+          rewrite_build_ms: 40,
+          rewrite_publication_began_unix_us: (T + 60) * 1000,
+          rewrite_publication_committed_unix_us: (T + 68) * 1000,
+          rewrite_publication_ms: 8,
+          rewrite_total_ms: 70.5,
+          checkpoint_ms: 6.5,
+          checkpoint_changes: 2,
+          checkpoint_legion_began_unix_us: (T + 30) * 1000,
+        }),
+        page({ rewrites: 0, rewrite_began_unix_us: 0, rewrite_reads_ms: 0, rewrite_total_ms: 0 }),
+        page({ rewrites: 1, rewrite_total_ms: 0 }),
+      ],
+      (path) => serverLines(path, 0)
+    );
+    expect(lines.map((line) => line.msg)).toEqual([
+      LOGGED.recompute,
+      LOGGED.rewrote,
+      LOGGED.page,
+      LOGGED.page,
+      LOGGED.page,
+    ]);
+    expect(lines[0]?.at("due_unix_us")).toBe(T);
+    expect(lines[1]?.number("total_ms")).toBe(70);
+    const ran = lines[2] ?? null;
+    // Each part above 0 in the line's order, the rewrite's total among them; the moments, the
+    // checkpoint's changes and the line's other fields are no part.
+    expect(rewriteText(ran)).toBe(
+      "[reads:12.5,containment:3.25,build:40,publication:8,total:70.5]"
+    );
+    expect(ran?.at("rewrite_publication_committed_unix_us")).toBe(T + 68);
+    expect(ran?.at("checkpoint_legion_began_unix_us")).toBe(T + 30);
+    expect(ran?.at("checkpoint_delivery_began_unix_us")).toBeNull();
+    expect(ran?.number("checkpoint_changes")).toBe(2);
+    // A page that ran no rewrite, and none matched, read none; one that ran a rewrite no part of
+    // which took time reads an empty list.
+    expect(rewriteText(lines[3] ?? null)).toBe("none");
+    expect(rewriteText(null)).toBe("none");
+    expect(rewriteText(lines[4] ?? null)).toBe("[]");
   });
 });
 

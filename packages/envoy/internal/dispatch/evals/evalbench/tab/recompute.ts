@@ -37,33 +37,52 @@
 // judged write reaches each page within 2 s; a write that never reaches one fails.
 //
 // The trace (item 5 of the architect's ruling on T33's misses,
-// dispatch://INFRA-2918/comment/0d0aa027-83af-4a1b-9042-69f5d161ec32), a split run's alone
-// (`--split 1`, run.sh's EVALBENCH_SPLIT=1, whose server logs at debug; lib.ts's header): once a
-// phase is judged, each of its --traced slowest writes (10), a write's delay its slowest page's and
-// view's, gets one `RESULT tab recompute trace` line with the time of each step from its commit:
-// its own change written and entered in the change log (a job write's in its own transaction; a
-// facts write's by the Legion facts pass), the eval day-row refresher's page that was running as
-// the write committed (its pass's beginning, its rewrite's commit and its end), the refresher's
-// pass and the page that read the write's change, each pass's parts where it logged them (its
-// total and each part above 0, `prior_pass_total_ms` and `prior_pass=[<part>:<ms>,…]`,
-// `pass_total_ms` and `pass=[…]`: the server logs a pass's parts at info only for a pass of 100
-// ms or more, a bound no setting of the server's moves, so a faster pass's are `none`; each line
-// matched to its pass by the pass's beginning, lib.ts's slowPassOf), the page's rewrite of the
-// family's day rows (begun, folded, committed) and its own eval_days change, written in that
-// rewrite and entered in the log by a drain, the live hub's read of the log that marked the view
-// for it, the view's first and last marks and when they made it due, the recompute whose answer
-// carried it (its change position is the frame's): when the worker picked it, when it began, how
-// long its steps took and when it ended, with every recompute either of the hub's lanes ran
-// between the view's due moment and that beginning (`ran_before_begin`: view, lane, cause, begin
-// and end), how long the serial lane was busy in that span and, where the view's own last
-// recompute was still under way at its due moment, when that one ended; and the frame's write,
-// arrival and presentation. The changes are delivery_changes' rows (their `at` and the commit of
-// the transaction that entered each, track_commit_timestamp on); the server's steps its debug and
-// info lines (lib.ts's LOGGED) in the log --server-log names. The trace judges nothing.
+// dispatch://INFRA-2918/comment/0d0aa027-83af-4a1b-9042-69f5d161ec32, kept in every run, plain
+// runs included, by item 3 of the architect's decision on the slow write,
+// dispatch://INFRA-2918/comment/e5e21373-e922-42f4-836a-c84df3ff509e): once a phase is judged,
+// each of its --traced slowest writes (10), a write's delay its slowest page's and view's, gets
+// one `RESULT tab recompute trace` line with the time of each step from its commit: its own
+// change written and entered in the change log (a job write's in its own transaction; a facts
+// write's by the Legion facts pass), the eval day-row refresher's page that was running as the
+// write committed (its pass's beginning, its rewrite's commit and its end), the refresher's pass
+// and the page that read the write's change, each pass's parts where it logged them (its total and
+// each part above 0, `prior_pass_total_ms` and `prior_pass=[<part>:<ms>,…]`, `pass_total_ms` and
+// `pass=[…]`: the server logs a pass's parts at info only for a pass of 100 ms or more, a bound no
+// setting of the server's moves, so a faster pass's are `none`; each line matched to its pass by
+// the pass's beginning, lib.ts's slowPassOf), the page's rewrite of the family's day rows (begun,
+// folded, committed) and its own eval_days change, written in that rewrite and entered in the log
+// by a drain, the live hub's read of the log that marked the view for it, the page's rewrites of
+// the delivery settings (`settings_rewrites`, `rewrite=[<part>:<ms>,…]` for each part above 0 of
+// the rewrites of the page that read the write's change, `prior_rewrite=[…]` of the page that was
+// running as the write committed, `none` for a page with no rewrite; the rewrites' beginning, and
+// their publication's begin and commit), the page's checkpoints in them (`checkpoint_ms`,
+// `checkpoint_changes`, and when the first delivery write and the first Legion write a
+// checkpoint made began and committed) and its write of the Legion rows (begun, folded,
+// committed), the view's first and last marks and when they made it due, the recompute whose
+// answer carried it (its change position is the frame's): when the worker picked it, when it
+// began, how long its steps took and when it ended, with every recompute either of the hub's
+// lanes ran between the view's due moment and that beginning (`ran_before_begin`: view, lane,
+// cause, begin and end), how long the serial lane was busy in that span and, where the view's own
+// last recompute was still under way at its due moment, when that one ended; and the frame's
+// write, arrival and presentation. The changes are delivery_changes' rows (their `at` and the
+// commit of the transaction that entered each, track_commit_timestamp on, which job.sh sets in
+// every run); the server's steps are its lines (lib.ts's LOGGED) in the log --server-log names,
+// which run.sh names in every run: its info lines in every run (a refresher page that ended 100 ms
+// or more after its pass began, with the page's rewrites and checkpoints; a recompute of the hub
+// that ended 100 ms or more past its view's due moment, with its steps; a refresher pass's parts;
+// a settings rewrite's), and its debug lines too in a split run (`--split 1`, run.sh's
+// EVALBENCH_SPLIT=1, whose server logs at debug). A step the log does not hold reads `none`: a
+// plain run's server logs at info, so a step only a debug line holds (a page that ended under
+// 100 ms after its pass began, and with it that page's rewrites, the hub's read of the log, a
+// frame's write and a recompute under 100 ms past its due moment) reads `none` in its trace, as a
+// pass's parts do in every run for a pass under 100 ms. The trace judges nothing. At its end the
+// step prints the server's warnings and errors its span wrote, each as
+// `SERVER recompute <the line>`, at most 200, then `SERVER recompute lines=<n> printed=<m>`
+// (lib.ts's printServerWarnings).
 //
 //   bun recompute.ts --url <server> --database <url> --project INFRA [--rate stated|ten] \
-//     [--token-file <file holding the agent token>] [--split 1 --server-log <file>] [--traced 10] \
-//     [--phases A,B,C,D] [lat_r16.py's phase flags]
+//     [--token-file <file holding the agent token>] [--server-log <file>] [--split 1] \
+//     [--traced 10] [--phases A,B,C,D] [lat_r16.py's phase flags]
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
@@ -90,6 +109,7 @@ import {
   passPartsText,
   pathOf,
   pathText,
+  printServerWarnings,
   queryOf,
   Replay,
   rank,
@@ -97,10 +117,10 @@ import {
   readFrames,
   recomputes,
   result,
+  rewriteText,
   type Step,
   sectionsPainted,
   serverLines,
-  serverLogOf,
   shown,
   slowPassOf,
   splitOf,
@@ -119,7 +139,9 @@ const token = tokenFile ? readFileSync(tokenFile, "utf8").trim() : "evalbench-to
 const login = given.get("login") ?? "alice";
 const phases = (given.get("phases") ?? "A,B,C,D").split(",");
 const split = splitOf(given);
-const serverLog = serverLogOf(given, split);
+// The server's log, which every run names (the header), and where the step's span in it begins.
+const serverLog = given.get("server-log");
+const serverFrom = serverLog === undefined ? 0 : logSize(serverLog);
 const o = {
   aSeconds: numberOf(given, "a-seconds", 300),
   aRate: numberOf(given, "a-rate", 0),
@@ -801,10 +823,10 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
     passStarts.length = 0;
     pollTask = pollPasses();
   }
-  // Where a split run's trace reads from: the server's log as it stands, and the change log's
+  // Where the phase's trace reads from: the server's log as it stands, and the change log's
   // position.
   const logFrom = serverLog === undefined ? 0 : logSize(serverLog);
-  const changesFrom = split ? await changesHead() : 0;
+  const changesFrom = await changesHead();
   const started = Date.now();
   const base0 = started + 300;
   for (const write of writes) if (write.atMs !== undefined) write.atMs += base0;
@@ -878,7 +900,7 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
   result(
     `tab recompute phase=${name} rate=${rate} pages=${tabs.length} worst_ms=${ms(phaseWorst)} unreflected=${phaseUnreflected} budget_ms=${BOUND_MS}`
   );
-  if (split) await traceWrites(name, slowest, logFrom, changesFrom);
+  await traceWrites(name, slowest, logFrom, changesFrom);
   if (phaseWorst > BOUND_MS || phaseUnreflected > 0) {
     fail(
       `tab recompute phase=${name} rate=${rate}: the slowest write reached a page ${ms(phaseWorst)} ms after its commit, and ${phaseUnreflected} never did, over the ${BOUND_MS} ms`
@@ -1093,8 +1115,9 @@ async function changesHead(): Promise<number> {
 
 /** Prints the trace of a phase's slowest writes (the header): its --traced judged writes the pages
  *  showed after their commit, slowest first, each on its slowest page and view, every step's time
- *  from the write's commit, read from the change log's rows after `after` and the server's debug
- *  lines from byte `logFrom` of its log on. A step the log or the rows do not hold is none. */
+ *  from the write's commit, read from the change log's rows after `after` and the server's lines
+ *  (lib.ts's LOGGED) from byte `logFrom` of its log on. A step the log or the rows do not hold is
+ *  none. */
 async function traceWrites(
   phase: string,
   slowest: Map<Write, Slowest & { tab: TabPage }>,
@@ -1259,6 +1282,15 @@ async function traceWrites(
         `pass_total_ms=${passParts?.number("total_ms") ?? "none"} pass=${passPartsText(passParts)} ` +
         `rewrite_began_ms=${ms(from(page?.at(`${family}_began_unix_us`)))} rewrite_folded_ms=${ms(from(page?.at(`${family}_folded_unix_us`)))} ` +
         `rewrite_committed_ms=${ms(from(rewritten))} rewrite_spans=${spans} refresher_page_ended_ms=${ms(from(page?.at("ended_unix_us")))} ` +
+        `settings_rewrites=${page?.number("rewrites") ?? "none"} rewrite=${rewriteText(page ?? null)} prior_rewrite=${rewriteText(prior ?? null)} ` +
+        `settings_rewrite_began_ms=${ms(from(page?.at("rewrite_began_unix_us")))} ` +
+        `settings_rewrite_publication_began_ms=${ms(from(page?.at("rewrite_publication_began_unix_us")))} ` +
+        `settings_rewrite_publication_committed_ms=${ms(from(page?.at("rewrite_publication_committed_unix_us")))} ` +
+        `checkpoint_ms=${page?.number("checkpoint_ms") ?? "none"} checkpoint_changes=${page?.number("checkpoint_changes") ?? "none"} ` +
+        `checkpoint_delivery_began_ms=${ms(from(page?.at("checkpoint_delivery_began_unix_us")))} checkpoint_delivery_committed_ms=${ms(from(page?.at("checkpoint_delivery_committed_unix_us")))} ` +
+        `checkpoint_legion_began_ms=${ms(from(page?.at("checkpoint_legion_began_unix_us")))} checkpoint_legion_committed_ms=${ms(from(page?.at("checkpoint_legion_committed_unix_us")))} ` +
+        `legion_began_ms=${ms(from(page?.at("legion_began_unix_us")))} legion_folded_ms=${ms(from(page?.at("legion_folded_unix_us")))} ` +
+        `legion_committed_ms=${ms(from(page?.at("legion_committed_unix_us")))} ` +
         `day_change_seq=${dayChange?.seq ?? "none"} day_change_written_ms=${ms(from(dayChange?.at))} day_change_logged_ms=${ms(from(dayChange?.logged))} ` +
         `hub_marked_ms=${ms(from(marked?.at("marked_unix_us")))} ` +
         `view_first_marked_ms=${ms(from(recompute?.at("first_marked_unix_us")))} view_last_marked_ms=${ms(from(recompute?.at("last_marked_unix_us")))} ` +
@@ -1361,6 +1393,7 @@ if (phases.includes("D")) {
 result(
   `tab recompute rate=${rate} phases=${phases.join(",")} pages=${tabs.length} worst_ms=${ms(worstOfAll)} budget_ms=${BOUND_MS}`
 );
+await printServerWarnings("recompute", serverLog, serverFrom);
 await browser.close();
 await Promise.all([db.close(), poller.close(), writer.close()]);
 process.exit(exitStatus());

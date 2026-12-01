@@ -1877,7 +1877,7 @@ type rewriteTimes struct {
 }
 
 // add adds one, a rewrite's parts, to t, the sum of the parts of a page's rewrites that the
-// page's debug line states (pageTimes.rewrite, logPage): each part and each read of its own
+// page's line states (pageTimes.rewrite, logPage): each part and each read of its own
 // added, t's start the earliest rewrite's, and its publication's begin and commit those of the
 // last rewrite that published.
 func (t *rewriteTimes) add(one *rewriteTimes) {
@@ -1898,7 +1898,7 @@ func (t *rewriteTimes) add(one *rewriteTimes) {
 	t.taken, t.takenChanges = t.taken+one.taken, t.takenChanges+one.takenChanges
 }
 
-// traceRewrite adds the parts of a rewrite that has ended (times) to the page's debug line, where
+// traceRewrite adds the parts of a rewrite that has ended (times) to the page's line, where
 // one is logged (pageTimes): one that published, and one of the deploy cards that left its change
 // to the whole rewrite (rewriteCards), whose reads the page waited for all the same.
 func (r *refresh) traceRewrite(times *rewriteTimes) {

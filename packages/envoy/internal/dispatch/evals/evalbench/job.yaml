@@ -58,6 +58,14 @@
 # measurement again; only a pod that ends before its verdict (a lost machine, an eviction, a failed
 # clone) is retried.
 #
+# In mode tab the driver's log also holds, in every run, the recompute drive's trace of each
+# phase's slowest writes (`RESULT tab recompute trace`, read from the lines the server logged at
+# info, and at debug too in a split run), the recompute drive's server's lines of those kinds,
+# whole and behind `SERVERLOG ` (a plain run's are its slow refresher pages and passes, its
+# settings rewrites and its slow recomputes), and each step's `SERVER <step>` lines, the
+# server's warnings and errors (run.sh's header). The Job keeps no log of the server's, so a slow
+# write's cause is named in those lines or not at all.
+#
 # The deployment that runs this Job chooses where it runs and how large it is: this public file
 # names no compute class, runtime class or machine size. Render it with render-job.py, which fills
 # the placeholders below from the environment, refuses when a required one is unset, and drops the
@@ -73,9 +81,9 @@
 #   CATCHUP                (optional) how long the consumers' catch-up may take (EVALBENCH_CATCHUP);
 #                          unset, 1h, and 150m in mode k14
 #   SPLIT                  (optional, mode tab alone) 1 for a split run, whose instruments explain
-#                          a plain run's numbers and cost the page and the server time of their own
-#                          (EVALBENCH_SPLIT, run.sh's tab); unset or 0, a plain run, which judges
-#                          every bound
+#                          a plain run's numbers and cost the page and the server time of their own,
+#                          its server logging at debug (EVALBENCH_SPLIT, run.sh's tab); unset or 0,
+#                          a plain run, which judges every bound and whose server logs at info
 #   FRESH_PROFILE          (optional, mode tab alone) 1 for the negative control of k4 and k19, each
 #                          load on a fresh browser profile, whose timed loads then fail their proof
 #                          of a hot run (EVALBENCH_FRESH_PROFILE, run.sh's tab); unset or 0, one
@@ -173,7 +181,8 @@ spec:
       # tables and indexes at the stated rate, more at ten times the run rate), the logs and the
       # supervisors' control files.
       - name: scratch
-        emptyDir: {sizeLimit: ${SCRATCH}}
+        emptyDir:
+          sizeLimit: ${SCRATCH}
       # What the API server says each container's requests and limits are, in millicores and MiB,
       # for the driver's SHAPE line.
       - name: podinfo
@@ -232,8 +241,8 @@ spec:
         volumeMounts:
         - {name: scratch, mountPath: /scratch}
         resources:
-          requests: {cpu: "${SERVER_CPU}", memory: ${SERVER_MEMORY}, ephemeral-storage: 8Gi}
-          limits: {cpu: "${SERVER_CPU}", memory: ${SERVER_MEMORY}, ephemeral-storage: 8Gi}
+          requests: {cpu: "${SERVER_CPU}", memory: "${SERVER_MEMORY}", ephemeral-storage: 8Gi}
+          limits: {cpu: "${SERVER_CPU}", memory: "${SERVER_MEMORY}", ephemeral-storage: 8Gi}
       - name: postgres
         image: *image
         command: ["/bin/bash", "/scratch/src/packages/envoy/internal/dispatch/evals/evalbench/supervise.sh"]
@@ -243,8 +252,8 @@ spec:
         volumeMounts:
         - {name: scratch, mountPath: /scratch}
         resources:
-          requests: {cpu: "${PG_CPU}", memory: ${PG_MEMORY}, ephemeral-storage: 2Gi}
-          limits: {cpu: "${PG_CPU}", memory: ${PG_MEMORY}, ephemeral-storage: 2Gi}
+          requests: {cpu: "${PG_CPU}", memory: "${PG_MEMORY}", ephemeral-storage: 2Gi}
+          limits: {cpu: "${PG_CPU}", memory: "${PG_MEMORY}", ephemeral-storage: 2Gi}
       - name: driver
         image: *image
         env:
@@ -319,5 +328,5 @@ spec:
           echo "VERDICT $verdict mode=$MODE rc=$rc fail_lines=$failures scale=$EVALBENCH_SCALE ten_times=$EVALBENCH_TEN_TIMES shape=${shape:-none} compute_class=$EVALBENCH_COMPUTE_CLASS node=$EVALBENCH_NODE"
           exit 0
         resources:
-          requests: {cpu: "${DRIVER_CPU}", memory: ${DRIVER_MEMORY}, ephemeral-storage: ${SCRATCH}}
-          limits: {cpu: "${DRIVER_CPU}", memory: ${DRIVER_MEMORY}, ephemeral-storage: ${SCRATCH}}
+          requests: {cpu: "${DRIVER_CPU}", memory: "${DRIVER_MEMORY}", ephemeral-storage: "${SCRATCH}"}
+          limits: {cpu: "${DRIVER_CPU}", memory: "${DRIVER_MEMORY}", ephemeral-storage: "${SCRATCH}"}

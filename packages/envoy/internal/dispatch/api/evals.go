@@ -737,7 +737,7 @@ type evalListRequest struct {
 // evalReadTimes is how long the steps of one list read took (readProjectEvalList): its one
 // snapshot's reads, from the transaction's begin to its commit (readEvalList), the fold of the
 // values they read, and the read of the project's delivery freshness after it, none for another
-// kind. The live hub's debug line of an evals view's recompute states them (recomputeTrace).
+// kind. The live hub's line of an evals view's recompute states them (recomputeTrace).
 type evalReadTimes struct {
 	snapshot, fold, freshness time.Duration
 }

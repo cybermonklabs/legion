@@ -152,7 +152,7 @@ func (s *Store) writeProjectDays(ctx context.Context, family dayFamily, days []P
 
 // dayWriteTimes is when one write of day rows (writeDaysAs) began, ended its fold of the stored
 // figures (the moment it wrote its rows and members, where it folds none), and committed, before
-// its drain moved its changes into the log: what a page's debug line states of its writes
+// its drain moved its changes into the log: what a page's line states of its writes
 // (pageTimes).
 type dayWriteTimes struct {
 	began, folded, committed time.Time

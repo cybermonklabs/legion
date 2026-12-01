@@ -3,19 +3,23 @@ package evals
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 )
 
-// pageLines keeps the attributes of each debug line a page logs (logPage).
+// pageLines keeps the attributes of each line a page logs (logPage), at any level, and the level
+// each was logged at.
 type pageLines struct {
-	mu    sync.Mutex
-	lines []map[string]slog.Value
+	mu     sync.Mutex
+	lines  []map[string]slog.Value
+	levels []slog.Level
 }
 
 func (p *pageLines) Enabled(_ context.Context, level slog.Level) bool {
@@ -35,6 +39,7 @@ func (p *pageLines) Handle(_ context.Context, record slog.Record) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.lines = append(p.lines, values)
+	p.levels = append(p.levels, record.Level)
 	return nil
 }
 
@@ -48,20 +53,9 @@ func (p *pageLines) Handle(_ context.Context, record slog.Record) error {
 // test running beside it would log through.
 func TestAPagesLineSplitsItsNamingIntoAttributionAndTheRestOfItsReads(t *testing.T) {
 	r := newRefresherRig(t)
-	deliveries := deliverytest.Seed(t, r.database.Pool, deliveryseed.Spec{Days: 5})
-	r.settle(t)
-	r.pass(t)
-	at := slices.IndexFunc(deliveries.Runs, func(run delivery.DeliveryRun) bool {
-		return run.Kind == delivery.DeliveryRunKindDeploy && slices.ContainsFunc(deliveries.Jobs[run.RunID], func(job delivery.DeliveryRunJob) bool {
-			return slices.Contains(deliveries.Settings.ProductionJobNames, job.Name) && job.Conclusion != nil && *job.Conclusion == delivery.DeliveryJobConclusionSuccess
-		})
-	})
-	if at < 0 {
-		t.Fatal("the history holds no deploy whose production job succeeded")
-	}
-	run := deliveries.Runs[at]
+	run, jobNames := aSucceededProductionJob(t, r)
 	r.exec(t, "fail the deploy's production job", `update delivery_run_jobs set conclusion = 'failure' where repo = $1 and run_id = $2 and name = any($3)`,
-		run.Repo, run.RunID, deliveries.Settings.ProductionJobNames)
+		run.Repo, run.RunID, jobNames)
 	lines := &pageLines{}
 	previous := slog.Default()
 	slog.SetDefault(slog.New(lines))
@@ -89,6 +83,89 @@ func TestAPagesLineSplitsItsNamingIntoAttributionAndTheRestOfItsReads(t *testing
 	}
 	t.Logf("the page of %d changes named its days in %.3f ms: %.3f ms attributing %d pull requests, %.3f ms in the rest of its day reads (%s)",
 		page["changes"].Int64(), naming, attribution, prs, reads, run.Repo)
+}
+
+// aSucceededProductionJob seeds five days of deliveries, settles the refresher over them and
+// answers the first deploy run whose production job succeeded, with the production job names.
+func aSucceededProductionJob(t *testing.T, r *refresherRig) (delivery.DeliveryRun, []string) {
+	t.Helper()
+	deliveries := deliverytest.Seed(t, r.database.Pool, deliveryseed.Spec{Days: 5})
+	r.settle(t)
+	r.pass(t)
+	at := slices.IndexFunc(deliveries.Runs, func(run delivery.DeliveryRun) bool {
+		return run.Kind == delivery.DeliveryRunKindDeploy && slices.ContainsFunc(deliveries.Jobs[run.RunID], func(job delivery.DeliveryRunJob) bool {
+			return slices.Contains(deliveries.Settings.ProductionJobNames, job.Name) && job.Conclusion != nil && *job.Conclusion == delivery.DeliveryJobConclusionSuccess
+		})
+	})
+	if at < 0 {
+		t.Fatal("the history holds no deploy whose production job succeeded")
+	}
+	return deliveries.Runs[at], deliveries.Settings.ProductionJobNames
+}
+
+// levelledPageLines is pageLines at the level DISPATCH_LOG_LEVEL names: a record below it is
+// dropped, as the server's handler drops it, so slog.Default().Enabled answers what it answers
+// there.
+type levelledPageLines struct {
+	pageLines
+	level slog.Level
+}
+
+func (p *levelledPageLines) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= p.level
+}
+
+// TestAPagesLineIsLoggedAtInfoOnceItEndedSlowPageAfterItsPassBegan (dispatch://INFRA-2918): the
+// page that reads a production job's flip from success to failure and back, in four passes of one
+// refresher, logs its line at info where it ended slowPage or more after its pass began and at
+// debug otherwise, so a server at info logs the slow pages' lines and no other, and one at debug
+// every page's, and the line states the same fields at either level. A page's moments are the wall
+// clock's, which no test moves, so the schedule's slowPage (refresherSchedule) stands for the span:
+// an hour, which no page of a test reaches, and a nanosecond, which every page does, and no test
+// waits for a page to run slow. Not parallel: it sets the process's default logger, which a test
+// running beside it would log through.
+func TestAPagesLineIsLoggedAtInfoOnceItEndedSlowPageAfterItsPassBegan(t *testing.T) {
+	r := newRefresherRig(t)
+	run, jobNames := aSucceededProductionJob(t, r)
+	cases := []struct {
+		level    slog.Level
+		slowPage time.Duration
+		want     []slog.Level
+	}{
+		{slog.LevelInfo, time.Hour, nil},
+		{slog.LevelInfo, time.Nanosecond, []slog.Level{slog.LevelInfo}},
+		{slog.LevelDebug, time.Hour, []slog.Level{slog.LevelDebug}},
+		{slog.LevelDebug, time.Nanosecond, []slog.Level{slog.LevelInfo}},
+	}
+	var fields []string
+	for n, c := range cases {
+		t.Run(c.level.String()+" "+c.slowPage.String(), func(t *testing.T) {
+			conclusion := []string{"failure", "success"}[n%2]
+			r.exec(t, "flip the deploy's production job", `update delivery_run_jobs set conclusion = $4 where repo = $1 and run_id = $2 and name = any($3)`,
+				run.Repo, run.RunID, jobNames, conclusion)
+			lines := &levelledPageLines{level: c.level}
+			previous := slog.Default()
+			slog.SetDefault(slog.New(lines))
+			defer slog.SetDefault(previous)
+			r.slowPage = c.slowPage
+			r.pass(t)
+			var got []slog.Level
+			for i, line := range lines.lines {
+				if line["changes"].Int64() == 0 {
+					continue
+				}
+				got = append(got, lines.levels[i])
+				if keys := slices.Sorted(maps.Keys(line)); fields == nil {
+					fields = keys
+				} else if !slices.Equal(keys, fields) {
+					t.Errorf("the page's line at %v states %v, want the fields %v every level states", lines.levels[i], keys, fields)
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("at %v with slowPage %v the page that read the %s was logged at %v, want %v", c.level, c.slowPage, conclusion, got, c.want)
+			}
+		})
+	}
 }
 
 // TestAPagesLineStatesItsRewritesStepsAndItsCheckpointsWrites (dispatch://INFRA-2918, phase D; the

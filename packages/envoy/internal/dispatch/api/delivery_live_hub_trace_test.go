@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
-	"strings"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -20,28 +22,47 @@ func (r *levelledRecorder) Enabled(_ context.Context, level slog.Level) bool {
 	return level >= r.level
 }
 
-// A recompute writes the debug line that times it only while the server logs at debug
-// (recomputeTrace): at info the hub recomputes a new view and logs its shared line, and writes no
-// line of its times; at debug it writes one, naming the view, the cause and when it began and
-// ended.
-func TestTheHubTimesARecomputeOnlyAtDebug(t *testing.T) {
+// A recompute writes the line that times it (recomputeTrace) at info once it ended slowRecompute
+// or more past its due moment, and at debug otherwise, so a server at info logs the slow ones and
+// no other, and one at debug every one. The hub's clock stands still (newStillHubClock), so the
+// marks a write left fall due at one instant and a recompute ends at the instant the clock stands
+// at: the test moves the clock past the due moment by the lateness it wants, to the nanosecond,
+// and waits for none. The recompute of the new view's subscribe is due as it is made, so it ends
+// at its due moment and is never slow.
+func TestTheHubLogsARecomputeThatEndedLateAtInfoAndEveryOtherAtDebug(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
-		t.Run(level.String(), func(t *testing.T) {
-			records := &levelledRecorder{level: level}
+	cases := []struct {
+		level slog.Level
+		late  time.Duration
+		// subscribe and change are the levels the lines of the subscribe's recompute and of the
+		// change's were logged at, in the order logged.
+		subscribe, change []slog.Level
+	}{
+		{slog.LevelInfo, slowRecompute - time.Nanosecond, nil, nil},
+		{slog.LevelInfo, slowRecompute, nil, []slog.Level{slog.LevelInfo}},
+		{slog.LevelDebug, slowRecompute - time.Nanosecond, []slog.Level{slog.LevelDebug}, []slog.Level{slog.LevelDebug}},
+		{slog.LevelDebug, slowRecompute, []slog.Level{slog.LevelDebug}, []slog.Level{slog.LevelInfo}},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("%v, %v after due", c.level, c.late), func(t *testing.T) {
+			records := &levelledRecorder{level: c.level}
 			logtest.SetDefault(t, records)
-			rig := newHubRig(t, nil)
+			clock := newStillHubClock()
+			rig := newClockedHubRig(t, clock)
 			seedHubSettings(t, rig.database)
 			conn := newFakeLiveConn()
-			rig.hub.Subscribe(conn, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
+			rig.hub.Subscribe(conn, subscribeFrame("m", presetView(deliveryLiveTimeline, 7, "")))
 			conn.snapshot(t, "m")
+			rig.settle(t)
+			// A merge marks the view dirty at the clock's instant, and it falls due viewQuiet on.
+			upsertPR(t, rig.database, hubPR(1, clock.Now().Add(-time.Hour)))
+			rig.hub.catchUpNow()
+			clock.Advance(viewQuiet + c.late)
+			conn.delta(t, "m")
 			// Every recompute has ended, its lines written, once the hub has stopped.
 			rig.stop()
-			shared, timed := 0, 0
+			logged := map[string][]slog.Level{}
 			for _, record := range records.Records() {
-				if strings.HasPrefix(record.Message, "dispatch: delivery live recompute view="+deliveryLiveMeasures+" cause="+deliveryCauseSubscribe) {
-					shared++
-				}
 				if record.Message != "dispatch: delivery live hub timed a recompute" {
 					continue
 				}
@@ -50,27 +71,20 @@ func TestTheHubTimesARecomputeOnlyAtDebug(t *testing.T) {
 					attrs[attr.Key] = attr.Value
 					return true
 				})
-				if attrs["view"].String() != deliveryLiveMeasures || attrs["cause"].String() != deliveryCauseSubscribe {
+				if attrs["view"].String() != deliveryLiveTimeline {
 					continue
 				}
-				timed++
-				if record.Level != slog.LevelDebug {
-					t.Errorf("the recompute's times were logged at %v, want debug", record.Level)
-				}
+				cause := attrs["cause"].String()
+				logged[cause] = append(logged[cause], record.Level)
 				began, ended := attrs["began_unix_us"].Int64(), attrs["ended_unix_us"].Int64()
 				if began <= 0 || ended < began {
-					t.Errorf("the recompute's times: began_unix_us=%d ended_unix_us=%d, want a beginning and an end after it", began, ended)
+					t.Errorf("the %s recompute's times: began_unix_us=%d ended_unix_us=%d, want a beginning and an end after it", cause, began, ended)
 				}
 			}
-			if shared == 0 {
-				t.Fatalf("no recompute of the measures view for its subscribe was logged at %v", level)
-			}
-			want := 0
-			if level == slog.LevelDebug {
-				want = 1
-			}
-			if timed != want {
-				t.Errorf("at %v the subscribe's recompute logged %d lines of its times, want %d", level, timed, want)
+			for cause, want := range map[string][]slog.Level{deliveryCauseSubscribe: c.subscribe, deliveryCauseChange: c.change} {
+				if got := logged[cause]; !slices.Equal(got, want) {
+					t.Errorf("at %v with the clock %v past the due moment the %s recompute's times were logged at %v, want %v", c.level, c.late, cause, got, want)
+				}
 			}
 		})
 	}

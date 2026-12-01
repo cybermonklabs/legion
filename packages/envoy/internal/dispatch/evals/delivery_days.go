@@ -1316,8 +1316,8 @@ func readAttributionIn(ctx context.Context, q delivery.Querier, attributor *deli
 // dayReadTimes is what a page's reads of the delivery days spent attributing their items, summed
 // over its reads: the time of each read's attribution (readAttribution, the walk of each pull
 // request's candidates among it) and how many pull requests and referenced pull requests each
-// attributed (readAttributionIn's named). A page whose debug line is on keeps one in its trace
-// (pageTimes), handed to its reads in their context (withDayReadTimes); no other read keeps one.
+// attributed (readAttributionIn's named). A page that is traced (pageTimes) keeps one in its trace,
+// handed to its reads in their context (withDayReadTimes); no other read keeps one.
 type dayReadTimes struct {
 	attribution  time.Duration
 	pullRequests int

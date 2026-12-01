@@ -259,26 +259,39 @@ type deliveryViewRead struct {
 	listTimes *evalReadTimes
 }
 
-// recomputeTrace is what one recompute's debug line states (log), kept only while the server
-// logs at slog's debug level, so one that does not times nothing: how its view stood marked as it
-// began (whether dirty, whether a mark waited for no quiet, whether a page's write paced it, its
-// first and last mark since its last read, and when those made it due, dirtyDue, or its expiry for
-// a clean view), when the worker picked it (runDue), how long each step of its read took: the
-// change position (head), the read and compute of its body (read), within it an evals view's list
-// read (list), and the encode of the body (encode), and when it ended, once its frames were queued
-// to the sockets (ended).
+// slowRecompute is the shortest time from a recompute's due moment to its end that the hub logs
+// the recompute's times at info (recomputeTrace.slow): the 100 ms the refresher's slowPass
+// (evals/refresher.go) gives a pass, a twentieth of the 2 s R14 gives a change. A pass is measured
+// from its beginning, since a change that commits during it waits for all of it; a recompute is
+// measured from its view's due moment, the earliest a mark could be answered, so one that began
+// late, behind another on its lane, counts as one whose steps ran long. Measured from its own
+// beginning it would stay at debug, and a run at info would lose the wait that names a late
+// write's cause.
+const slowRecompute = 100 * time.Millisecond
+
+// recomputeTrace is what one recompute's line states (log), kept while the server logs at slog's
+// info level or below, since a recompute that ended slowRecompute or more past its due moment
+// logs it at info (slow) and every other at debug, so a server above info times nothing: how its
+// view stood marked as it began (whether dirty, whether a mark waited for no quiet, whether a
+// page's write paced it, its first and last mark since its last read, and when those made it due,
+// dirtyDue, or its expiry for a clean view), when the worker picked it (runDue), how long each
+// step of its read took: the change position (head), the read and compute of its body (read),
+// within it an evals view's list read (list), and the encode of the body (encode), and when it
+// ended, once its frames were queued to the sockets (ended).
 type recomputeTrace struct {
 	marked, immediate, paced bool
 	firstMarked, lastMarked  time.Time
 	due, picked, ended       time.Time
 	head, read, encode       time.Duration
 	list                     evalReadTimes
+	slow                     bool
 }
 
 // newRecomputeTrace is the trace of a recompute or an expiry of view the worker picked at picked,
-// nil where the server does not log at slog's debug level; it reads view's marks, so mu is held.
+// nil where the server logs above slog's info level, which logs the line of no recompute; it reads
+// view's marks, so mu is held.
 func newRecomputeTrace(ctx context.Context, view *deliveryView, cause string, picked time.Time) *recomputeTrace {
-	if !slog.Default().Enabled(ctx, slog.LevelDebug) {
+	if !slog.Default().Enabled(ctx, slog.LevelInfo) {
 		return nil
 	}
 	trace := &recomputeTrace{picked: picked}
@@ -292,20 +305,37 @@ func newRecomputeTrace(ctx context.Context, view *deliveryView, cause string, pi
 	return trace
 }
 
-// log writes the recompute's debug line: its view (its kind, an evals view's kind of eval, page
-// offset and whether a facet narrows it, an items view's eval and order, and its preset's days)
-// and the lane it ran on (runDue: evals, beside the serial lane, for an evals or items view, or
-// serial for every other view), the cause, the change
-// position it read, how many frames it sent and whether its read failed; how the view stood
-// marked; and when it was due, picked, began and ended, each moment in Unix microseconds, 0 for
-// none, and each step's time in milliseconds. So the lines of a stretch name every recompute each
-// lane ran in it, and what ran between a view's due moment and its beginning.
+// end records the recompute's end: ended as the wall clock reads it, and whether the recompute is
+// slow, by now, the hub's clock at that end, which is the clock its due moment is read from. A
+// recompute with no due moment is not slow.
+func (trace *recomputeTrace) end(now time.Time) {
+	trace.ended = time.Now()
+	trace.slow = !trace.due.IsZero() && now.Sub(trace.due) >= slowRecompute
+}
+
+// log writes the recompute's line, at info where the recompute is slow and at debug otherwise: its
+// view (its kind, an evals view's kind of eval, page offset and whether a facet narrows it, an
+// items view's eval and order, and its preset's days) and the lane it ran on (runDue: evals,
+// beside the serial lane, for an evals or items view, or serial for every other view), the cause,
+// the change position it read, how many frames it sent and whether its read failed; how the view
+// stood marked; and when it was due, picked, began and ended, each moment in Unix microseconds, 0
+// for none, and each step's time in milliseconds. So the lines of a stretch at info name each
+// recompute that ran slow, and at debug every recompute each lane ran in it, with what ran
+// between a view's due moment and its beginning.
 func (trace *recomputeTrace) log(spec deliveryLiveSpec, cause string, seq int64, sent int, failed bool, began time.Time) {
+	level := slog.LevelDebug
+	if trace.slow {
+		level = slog.LevelInfo
+	}
+	ctx := context.Background()
+	if !slog.Default().Enabled(ctx, level) {
+		return
+	}
 	lane := "serial"
 	if besideSerial(spec) {
 		lane = "evals"
 	}
-	slog.Debug("dispatch: delivery live hub timed a recompute",
+	slog.Log(ctx, level, "dispatch: delivery live hub timed a recompute",
 		"view", spec.kind, "evals_kind", spec.query.Get("kind"), "offset", spec.query.Get("offset"), "narrowed", spec.narrowed,
 		"slug", spec.slug, "sort", spec.query.Get("sort"),
 		"preset", spec.preset, "lane", lane, "cause", cause, "seq", seq, "sent", sent, "failed", failed,
@@ -324,8 +354,8 @@ func (trace *recomputeTrace) log(spec deliveryLiveSpec, cause string, seq int64,
 // position decided applied over them (installP0Locked); then the GET route's population read, the
 // ancestors of the issues it names, and the pure compute. It sends each sub the delta against
 // what it holds (a snapshot to a sub with none), or the refusal its read answered
-// (viewReads.refusal) to a sub not yet told. Where the server logs at slog's debug level, it logs
-// how long each step took, and when the worker picked it (picked, runDue; recomputeTrace).
+// (viewReads.refusal) to a sub not yet told. Where the server logs at slog's info level or below,
+// it times how long each step took, and when the worker picked it (picked, runDue; recomputeTrace).
 func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string, picked time.Time) {
 	started := time.Now()
 	h.mu.Lock()
@@ -411,7 +441,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	subscribers := len(view.subs)
 	h.mu.Unlock()
 	if trace != nil {
-		trace.ended = time.Now()
+		trace.end(h.clock.Now())
 	}
 	h.finishRecompute(spec, cause, started, read.prs, read.runs, subscribers, sent)
 	if trace != nil {
@@ -744,9 +774,9 @@ func (h *deliveryHub) nameShown(ctx context.Context, read *deliveryViewRead) err
 // expire answers a view whose preset window, or whose pipeline day, moved past something it holds,
 // reading nothing: the compute over the population as last read, narrowed to the window now, with
 // the rules that read held. The population and its read's start stay as read, and the next expiry
-// comes from the narrowed population. Where the server logs at slog's debug level, it logs its
-// times as a recompute does (recomputeTrace), its compute as the read and its encode, so the serial
-// lane's every run has its line.
+// comes from the narrowed population. Where the server logs at slog's info level or below, it
+// times itself as a recompute does (recomputeTrace), its compute as the read and its encode, so
+// the serial lane's every run has its line at debug, and at info where it ran slow.
 func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView, picked time.Time) {
 	started := time.Now()
 	h.mu.Lock()
@@ -801,7 +831,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView, picked time.T
 	subscribers := len(view.subs)
 	h.mu.Unlock()
 	if trace != nil {
-		trace.ended = time.Now()
+		trace.end(h.clock.Now())
 	}
 	h.finishRecompute(spec, deliveryCauseExpiry, started, prs, runs, subscribers, sent)
 	if trace != nil {

@@ -112,8 +112,9 @@
 // the commit EvalsTab.tsx marks, lib.ts's TAB_MOUNTED_MARK), which the first paint's profile also
 // cuts at (`after=tab_mounted`); for each section and CI job list, when its drawing committed and
 // when the browser presented it, and for each section when its box was presented; and every long
-// task of the page from the navigation to the paint, its start and its length. The
-// server's times are its debug lines (lib.ts's LOGGED) in the log --server-log names. Beside it a
+// task of the page from the navigation to the paint, its start and its length. The server's times
+// are its debug lines (lib.ts's LOGGED), which only a split run's server writes, in the log
+// --server-log names. Beside it a
 // `RESULT tab paint recomputes` line lists every recompute in that window of a view no frame of
 // the first payload answers, the narrowed view's among them, each
 // `<view>:<evals_kind>:<cause>:<read_ms>:<began_ms>`, with `:narrowed` where a facet narrows it
@@ -186,9 +187,15 @@
 // saves on the wire; and a `total` line, the frames summed, whose raw and wire bytes are the
 // payload line's.
 //
+// At its end the step prints the server's warnings and errors its span wrote, in every run: the
+// log --server-log names (run.sh names it in every run, one file for every server process of the
+// case, restarts included) from this step's start to its end, each line as
+// `SERVER paint:<case> <the line>`, at most 200, then `SERVER paint:<case> lines=<n>
+// printed=<m>` (lib.ts's printServerWarnings).
+//
 //   bun paint.ts --url <server> --database <url> --project INFRA --case <84d-compare|28d|84d-author|inbox> \
 //     --profile <dir> --measure <the built measure command> [--restarts <dir>] [--fresh-profile 1] \
-//     [--both-ways 1] [--split 1 --server-log <file> [--web-dist <dir> --source-maps <dir>]] \
+//     [--both-ways 1] [--server-log <file>] [--split 1 [--web-dist <dir> --source-maps <dir>]] \
 //     [--rate stated|ten] \
 //     [--node <node>] [--instance-type <machine type>] \
 //     [--quiet 30] [--catalog 65] [--timeout 120] [--author <login>] \
@@ -315,6 +322,7 @@ import {
   partsText,
   payloadSplitLines,
   payloadTexts,
+  printServerWarnings,
   profileLines,
   profileOf,
   profileSpanLines,
@@ -338,7 +346,6 @@ import {
   screenPaint,
   sectionsDrawn,
   serverLines,
-  serverLogOf,
   signIn,
   sourceMapsOf,
   speedFields,
@@ -376,7 +383,9 @@ const restartsDir = given.get("restarts");
 const freshProfile = switchOf(given, "fresh-profile");
 const bothWays = switchOf(given, "both-ways");
 const split = splitOf(given);
-const serverLog = serverLogOf(given, split);
+// The server's log, which every run names (the header), and where the step's span in it begins.
+const serverLog = given.get("server-log");
+const serverFrom = serverLog === undefined ? 0 : logSize(serverLog);
 /** A split run's source maps (the header): the built app the server serves (--web-dist) and the
  *  directory its maps lie in (--source-maps), named together; where neither is named, each
  *  function of the first paint's CPU profile is placed in its script. A plain run names neither. */
@@ -897,8 +906,8 @@ result(
 );
 
 // The paint: pg_stat_statements reset, the timed navigation, every section drawn, and
-// pg_stat_statements read then; the server's log is read from here on (navigate). A split run
-// profiles it (the header).
+// pg_stat_statements read then; a split run reads the server's debug lines from here on
+// (navigate) and profiles the load (the header).
 const logFrom = serverLog === undefined ? 0 : logSize(serverLog);
 await resetStatements(db);
 const timed = await navigate(hot, page, "the", fail, true, null);
@@ -1009,7 +1018,7 @@ for (const frame of live.frames) {
     continue;
   snapshots.push({ name, sub: parsed.sub, view, frame });
 }
-const logged = serverLog === undefined ? [] : await serverLines(serverLog, logFrom);
+const logged = split && serverLog !== undefined ? await serverLines(serverLog, logFrom) : [];
 
 // The bytes on the wire (the header): every text the case counts, measured in one run of measure
 // deflate: each first snapshot heard by the paint, the payload split's texts (the budgeted frames,
@@ -1611,6 +1620,8 @@ if (bothWays) {
     }
   }
 }
+
+await printServerWarnings(`paint:${which}`, serverLog, serverFrom);
 
 await reader?.context.close();
 await db.close();

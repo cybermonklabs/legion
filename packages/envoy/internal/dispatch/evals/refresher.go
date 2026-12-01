@@ -205,12 +205,16 @@ type RefresherDeps struct {
 // bounds no batch by time, and each such batch folds batch end days. wall is the clock the loop
 // paces itself by (when a pass starts, the gap since the last that began a batch of the walks,
 // the due times it asks for), the wall clock where it is nil, which a test moves by hand to begin
-// the next batch without waiting out the gap.
+// the next batch without waiting out the gap. slowPage is the span from a pass's beginning past
+// which a page's line is logged at info (logPage), slowPass where it is zero, which a test sets to
+// a nanosecond or an hour to log every page's line at info or none, since a page's moments are
+// the wall clock's, which no test moves.
 type refresherSchedule struct {
 	gap          time.Duration
 	page         int
 	batch        int
 	refoldBudget time.Duration
+	slowPage     time.Duration
 	now          func() time.Time
 	wall         func() time.Time
 }
@@ -410,8 +414,9 @@ type refreshed struct {
 	parts     passParts
 }
 
-// slowPass is the shortest pass runRefresher logs the parts of (refreshed.logSlow): the pass a
-// change waits for when it commits during one is part of the 2 s R14 gives the change
+// slowPass is the shortest pass runRefresher logs the parts of (refreshed.logSlow) and the span from
+// a pass's beginning to the end of a page after which the page's line is logged at info (logPage):
+// the pass a change waits for when it commits during one is part of the 2 s R14 gives the change
 // (RefresherGap), and one of a tenth of a second or more is a twentieth of it.
 const slowPass = 100 * time.Millisecond
 
@@ -573,7 +578,7 @@ func (r refreshed) sorted() []string {
 // would otherwise wait for an unrelated wake or the next UTC midnight.
 func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresherSchedule, seeds *seeding, batch *gapBatch) (refreshed, time.Time, error) {
 	r := s.newRefresh(deps.Build, sched.now().UTC(), sched.batch)
-	r.clock, r.refoldBudget = sched.now, sched.refoldBudget
+	r.clock, r.refoldBudget, r.slowPage = sched.now, sched.refoldBudget, sched.slowPage
 	parts := &r.report.parts
 	parts.start()
 	if _, err := delivery.DrainPending(ctx, s.database.Pool); err != nil {

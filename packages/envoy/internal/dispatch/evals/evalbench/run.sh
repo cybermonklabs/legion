@@ -67,20 +67,33 @@
 # server starts once more and INFRA-2916's write drive, phases A to D, runs with the tab open
 # on two pages and the merge timeline open on each (tab/recompute.ts). The server serves the built
 # web app (EVALBENCH_WEB_DIST) and signs its readers in through dev sign-in, with the cookie
-# identity a deployment uses. A plain run judges every bound and runs no instrument of the split's;
-# a split run (EVALBENCH_SPLIT=1) explains a plain run's numbers and costs the page and the server
-# time of its own: its server logs at debug (DISPATCH_LOG_LEVEL=debug), its pages run the split's
-# instrument, and each of the two steps (--split 1) reads its process's log (--server-log): the
-# lines that time the refresher's pages, the live hub's reads of the change log and its
-# recomputes, and each frame a socket writes, which the paint's split and the drive's trace of its
-# slowest writes state. A split run's paint.ts also records V8's CPU profile of each case's timed
+# identity a deployment uses. Every run passes each of the two steps the log its server writes
+# (--server-log: one file for the server processes of a paint case, one for the recompute drive's),
+# and a plain run, which judges every bound and runs no instrument of the split's, has its server
+# log at info. The drive traces each phase's slowest writes in every run (tab/recompute.ts's
+# header) from the lines the server logs at info (a recompute of the live hub that ended 100 ms or
+# more past its view's due moment, a refresher page that ended 100 ms or more after its pass
+# began, a refresher pass of 100 ms or more, a settings rewrite); a step only a debug line holds
+# (every other page or recompute, the hub's read of the change log, a frame's write) reads `none`
+# there. Each paint case and the recompute drive end by printing the warnings and errors their
+# server logged while they ran, each behind `SERVER <step> ` (`paint:<case>`, `recompute`), at
+# most 200 a step, then `SERVER <step> lines=<n> printed=<m>`. A split run (EVALBENCH_SPLIT=1)
+# explains a plain run's numbers and costs the page and the server time of its own: its server
+# logs at debug (DISPATCH_LOG_LEVEL=debug), its pages run the split's instrument, and its two
+# steps (--split 1) read the debug lines too: the lines that time every page of the refresher,
+# the live hub's reads of the change log and each of its recomputes, and each frame a socket
+# writes, which the paint's split and the drive's trace state. A split run's paint.ts also
+# records V8's CPU profile of each case's timed
 # load and places its first paint's script time in the app's sources through the source maps
 # job.sh builds the split run's web app with (EVALBENCH_WEB_MAPS; tab/paint.ts's header). Once the
-# recompute drive's server stops, a split run prints every line its log holds from that server's
-# start to its stop of the live hub's change reads (`delivery live hub read changes`) and recomputes
-# (`delivery live hub timed a recompute`) and of the refresher's pages (`the eval day-row refresher
-# read a page`) and slow passes (`refresher's pass took`), whole and in log order, each behind
-# `SERVERLOG `, then `RESULT tab recompute serverlog lines=<n>`, how many.
+# recompute drive's server stops, every run prints every line its log holds from that server's
+# start to its stop of the live hub's change reads (`delivery live hub read changes`) and
+# recomputes (`delivery live hub timed a recompute`) and of the refresher's pages (`the eval
+# day-row refresher read a page`), slow passes (`refresher's pass took`) and settings rewrites
+# (`rewrote what a delivery settings change moved`), whole and in log order, each behind
+# `SERVERLOG `, then `RESULT tab recompute serverlog lines=<n>`, how many: a plain run's server
+# logs at info, so its lines are the slow recomputes, pages and passes and the rewrites, and a
+# split run's are every one.
 #
 # The tab's browser times are judged by INFRA-979's ruling on the first screen and the machine
 # (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its rulings of 2026-11-29
@@ -293,13 +306,10 @@ if [ "$command" = tab ]; then
   fi
 fi
 
-# split_flags_of LOG sets split_flags, a tab step's flags of the split (the header): --split, and in
-# a split run --server-log LOG, the log its server writes.
-split_flags_of() {
-  split_flags=(--split "$split")
-  if [ "$split" = 1 ]; then
-    split_flags+=(--server-log "$1")
-  fi
+# step_flags_of LOG sets step_flags, a tab step's flags for its server's log and the split (the
+# header): --server-log LOG, the log its server writes, in every run, and --split.
+step_flags_of() {
+  step_flags=(--server-log "$1" --split "$split")
 }
 
 # start_server boots the server under its supervisor with its stderr in $1 and waits until
@@ -450,19 +460,20 @@ if [ "$command" = tab ]; then
     # The case's profile, which paint.ts keeps on disk for the case's loads (empty before them),
     # and the directory of its handshake: before each load but the first it writes restart-<n>
     # there, and this script restarts the server and writes restarted-<n> once the new process
-    # serves. Every server process of the case logs to one file, which a split run's --server-log
-    # reads from the timed load's navigation on.
+    # serves. Every server process of the case logs to one file, which the step's --server-log
+    # names in every run: it reads the file's warnings and errors from its start, and a split run's
+    # debug lines from the timed load's navigation on.
     profile=$work/paint-$paint_case.profile restarts=$work/paint-$paint_case.restarts
     server_log=$work/server-paint-$paint_case.log
     rm -rf "$profile" "$restarts"
     mkdir -p "$profile" "$restarts"
     start_server "$server_log"
-    split_flags_of "$server_log"
+    step_flags_of "$server_log"
     paint_cpu=$(cpu_stat)
     bun "$EVALBENCH_TAB/paint.ts" --url "$url" --database "$database_url" --project INFRA --case "$paint_case" --rate "$mode" \
       --quiet "${EVALBENCH_TAB_QUIET:-30}" --catalog "${EVALBENCH_TAB_CATALOG:-65}" --profile "$profile" --restarts "$restarts" \
       --measure "$EVALBENCH_MEASURE" --fresh-profile "$fresh_profile" --both-ways "$both_ways" \
-      --node "${EVALBENCH_NODE:-}" --instance-type "${EVALBENCH_INSTANCE_TYPE:-}" "${split_flags[@]}" "${source_map_flags[@]}" &
+      --node "${EVALBENCH_NODE:-}" --instance-type "${EVALBENCH_INSTANCE_TYPE:-}" "${step_flags[@]}" "${source_map_flags[@]}" &
     paint_pid=$!
     # Each load but the first is the first reader of a server started again under it: two
     # restarts, before the warm run and before the timed load, and one more for the both-ways run.
@@ -491,28 +502,27 @@ if [ "$command" = tab ]; then
   recompute_log=$work/server-recompute.log
   recompute_log_from=$(stat -c %s "$recompute_log" 2>/dev/null || echo 0)
   start_server "$recompute_log"
-  split_flags_of "$recompute_log"
+  step_flags_of "$recompute_log"
   recompute_cpu=$(cpu_stat)
   # shellcheck disable=SC2086 # EVALBENCH_RECOMPUTE_ARGS is flags, split on purpose.
   drive=0
   bun "$EVALBENCH_TAB/recompute.ts" --url "$url" --database "$database_url" --project INFRA --rate "$mode" \
-    --token-file "$token_file" "${split_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} || drive=$?
+    --token-file "$token_file" "${step_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} || drive=$?
   tab_drive_status recompute.ts "" "$drive"
   driver_cpu recompute "$recompute_cpu"
   stop_server
-  # A split run's recompute server lines, whole and in log order (the header). The drives run under
+  # The recompute server's lines, whole and in log order (the header). The drives run under
   # bun, which leaves this script's stdout (a pipe the Job's log reads) non-blocking, so a burst of
   # lines can fail with EAGAIN ("Resource temporarily unavailable"); the descriptor is set back to
   # blocking before they are printed.
-  if [ "$split" = 1 ]; then
-    serverlog=$work/server-recompute.serverlog
-    tail -c +"$((recompute_log_from + 1))" "$recompute_log" |
-      grep -F -e 'delivery live hub read changes' -e 'delivery live hub timed a recompute' \
-        -e 'the eval day-row refresher read a page' -e "refresher's pass took" >"$serverlog" || true
-    python3 -c 'import os; os.set_blocking(1, True)'
-    sed 's/^/SERVERLOG /' "$serverlog"
-    echo "RESULT tab recompute serverlog lines=$(($(wc -l <"$serverlog")))"
-  fi
+  serverlog=$work/server-recompute.serverlog
+  tail -c +"$((recompute_log_from + 1))" "$recompute_log" |
+    grep -F -e 'delivery live hub read changes' -e 'delivery live hub timed a recompute' \
+      -e 'the eval day-row refresher read a page' -e "refresher's pass took" \
+      -e 'rewrote what a delivery settings change moved' >"$serverlog" || true
+  python3 -c 'import os; os.set_blocking(1, True)'
+  sed 's/^/SERVERLOG /' "$serverlog"
+  echo "RESULT tab recompute serverlog lines=$(($(wc -l <"$serverlog")))"
   echo "MARK $(date -u +%FT%TZ) run.sh tab $mode exits $status"
   exit "$status"
 fi

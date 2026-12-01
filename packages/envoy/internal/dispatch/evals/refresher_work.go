@@ -222,18 +222,22 @@ type refresh struct {
 	batched   *gapBatch
 	walkBuilt int
 	report    refreshed
-	// trace is the page's debug line while one is logged (pageTimes), nil otherwise: page sets it
-	// anew for each page that reads the change log, and writeNamed, the page's settings rewrites
-	// and their checkpoints, and the page's commit record on it when the day rows were written
-	// and committed.
+	// trace is the page's line while one is logged (pageTimes), nil otherwise: page sets it anew
+	// for each page that reads the change log, where the server logs at info or below, and
+	// writeNamed, the page's settings rewrites and their checkpoints, and the page's commit record
+	// on it when the day rows were written and committed.
 	trace *pageTimes
 	// intake is what a settings rewrite's checkpoints take into the page that runs it
 	// (takeChanges): set by page around its syncSettings where it read the change log after its
 	// cursor, nil otherwise.
 	intake *pageIntake
+	// slowPage is the shortest span from a pass's beginning to the end of one of its pages for
+	// which logPage writes the page's line at info, slowPass where it is zero. A test sets it
+	// (refresherSchedule.slowPage) in place of waiting for a page to run slow.
+	slowPage time.Duration
 }
 
-// pageTimes is when the steps of one page of a pass happened, which its debug line states
+// pageTimes is when the steps of one page of a pass happened, which its line states
 // (logPage): the change log's positions it read after and through, how many changes it read and
 // when the read answered; when its first write of the delivery and CI rows and its first of the
 // Legion rows, each a transaction of its own (writeNamed), began, folded and committed
@@ -284,11 +288,18 @@ func (r *refresh) dayWrite(walk string) *dayWriteTimes {
 	return nil
 }
 
-// logPage writes the page's debug line: the positions of the change log it read, how many changes
-// it read, and when the pass began, its read answered, its first write of each family's day rows
-// began, folded and committed, its commit, which holds its span writes if any, ended, and the page
-// ended, each moment in Unix microseconds, 0 for none; and its delivery day reads' time attributing
-// items and the rest of their time, in milliseconds, and the pull requests they attributed.
+// logPage writes the page's line, at info where the page ended slowPass or more after its pass
+// began and at debug otherwise. The span runs from the pass's beginning, the moment the line
+// states as pass_began_unix_us, and not from the page's own: a change that commits as a pass
+// begins waits for every page before the one that reads it, which is the wait slowPass counts of
+// a whole pass (refreshed.logSlow), so every page that ends that late is one a slow write may
+// have waited behind, and its line, with the pass's parts line, names where the time went. The
+// line's fields are the same at either level: the positions of the change log it read, how many
+// changes it read, and when the pass began, its read answered, its first write of each family's
+// day rows began, folded and committed, its commit, which holds its span writes if any, ended, and
+// the page ended, each moment in Unix microseconds, 0 for none; and its delivery day reads' time
+// attributing items and the rest of their time, in milliseconds, and the pull requests they
+// attributed.
 //
 // Then the settings rewrites the page ran (pageTimes), their parts summed, each in milliseconds
 // under the name the rewrite's own line gives it (rewriteTimes.log) after `rewrite_`: how many
@@ -307,15 +318,24 @@ func (r *refresh) logPage() {
 	if trace == nil {
 		return
 	}
+	ended := time.Now()
+	level := slog.LevelDebug
+	if ended.Sub(r.report.parts.began) >= cmp.Or(r.slowPage, slowPass) {
+		level = slog.LevelInfo
+	}
+	ctx := context.Background()
+	if !slog.Default().Enabled(ctx, level) {
+		return
+	}
 	rewrite := &trace.rewrite
-	slog.Debug("dispatch: the eval day-row refresher read a page of changes",
+	slog.Log(ctx, level, "dispatch: the eval day-row refresher read a page of changes",
 		"after", trace.after, "through", trace.through, "changes", trace.changes,
 		"pass_began_unix_us", UnixMicros(r.report.parts.began), "read_unix_us", UnixMicros(trace.read),
 		"delivery_began_unix_us", UnixMicros(trace.delivery.began), "delivery_folded_unix_us", UnixMicros(trace.delivery.folded),
 		"delivery_committed_unix_us", UnixMicros(trace.delivery.committed),
 		"legion_began_unix_us", UnixMicros(trace.legion.began), "legion_folded_unix_us", UnixMicros(trace.legion.folded),
 		"legion_committed_unix_us", UnixMicros(trace.legion.committed),
-		"spans", trace.spans, "page_committed_unix_us", UnixMicros(trace.committed), "ended_unix_us", time.Now().UnixMicro(),
+		"spans", trace.spans, "page_committed_unix_us", UnixMicros(trace.committed), "ended_unix_us", ended.UnixMicro(),
 		"attribution_ms", Milliseconds(trace.reads.attribution), "day_reads_ms", Milliseconds(trace.dayReads-trace.reads.attribution),
 		"attributed_prs", trace.reads.pullRequests,
 		"rewrites", trace.rewrites, "rewrite_began_unix_us", UnixMicros(rewrite.began),
@@ -341,7 +361,7 @@ func (r *refresh) logPage() {
 		"checkpoint_legion_committed_unix_us", UnixMicros(trace.checkpoint.legion.committed))
 }
 
-// UnixMicros is a moment as a debug line states it: Unix microseconds, 0 for the zero time. The
+// UnixMicros is a moment as a log line states it: Unix microseconds, 0 for the zero time. The
 // refresher's page line and api's delivery live hub's lines state their moments by it.
 func UnixMicros(at time.Time) int64 {
 	if at.IsZero() {
@@ -350,7 +370,7 @@ func UnixMicros(at time.Time) int64 {
 	return at.UnixMicro()
 }
 
-// Milliseconds is a span as a debug line states it: milliseconds, to the microsecond. The
+// Milliseconds is a span as a log line states it: milliseconds, to the microsecond. The
 // refresher's page line and api's delivery live hub's and live socket's lines state their spans
 // by it.
 func Milliseconds(d time.Duration) float64 {
@@ -717,7 +737,7 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 			full = len(changes) == limit
 			parts.changes += len(changes)
 			read = len(changes)
-			if slog.Default().Enabled(ctx, slog.LevelDebug) {
+			if slog.Default().Enabled(ctx, slog.LevelInfo) {
 				r.trace = &pageTimes{after: after.Seq, through: moved.changes.Seq, changes: len(changes), read: time.Now()}
 			}
 		}

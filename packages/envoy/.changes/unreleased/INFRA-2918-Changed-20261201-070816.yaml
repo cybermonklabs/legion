@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch logs at INFO, where it logged at DEBUG alone, a live-hub recompute of a view that ended
+  100 ms or more after it fell due, and the eval day-row refresher's line of a page that ended 100
+  ms or more after its pass began; each other one stays at DEBUG. The page line now also states a
+  settings rewrite's own steps (`rewrite_*`) and what a rewrite's checkpoint wrote (`checkpoint_*`).
+  A delivery or CI change committed while a rewrite of the deploy cards alone runs is written at
+  the rewrite's checkpoint for every eval the change does not move, so it reaches the Evals tab
+  before the rewrite publishes.
+time: 2026-12-01T07:08:16.000000000Z
+custom:
+    Issue: INFRA-2918
