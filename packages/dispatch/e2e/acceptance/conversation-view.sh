@@ -442,11 +442,6 @@ done
 [[ -z "$kinds_missing" ]] ||
   fail seed "the issue $key carries every node kind this model holds" "the store holds no node of${kinds_missing} among the seed's; it holds: $answer"
 pass seed "the issue $key carries every node kind this model holds: $answer"
-# The typed blocks of that exchange stand as the seed wrote them, each read back from the store's
-# current tuples (the newest of each, kept while it asserts): the criterion part_of a block of the
-# person's thread, the requirement part_of the criterion, the decision's shaped tuple to the
-# requirement, and the serves tuple of the check and of the plan task to it. A block is named by
-# its id after `#`, whichever document of the issue holds it.
 with_vars seed "read the current part_of, shaped and serves tuples of the blocks of $key" "
   with current as (
     select distinct on (t.from_id, t.kind, t.to_kind, t.to_id) t.from_id, t.kind, t.to_kind, t.to_id, t.asserted
