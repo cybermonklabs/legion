@@ -26,6 +26,9 @@ import (
 // reconnect over the unreadable sentinel creates s-<id>; the liveness row is a sentinel that still
 // says not converted, which opens the gate again on the new connection.
 func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.T) {
+	// Not parallel: it requires the reconnect hook's read of the marker within the 4 s its Ensure
+	// loop retries after the restart: the liveness row's create must land, and the done marker's
+	// stop must have come, by then.
 	for _, tc := range []struct {
 		name string
 		// gate installs the marker gate; false runs today's reconnect check instead.
@@ -129,6 +132,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 // Only the stream's own not-found answer is no bucket. The control is a JetStream server with no
 // bucket, whose read opens the gate.
 func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name      string
@@ -173,6 +177,9 @@ func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 // is a connection with nats.go's default reconnect buffer, which holds the same publish and sends
 // it once the server is back, creating the consumer.
 func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *testing.T) {
+	// Not parallel: it requires the control's buffered create on the server within 3 s of the
+	// reconnect's flush, and holds a 3 s quiet window in which the other rows' create must not
+	// reach it.
 	for _, tc := range []struct {
 		name     string
 		buffered bool

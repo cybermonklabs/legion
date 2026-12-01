@@ -23,6 +23,7 @@ import (
 // deleted. The control is the forged record read by a reader that takes a record's current on its
 // name alone, which updates ses_a's consumer to ses_v's filter.
 func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) {
+	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
 	ctx := context.Background()
 	const victim, forger = "ses_a_owner", "ses_v_forger"
@@ -103,6 +104,7 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 // update changes is corrected instead, and a pause is refused too
 // (TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused).
 func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		made    func(*natsgo.ConsumerConfig)
@@ -185,6 +187,8 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 // The control is that five-setting reset applied to each such candidate in place, over which the
 // session receives nothing whole.
 func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
+	// Not parallel: it requires the adopted candidate's message within 3 s of the pull, and holds a
+	// 3 s quiet window in which the control's reset candidate must deliver nothing whole.
 	dayAhead := time.Now().Add(24 * time.Hour).UTC()
 	for _, tc := range []struct {
 		name    string
