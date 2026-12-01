@@ -73,29 +73,20 @@ var runtimeOwned = map[string]bool{
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
-	// The person sign-in trade, off on every pane (personTradeVariable).
-	personTradeVariable: true,
+	// The person sign-in trade, off on every pane (runtime.PersonTradeVariable).
+	runtime.PersonTradeVariable: true,
 	// The deployment's manifest digest (Options.LeakCheckManifestSHA256), told where the deployment names a shared
 	// leak check: the daemon's setting alone, so no operator's pane variable and no spec moves it.
 	leakguard.CheckerVar: true,
 }
 
-// personTradeVariable holds a pane off the person sign-in an operator made on this machine: the
-// TypeScript client reads it (cipher-client's signins.ts, PERSON_TRADE_VAR) and under `off`
-// trades this machine's own identity even where a sign-in record is there to be found. A pane
-// inherits the operator's HOME and XDG_STATE_HOME, where that record lives, so without this a
-// pane would act in Dispatch as the person who signed in. `legion controller start` sets the same
-// variable for the same reason (cmd/legion/controller.go's controllerPersonTradeVar).
-const personTradeVariable = "PERSON_SIGNIN_TRADE"
-
-// personTradeOff is that variable's one value: unset or blank leaves the person trade on, and
-// any other value fails every broker call of the process that carries it.
-const personTradeOff = "off"
-
-// emptiedGHVariables are the three variables a pane with a gh bundle is told as the empty value,
-// which gh ignores: a token or a host in the daemon's own environment would otherwise outrank the
-// bundle's files (panePairs, VariablesTheRuntimeEmpties).
-var emptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
+// EmptiedGHVariables are the three variables a pane with a gh bundle is told as the empty value,
+// which gh ignores: a token or a host in the daemon's own environment would otherwise outrank
+// the bundle's files (panePairs). It is one row of the `runtime.tmux` table of
+// docs/deployment.md each, which is why it is exported: `legion config check`'s inventory of the
+// names the boot refuses reads it beside VariablesTheRuntimeSets (cmd/legion's
+// TestConfigCheckRefusesWhatTheBootRefuses).
+var EmptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
 
 // controllerOwned are the variables a controller pane is told in place of a tree pane's
 // LEGION_TREE, LEGION_ISSUE, LEGION_ISSUE_TRAILER and LEGION_WORKSPACE: the controller marker the
@@ -348,7 +339,7 @@ func (r *Runtime) paneStateDir() string {
 // the experiments, and nothing of Legion's own, which names no
 // settings overlay at all — empty where none of the three names one), PERSON_SIGNIN_TRADE=off,
 // which holds the pane off the person sign-in of the operator whose HOME it
-// inherits (personTradeVariable), PUBLIC_LEAK_CHECK where the daemon
+// inherits (runtime.PersonTradeVariable), PUBLIC_LEAK_CHECK where the daemon
 // resolved a shared public leak check on its own machine (LeakCheck) and nothing where it
 // resolved none, the deployment's manifest digest where it names one (LeakCheckManifestSHA256), the operator's
 // pane variables sorted, less the composed one (composed) and less PATH, then
@@ -406,7 +397,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	}
 	if in.GHOwnersDir != "" {
 		add("GH_CONFIG_DIR", ghconfig.Dir(in.GHOwnersDir, in.GHDefault))
-		for _, name := range emptiedGHVariables {
+		for _, name := range EmptiedGHVariables {
 			add(name, "")
 		}
 		add("LEGION_GH_OWNERS_DIR", in.GHOwnersDir)
@@ -415,7 +406,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
 	add("PI_CONFIG_FILES", strings.Join(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants)), ":"))
 	add("GIT_TERMINAL_PROMPT", "0")
-	add(personTradeVariable, personTradeOff)
+	add(runtime.PersonTradeVariable, runtime.PersonTradeOff)
 	if in.LeakCheck != "" {
 		add(leakguard.CheckVar, in.LeakCheck)
 	}
@@ -864,12 +855,13 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	// The pane's PATH is the spec's where it names one, else the operator's own pane variable
+	// The pane's PATH is the pane's own — the operator's own pane variable
 	// (`runtime.tmux.pane_env`) where that names one, else the daemon's own as the pane
-	// environment carries it. The runtime puts nothing in front of any of them: the operator
-	// leads the PATH they write with the daemon's launcher directory, and boot refuses one that
-	// does not, the pane variable's included (daemon's readTmux, CheckLauncherFirst).
-	path := cmp.Or(spec.Env["PATH"], r.operatorEnv["PATH"], r.paneEnv["PATH"])
+	// environment carries it — with the directories this spec's role adds in front of it and the
+	// launcher directory first (launchPath). The operator leads the PATH they write with that
+	// directory, and boot refuses one that does not, the pane variable's included (daemon's
+	// readTmux, CheckLauncherFirst).
+	path := launchPath(spec.Env["PATH"], cmp.Or(r.operatorEnv["PATH"], r.paneEnv["PATH"]), r.paneEnv["PATH"], workerbin.LauncherDir(r.stateDir))
 	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.paneModes}, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err

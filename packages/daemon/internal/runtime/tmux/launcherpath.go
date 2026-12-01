@@ -47,6 +47,62 @@ func CheckLauncherFirst(path, stateDir string) error {
 	return nil
 }
 
+// launchPath is the PATH a launch's pane exports and tells its shim (shimShellCommand): the
+// pane's own — panePath, the operator's `runtime.tmux.pane_env` PATH where they set one and the
+// daemon's own as the pane environment carries it (daemonPath) where they set none — with the
+// directories specPath adds in front of it and the launcher directory first.
+//
+// A spec names a whole PATH: the directories its role needs, and behind them the daemon's own
+// PATH it was built from (internal/daemon's reviewerGit, whose git shim a reviewer's `git` must
+// find before the real git). What it adds is therefore what stands in front of that tail
+// (sharedTail), in the spec's own order, duplicates and all, since a directory a spec names
+// again in front is one it means to be searched first; the tail itself is left out, the pane's
+// own PATH standing for it, so an operator's own directories keep the order they wrote them in.
+// The launcher directory leads wherever the spec or the pane's own PATH names it, so a pane's
+// gh, git and jj stay the wrappers that directory holds and nothing a spec or an operator adds
+// answers first (CheckLauncherFirst, which boot holds the daemon's PATH and `pane_env`'s to).
+// A spec that adds nothing to a pane's PATH that already leads with the launcher directory
+// leaves it exactly as it is.
+func launchPath(specPath, panePath, daemonPath, launcher string) string {
+	pane := filepath.SplitList(panePath)
+	spec := filepath.SplitList(specPath)
+	leads := slices.ContainsFunc(pane, func(dir string) bool { return filepath.Clean(dir) == launcher })
+	paneLeads := len(pane) > 0 && filepath.Clean(pane[0]) == launcher
+	added := make([]string, 0, len(spec))
+	for _, dir := range spec[:len(spec)-sharedTail(spec, filepath.SplitList(daemonPath))] {
+		if filepath.Clean(dir) == launcher {
+			leads = true
+		} else {
+			added = append(added, dir)
+		}
+	}
+	if len(added) == 0 && (!leads || paneLeads) {
+		return panePath
+	}
+	entries := make([]string, 0, 1+len(added)+len(pane))
+	if leads {
+		entries = append(entries, launcher)
+	}
+	entries = append(entries, added...)
+	for _, dir := range pane {
+		if filepath.Clean(dir) != launcher {
+			entries = append(entries, dir)
+		}
+	}
+	return strings.Join(entries, string(filepath.ListSeparator))
+}
+
+// sharedTail is how many directories, each read as a path, two PATHs end with in common: the
+// daemon's own PATH at the end of a spec's, which is how a spec's PATH is built.
+func sharedTail(spec, daemon []string) int {
+	shared := 0
+	for shared < len(spec) && shared < len(daemon) &&
+		filepath.Clean(spec[len(spec)-1-shared]) == filepath.Clean(daemon[len(daemon)-1-shared]) {
+		shared++
+	}
+	return shared
+}
+
 // shadowingTheWrappers is the parenthesis the refusal carries when a directory before the launcher
 // directory holds a gh, a git or a jj: that directory and what it holds, each of them a program a
 // pane would run in place of the wrapper. It is empty when none of the entries holds one, which is

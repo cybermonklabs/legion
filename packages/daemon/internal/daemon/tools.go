@@ -59,15 +59,10 @@ func resolveTools(lookupEnv func(string) (string, bool), stateDir string) (map[s
 	return tools, nil
 }
 
-// resolveTool is tool's LEGION_<TOOL>_PATH override, which must be an absolute executable, or the
-// first executable tool on PATH past the launcher directory under stateDir
-// (workerbin.LauncherDir), or "" when there is neither. The launcher directory is passed over
-// because what it holds is Legion's own wrapper, which would run `legion gh`, `legion git` or
-// `legion jj` again: the daemon's own tool is the real one behind it, as `legion controller start`
-// resolves the controller's gh (controllerRealGH). Boot holds the daemon's PATH to that directory
-// first (tmux.CheckLauncherFirst), so this is what makes the daemon's own lookup reach past it.
-// A gh found on PATH that is a script is refused (RefuseScriptGH); an override is the operator's
-// own word and is taken as it is.
+// resolveTool is tool's LEGION_<TOOL>_PATH override, which must be an absolute executable, or
+// the first executable tool on the daemon's PATH past the launcher directory under stateDir
+// (ToolPastLauncher), or "" when there is neither. An override is the operator's own word and is
+// taken as it is.
 func resolveTool(lookupEnv func(string) (string, bool), stateDir, tool string) (string, error) {
 	if configured, ok := lookupEnv(toolEnv(tool)); ok && configured != "" {
 		if !filepath.IsAbs(configured) || !isExecutable(configured) {
@@ -75,8 +70,24 @@ func resolveTool(lookupEnv func(string) (string, bool), stateDir, tool string) (
 		}
 		return configured, nil
 	}
-	launcher := workerbin.LauncherDir(stateDir)
 	path, _ := lookupEnv("PATH")
+	return ToolPastLauncher(path, stateDir, tool)
+}
+
+// ToolPastLauncher is the first executable tool on path — the daemon's own PATH, or the PATH of
+// the operator who starts a controller — past the launcher directory under stateDir
+// (workerbin.LauncherDir), and "" where that PATH holds none. The launcher directory is passed
+// over because what it holds is Legion's own wrapper, which would run `legion gh`, `legion git`
+// or `legion jj` again: the tool Legion runs itself is the real one behind it. Boot holds the
+// daemon's PATH to that directory first (tmux.CheckLauncherFirst), so this is what makes
+// Legion's own lookup reach past it.
+//
+// A relative entry of path is passed over, as exec.LookPath passes one over (exec.ErrDot), and a
+// gh found on PATH that is a script is refused (RefuseScriptGH). It is the daemon's boot rule
+// (resolveTool) and `legion controller start`'s one rule (cmd/legion's controllerRealGH), which
+// resolves the real gh the controller's `legion gh` runs.
+func ToolPastLauncher(path, stateDir, tool string) (string, error) {
+	launcher := workerbin.LauncherDir(stateDir)
 	for _, dir := range filepath.SplitList(path) {
 		if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) == launcher {
 			continue

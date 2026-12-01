@@ -34,18 +34,23 @@ type blockVariable struct{ name, act string }
 
 // Every variable the tmux runtime sets, empties or removes in a pane is a row of the
 // `runtime.tmux` table in docs/deployment.md, with a reason, and the table names no other (R2).
-// The rows are the runtime's own lists, so a variable the runtime starts or stops setting fails
-// here until the guide says so, and a row for a variable the runtime no longer touches fails too.
+// The rows are the runtime's own lists and the classes legionOwns reads
+// (variablesTheRuntimeRemoves), so a variable the runtime starts or stops setting fails here
+// until the guide says so, and a row for a variable the runtime no longer touches fails too.
 // What a reason says is a reader's to judge; that each row has one is this test's.
 func TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves(t *testing.T) {
 	want := map[blockVariable]bool{}
 	for act, names := range map[string][]string{
 		"sets":    VariablesTheRuntimeSets,
-		"empties": VariablesTheRuntimeEmpties,
-		"removes": VariablesTheRuntimeRemoves,
+		"empties": EmptiedGHVariables,
 	} {
 		for _, name := range names {
 			want[blockVariable{name, act}] = true
+		}
+	}
+	for _, class := range variablesTheRuntimeRemoves {
+		for _, row := range class.rows {
+			want[blockVariable{row, "removes"}] = true
 		}
 	}
 	if len(want) == 0 {

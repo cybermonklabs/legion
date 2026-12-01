@@ -13,6 +13,12 @@ import "strings"
 // — and have `update-environment` emptied — before any real window runs in it (tmux.ts:190).
 const bootstrapWindow = "__legion_bootstrap"
 
+// bootstrapCommand is what that window runs until the launch that made the session kills it: a
+// sleep that outlasts any launch. It reaches tmux as argv words under `/bin/sh`, as a pane's own
+// command does (paneCommand and newSessionArgv), so tmux hands it to no user shell and no
+// startup file of one runs in the daemon's own server.
+const bootstrapCommand = "sleep 3600"
+
 // ownerOption is the window option that marks a window as this daemon's, so reconciliation can
 // tell it from one a human opened on the same server (tmux.ts:192-196).
 const ownerOption = "@legion_owner"
@@ -65,10 +71,9 @@ func hasSessionArgv(socket, session string) []string {
 // separator — so no attach can copy a client's environment into the session in between
 // (tmux.ts:262-300).
 func newSessionArgv(socket, session string) []string {
-	return append([]string{"tmux", "-f", "/dev/null", "-L", socket}, append(
-		[]string{"new-session", "-d", "-s", session, "-n", bootstrapWindow, "sleep 3600", ";"},
-		disableEnvironmentUpdates(session)...,
-	)...)
+	rest := append([]string{"new-session", "-d", "-s", session, "-n", bootstrapWindow}, paneCommand(nil, bootstrapCommand)...)
+	rest = append(append(rest, ";"), disableEnvironmentUpdates(session)...)
+	return append([]string{"tmux", "-f", "/dev/null", "-L", socket}, rest...)
 }
 
 func markWindowOwnerArgv(socket, windowID, owner string) []string {
@@ -175,9 +180,10 @@ func disableEnvironmentUpdates(session string) []string {
 	return []string{"set-option", "-t", session, "update-environment", ""}
 }
 
-// paneCommand is what follows new-window's or split-window's own flags: the pane's -e pairs, then
-// its shell command under `sh -c`. Passed as separate words, tmux executes them directly rather
-// than handing one word to the default shell.
+// paneCommand is what follows new-window's or split-window's own flags, and new-session's own:
+// the pane's -e pairs, then its shell command under `sh -c`. Passed as separate words, tmux
+// executes them directly rather than handing one word to the default shell, which reads the
+// startup files of whoever's HOME the client that forked the server carried.
 func paneCommand(pairs []string, shellCommand string) []string {
 	return append(append([]string{}, pairs...), shell, "-c", shellCommand)
 }

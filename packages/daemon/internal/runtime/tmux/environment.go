@@ -77,8 +77,8 @@ func readProviderKeyNames(dir string) ([]string, error) {
 // everyPaneCarries is every name a pane of this daemon holds whatever the operator writes: the
 // daemon's own environment a pane inherits (PaneUserEnvironment of environ, stateDir and the
 // account the panes run as) and the names the runtime gives a pane a value of its own
-// (VariablesTheRuntimeSets, and the gh names it sets to the empty value,
-// VariablesTheRuntimeEmpties — the lists the deployment guide's `runtime.tmux` table is written
+// (VariablesTheRuntimeSets, and the gh names it sets to the empty value, EmptiedGHVariables —
+// the lists the deployment guide's `runtime.tmux` table is written
 // from, read here rather than written out a second time). Under a pane user the names of the
 // daemon's own account are not among them and the pane's HOME, USER and LOGNAME are the pane
 // user's, which is exactly what that environment answers.
@@ -91,7 +91,7 @@ func everyPaneCarries(environ []string, stateDir string, account paneuser.Accoun
 	for name := range PaneUserEnvironment(environ, stateDir, account) {
 		carries[name] = true
 	}
-	for _, name := range slices.Concat(VariablesTheRuntimeSets, VariablesTheRuntimeEmpties) {
+	for _, name := range slices.Concat(VariablesTheRuntimeSets, EmptiedGHVariables) {
 		carries[name] = true
 	}
 	if !dispatchConfigured {
@@ -121,15 +121,16 @@ func everyPaneCarries(environ []string, stateDir string, account paneuser.Accoun
 // it), so a provider key of that name is no collision and is refused nowhere.
 //
 // A pane variable may not change what a pane is told by anything but the operator: a name the
-// runtime sets on a tree or controller pane itself, the git identity each launch sets for its
-// role (runtime.GitIdentity.Env), a credential-shaped name, since a secret reaches a pane as a
-// file and never as a value on tmux's command line, every variable runtime.PaneVariableRefusal
-// refuses, and a provider key or its pointer, which the shim would then refuse to start over or
-// skip. It reads runtimeOwned and controllerOwned and not the composed names (composed), which
-// the operator may set because the runtime writes this launch's share into the value the operator
-// wrote rather than over it. PATH is the operator's to set here: a pane's own command exports it
-// (shimShellCommand), and boot holds it to the launcher directory first (daemon's readTmux,
-// CheckLauncherFirst).
+// runtime sets on a tree or controller pane itself, and under a pane user the three of that
+// user's account the runtime sets on every pane (theRuntimeSets, PaneUserEnvironment), the git
+// identity each launch sets for its role (runtime.GitIdentity.Env), a credential-shaped name,
+// since a secret reaches a pane as a file and never as a value on tmux's command line, every
+// variable runtime.PaneVariableRefusal refuses, and a provider key or its pointer, which the
+// shim would then refuse to start over or skip. It reads runtimeOwned and controllerOwned and
+// not the composed names (composed), which the operator may set because the runtime writes this
+// launch's share into the value the operator wrote rather than over it. PATH is the operator's
+// to set here: a pane's own command exports it (shimShellCommand), and boot holds it to the
+// launcher directory first (daemon's readTmux, CheckLauncherFirst).
 //
 // The loader refuses what it can see without a runtime, in its own words (config's readPaneEnv
 // and checkTmuxProviderKeyNames); this refuses that again and the rest. A refusal names the
@@ -152,7 +153,7 @@ func CheckOperatorNames(environ []string, stateDir string, account paneuser.Acco
 		switch {
 		case !runtime.IsEnvName(name):
 			return fmt.Errorf("tmux runtime: pane variable %q is not an environment variable name", name)
-		case runtimeOwned[name] || controllerOwned[name]:
+		case theRuntimeSets(name, account):
 			return fmt.Errorf("tmux runtime: pane variable %s is one the runtime sets on every pane itself", name)
 		case isIdentity:
 			return fmt.Errorf("tmux runtime: pane variable %s is part of the git identity each launch sets for its role", name)
@@ -170,53 +171,101 @@ func CheckOperatorNames(environ []string, stateDir string, account paneuser.Acco
 	return nil
 }
 
-// legionOwns reports whether name, which the daemon's own environment sets to value, is Legion's
-// rather than the operator's, so no pane inherits it (PaneEnvironment). The classes, each with
-// its row in the deployment guide's `runtime.tmux` table (VariablesTheRuntimeSets,
-// VariablesTheRuntimeEmpties, VariablesTheRuntimeRemoves, which are these same lists):
-//
-//   - a credential-shaped name, a `_FILE` pointer of one included, so a provider key the operator
-//     exported in the daemon's shell reaches no pane by inheritance;
-//   - a value carrying a URL with a password, which the daemon's database URL is;
-//   - every LEGION_* name (legionPrefix);
-//   - the PG* names the daemon's database connection reads (runtime.PostgresNames);
-//   - every name an operator may not write into a pane either (runtime.PaneVariableRefusal with
-//     the value, which covers the names that place a session, the Claude Code names, the resumed
-//     pane's OMP_SESSION_EXCLUSIVE, the role identities and the launch secrets' pointers);
-//   - the names a runtime tells a pane itself (runtimeOwned, controllerOwned, composed) and the
-//     git identity each launch sets (gitIdentityNames), since the launch sets its own;
-//   - the private server and the pane the daemon's own tmux client talks to
-//     (tmuxServerVariables);
-//   - the names of another agent's session and git's environment configuration
-//     (runtime.SessionIdentityNames, runtime.GitConfigurationNames and
-//     runtime.GitConfigurationPrefixes), which would make a pane register as that session or
-//     commit under that configuration.
-func legionOwns(name, value string) bool {
-	switch {
-	case runtime.IsSecretLikeName(name),
-		strings.HasPrefix(name, legionPrefix),
-		slices.Contains(runtime.PostgresNames, name),
-		slices.Contains(runtime.SessionIdentityNames, name),
-		slices.Contains(runtime.GitConfigurationNames, name),
-		slices.Contains(tmuxServerVariables, name),
-		runtimeOwned[name] || controllerOwned[name] || composed[name],
-		runtime.PaneVariableRefusal(name, value) != "":
+// theRuntimeSets reports whether the runtime gives every pane a value of name itself, whatever
+// the operator writes: the names of a tree pane (runtimeOwned) and of the controller's
+// (controllerOwned), and, under a pane user, the three of that user's account
+// (paneUserAccountNames), which PaneUserEnvironment sets and the `sudo -H -u` of a pane's own
+// command gives its process anyway. account is the Unix user the panes run as, the zero Account
+// being no pane user.
+func theRuntimeSets(name string, account paneuser.Account) bool {
+	if runtimeOwned[name] || controllerOwned[name] {
 		return true
 	}
-	for _, prefix := range runtime.GitConfigurationPrefixes {
-		if strings.HasPrefix(name, prefix) {
+	return account != (paneuser.Account{}) && slices.Contains(paneUserAccountNames, name)
+}
+
+// removedClass is one class of the daemon's own environment that reaches no pane: rows, the
+// first cell of each row of the deployment guide's `runtime.tmux` table the class answers for —
+// a name, a pattern for a class of names (`LEGION_*`), or, for a class that is a shape rather
+// than a set of names, that shape in words — and owns, whether name, which the daemon's own
+// environment sets to value, belongs to the class.
+type removedClass struct {
+	rows []string
+	owns func(name, value string) bool
+}
+
+// variablesTheRuntimeRemoves is every class of the daemon's own environment that reaches no pane
+// and that the runtime does not set itself. legionOwns reads it, and so does the test that holds
+// the guide's table to the runtime
+// (TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves), so a class added here gains
+// its rows in the guide and a class the guide has no row for fails that test.
+//
+// The names a runtime tells a pane itself are no class here: their rows are the ones
+// VariablesTheRuntimeSets and EmptiedGHVariables name, and legionOwns reads those lists of its
+// own after these classes.
+var variablesTheRuntimeRemoves = []removedClass{
+	// A credential-shaped name, a `_FILE` pointer of one included, so a provider key the operator
+	// exported in the daemon's shell reaches no pane by inheritance.
+	{[]string{"a credential-shaped name"}, func(name, _ string) bool { return runtime.IsSecretLikeName(name) }},
+	{[]string{legionPrefix + "*"}, func(name, _ string) bool { return strings.HasPrefix(name, legionPrefix) }},
+	// The PG* names the daemon's database connection reads.
+	{runtime.PostgresNames, named(runtime.PostgresNames)},
+	// The names of another agent's session, and git's environment configuration, which would make
+	// a pane register as that session or commit under that configuration.
+	{runtime.SessionIdentityNames, named(runtime.SessionIdentityNames)},
+	{runtime.GitConfigurationNames, named(runtime.GitConfigurationNames)},
+	{gitConfigurationPatterns(), prefixed(runtime.GitConfigurationPrefixes)},
+	// The private server the daemon's own tmux client talks to, and the pane it runs in.
+	{tmuxServerVariables, named(tmuxServerVariables)},
+	// Every name an operator may not write into a pane either, read with the value: the names
+	// that place a session and a value carrying a URL with a password are its rows, and the rest
+	// of what it refuses has its row elsewhere — the Claude Code names, a resumed pane's
+	// OMP_SESSION_EXCLUSIVE and the role identities are the runtime's own sets, and a launch
+	// secret's pointer is a credential-shaped name.
+	{append(slices.Clone(runtime.SessionPlacingNames), "a value holding a URL with a password"),
+		func(name, value string) bool { return runtime.PaneVariableRefusal(name, value) != "" }},
+}
+
+// named is the class of exactly the names in list, and prefixed the class of every name one of
+// prefixes begins.
+func named(list []string) func(name, value string) bool {
+	return func(name, _ string) bool { return slices.Contains(list, name) }
+}
+
+func prefixed(prefixes []string) func(name, value string) bool {
+	return func(name, _ string) bool {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// legionOwns reports whether name, which the daemon's own environment sets to value, is Legion's
+// rather than the operator's, so no pane inherits it (PaneEnvironment): one of the classes the
+// runtime removes (variablesTheRuntimeRemoves), a name a runtime tells a pane itself
+// (runtimeOwned, controllerOwned, composed), or part of the git identity each launch sets for
+// its role (gitIdentityNames), since the launch sets its own.
+func legionOwns(name, value string) bool {
+	for _, class := range variablesTheRuntimeRemoves {
+		if class.owns(name, value) {
 			return true
 		}
+	}
+	if runtimeOwned[name] || controllerOwned[name] || composed[name] {
+		return true
 	}
 	_, identity := gitIdentityNames[name]
 	return identity
 }
 
-// PaneEnvironment is the environment the daemon's private tmux server is forked under, every tmux
-// command runs with, and every pane therefore inherits beneath its -e pairs: the daemon's own
-// environment (environ, the `os.Environ()` form this process was started with) less the names
-// Legion owns (legionOwns), and nothing else. A boot probe that must see what a pane sees runs
-// under it too.
+// PaneEnvironment is the environment every pane of the daemon inherits beneath its -e pairs,
+// which the scrub settles the private server's tables on (ScrubServerEnvironment): the daemon's
+// own environment (environ, the `os.Environ()` form this process was started with) less the
+// names Legion owns (legionOwns), and nothing else. A boot probe that must see what a pane sees
+// runs under it too.
 //
 // What is left is the operator's: their HOME, their XDG base directories, their locale, their
 // proxy policy, their PATH and every variable of their own that Legion neither reads nor needs.
@@ -253,17 +302,27 @@ var daemonAccountNames = []string{"TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", 
 // nor writes.
 const xdgPrefix = "XDG_"
 
+// paneUserAccountNames are the three variables of the pane user's own Unix account that the
+// runtime gives every pane under a pane user (PaneUserEnvironment), which the `sudo -H -u` of a
+// pane's own command gives its process anyway: `pane_env` may set none of them (theRuntimeSets),
+// and the daemon's own tmux clients carry the daemon's own three instead
+// (daemonClientEnvironment).
+var paneUserAccountNames = []string{"HOME", "USER", "LOGNAME"}
+
 // PaneUserEnvironment is the environment a pane gets under a deployment whose panes run as a Unix
 // user of their own: PaneEnvironment less the names of the daemon's own account
 // (daemonAccountNames and every XDG_*), with account's home, name and name again as HOME, USER
-// and LOGNAME — the three `sudo -H -u` gives the pane's own process anyway, written here so that
-// every reader of what a pane carries reads the same three (everyPaneCarries,
-// CheckOperatorNames). The zero Account is a deployment with no pane user, and answers exactly
-// PaneEnvironment, as the zero Modes is the modes every writer has always written
-// (paneuser.ModesFor).
+// and LOGNAME (paneUserAccountNames) — the three `sudo -H -u` gives the pane's own process
+// anyway, written here so that every reader of what a pane carries reads the same three
+// (everyPaneCarries, CheckOperatorNames). The zero Account is a deployment with no pane user,
+// and answers exactly PaneEnvironment, as the zero Modes is the modes every writer has always
+// written (paneuser.ModesFor).
 //
-// It is what the private tmux server is forked under and what each helper the daemon runs as the
-// pane user is given (paneuser.NewSwitch), so the pane and the helper hold one environment.
+// It is what each helper the daemon runs as the pane user is given (paneuser.NewSwitch), so the
+// pane and the helper hold one environment, and what the scrub puts on the private server's
+// environment tables, where every pane opened afterwards inherits it. The daemon's own tmux
+// clients run under it less those three (daemonClientEnvironment): they are the daemon's own
+// processes, not the pane's.
 func PaneUserEnvironment(environ []string, stateDir string, account paneuser.Account) map[string]string {
 	env := PaneEnvironment(environ, stateDir)
 	if account == (paneuser.Account{}) {
@@ -281,6 +340,37 @@ func PaneUserEnvironment(environ []string, stateDir string, account paneuser.Acc
 	return env
 }
 
+// daemonClientEnvironment is the environment the daemon's own tmux clients run under, and the
+// private server one of them forks is started with: paneEnv, the environment the panes get
+// (PaneUserEnvironment), with the daemon's own HOME, USER and LOGNAME (paneUserAccountNames)
+// from environ in place of the pane user's, and with a name environ does not carry left out
+// altogether. It is the pane environment itself where the deployment names no pane user, which
+// carries the daemon's own three already.
+//
+// A client and the server are the daemon's own processes: tmux takes the server's default-shell
+// from the SHELL of the client that starts it, and such a shell reads the startup files under
+// the HOME it is given — under the pane user's HOME, files that user writes, which would then
+// run as the daemon's user. A pane still gets the pane user's three, from the server's
+// environment tables and from the `sudo -H -u` of its own command (shimShellCommand).
+func daemonClientEnvironment(paneEnv map[string]string, environ []string) []string {
+	env := make(map[string]string, len(paneEnv))
+	maps.Copy(env, paneEnv)
+	for _, name := range paneUserAccountNames {
+		delete(env, name)
+	}
+	for _, entry := range environ {
+		if name, value, ok := strings.Cut(entry, "="); ok && slices.Contains(paneUserAccountNames, name) {
+			env[name] = value
+		}
+	}
+	entries := make([]string, 0, len(env))
+	for name, value := range env {
+		entries = append(entries, name+"="+value)
+	}
+	slices.Sort(entries)
+	return entries
+}
+
 // VariablesTheRuntimeSets is every variable the tmux runtime gives a pane a value of its own, one
 // row of the `runtime.tmux` table of docs/deployment.md each
 // (TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves). It is the runtime's own sets
@@ -290,7 +380,7 @@ func PaneUserEnvironment(environ []string, stateDir string, account paneuser.Acc
 // the daemon resolves for each launch (leakguard.CheckVar), the configuration directory and
 // turned-off features of a Claude Code pane and the variable that holds a resumed Oh My Pi pane to
 // its session — each less the gh names it sets to the empty value, which are their own rows
-// (VariablesTheRuntimeEmpties).
+// (EmptiedGHVariables).
 var VariablesTheRuntimeSets = func() []string {
 	names := map[string]bool{leakguard.CheckVar: true, runtime.ClaudeConfigDirVariable: true, runtime.SessionExclusiveVariable: true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {
@@ -302,31 +392,11 @@ var VariablesTheRuntimeSets = func() []string {
 	for _, name := range runtime.ClaudeDisabledFeatures {
 		names[name] = true
 	}
-	for _, name := range emptiedGHVariables {
+	for _, name := range EmptiedGHVariables {
 		delete(names, name)
 	}
 	return slices.Sorted(maps.Keys(names))
 }()
-
-// VariablesTheRuntimeEmpties is every variable the runtime sets to the empty value on a pane that
-// has a gh bundle (emptiedGHVariables, panePairs): a token or a host in the daemon's environment
-// would otherwise outrank the bundle's files.
-var VariablesTheRuntimeEmpties = slices.Clone(emptiedGHVariables)
-
-// VariablesTheRuntimeRemoves is every name of the daemon's own environment that reaches no pane
-// and that the runtime does not set itself, one row of the same table each. The entries are the
-// lists legionOwns reads, so neither this nor the pane environment can drift from the other. An
-// entry is a name, a pattern for a class of names (`LEGION_*`), or, for the two classes that are
-// a shape rather than a set of names, that shape in words.
-var VariablesTheRuntimeRemoves = slices.Concat(
-	[]string{"a credential-shaped name", "a value holding a URL with a password", legionPrefix + "*"},
-	runtime.PostgresNames,
-	runtime.SessionPlacingNames,
-	runtime.SessionIdentityNames,
-	runtime.GitConfigurationNames,
-	gitConfigurationPatterns(),
-	tmuxServerVariables,
-)
 
 // gitConfigurationPatterns names the numbered git configuration keys and values as the guide's
 // table lists them, one pattern per prefix (runtime.GitConfigurationPrefixes).
@@ -346,6 +416,15 @@ func shellEscaped(c byte) bool { return c == '$' || c == '`' || c == '"' || c ==
 // printed it with undone.
 type envEntry struct{ name, value string }
 
+// envTableContents is one tmux environment table whole: its entries, and the names it marks
+// unset for new panes (markers), which carry no value. A session table's marker hides whatever
+// the server's global table holds for that name, so no pane the session opens inherits it
+// (ScrubServerEnvironment).
+type envTableContents struct {
+	entries []envEntry
+	markers []string
+}
+
 // parseShellEnvironment reads `show-environment -s` output — the whole text, never line by line —
 // into the table's entries, each with its value (tmux.ts:62-120). tmux prints each entry as
 // `NAME="value"; export NAME;` and a newline, escaping each dollar, backtick, double quote, and
@@ -353,8 +432,8 @@ type envEntry struct{ name, value string }
 // UTF-8 client and printed as `_` for any other, which is why the runtime reads a table with
 // `-u` (utf8Argv) and a value read from any other dump is not the value
 // (TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt). A variable unset for new panes prints
-// as `unset NAME;` — a marker that reaches no pane, so no entry here. A name is everything up to
-// the first `=`: tmux refuses `=` in a name, but a space, `"`, or `;` in one is fine.
+// as `unset NAME;`, which is no entry: its name is a marker. A name is everything up to the
+// first `=`: tmux refuses `=` in a name, but a space, `"`, or `;` in one is fine.
 //
 // Marker or entry is decided by structure, never by the `unset ` prefix alone: a line is a marker
 // only when it is exactly `unset <NAME>;` and a newline and holds no `=`, so an entry named
@@ -363,10 +442,10 @@ type envEntry struct{ name, value string }
 // multi-line value's continuation line, whatever it holds (`HOME;=x`, `key = value`, a PEM's
 // `=`-padded last line, even the escaped text `"; export X;`), is never read as a name. Anything
 // else is a refusal naming the table and the byte offset, never the text there, which is a value.
-func parseShellEnvironment(dump string, table envTable) ([]envEntry, error) {
-	entries := []envEntry{}
-	fail := func(offset int, what string) ([]envEntry, error) {
-		return nil, fmt.Errorf("tmux show-environment -s (%s): %s at byte %d, cannot read the table", table, what, offset)
+func parseShellEnvironment(dump string, table envTable) (envTableContents, error) {
+	contents := envTableContents{entries: []envEntry{}, markers: []string{}}
+	fail := func(offset int, what string) (envTableContents, error) {
+		return envTableContents{}, fmt.Errorf("tmux show-environment -s (%s): %s at byte %d, cannot read the table", table, what, offset)
 	}
 	i := 0
 	for i < len(dump) {
@@ -381,6 +460,7 @@ func parseShellEnvironment(dump string, table envTable) ([]envEntry, error) {
 			if lineEnd < 0 || !strings.HasSuffix(line, ";") || line == "unset ;" {
 				return fail(i, "malformed unset marker")
 			}
+			contents.markers = append(contents.markers, strings.TrimSuffix(strings.TrimPrefix(line, "unset "), ";"))
 			i = lineEnd + 1
 			continue
 		}
@@ -418,10 +498,10 @@ func parseShellEnvironment(dump string, table envTable) ([]envEntry, error) {
 		if !strings.HasPrefix(dump[j:], trailer) {
 			return fail(j, "expected `\"; export NAME;` closing the entry")
 		}
-		entries = append(entries, envEntry{name, unescapeShellValue(dump[start:j], escapes)})
+		contents.entries = append(contents.entries, envEntry{name, unescapeShellValue(dump[start:j], escapes)})
 		i = j + len(trailer)
 	}
-	return entries, nil
+	return contents, nil
 }
 
 // unescapeShellValue is the value tmux printed as raw, its escapes undone; escapes is how many it

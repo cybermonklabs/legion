@@ -348,7 +348,7 @@ func TestValidateSpawnSpecRefuses(t *testing.T) {
 		want   string
 	}{
 		{"no claim", func(s *runtime.SpawnSpec) { s.Claim = "" }, "spawn: no claim token"},
-		{"the person sign-in trade", func(s *runtime.SpawnSpec) { s.Env[personTradeVariable] = "on" }, "spawn legion-omp-legion-43-tester: Env sets PERSON_SIGNIN_TRADE, which the runtime sets itself"},
+		{"the person sign-in trade", func(s *runtime.SpawnSpec) { s.Env[runtime.PersonTradeVariable] = "on" }, "spawn legion-omp-legion-43-tester: Env sets PERSON_SIGNIN_TRADE, which the runtime sets itself"},
 		{"the controller's marker", func(s *runtime.SpawnSpec) { s.Env["LEGION_CONTROLLER"] = "1" }, "spawn legion-omp-legion-43-tester: Env sets LEGION_CONTROLLER, which the runtime sets itself"},
 		{"the composed spend attributes", func(s *runtime.SpawnSpec) { s.Env[runtime.SpendAttributesVariable] = "legion.issue=OTHER-1" },
 			"spawn legion-omp-legion-43-tester: Env sets " + runtime.SpendAttributesVariable + ", which the runtime sets itself"},

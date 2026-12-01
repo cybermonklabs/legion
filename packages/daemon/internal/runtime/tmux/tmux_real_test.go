@@ -1653,15 +1653,15 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 // environmentOf is one table of the runtime's server as the runtime reads it, by name.
 func environmentOf(t *testing.T, rt *Runtime, table envTable) map[string]string {
 	t.Helper()
-	entries, present, err := rt.environmentEntries(testwait.Context(t), table)
+	contents, present, err := rt.environmentTable(testwait.Context(t), table)
 	if err != nil {
 		t.Fatalf("read the %s table: %v", table, err)
 	}
 	if !present {
 		t.Fatalf("there is no %s table to read", table)
 	}
-	held := make(map[string]string, len(entries))
-	for _, entry := range entries {
+	held := make(map[string]string, len(contents.entries))
+	for _, entry := range contents.entries {
 		held[entry.name] = entry.value
 	}
 	return held

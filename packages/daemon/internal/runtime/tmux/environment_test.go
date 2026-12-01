@@ -4,19 +4,22 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// parseShellEnvironment reads `show-environment -s` output as a whole, never line by line. The
-// fixtures below include the reviewer's multi-line shapes: a PEM whose `=`-padded last line looks
-// like `NAME=`, continuation lines reading `HOME;=x` and `key = value`, and a value that contains
+// parseShellEnvironment reads `show-environment -s` output as a whole, never line by line: its
+// entries with their values, and the names the table marks unset for new panes. The fixtures
+// below include the reviewer's multi-line shapes: a PEM whose `=`-padded last line looks like
+// `NAME=`, continuation lines reading `HOME;=x` and `key = value`, and a value that contains
 // the escaped text `"; export HOME;`.
 func TestParseShellEnvironmentNamesEveryEntry(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		dump string
-		want []string
+		name    string
+		dump    string
+		want    []string
+		markers []string
 	}{
 		{
 			name: "entries and markers, as tmux 3.7c prints them (tmux.test.ts:129-158)",
@@ -38,6 +41,7 @@ func TestParseShellEnvironmentNamesEveryEntry(t *testing.T) {
 				"//registry.example/:_authToken", "A B", "BASH_FUNC_git-fixup%%", "EMPTY", "HOME",
 				"PATH", `Q"N`, "TRAILBS", "X;",
 			},
+			markers: []string{"MARKED"},
 		},
 		{
 			name: "multi-line values, a PEM among them (tmux.test.ts:160-189)",
@@ -67,9 +71,10 @@ func TestParseShellEnvironmentNamesEveryEntry(t *testing.T) {
 			want: []string{"RAW_FAKE_PEM", "TRICKY"},
 		},
 		{
-			name: "a fresh session table: markers only",
-			dump: "unset DISPLAY;\nunset SSH_AUTH_SOCK;\n",
-			want: []string{},
+			name:    "a fresh session table: markers only",
+			dump:    "unset DISPLAY;\nunset SSH_AUTH_SOCK;\n",
+			want:    []string{},
+			markers: []string{"DISPLAY", "SSH_AUTH_SOCK"},
 		},
 		{
 			name: "no output",
@@ -77,22 +82,26 @@ func TestParseShellEnvironmentNamesEveryEntry(t *testing.T) {
 			want: []string{},
 		},
 		{
-			name: "an entry named `unset X` is an entry (tmux.test.ts:204-213)",
-			dump: "unset GONE;\nunset X=\"a;\nb\"; export unset X;\nA=\"1\"; export A;\n",
-			want: []string{"unset X", "A"},
+			name:    "an entry named `unset X` is an entry (tmux.test.ts:204-213)",
+			dump:    "unset GONE;\nunset X=\"a;\nb\"; export unset X;\nA=\"1\"; export A;\n",
+			want:    []string{"unset X", "A"},
+			markers: []string{"GONE"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entries, err := parseShellEnvironment(tc.dump, globalTable)
+			contents, err := parseShellEnvironment(tc.dump, globalTable)
 			if err != nil {
 				t.Fatalf("parseShellEnvironment: %v", err)
 			}
-			got := make([]string, 0, len(entries))
-			for _, entry := range entries {
+			got := make([]string, 0, len(contents.entries))
+			for _, entry := range contents.entries {
 				got = append(got, entry.name)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("names = %q, want %q", got, tc.want)
+			}
+			if !slices.Equal(contents.markers, tc.markers) {
+				t.Errorf("markers = %q, want %q", contents.markers, tc.markers)
 			}
 		})
 	}
@@ -146,6 +155,7 @@ func TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt(t *testing.T) {
 		fixture string
 		table   envTable
 		want    []envEntry
+		markers []string
 	}{
 		{
 			fixture: "show-environment-global-utf8.txt",
@@ -156,11 +166,13 @@ func TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt(t *testing.T) {
 				{"PLAIN", "v"},
 				{"PWD", "/"},
 			},
+			markers: []string{"GONE"},
 		},
 		{
 			fixture: "show-environment-session-utf8.txt",
 			table:   sessionTable("s"),
 			want:    []envEntry{{"SESSIONONLY", "s"}},
+			markers: []string{"DISPLAY", "KRB5CCNAME", "SSH_AGENT_PID", "SSH_ASKPASS", "SSH_AUTH_SOCK", "SSH_CONNECTION", "WINDOWID", "XAUTHORITY"},
 		},
 		{
 			fixture: "show-environment-global-c.txt",
@@ -171,6 +183,7 @@ func TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt(t *testing.T) {
 				{"PLAIN", "v"},
 				{"PWD", "/"},
 			},
+			markers: []string{"GONE"},
 		},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
@@ -182,8 +195,11 @@ func TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseShellEnvironment: %v", err)
 			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("entries = %+v, want %+v", got, tc.want)
+			if !reflect.DeepEqual(got.entries, tc.want) {
+				t.Errorf("entries = %+v, want %+v", got.entries, tc.want)
+			}
+			if !slices.Equal(got.markers, tc.markers) {
+				t.Errorf("markers = %q, want %q", got.markers, tc.markers)
 			}
 		})
 	}

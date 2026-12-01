@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -45,5 +47,37 @@ func TestAReviewerPaneWorksInItsOwnClone(t *testing.T) {
 		if dir, err := r.workspaceDir(spec); err != nil || dir != shared {
 			t.Errorf("the %s's workspaceDir = %q, %v; want the issue's workspace %s", role, dir, err, shared)
 		}
+	}
+}
+
+// A reviewer's spec names a PATH of its own: its git shim's directory, and behind it the daemon's
+// own PATH (internal/daemon's reviewerGit). The pane's PATH is the operator's own
+// `runtime.tmux.pane_env` PATH with that directory added to it, the launcher directory still
+// first, so the shim answers for `git` while the wrappers the launcher directory holds answer
+// first for every tool and the operator's own directories still reach the pane (R1 point 4).
+func TestAReviewerPanesPathCarriesPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
+	stateDir := t.TempDir()
+	launcher := workerbin.LauncherDir(stateDir)
+	shim := filepath.Join(workspace.ReviewGitDir(stateDir), "bin")
+	operator := strings.Join([]string{launcher, "/opt/toolchain/bin", "/usr/bin"}, string(filepath.ListSeparator))
+	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+		o.StateDir, o.PaneEnv = stateDir, map[string]string{"PATH": operator}
+	})
+	spec := f.spec(t, claim.RoleReviewer)
+	spec.Env["PATH"] = shim + string(filepath.ListSeparator) + f.paneEnv["PATH"]
+
+	if _, err := f.Spawn(context.Background(), spec); err != nil {
+		t.Fatalf("Spawn a reviewer: %v", err)
+	}
+
+	want := strings.Join([]string{launcher, shim, "/opt/toolchain/bin", "/usr/bin"}, string(filepath.ListSeparator))
+	command := f.paneCommand(t)
+	for _, part := range []string{"export PATH=" + want + " && ", " --path " + want + " "} {
+		if !strings.Contains(command, part) {
+			t.Errorf("the reviewer pane's command = %q, want %q in it", command, part)
+		}
+	}
+	if err := CheckLauncherFirst(want, stateDir); err != nil {
+		t.Errorf("the reviewer pane's PATH %s: %v", want, err)
 	}
 }

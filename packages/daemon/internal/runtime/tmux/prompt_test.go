@@ -57,8 +57,9 @@ func TestInnerCommand(t *testing.T) {
 // sudo on that user first, and the marker still runs as the daemon; the whole of that command is
 // read by TestAPaneRunsAsTheUserRuntimeTmuxNames.
 //
-// The last row is the launch's own choice of that PATH: `runtime.tmux.pane_env`'s where the
-// operator names one there, and the daemon's own otherwise. Whichever it is, it rides no -e pair.
+// The last rows are the launch's own composition of that PATH: `runtime.tmux.pane_env`'s where
+// the operator names one there and the daemon's own otherwise, with the directories a spec
+// names in front of it (launchPath). Whichever it is, it rides no -e pair.
 func TestShimShellCommand(t *testing.T) {
 	got := shimShellCommand(shimCommand{
 		tmux:           "/usr/bin/tmux",
@@ -91,8 +92,8 @@ func TestShimShellCommand(t *testing.T) {
 	}{
 		{name: "pane_env's PATH", paneEnv: map[string]string{"PATH": operator}, path: func(*fakeServerRuntime) string { return operator }},
 		{name: "the daemon's own", path: func(f *fakeServerRuntime) string { return f.paneEnv["PATH"] }},
-		{name: "the spec's own, over pane_env's", paneEnv: map[string]string{"PATH": operator}, specPath: "/spec/bin:/usr/bin",
-			path: func(*fakeServerRuntime) string { return "/spec/bin:/usr/bin" }},
+		{name: "the spec's own directories, in front of pane_env's", paneEnv: map[string]string{"PATH": operator}, specPath: "/spec/bin:/usr/bin",
+			path: func(*fakeServerRuntime) string { return "/spec/bin:/usr/bin:" + operator }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) { o.PaneEnv = tc.paneEnv })

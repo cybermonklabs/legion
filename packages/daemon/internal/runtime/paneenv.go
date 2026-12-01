@@ -87,6 +87,27 @@ const SessionExclusiveVariable = "OMP_SESSION_EXCLUSIVE"
 // runtime sets.
 const SessionExclusiveValue = "1"
 
+// PersonTradeVariable holds a process Legion starts off the person sign-in an operator made on
+// this machine: the TypeScript broker client reads it (PERSON_TRADE_VAR,
+// packages/cipher-client/src/signins.ts) and under PersonTradeOff trades this machine's own
+// identity even where a sign-in record is there to be found. A pane of the tmux runtime and the
+// controller `legion controller start` runs each keep the operator's HOME and XDG_STATE_HOME,
+// where that record lives, so without it each would act in Dispatch as the person who signed
+// in: the controller would write Dispatch and speak on Envoy in its operator's name. Both set
+// it, which is why the name and its value are here and not in either of them (tmux's panePairs,
+// cmd/legion's controllerEnvironment).
+//
+// agent-secrets neither reads the variable nor strips it (its name lies outside the
+// AGENT_SECRETS_ prefix that the exec form drops from its child: sessionIdentityVars and
+// buildChildEnv, packages/envoy/cmd/cipher/main.go), so a process's own agent-secrets reads are
+// signed exactly as they are without it, and a `dispatch` command it runs under
+// `agent-secrets NAME --` keeps the setting.
+const PersonTradeVariable = "PERSON_SIGNIN_TRADE"
+
+// PersonTradeOff is that variable's one value: unset or blank leaves the person trade on, and
+// any other value fails every broker call of the process that carries it.
+const PersonTradeOff = "off"
+
 // LaunchSecrets are every secret the daemon hands a launch in its spec (daemon.launchSecrets: the
 // Envoy bearer, the deployment's private-name rule file and the pane NATS nkey seed, each when the
 // daemon has one), which a runtime gives the agent as a file of the launch's own behind a

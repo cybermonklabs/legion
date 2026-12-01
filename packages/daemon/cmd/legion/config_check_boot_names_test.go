@@ -156,7 +156,7 @@ var paneEnvTheOperatorMaySet = []string{runtime.SpendAttributesVariable, leakgua
 // listedNameRows is one row per name of each finite list the boot refuses, in `provider_keys` and
 // in `pane_env` where the boot refuses it there: every variable the tmux runtime gives a pane a
 // value of its own (tmux.VariablesTheRuntimeSets and the gh names it empties,
-// tmux.VariablesTheRuntimeEmpties — the runtime's own, the controller's, the composed one and the
+// tmux.EmptiedGHVariables — the runtime's own, the controller's, the composed one and the
 // git identity each launch sets among them), and every name runtime.PaneVariableRefusal refuses
 // by list: the names that place the session a resume reads, the Claude Code names, the one that
 // holds a resumed Oh My Pi to its session, the table of the issue's role identities, and each
@@ -167,7 +167,7 @@ func listedNameRows() []bootNameRow {
 		pointers = append(pointers, secret+"_FILE")
 	}
 	names := slices.Concat(
-		tmux.VariablesTheRuntimeSets, tmux.VariablesTheRuntimeEmpties,
+		tmux.VariablesTheRuntimeSets, tmux.EmptiedGHVariables,
 		runtime.SessionPlacingNames, []string{runtime.ClaudeConfigDirVariable}, runtime.ClaudeDisabledFeatures,
 		[]string{runtime.SessionExclusiveVariable, runtime.RoleIdentitiesVariable}, pointers,
 	)

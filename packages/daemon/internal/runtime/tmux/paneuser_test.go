@@ -159,9 +159,10 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		if strings.Contains(marker, sudo) {
 			t.Errorf("the ownership marker runs through sudo: %q", marker)
 		}
-		// The PATH the launch chose, which this spec names itself, exported for the pane's own
-		// process and told to the shim again, since sudo's secure_path replaces it.
-		path := spec.Env["PATH"]
+		// The PATH the launch composed — the directories this spec names, then the pane's own,
+		// which no `pane_env` names here so it is the daemon's (launchPath) — exported for the
+		// pane's own process and told to the shim again, since sudo's secure_path replaces it.
+		path := spec.Env["PATH"] + string(filepath.ListSeparator) + f.paneEnv["PATH"]
 		want := "export PATH=" + shellprefix.Word(path) + " && exec " +
 			shellprefix.Word(sudo) + " -n -E -H -u " + shellprefix.Word(account.Name) + " -- " +
 			shellprefix.Word(f.legion) + " worker-shim --path " + shellprefix.Word(path) + " --dir "
@@ -202,8 +203,8 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 			o.Environ = append(slices.Clone(o.Environ), daemonsOwn...)
 			o.PaneUser, o.PaneSudo, o.PaneSwitch = account, sudo, &recordingSwitch{}
 		})
-		// The private tmux server is forked under this environment and every pane inherits it
-		// beneath its own -e pairs, so it is read here as the runtime holds it.
+		// What every pane inherits beneath its own -e pairs, and what the scrub puts on the
+		// private server's tables, so it is read here as the runtime holds it.
 		for name, want := range map[string]string{"HOME": account.Home, "USER": account.Name, "LOGNAME": account.Name} {
 			if got := f.paneEnv[name]; got != want {
 				t.Errorf("a pane's %s is %q, want the pane user's own %q", name, got, want)
@@ -217,9 +218,20 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		if got := f.paneEnv["LEDGER_ENDPOINT"]; got != "https://ledger.example" {
 			t.Errorf("a pane's LEDGER_ENDPOINT is %q, want the operator's own value", got)
 		}
+		// The daemon's own tmux clients, and the server one of them forks, are the daemon's own
+		// processes: they carry the daemon account's own three names and none of its XDG
+		// directories (daemonClientEnvironment).
+		clients := map[string]string{}
 		for _, entry := range f.environ {
-			if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "XDG_") {
+			name, value, _ := strings.Cut(entry, "=")
+			clients[name] = value
+			if strings.HasPrefix(name, "XDG_") {
 				t.Errorf("the private server is forked with %s, which belongs to the daemon's own account", name)
+			}
+		}
+		for name, want := range map[string]string{"HOME": "/home/legion-daemon", "USER": "legion-daemon", "LOGNAME": "legion-daemon"} {
+			if got := clients[name]; got != want {
+				t.Errorf("the daemon's own tmux clients run with %s=%q, want its own %q", name, got, want)
 			}
 		}
 

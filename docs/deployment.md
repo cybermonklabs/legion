@@ -1527,7 +1527,15 @@ files land there.
 A pane carries the pane user's `HOME`, `USER` and `LOGNAME`, and none of the daemon account's own
 names: `TMPDIR`, `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK` and every `XDG_*` are
 dropped, since each names a resource of the daemon's user that the pane user cannot use.
-`pane_env` may set any of them.
+`pane_env` may set any of those dropped names.
+It may set none of `HOME`, `USER` and `LOGNAME` while `pane_user` is set, and the boot and
+`legion config check` refuse each as a name the runtime sets on every pane itself: the pane's
+own `sudo -H -u` gives its process the account's three whatever `pane_env` says, so a value
+written there would reach no pane and would still be what the daemon reads for the directories
+the pane keeps its own data in.
+The daemon's own tmux clients, and the private server one of them forks, run with the daemon
+account's own `HOME`, `USER` and `LOGNAME`: they are the daemon's own processes, and a shell
+startup file under the pane user's home would otherwise run as the daemon's user.
 
 A pane's Oh My Pi sessions stand under that `HOME`, so a claim whose panes ran as the daemon's
 own user before the key was set records a session file the pane user cannot read.

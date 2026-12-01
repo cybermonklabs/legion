@@ -223,6 +223,28 @@ func TestAProviderKeyThePaneWouldCarryIsRefusedAtBoot(t *testing.T) {
 	}
 }
 
+// Under a pane user the runtime gives every pane the account's HOME, USER and LOGNAME
+// (PaneUserEnvironment), which the `sudo -H -u` of the pane's own command gives its process
+// anyway, so `pane_env` may set none of the three: a value the operator wrote would reach no
+// pane and would still be what the daemon reads for the pane's own data directories. A
+// deployment that names no pane user sets none of them itself, and the operator may write all
+// three. Boot and `legion config check` run this one rule (CheckOperatorNames).
+func TestPaneVariablesOfThePaneUsersAccountAreRefused(t *testing.T) {
+	account := paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: "/var/lib/legion-pane"}
+	for _, name := range []string{"HOME", "USER", "LOGNAME"} {
+		t.Run(name, func(t *testing.T) {
+			paneEnv := map[string]string{name: "/srv/panes"}
+			want := "tmux runtime: pane variable " + name + " is one the runtime sets on every pane itself"
+			if err := CheckOperatorNames(nil, "/var/lib/legion", account, paneEnv, nil, true); err == nil || err.Error() != want {
+				t.Errorf("CheckOperatorNames under a pane user = %v, want %q", err, want)
+			}
+			if err := CheckOperatorNames(nil, "/var/lib/legion", paneuser.Account{}, paneEnv, nil, true); err != nil {
+				t.Errorf("CheckOperatorNames with no pane user = %v, want no refusal", err)
+			}
+		})
+	}
+}
+
 // paneEnvOptions are the Options of a runtime given the operator's pane variables and overlays.
 func paneEnvOptions(t *testing.T, env map[string]string, overlays []string) Options {
 	t.Helper()

@@ -356,9 +356,11 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 // issue's repository, made or brought to the head the launch gives it (ensureReviewClone), at the
 // directory the tmux runtime starts its pane in (workspace.ReviewLocation), and the environment
 // its git runs under. That is the shim InstallReviewGit writes at each reviewer launch, first on a
-// PATH that is otherwise the daemon's own — the PATH every pane inherits, which the runtime then
-// puts its launcher directory in front of, so the launcher's git wrapper hands each command on to
-// the shim — no global or system configuration, and the GIT_CONFIG pairs every pod's role carries
+// PATH that is otherwise the daemon's own — the tmux runtime takes the shim's directory from it
+// as the one this spec adds, and gives the pane that directory over the pane's own PATH and
+// behind the launcher directory, whose git wrapper hands each command on to the shim
+// (tmux's launchPath) — no global or system configuration, and the GIT_CONFIG pairs every pod's
+// role carries
 // (sandbox.GitConfigPairs), then the fsmonitor off and the hooks at /dev/null
 // (workspace.ReviewGitConfig), which git reads last and so takes. The pod's pairs are there for
 // `legion gh`, which hands the git gh runs only a caller's pairs that are one of those

@@ -10,7 +10,8 @@ import (
 // it is on purpose, and said here: the two orphan listings add `-u` (so their tab separators
 // survive a daemon whose environment carries no UTF-8 locale) and read `window_activity` for a pane
 // (tmux 3.7c has no `pane_activity`: it expands to nothing); a pane's command is `/bin/sh -c <shell
-// command>` rather than one word tmux hands to the default shell; and the session is not marked
+// command>` rather than one word tmux hands to the default shell, the bootstrap window's
+// `sleep 3600` among them, so no startup file of a user shell runs; and the session is not marked
 // with @legion_owner (tmux.ts:298) — a window's `#{@legion_owner}` falls back to its session's, so
 // that marker made a human's window in the session read as the daemon's
 // (TestRealTmuxReconcileOrphans).
@@ -30,12 +31,13 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 		},
 		{
 			// tmux.ts:281-294 with disableEnvironmentUpdatesArgs (:170-172): one invocation, `;` as
-			// its own element (tmux.test.ts:416-433, processes.test.ts:1048-1065).
+			// its own element (tmux.test.ts:416-433, processes.test.ts:1048-1065). The bootstrap
+			// window's command is the `/bin/sh -c` of a pane's (paneCommand).
 			name: "new-session with update-environment emptied in the same invocation",
 			got:  newSessionArgv(socket, "legion-omp"),
 			want: []string{
 				"tmux", "-f", "/dev/null", "-L", "legion-omp", "new-session", "-d", "-s", "legion-omp", "-n",
-				"__legion_bootstrap", "sleep 3600", ";", "set-option", "-t", "legion-omp",
+				"__legion_bootstrap", "/bin/sh", "-c", "sleep 3600", ";", "set-option", "-t", "legion-omp",
 				"update-environment", "",
 			},
 		},

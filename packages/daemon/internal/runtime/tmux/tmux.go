@@ -240,8 +240,11 @@ type Runtime struct {
 	adoptTimeout         time.Duration
 	commandTimeout       time.Duration
 	conns                runtime.Conns
-	paneEnv              map[string]string
-	environ              []string
+	// paneEnv is the environment every pane gets (PaneUserEnvironment), which the scrub settles
+	// the private server's tables on, and environ what the daemon's own tmux clients run under:
+	// paneEnv with the daemon's own HOME, USER and LOGNAME (daemonClientEnvironment).
+	paneEnv map[string]string
+	environ []string
 	// paneUser is the Unix user this deployment's panes run as (Options.PaneUser), paneModes the
 	// mode and group every file and directory a pane reads is written with under it
 	// (paneuser.ModesFor), paneSudo the sudo a pane's command switches to that user through
@@ -254,9 +257,10 @@ type Runtime struct {
 	paneSwitch paneuser.Switch
 	// ownEnviron is the daemon's own environment, as Options.Environ gave it and before
 	// PaneUserEnvironment made a pane's out of it: what a launch resolves the machine's shared public
-	// leak check in (resolveLeakCheck). environ above is the pane environment, which carries no
+	// leak check in (resolveLeakCheck). paneEnv above is the pane environment, which carries no
 	// name Legion owns, PUBLIC_LEAK_CHECK among them, so it is no environment to resolve that
-	// check in.
+	// check in, and environ is what the daemon's own tmux clients run under
+	// (daemonClientEnvironment).
 	ownEnviron []string
 	tmuxPath   string
 	legion     string
@@ -460,10 +464,7 @@ func New(opts Options) (*Runtime, error) {
 	if r.log == nil {
 		r.log = slog.Default()
 	}
-	for name, value := range paneEnv {
-		r.environ = append(r.environ, name+"="+value)
-	}
-	sort.Strings(r.environ)
+	r.environ = daemonClientEnvironment(paneEnv, environ)
 	r.run = r.runTmux
 	if r.takeOver != "" {
 		// One line at boot, in the log an operator reads first: while the key is set this runtime
@@ -536,8 +537,9 @@ type result struct {
 	signal         string
 }
 
-// runTmux runs one argv against the private server under the pane environment, bounded by the
-// command timeout. A client that ran and did not succeed is a result: one that exited non-zero,
+// runTmux runs one argv against the private server under the daemon's own client environment
+// (daemonClientEnvironment), bounded by the command timeout. A client that ran and did not
+// succeed is a result: one that exited non-zero,
 // one its timeout killed, and one some other signal ended (the kernel's out-of-memory kill), so
 // each caller reads them alike as a failed run, and a message about one names its exit, its
 // timeout or its signal (failed, exited). One that could not run at all, or whose caller's context

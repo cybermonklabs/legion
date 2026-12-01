@@ -1,0 +1,122 @@
+package tmux
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// The daemon's own tmux clients, and the private server one of them forks, run as the daemon's
+// own Unix user, so they carry that user's HOME, USER and LOGNAME and never the pane user's: tmux
+// runs the bootstrap window's command under its default-shell, which it takes from the SHELL of
+// the client that starts the server, and such a shell reads startup files under HOME — files the
+// pane user writes. The bootstrap window is given its command as argv words (`/bin/sh -c
+// 'sleep 3600'`), so no user shell runs it at all.
+//
+// The row stands a shell of its own in for the operator's: it records the HOME it ran under and
+// then execs /bin/sh, so a bootstrap window that ran it leaves the file behind.
+func TestRealTmuxTheBootstrapWindowRunsAsTheDaemonsOwnUser(t *testing.T) {
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	account := thisAccount(t)
+	ran := filepath.Join(r.dir, "operator-shell-ran")
+	shellStandin := filepath.Join(r.dir, "operator-shell")
+	if err := execfile.Write(shellStandin, []byte("#!/bin/sh\nprintf '%s' \"$HOME\" > "+ran+"\nexec /bin/sh \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(r.dir, "daemon-home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	daemonsOwn := map[string]string{"HOME": home, "USER": "legion-daemon", "LOGNAME": "legion-daemon"}
+	environ := slices.DeleteFunc(slices.Clone(r.environ), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		_, own := daemonsOwn[name]
+		return own || name == "SHELL"
+	})
+	environ = append(environ, "SHELL="+shellStandin)
+	for name, value := range daemonsOwn {
+		environ = append(environ, name+"="+value)
+	}
+	rt := r.newRuntime(func(o *Options) {
+		o.Environ, o.PaneUser = environ, account
+	})
+	if account.Home == home {
+		t.Fatalf("the pane user's home is the daemon's own %s, so this row proves nothing", home)
+	}
+
+	if _, err := rt.ensureSession(ctx); err != nil {
+		t.Fatalf("make the private session: %v", err)
+	}
+
+	pid, err := strconv.Atoi(r.mustTmux("list-panes", "-t", rt.Socket()+":"+bootstrapWindow, "-F", "#{pane_pid}"))
+	if err != nil {
+		t.Fatalf("read the bootstrap window's pane pid: %v", err)
+	}
+	env := paneProcessEnviron(t, pid, "sh", "sleep")
+	for name, want := range daemonsOwn {
+		if got := env[name]; got != want {
+			t.Errorf("the bootstrap window ran with %s=%q, want the daemon's own %q", name, got, want)
+		}
+	}
+	if got, err := os.ReadFile(ran); err == nil {
+		t.Errorf("the bootstrap window ran the operator's shell, which read HOME=%q; want the explicit /bin/sh of the window's argv", got)
+	}
+}
+
+// A server forked by a daemon whose environment lacked one of tmux's `update-environment` names
+// records `unset NAME;` in the session it makes: a marker that carries no value and keeps every
+// pane the session opens from inheriting what the global table holds. The scrub clears each
+// marker of a name the pane environment carries, so a pane of a daemon that holds the name is
+// told the daemon's own value (R2).
+func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const display = ":9"
+	without := slices.DeleteFunc(slices.Clone(r.environ), func(entry string) bool {
+		return strings.HasPrefix(entry, "DISPLAY=")
+	})
+	// The daemon that forked the server carried no DISPLAY, so the session it made holds the
+	// marker: tmux copies each `update-environment` name from the client that creates a session,
+	// and marks the ones that client does not carry.
+	older := r.newRuntime(func(o *Options) { o.Environ = without })
+	if _, err := older.ensureSession(ctx); err != nil {
+		t.Fatalf("make the private session: %v", err)
+	}
+	session := older.Socket()
+	if dump := r.mustTmux("show-environment", "-s", "-t", session); !strings.Contains(dump, "unset DISPLAY;") {
+		t.Fatalf("the session table is %q, want it to mark DISPLAY unset", dump)
+	}
+
+	rt := r.newRuntime(func(o *Options) { o.Environ = append(slices.Clone(without), "DISPLAY="+display) })
+	if _, err := rt.ScrubServerEnvironment(ctx); err != nil {
+		t.Fatalf("ScrubServerEnvironment: %v", err)
+	}
+
+	pid, err := strconv.Atoi(r.mustTmux("new-window", "-d", "-P", "-F", "#{pane_pid}", "-t", session, "sleep 300"))
+	if err != nil {
+		t.Fatalf("open a window on the scrubbed server: %v", err)
+	}
+	if got := paneProcessEnviron(t, pid, "sh", "sleep")["DISPLAY"]; got != display {
+		t.Errorf("a window opened after the scrub holds DISPLAY=%q, want the daemon's own %q", got, display)
+	}
+}
+
+// paneProcessEnviron is the environment of the pane process pid once it runs its own command,
+// whose argv[0] is one of commands: tmux reports a pane's pid at the fork, and until that child
+// execs it is a copy of the server, carrying the environment the client that started the server
+// carried (the launch waits the same wait, awaitPaneCommand).
+func paneProcessEnviron(t *testing.T, pid int, commands ...string) map[string]string {
+	t.Helper()
+	testwait.Until(t, "pane process "+strconv.Itoa(pid)+" to run its own command", paced(costlyPace, func() (int, bool) {
+		argv := procCmdline(pid)
+		return pid, len(argv) > 0 && slices.Contains(commands, filepath.Base(argv[0]))
+	}))
+	return procEnviron(t, pid)
+}
