@@ -763,10 +763,7 @@ func sessionContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID str
 }
 
 // renewContext is sessionContext for renew, whose chain never passes over a person's sign-in
-// (signerChain). Renew never acts as another session in place of the one it finds. Without
-// --pod-token-file, it refuses a sign-in it meets (cmdRenew) because only the sign-in's own
-// renewer trades the person's identity. If the broker no longer holds the enrollment it tries
-// to renew, it reports that refusal and exits 76.
+// (signerChain): renew reports an enrollment the broker no longer holds rather than renew another.
 func renewContext(stderr io.Writer) (base cipheraddr.Address, enrollmentID string, signer Signer, err error) {
 	return chainSessionContext(stderr, false)
 }
@@ -909,6 +906,9 @@ func cmdRenew(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets renew: a machine session's lease is renewed by agent-secrets-helper; agent-secrets renew is for agent boxes and pods")
 		return 1
 	}
+	// Only renew --sign-in trades the person's identity. This release's broker refuses to renew a
+	// sign-in session with no trade once its credential lapses, about an hour after the last trade.
+	// A plain renew would then let the sign-in's grants end with its lease.
 	if *podTokenFile == "" {
 		if person, ok := signInPerson(signer); ok {
 			fmt.Fprintf(stderr, "agent-secrets renew: this is %s's sign-in. Their own agent-secrets commands keep it renewed by starting agent-secrets renew --sign-in. agent-secrets renew is for agent boxes and pods.\n", redact.OneLine(person))
