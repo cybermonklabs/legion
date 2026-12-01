@@ -314,9 +314,10 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 
 // readCIResultsRun reads the run a workflow envelope names with the reader of CI-results runs
 // (CIResults.Read) where the envelope is one of a run of contracts.CIResultsPath or
-// contracts.CIResultsPushPath, with the action completed, of a repository a project defaults to,
-// as the reader tests it (specresults.DefaultRepositoryProjects), and answers whether it was one.
-// Any other envelope, a requested or in_progress one among them, is not, and is routed on as before.
+// contracts.CIResultsPushPath (contracts.IsCIResultsPath), with the action completed, of a
+// repository a project defaults to, as the reader tests it (specresults.DefaultRepositoryProjects),
+// and answers whether it was one. Any other envelope, a requested or in_progress one among them, is
+// not one, and routeWorkflowEnvelope routes it as it routes every other workflow run.
 //
 // The envelope names the run and the attempt alone: the reader reads every fact it records from
 // GitHub, so an envelope a bearer forged can have Dispatch read a run, and never record one GitHub
@@ -327,7 +328,7 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 // deploy run: the CI reconcile pass lists every completed run no read is recorded of and reads it.
 // A recorded and a refused read are logged at INFO.
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
-	if path := payload["path"]; payload["action"] != "completed" || (path != contracts.CIResultsPath && path != contracts.CIResultsPushPath) {
+	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
 		return false, nil
 	}
 	repository := payload["repo"]

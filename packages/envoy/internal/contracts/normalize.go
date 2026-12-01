@@ -60,7 +60,7 @@ const (
 // request of the repository's own has as its head names that pull request.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
-		!isCIResultsPath(nestedString(input.Body, "workflow_run", "path")) {
+		!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) {
 		return nil
 	}
 	if _, _, ok := githubActionsJob(input.Event, input.Body); ok {
@@ -155,9 +155,12 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (
 	return item, true
 }
 
-// isCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath or
-// CIResultsPushPath, compared exactly as GitHub names a path.
-func isCIResultsPath(path string) bool {
+// IsCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath or
+// CIResultsPushPath, compared exactly as GitHub names a path. GithubEnvelopes relays a run of such a
+// path whatever pull requests it names, and Dispatch's intake (package delivery's Intake) hands a
+// completed one to the reader of CI-results runs, so the runs the listener relays and the runs the
+// intake reads are told by one test.
+func IsCIResultsPath(path string) bool {
 	return path == CIResultsPath || path == CIResultsPushPath
 }
 
