@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -10,9 +11,9 @@ import (
 )
 
 type searchBatch struct {
-	rows    []report.Row
-	kind    string
-	elapsed *time.Duration
+	rows         []report.Row
+	kind, limits string // limits replaces the stage's own in the batch's timing label.
+	elapsed      *time.Duration
 }
 
 func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Property, follows bool) searchBatch {
@@ -74,6 +75,11 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	var tasks []func(context.Context) searchBatch
 	groupedHolds := len(holds) != 0 && !q.unavailable()
 	groupedWitnesses := len(witnesses) != 0 && !q.tlc()
+	if q.faults != nil {
+		// The fault module's one call is independent of the baseline, so it starts first,
+		// beside the property checks; its rows wait for their properties' verdicts below.
+		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.faults.batch(ctx, tree) })
+	}
 	if groupedHolds {
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.holdBatch(ctx, tree, holds, follows) })
 	}
@@ -91,10 +97,15 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return one(ctx, p) })
 	}
 	rows := make(map[string]report.Row, len(props))
+	var faults []report.Row
 	collect := func(_ int, batch searchBatch) {
-		q.results.Time(q.model.ID, q.stage, batch.kind+" "+q.limits, batch.elapsed)
+		q.results.Time(q.model.ID, q.stage, batch.kind+" "+cmp.Or(batch.limits, q.limits), batch.elapsed)
 		for _, row := range batch.rows {
-			rows[row.Property] = row
+			if row.Fault != "" {
+				faults = append(faults, row)
+			} else {
+				rows[row.Property] = row
+			}
 		}
 	}
 	workers := max(1, q.workers)
@@ -116,6 +127,16 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 			row = deferSample(row)
 		}
 		rows[p.Name] = row
+		q.record(row)
+	}
+	for _, row := range faults {
+		base, ok := rows[row.Property]
+		if !ok {
+			continue // A plain interruption left the property unchecked.
+		}
+		if base.Verdict.Status != verdict.Pass {
+			row.Verdict, row.Seed, row.Elapsed = noResult(limitDetail(ctx, unpatched)), "", nil
+		}
 		q.record(row)
 	}
 	return rows

@@ -45,6 +45,7 @@ The validator refuses unknown fields.
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
+| `depths.<depth>.faults` | Optional fault module at a Quint depth with `simulate` and no `exhaustive`: `main` relative to `dir`, the `module` in that file, and positive `samples` and `steps` that default to the depth's `simulate` values; the module declares a witness `caught_<fault>` (the fault's name with each `-` as `_`) for each planted fault of a Quint property that the depth checks, and "Planted faults" says how `run` uses it. |
 | `depths.<depth>.exhaustive` | Quint exhaustive settings: positive TLC `workers`, JVM `heap` such as `2G`, and optional `main` and `module` overrides. |
 | `depths.<depth>.exhaustive.temporal_module` | Optional module in the effective exhaustive main file for temporal properties and their faults. Other searches keep the stage's `module`. |
 | `depths.<depth>.exhaustive.timeout` | Positive Go duration for each TLC run, default `1800s`. |
@@ -103,7 +104,7 @@ go -C tools run ./models/cmd/models run airlock --depth ci
 `validate` checks paths, declarations, bounds and whether each fault patch applies to the current files.
 For source and patch headers, the validator reads UTF-8 and treats CRLF and lone CR as LF.
 It does not run the model checkers.
-`list` validates the manifest and prints each model and its settings, including the effective bounds for all five TLC run kinds.
+`list` validates the manifest and prints each model and its settings, including the effective bounds for all five TLC run kinds and a fault module's effective `samples` and `steps`.
 `list --json` validates the manifest and prints its data without adding defaults.
 `reads` prints the generated CI input globs for the manifest.
 The globs include generator programs and tool pins that validation reads, but exclude family shard templates.
@@ -128,7 +129,7 @@ Without `--stage`, `run` selects every stage of each selected model.
 | --- | --- | --- |
 | Quint | `typecheck` | Types and effects of the main file and the main file overrides at the chosen depth. |
 | Quint | `test` | Declared Quint tests and selected `quint-test` files, using `quint.test_backend`. |
-| Quint | `simulate` | Samples executions for invariants, expected violations and witnesses, using the pinned Rust evaluator. |
+| Quint | `simulate` | Samples executions for invariants, expected violations, witnesses and the depth's fault module, using the pinned Rust evaluator. |
 | Quint | `exhaustive` | Checks invariants, temporal properties, expected violations and witnesses using TLC. |
 | Lean | `build` | The selected Lean theorems and the model executable. |
 | Lean | `axioms` | Whether each selected theorem depends only on axioms that Lean's kernel admits. |
@@ -188,7 +189,7 @@ The result row and summary include the family name, shard and verdict.
 
 ### Planted faults
 
-The runner applies each fault patch with `-p1` in a separate scratch tree.
+Except at a depth with a fault module (below), the runner applies each fault patch with `-p1` in a separate scratch tree.
 A fault runs only in the stage that decides its named property.
 A fault counts as caught only if the checker refutes that property.
 A witness fault needs TLC to establish that no reachable state satisfies the witness.
@@ -196,6 +197,18 @@ A witness with a fault cannot be bound to `simulate`, and its fault cannot name 
 A fault that names `simulate` or inherits that binding from its property is judged by the simulator alone: a completed search that misses its counterexample fails the fault check.
 An unstaged fault lets TLC decide a sampled miss when both stages check the property.
 For a Lean property checked by Go, the runner uses `go-tests` and does not fuzz.
+
+At a depth with no `exhaustive` stage, `depths.<depth>.faults` may name one Quint fault module whose runs each start with one planted fault, with one witness for each fault.
+A fault is caught when a run reaches its witness; a fault whose witness no run reaches has no result, never a pass.
+Each fault keeps its patch, which still runs at `deep` and at every other depth without a fault module.
+At a depth with a fault module, `run` makes no patched tree for the faults of Quint properties.
+It makes one `quint run` call over the module instead, with the depth's simulate seed, the module's `samples` and `steps`, `--no-invariant`, and `--witnesses` followed by each selected fault's witness.
+The call runs in the baseline's scratch tree as one task of the `simulate` stage's bounded batch, beside the property checks.
+Each fault gets one `simulate` row, in manifest order: `PASS` when at least one trace reached its witness, and `NORESULT` when no trace reached it or the call did not complete.
+As with a patch, a fault whose property did not pass unpatched has no result.
+Each row shows the call's time, and the summary counts that time once.
+A fault of a property checked by Go keeps its patch and runs in `go-tests`.
+`--depth sim` takes no fault module, so it runs the faults as patches.
 
 `--jobs N` limits concurrent independent search checks, Quint test files and faults, and defaults to the machine's CPU count.
 A TLC search uses `max(1, jobs / workers)` concurrent checks; Rust simulation and Quint test files use up to `jobs`. Neither pool starts more checks than it has tasks.
@@ -225,7 +238,7 @@ The model's `FAIL` output is a frame. Its `ok` output is plain. Output events ha
 
 `run` prints a Markdown summary after the results.
 `--summary <file>` also writes that summary to a file.
-The summary lists each check's time and each model's total, counting a check shared by several properties once.
+The summary lists each check's time and each model's total, counting a check shared by several properties or faults once.
 When the model has a limit, the summary also lists its elapsed wall time and limit.
 It lists each search row's explored count and time, `FAIL`, `NORESULT` and `NOTRUN` rows, all family rows (including `PASS`), and properties not decided by this run.
 A selected deciding stage that produces no result records `NORESULT`.

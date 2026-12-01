@@ -3,6 +3,7 @@ package manifest
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // ChecksAt maps the ad-hoc sim depth to the ci property selection.
@@ -61,3 +62,7 @@ func SimulationBacked(config Quint, depth Depth, stages []string, p Property) bo
 	sim, tlc := depth.Simulate.Entry(config, "simulate", p), depth.Exhaustive.Entry(config, "exhaustive", p)
 	return SameQuintEntry(sim.Main, sim.Module, tlc.Main, tlc.Module)
 }
+
+// FaultWitness names the witness a fault module declares for a planted fault:
+// caught_ and the fault's name with each - as _.
+func FaultWitness(fault string) string { return "caught_" + strings.ReplaceAll(fault, "-", "_") }

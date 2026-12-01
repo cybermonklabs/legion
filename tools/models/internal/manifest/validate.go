@@ -505,7 +505,7 @@ type property struct {
 	temporal, goTest  bool
 	depths            []string
 }
-type fault struct{ violates, stage string }
+type fault struct{ name, violates, stage string }
 
 func (p property) routing() Property {
 	goTest := ""
@@ -688,7 +688,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if err := v.checkPatch(ctx, path); err != nil {
 			return nil, nil, v.error(field+".patch", err.Error())
 		}
-		faults = append(faults, fault{violates: name, stage: f.text("stage")})
+		faults = append(faults, fault{name: f.text("name"), violates: name, stage: f.text("stage")})
 	}
 	return faults, fields, nil
 }

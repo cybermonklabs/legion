@@ -227,21 +227,37 @@ func effectiveDepths(depths object) object {
 	result := clone(depths)
 	for _, name := range depths.keys {
 		depth := depths.obj(name)
-		if !depth.has("exhaustive") {
+		if !depth.has("exhaustive") && !depth.has("faults") {
 			continue
 		}
 		depth = clone(depth)
-		bounds := clone(depth.obj("exhaustive"))
-		overrides := newObject()
-		for _, kind := range tlcKinds {
-			overrides.put(kind, tlcTimeout(bounds, kind))
+		if depth.has("exhaustive") {
+			bounds := clone(depth.obj("exhaustive"))
+			overrides := newObject()
+			for _, kind := range tlcKinds {
+				overrides.put(kind, tlcTimeout(bounds, kind))
+			}
+			bounds.put("timeout", tlcDefault(bounds))
+			bounds.put("timeouts", overrides)
+			depth.put("exhaustive", bounds)
 		}
-		bounds.put("timeout", tlcDefault(bounds))
-		bounds.put("timeouts", overrides)
-		depth.put("exhaustive", bounds)
+		if depth.has("faults") {
+			depth.put("faults", effectiveFaults(depth))
+		}
 		result.put(name, depth)
 	}
 	return result
+}
+
+// effectiveFaults fills a fault module's omitted samples and steps from its depth's simulate bounds.
+func effectiveFaults(depth object) object {
+	module := clone(depth.obj("faults"))
+	for _, key := range []string{"samples", "steps"} {
+		if !module.has(key) {
+			module.put(key, depth.obj("simulate").get(key))
+		}
+	}
+	return module
 }
 
 // Use json.dumps's separators and ASCII escapes, preserving key order at every level.

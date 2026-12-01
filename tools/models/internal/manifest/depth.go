@@ -194,7 +194,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 			continue
 		}
 		var required string
-		optional := "seeds cases"
+		optional := "seeds cases faults"
 		if name == "ci" {
 			required = "limit"
 		} else {
@@ -214,10 +214,19 @@ func (v validator) depths(value any, facts modelFacts) error {
 			return err
 		}
 		if facts.kind == "lean" {
+			if d.has("faults") {
+				return v.error(field+".faults", "only a Quint model runs a fault module")
+			}
 			if facts.fuzz > 0 && duration(d.get("fuzz")) <= 0 {
 				return v.error(field+".fuzz", "expected a positive Go duration")
 			}
 			continue
+		}
+		if d.has("faults") && d.has("exhaustive") {
+			return v.error(field+".faults", "a depth with exhaustive runs each fault as a patch, so it takes no fault module")
+		}
+		if d.has("faults") && !d.has("simulate") {
+			return v.error(field+".faults", "a fault module runs with the depth's simulate seed and bounds, and this depth has no simulate")
 		}
 		if !d.has("simulate") && !d.has("exhaustive") {
 			return v.error(field, "a Quint depth needs simulate or exhaustive")
@@ -256,6 +265,54 @@ func (v validator) depths(value any, facts modelFacts) error {
 				return err
 			}
 		}
+		if d.has("faults") {
+			if err := v.faultModule(d.get("faults"), facts, name, field+".faults"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// faultModule checks decision 25's fault module: a Quint module that declares the witness
+// FaultWitness(f) of each planted fault f that this depth checks, so one simulator call decides them.
+// A fault of a Go property keeps its patch, since a Quint module cannot plant a change to Go code.
+func (v validator) faultModule(value any, facts modelFacts, depth, field string) error {
+	module, err := v.fields(value, field, "main module", "samples steps")
+	if err != nil {
+		return err
+	}
+	for _, key := range []string{"samples", "steps"} {
+		if module.has(key) && !positive(module.get(key)) {
+			return v.error(field+"."+key, "expected a positive integer")
+		}
+	}
+	var witnesses []string
+	for _, f := range facts.faults {
+		p := facts.props[slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })]
+		if !p.goTest && p.routing().ChecksAt(depth) {
+			witnesses = append(witnesses, FaultWitness(f.name))
+		}
+	}
+	if len(witnesses) == 0 {
+		return v.error(field, "no planted fault of a Quint property runs at this depth, so the module has nothing to catch")
+	}
+	entry := QuintEntry{Main: module.text("main"), Module: module.text("module"), ModuleField: "module"}
+	defs, err := v.quintMain(entry, field, facts.dir)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, witness := range witnesses {
+		switch defs[witness] {
+		case "":
+			missing = append(missing, witness)
+		case "temporal":
+			return v.error(field+".module", witness+" is temporal, but a witness is a state observation")
+		}
+	}
+	if len(missing) > 0 {
+		return v.error(field+".module", entry.Module+" declares no witness "+strings.Join(missing, ", "))
 	}
 	return nil
 }

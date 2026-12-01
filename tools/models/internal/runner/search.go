@@ -26,6 +26,7 @@ type search struct {
 	file, module, stage, backend, limits string
 	args                                 []string
 	workers                              int
+	faults                               *faultModule // Set on simulate at a depth with a fault module.
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
@@ -233,6 +234,11 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		if err != nil {
 			return nil, err
 		}
+		if d.Faults != nil {
+			if sim.faults, err = s.newFaultModule(ctx, m.Model, *d.Simulate, *d.Faults, props); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if d.Exhaustive != nil && slices.Contains(m.Stages, "exhaustive") {
 		tlc, err = s.newSearch(ctx, m.Model, "exhaustive", *d.Exhaustive)
@@ -277,7 +283,7 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	}
 	for _, f := range m.Faults {
 		i := slices.IndexFunc(props, func(p manifest.Property) bool { return p.Name == f.Violates })
-		if i < 0 {
+		if i < 0 || sim != nil && sim.faults.decides(f) {
 			continue
 		}
 		p := props[i]
