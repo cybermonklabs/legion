@@ -23,8 +23,8 @@ const heldParentNeverReleased = "LEGION-211"
 
 // retroHeldStarts is the sentence every retro-held notice, every refusal of a release of the hold
 // and every reason beside a todo set back on a held root says what starts the merger and the retro,
-// or the retro alone on a run of the release before, with (intake.HeldParentRetroStarts), written
-// out so the words are held here.
+// or the retro alone on a run whose row holds retro_beside_merge false, with
+// (intake.HeldParentRetroStarts), written out so the words are held here.
 const retroHeldStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."

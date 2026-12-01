@@ -210,8 +210,8 @@ type PlanStep struct {
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
 // its id, and the steps of each task by its id, ordered by place. Steps is never nil.
 // RetroBesideMerge is the line the generation's run walks, as its row of run_retros records it
-// (RunRetro.RetroBesideMerge), and false for a run with no such row, which walks the line of the
-// release before.
+// (RunRetro.RetroBesideMerge), and false for a run with no such row: such a run, and one whose row
+// holds false, as migration 20261201090000 wrote on every row it found, walks Line.
 type StoredPlan struct {
 	Version          PlanVersion
 	Tasks            []PlanTask
@@ -268,9 +268,10 @@ func (t *PlanTask) Block() plan.Task {
 	}
 }
 
-// Line is the line of phases a task on steps walks in a run that started before the retro beside
-// the merge (plan.Line over BuiltinDeployment): the phase of each step's role in the steps' order,
-// then the retro and the merge. A step whose role runs as no phase stands in it as "".
+// Line is the line of phases a task on steps walks in a run whose row of run_retros holds
+// retro_beside_merge false, or that has no such row (StoredPlan.RetroBesideMerge, plan.Line over
+// BuiltinDeployment): the phase of each step's role in the steps' order, then the retro and the
+// merge. A step whose role runs as no phase stands in it as "".
 func Line(steps []PlanStep) []phase.Phase {
 	return plan.Line(NamedSteps(steps), BuiltinDeployment)
 }
@@ -285,9 +286,9 @@ func LineBesideMerge(steps []PlanStep) []phase.Phase {
 }
 
 // LineSteps is the part of line (Line, LineBesideMerge) each step runs: all of it but the merge,
-// which ends every line, and the retro just before it, which ends the steps of a line of the
-// release before. So both lines of one task's steps answer the same steps. It is the one reading
-// of that shape, for PhaseAt and the workflow's walk (Walk.steps).
+// which ends every line, and the retro just before it, which ends the steps of Line. So both lines
+// of one task's steps answer the same steps. It is the one reading of that shape, for PhaseAt and
+// the workflow's walk (Walk.steps).
 func LineSteps(line []phase.Phase) []phase.Phase {
 	end := len(line)
 	if end > 0 && line[end-1] == phase.Merging {

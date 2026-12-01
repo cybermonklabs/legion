@@ -32,23 +32,6 @@ func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRet
 	return *row
 }
 
-// issueRecordOf is key's issue record as the store holds it now, which the test fails without.
-func issueRecordOf(t *testing.T, h *harness, key string) record.Issue {
-	t.Helper()
-	var issue *record.Issue
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		issue, err = record.NewStore().Issue(ctx, tx, key)
-		return err
-	}); err != nil {
-		t.Fatalf("read the record of %s: %v", key, err)
-	}
-	if issue == nil {
-		t.Fatalf("the record holds no issue %s", key)
-	}
-	return *issue
-}
-
 // newRetroBesideMergeClaim records LEGION-208 in merging at generation 1, on an owner's plan of one
 // task whose task stands at its merge, with the retro beside the merge open on its run's record,
 // the implementer's: what the pass of the task's last step leaves on a run that walks the retro
@@ -109,7 +92,11 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			stands := phase.Merging
 			if tc.held {
 				applyEntryFact(t, h, engine, "merger-failed", intake.ClaimFailed{Issue: key, Role: claim.RoleMerger, Reason: "the merger's process died"})
-				if issue := issueRecordOf(t, h, key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
+				issue := readIssue(t, h, key)
+				if issue == nil {
+					t.Fatalf("the record holds no issue %s after its merger's claim failed", key)
+				}
+				if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
 					t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want held from merging", key, issue.Phase, issue.Hold)
 				}
 				stands = phase.Held

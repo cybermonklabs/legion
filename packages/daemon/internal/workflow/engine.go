@@ -3299,9 +3299,9 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *
 	// The move out of admitted is where the run starts, for the issue and each issue above it
 	// (markRunStarted). The start writes the run's row of run_retros, and with it the line the run
 	// walks (record.RunRetro.RetroBesideMerge), while w was read before that row stood, when a run
-	// with no row reads as a run on the line of the release before (readWalk, record.Line): so w
-	// takes the line the row now records, which the start that follows the move tells its worker
-	// (stepsLine).
+	// with no row reads as a run whose row holds retro_beside_merge false (readWalk, record.Line):
+	// so w takes the line the row now records, which the start that follows the move tells its
+	// worker (stepsLine).
 	if from == phase.Admitted && issue.CarriesRun() {
 		if err := e.markRunStarted(ctx, tx, *issue); err != nil {
 			return "", err

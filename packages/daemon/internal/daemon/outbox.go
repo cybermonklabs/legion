@@ -3648,7 +3648,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			case payload.CheckLook > 0:
 				reason = fmt.Sprintf("start row %d of %s (production check look %d)", row.ID, issue.Key, payload.CheckLook)
 			case payload.RetroRun > 0:
-				reason = fmt.Sprintf("start row %d of %s (the retro after the close of run %d)", row.ID, issue.Key, payload.RetroRun)
+				reason = fmt.Sprintf("start row %d of %s (the %s of run %d)", row.ID, issue.Key, record.RetroName(issue), payload.RetroRun)
 			case payload.RetroWake:
 				reason = fmt.Sprintf("start row %d of %s (a finding of a retro after a close in its tree)", row.ID, issue.Key)
 			}
@@ -5798,13 +5798,13 @@ func (r *outbox) retroBound(ctx context.Context, row record.OutboxRow, payload r
 		return err
 	}
 	if retro == nil || !retro.Open() {
-		r.log.Info("retro bound finishes without acting: the retro after the close is not open", "row", row.ID, "issue", row.Issue,
+		r.log.Info("retro bound finishes without acting: the retro of no phase of the run is not open", "row", row.ID, "issue", row.Issue,
 			"run", payload.Generation)
 		return nil
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("retro-bound:%s:%d", row.Issue, payload.Generation),
 		intake.RetroBoundEnded{Issue: row.Issue, Generation: payload.Generation}, r.handlers...); err != nil {
-		return fmt.Errorf("end the retro after the close of %s run %d at its bound: %w", row.Issue, payload.Generation, err)
+		return fmt.Errorf("end the retro of no phase of %s run %d at its bound: %w", row.Issue, payload.Generation, err)
 	}
 	return nil
 }

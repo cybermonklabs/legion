@@ -456,12 +456,22 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 }
 
 // phaseAt is the phase whose step runs at place on w, the walk of the run: of its line (Walk.Line,
-// phase.Order for a run with no plan rows), the phase whose step (placeOnWalk) is at place.
+// phase.Order for a run with no plan rows), the phase whose step (placeOnWalk) is at place. The
+// line of the retro beside the merge (Walk.RetroBesideMerge) holds no retro, which runs beside the
+// merge as a task of no phase at the task's retro place (Walk.PlaceOf), so the retro is read there
+// too: the end of its step row is its step's end (endStep), as on every other line.
 func phaseAt(w Walk, place record.StepPlace) (phase.Phase, bool) {
+	at := func(p phase.Phase) bool {
+		stands, _, _, ok := placeOnWalk(w, p)
+		return ok && stands == place
+	}
 	for _, p := range w.Line {
-		if at, _, _, ok := placeOnWalk(w, p); ok && at == place {
+		if at(p) {
 			return p, true
 		}
+	}
+	if w.RetroBesideMerge && at(phase.Retro) {
+		return phase.Retro, true
 	}
 	return "", false
 }

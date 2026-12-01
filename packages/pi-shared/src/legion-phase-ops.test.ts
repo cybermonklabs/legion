@@ -1222,16 +1222,13 @@ test("the report of a retro beside the merge posts the rating with no commit and
   expect(merger.posted.at(-1)).toMatchObject({ commit: "d".repeat(40), planRating: 4 });
 });
 
-// The retro beside the merge goes on while its issue is held from merging: the daemon still gives
-// and fences its task there (record.RetroTaskHolds, "held from merging included: a merger whose
-// claim failed holds the issue there until a retry starts the merger again, and the retro beside
-// it goes on"), and the record route answers such an issue at `phase: held` with `heldFrom:
-// merging`. Its report is the same report as in merging, so the tool looks nothing up and posts
-// no commit and no handoff record. The step path would find the implementer's own implement
-// record there (handoff-record's completedPhase reads `held` as implementing, REPORT), and the
-// daemon refuses a retro's report that names a handoff record (HANDOFF_RECORD_MISMATCH in
-// retroReport), so the retro could not be reported until the hold ends, and a hold past its
-// bound ends it with no rating.
+// The retro beside the merge goes on while its issue is held from merging, here by an escalation:
+// the daemon still gives and fences its task there (record.RetroTaskHolds), and the record route
+// answers such an issue at `phase: held` with `heldFrom: merging`. Its report is the same report as
+// in merging, so the tool looks nothing up and posts no commit and no handoff record. On the step
+// path the tool would read `held` as implementing (handoff-record's completedPhase), find the
+// implementer's own implement record (REPORT) and attach it, with its head, to the report of a
+// retro, which writes no handoff and pushes nothing.
 test("the report of a retro beside the merge posts no handoff and no commit while its issue is held from merging", async () => {
   const reason = "The plan named the tests the change needed.";
   const { ops, lookups, posted } = runtime(

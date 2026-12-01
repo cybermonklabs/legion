@@ -67,7 +67,8 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 // its close, and where its issue stands in merging at the retro's own run, the retro beside the
 // merge, held from merging included: a merger whose claim failed leaves the retro going on.
 // Anywhere else it is dropped: the merger sent the work back and the issue stands in implementing,
-// or is held from there, or a todo took it into a later run.
+// or is held from there, or a parent is held from merging for its children, whose release gives
+// the task again, or a todo took it into a later run.
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
 		return Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}
@@ -77,6 +78,8 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		held.Hold = &Hold{From: from}
 		return held
 	}
+	heldForChildren := heldFrom(phase.Merging, "in_review", 2)
+	heldForChildren.Hold.Reason = HoldForChildren
 	for _, tc := range []struct {
 		name  string
 		issue Issue
@@ -86,6 +89,7 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		{"in merging at the retro's run, the retro beside the merge", issue(phase.Merging, "retro", 2), true},
 		{"in merging at a later run", issue(phase.Merging, "retro", 3), false},
 		{"held from merging for a failed worker", heldFrom(phase.Merging, "retro", 2), true},
+		{"held from merging for its children", heldForChildren, false},
 		{"held from merging at a later run", heldFrom(phase.Merging, "retro", 3), false},
 		{"held from implementing", heldFrom(phase.Implementing, "in_progress", 2), false},
 		{"sent back to implementing", issue(phase.Implementing, "in_progress", 2), false},
@@ -97,9 +101,10 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	}
 }
 
-// The two lines of one task's steps differ only after the steps: the line of the release before
-// ends with the retro and the merge, and the line of the retro beside the merge with the merge
-// alone. LineSteps reads the same steps off both, so a place on either derives the same phase.
+// The two lines of one task's steps differ only after the steps: the line of a run whose row holds
+// retro_beside_merge false ends with the retro and the merge, and the line of the retro beside the
+// merge with the merge alone. LineSteps reads the same steps off both, so a place on either derives
+// the same phase.
 func TestBothLinesOfATaskHoldTheSameSteps(t *testing.T) {
 	steps := []PlanStep{{Position: 1, Role: "implementer"}, {Position: 2, Role: "tester"}}
 	today, beside := Line(steps), LineBesideMerge(steps)

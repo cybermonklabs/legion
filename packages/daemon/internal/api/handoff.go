@@ -901,9 +901,9 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // That retro is the one Legion runs after the close of the issue's run, or the retro beside the
 // merge, which the pass of its task's last step gives the implementer while issue, the record as
 // the route read it, stands in merging, which goes on while a failed merger's claim holds the issue
-// from merging and after the merge closes it. Each refusal names it as retroName does, by where
-// issue stands. Every refusal below is written before the fact is applied — the apply marks the
-// event processed before any handler runs (intake.ApplyFact) — so a refused report changes
+// from merging and after the merge closes it. Each refusal names it as record.RetroName does, by
+// where issue stands. Every refusal below is written before the fact is applied — the apply marks
+// the event processed before any handler runs (intake.ApplyFact) — so a refused report changes
 // nothing, leaves the retro open, and the report sent again, corrected, is recorded:
 //
 //   - RETRO_NOT_OPEN: the issue holds no retro after a close of that run — none was opened, or a
@@ -947,7 +947,7 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // HANDOFF_ALREADY_RECORDED, and one the workflow refuses under the fact's lock (the retro ended in
 // between, or its agent is another claim) leaves the event unspent.
 func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.RunRetro, run uint64, req HandoffCompleteRequest) {
-	name := retroName(issue)
+	name := record.RetroName(issue)
 	if retro == nil || retro.Generation != run || (retro.EndedAt != nil && retro.EndedBy != record.RetroEndReport) {
 		s.writeFailure(w, r, http.StatusConflict, "RETRO_NOT_OPEN", retroNotOpen(grant.Issue, run, retro, name))
 		return
@@ -1011,19 +1011,9 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 }
 
-// retroName is what a refusal of a report of the retro of no phase of issue, the record as the
-// route read it, calls that retro: the retro beside the merge while issue is in the workflow, and
-// the retro after the close once it has left it.
-func retroName(issue record.Issue) string {
-	if record.InWorkflow(issue) {
-		return "retro beside the merge"
-	}
-	return "retro after the close"
-}
-
-// retroNotOpen is why a report of the retro of no phase of key's run, called name (retroName), is
-// refused, retro being the newest record of key that holds such a retro (nil for none): the issue
-// holds none, the one it holds is another run's, or it ended, by what and how.
+// retroNotOpen is why a report of the retro of no phase of key's run, called name
+// (record.RetroName), is refused, retro being the newest record of key that holds such a retro (nil
+// for none): the issue holds none, the one it holds is another run's, or it ended, by what and how.
 func retroNotOpen(key string, run uint64, retro *record.RunRetro, name string) string {
 	switch {
 	case retro == nil:

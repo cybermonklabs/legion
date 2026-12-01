@@ -2552,12 +2552,12 @@ func HeldParentWaitsBefore(from phase.Phase) string {
 }
 
 // HeldParentRetroStarts is what starts the merge and the retro of a parent held before them
-// (record.HoldForChildren), or its retro alone on a run that started before this release, which
-// keeps the retro before the merge: none of the three holds on its acceptance holding it any
-// longer, which Legion reads again at the settle of each fact and at each admission pass, with
-// nobody acting (workflow's StartHeldRetro). The reason beside a held root's set-back todo, the
-// refusal of a release of the hold (HeldParentWaitsForChildren) and the architect's retro-held
-// notice say it in these words.
+// (record.HoldForChildren), or its retro alone on a run whose row of run_retros holds
+// retro_beside_merge false (record.RunRetro.RetroBesideMerge), which keeps the retro before the
+// merge: none of the three holds on its acceptance holding it any longer, which Legion reads again
+// at the settle of each fact and at each admission pass, with nobody acting (workflow's
+// StartHeldRetro). The reason beside a held root's set-back todo, the refusal of a release of the
+// hold (HeldParentWaitsForChildren) and the architect's retro-held notice say it in these words.
 const HeldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."

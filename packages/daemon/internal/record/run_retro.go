@@ -58,9 +58,8 @@ const (
 // true where the pass of its task's last step moves the issue into merging and gives the retro to
 // its agent beside the merger, as a task of no phase on this row, which the retro after a close
 // takes too; false where that pass moves the issue into retro, whose completion moves it into
-// merging, as on the release before. Every row written before that migration is false, and so is
-// a row the start of a retro writes for a run with none (MarkRetroStarted); a run's start writes
-// true (MarkRunStarted).
+// merging. The migration wrote false on every row it found, and so does the start of a retro for a
+// run with no row (MarkRetroStarted); a run's start writes true (MarkRunStarted).
 type RunRetro struct {
 	Issue            string
 	Generation       uint64
@@ -127,8 +126,9 @@ func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, 
 // the row already holds, which it leaves unwritten. It is written in the transaction that writes
 // the retro's step start. A run with no row yet is one whose start no write recorded, and the
 // retro's start is the earliest moment the record knows it ran, so the row it writes starts the
-// run there too; that run stands in its retro, on the line of the release before, so the row says
-// so (RunRetro.RetroBesideMerge false).
+// run there too. With no row the run walks the line whose last step moves its issue into retro
+// (StoredPlan.RetroBesideMerge), and it stands in that retro now, so the row keeps that line
+// (RunRetro.RetroBesideMerge false).
 func (s *Postgres) MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge)
 		values ($1, $2, $3, $4, $4, false)
@@ -181,13 +181,25 @@ func (s *Postgres) MoveRetroBound(ctx context.Context, tx pgx.Tx, issue string, 
 // retro of its run run, a task of no phase: out of the workflow, the retro after its close; or
 // standing in merging at that run's generation (StandsAt), the retro beside the merge, held from
 // merging included: a merger whose claim failed holds the issue there until a retry starts the
-// merger again, and the retro beside it goes on. Anywhere else the task waits for nobody: the
-// merger sent the work back, so the retro stays open and the next pass of the task's last step,
-// or the issue's close where none comes first, gives it its task again; or a todo took the issue
-// into a new run, which ended the retro. The outbox's fence of the retro's start and the send's
-// fence of its task both read it.
+// merger again, and the retro beside it goes on. A parent held from merging for its children
+// (HeldForChildren) takes none: that hold stands in place of its merge and its retro, and its
+// release starts the two together. Anywhere else the task waits for nobody: the merger sent the
+// work back, so the retro stays open and the next move into merging (the pass of the task's last
+// step, or the release of that hold), or the issue's close where none comes first, gives it its
+// task again; or a todo took the issue into a new run, which ended the retro. The outbox's fence
+// of the retro's start and the send's fence of its task both read it.
 func RetroTaskHolds(issue Issue, run uint64) bool {
-	return !InWorkflow(issue) || StandsAt(issue) == phase.Merging && issue.Generation == run
+	return !InWorkflow(issue) || StandsAt(issue) == phase.Merging && issue.Generation == run && !HeldForChildren(issue)
+}
+
+// RetroName is what each text an agent or an operator reads calls the retro of no phase of issue,
+// the record as the caller read it: the retro beside the merge while issue is in the workflow, and
+// the retro after the close once it has left it.
+func RetroName(issue Issue) string {
+	if InWorkflow(issue) {
+		return "retro beside the merge"
+	}
+	return "retro after the close"
 }
 
 // EndRetroAfterClose ends the open retro after a close with outcome and cause. It answers the

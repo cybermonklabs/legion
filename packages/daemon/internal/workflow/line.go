@@ -17,12 +17,13 @@ import (
 // plan rows (record.Store.Plan at the issue's generation) walks the line of its one task's steps:
 // each step runs as the phase of its role, then Legion's own merge, with the retro beside it as a
 // task of no phase (record.LineBesideMerge), for a run whose record says it walks the retro beside
-// the merge (RetroBesideMerge), and Legion's own retro and merge otherwise (record.Line), as every
-// run that started before that line did and walks to its end. A run with none, which is every
-// issue that ran before plan rows existed, walks today's line, phase.Order, as the steps of the
-// task default (todaysSteps), with Stored false, and its table is Table, row for row. Every
-// behaviour that differs from today reads Stored and RetroBesideMerge and nothing else; the steps
-// of every line are read the same way (placeOnWalk).
+// the merge (RetroBesideMerge), and Legion's own retro and merge otherwise (record.Line): a run
+// whose row of run_retros holds retro_beside_merge false, as migration 20261201090000 wrote it on
+// every row it found, walks that line to its end. A run with none, which is every issue that ran
+// before plan rows existed, walks today's line, phase.Order, as the steps of the task default
+// (todaysSteps), with Stored false, and its table is Table, row for row. Every behaviour that
+// differs from today reads Stored and RetroBesideMerge and nothing else; the steps of every line
+// are read the same way (placeOnWalk).
 //
 // Line and Steps are read only: an unstored walk's Line is phase.Order itself, and its Steps are
 // todaysSteps itself.

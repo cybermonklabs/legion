@@ -432,8 +432,10 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // merger's claim, an escalation, its owner's stop of its task at its merge or the upgrade's data
 // move, since the merge is the one fact GitHub never sends again and it puts the work on main. A
 // merge before merging is the architect's to act on, as the shipped daemon routes it: it is told,
-// and the merge closes the issue once it reaches merging (transition). A redelivered merge
-// changes nothing.
+// and the merge closes the issue once it reaches merging (transition). So is a merge while a
+// parent is held from merging for its children, which awaits no merge (awaitsMerge): the release
+// of that hold moves it into merging and closes it (StartHeldRetro). A redelivered merge changes
+// nothing.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
 // head can be lost or wait behind a backlog, and after the merge nothing else moves the record's

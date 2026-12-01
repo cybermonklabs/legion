@@ -311,9 +311,9 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	// The release starts the worker the pass of the last step would have started (transition): the
-	// implementer in its retro on the line of the release before, where nothing is merged in that
-	// phase (record.MergedInMerging), and the merger on the line of the retro beside the merge, or,
-	// on a pull request GitHub already merged, the merge step alone.
+	// implementer in its retro on the line of a run whose row holds retro_beside_merge false, where
+	// nothing is merged in that phase (record.MergedInMerging), and the merger on the line of the
+	// retro beside the merge, or, on a pull request GitHub already merged, the merge step alone.
 	mergedAlready := record.MergedInMerging(pr, into)
 	if mergedAlready {
 		if err := e.startStandingStep(ctx, tx, parent, w); err != nil {

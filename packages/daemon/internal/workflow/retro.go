@@ -95,8 +95,8 @@ const (
 	retroCloseQueued
 	// retroCloseWaiting: the retro beside the merge of the issue's run is open with its task
 	// waiting (retroTaskWaits), since the merger sent the work back, and the issue leaves the
-	// workflow with no later pass of its task's last step to give that task again. The close gives
-	// it, the retro after a close's, with a bound that counts from the close.
+	// workflow with no later move into merging to give that task again. The close gives it, the
+	// retro after a close's, with a bound that counts from the close.
 	retroCloseWaiting
 )
 
@@ -131,16 +131,18 @@ func (p retroClosePlan) handsTask() bool {
 // of it started before the close, of any result: one that passed, one that moved the work back,
 // one stopped, and a retro after an earlier close of the same run, whether it ended or is still
 // open. An open retro beside the merge whose task waits (retroTaskWaits) is owed its task: the
-// merger sent the work back, and the issue leaves the workflow from where it stands then, not from
-// merging, so no pass of the last step will give the task again. One whose task the issue still
-// holds, in merging or held from it, has its task already. An issue in its retro, which only a run
-// that started before this release enters (its last step moves it there, before its merge; a later
-// run's retro is a task of no phase beside its merge, giveRetroBesideMerge), and not held for its
-// children, whose retro has not started, has that retro, and the close keeps it rather than owing
-// another: running, or queued and not yet delivered, as a start of the agent queued for the retro
-// phase's work says (queuedStartActs: a start queued for news alone brings it none). Its bound
-// counts from the start of the retro's row that runs now, which, in a run whose work went back
-// from an earlier retro, is later than the run's first retro start.
+// merger sent the work back, and the issue leaves the workflow from where it stands then, back in
+// its steps or held from merging for its children, so no move into merging will give the task
+// again. One whose task the issue still holds, in merging or held from it for a failed worker, has
+// its task already. An issue in its retro, which only a run whose row of run_retros holds
+// retro_beside_merge false enters, as migration 20261201090000 wrote it on every row it found (its
+// last step moves it there, before its merge; the retro of a run whose row holds true is a task of
+// no phase beside its merge, giveRetroBesideMerge), and not held for its children, whose retro has
+// not started, has that retro, and the close keeps it rather than owing another: running, or
+// queued and not yet delivered, as a start of the agent queued for the retro phase's work says
+// (queuedStartActs: a start queued for news alone brings it none). Its bound counts from the start
+// of the retro's row that runs now, which, in a run whose work went back from an earlier retro, is
+// later than the run's first retro start.
 func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) (retroClosePlan, error) {
 	if status != record.DoneStatus || !recordsSteps(issue) {
 		return retroClosePlan{}, nil
@@ -357,11 +359,12 @@ func (e *Engine) giveOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // retroTaskWaits is whether the task of run's retro, open, waits on issue, the record as the
 // caller read it: the retro beside the merge of the run issue stands in, in the workflow anywhere
-// but merging or held from it (record.RetroTaskHolds), where the merger sent the work back. That
-// task waits for the next pass of the task's last step, or a done, which gives it again
-// (giveOpenRetro); a bound that comes due meanwhile ends nothing and comes due again a bound
-// later (retroBoundEnded), so a leave at backlog, icebox or triage, which gives nothing, ends it
-// at a later bound.
+// but merging or held from it for a failed worker (record.RetroTaskHolds), where the merger sent
+// the work back: the issue stands in its steps again, or is held from merging for its children.
+// That task waits for the next move into merging, the pass of the task's last step or the release
+// of that hold (StartHeldRetro), or a done, which gives it again (giveOpenRetro); a bound that
+// comes due meanwhile ends nothing and comes due again a bound later (retroBoundEnded), so a leave
+// at backlog, icebox or triage, which gives nothing, ends it at a later bound.
 func retroTaskWaits(issue record.Issue, run record.RunRetro) bool {
 	return run.Open() && run.Generation == issue.Generation && InWorkflow(issue) && !record.RetroTaskHolds(issue, run.Generation)
 }
@@ -469,31 +472,34 @@ func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return ok && agent == role, nil
 }
 
-// retroReported takes the report of a retro after a close (intake.RetroReport, which the
-// completion route applies for the claim that serves it): the retro's step row ends passed, the
-// rating of the plan is written onto that run's record as a retro's completion writes it
-// (rateRetro), the run's record ends passed by the report, and nothing writes a status, so the
-// issue stays as its close left it. It is taken whatever the tree's linger, since the retro runs
-// after the close (refusedLingering is a running issue's). A report of a retro that is not open is
-// refused RETRO_NOT_OPEN, naming how it ended, and one from a claim other than the retro's agent
-// RETRO_AGENT_MISMATCH; neither writes anything, and each leaves its event unspent.
+// retroReported takes the report of a retro of no phase, after a close or beside the merge
+// (intake.RetroReport, which the completion route applies for the claim that serves it): the
+// retro's step row ends passed, the rating of the plan is written onto that run's record as a
+// retro's completion writes it (rateRetro), the run's record ends passed by the report, and nothing
+// writes a status, so the issue stays where it stands. It is taken whatever the tree's linger,
+// since the retro runs beside the merge or after the close (refusedLingering is a running issue's).
+// A report of a retro that is not open is refused RETRO_NOT_OPEN, naming how it ended, and one from
+// a claim other than the retro's agent RETRO_AGENT_MISMATCH; neither writes anything, and each
+// leaves its event unspent. Each text names the retro by where the issue stands
+// (record.RetroName), as the completion route's refusals do.
 func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.RetroReport) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	name := record.RetroName(*issue)
 	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if run == nil || !run.Open() {
-		result := refused("RETRO_NOT_OPEN", retroNotOpen(fact.Issue, fact.Generation, run))
+		result := refused("RETRO_NOT_OPEN", retroNotOpen(fact.Issue, fact.Generation, run, name))
 		result.Unspent = true
 		return result, nil
 	}
 	if run.Agent != fact.Claim {
-		result := refused("RETRO_AGENT_MISMATCH", fmt.Sprintf("the retro after the close of %s run %d is %s's, not %s's; this report changed nothing",
-			fact.Issue, fact.Generation, run.Agent, fact.Claim))
+		result := refused("RETRO_AGENT_MISMATCH", fmt.Sprintf("the %s of %s run %d is %s's, not %s's; this report changed nothing",
+			name, fact.Issue, fact.Generation, run.Agent, fact.Claim))
 		result.Unspent = true
 		return result, nil
 	}
@@ -511,49 +517,52 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return intake.Result{}, err
 	}
-	e.logOnCommit(ctx, "workflow: the retro after the close reported", "issue", issue.Key, "run", run.Generation, "agent", run.Agent,
+	e.logOnCommit(ctx, "workflow: the "+name+" reported", "issue", issue.Key, "run", run.Generation, "agent", run.Agent,
 		"rating", fact.PlanRating.Rating)
 	return intake.Result{}, e.finishRetroAfterClose(ctx, tx, *issue, ended)
 }
 
-// retroNotOpen is why a report of the retro after the close of issue's run is refused: no such
-// retro was opened, or it ended, by what and how (run, nil for no row of the run).
-func retroNotOpen(issue string, generation uint64, run *record.RunRetro) string {
+// retroNotOpen is why a report of the retro of no phase of issue's run, called name
+// (record.RetroName), is refused: no such retro was opened, or it ended, by what and how (run, nil
+// for no row of the run).
+func retroNotOpen(issue string, generation uint64, run *record.RunRetro, name string) string {
 	if run == nil || !run.AfterClose() {
-		return fmt.Sprintf("%s run %d has no retro after its close; this report changed nothing", issue, generation)
+		return fmt.Sprintf("%s run %d has no %s; this report changed nothing", issue, generation, name)
 	}
-	return fmt.Sprintf("the retro after the close of %s run %d ended %s %s; this report changed nothing", issue, generation, run.Outcome, run.EndedHow())
+	return fmt.Sprintf("the %s of %s run %d ended %s %s; this report changed nothing", name, issue, generation, run.Outcome, run.EndedHow())
 }
 
-// retroBoundEnded is the bound of the retro after a close coming due (intake.RetroBoundEnded, the
-// retro_bound row openRetroAfterClose queued): the retro of the run the fact names, still open,
-// ends stopped with no rating, its run's record ends stopped by the bound, and what it kept stops
-// (finishRetroAfterClose). Never sooner than the bound: a fact applied before it is a wait until
-// then. A retro already ended, or a run with none, changes nothing. Nor does a bound end a retro
-// beside the merge whose task waits (retroTaskWaits): the bound of an earlier give counts for a
-// task no longer deliverable, so the row waits a bound more and comes due again then. A give of
-// that task in between, at the next pass of the task's last step or at a done, counts a new bound
-// from then and queues its row (giveOpenRetro), and the waiting row then waits for that bound. An
-// issue that left the workflow at backlog, icebox or triage holds its task no more waiting and
-// gives it nothing, so the row's next come-due ends that retro stopped at its bound.
+// retroBoundEnded is the bound of a retro of no phase coming due (intake.RetroBoundEnded, the
+// retro_bound row openRetroAfterClose or giveOpenRetro queued): the retro of the run the fact
+// names, still open, ends stopped with no rating, its run's record ends stopped by the bound, and
+// what it kept stops (finishRetroAfterClose). Never sooner than the bound: a fact applied before it
+// is a wait until then. A retro already ended, or a run with none, changes nothing. Nor does a
+// bound end a retro beside the merge whose task waits (retroTaskWaits): the bound of an earlier
+// give counts for a task no longer deliverable, so the row waits a bound more and comes due again
+// then. A give of that task in between, at the next move into merging or at a done, counts a new
+// bound from then and queues its row (giveOpenRetro), and the waiting row then waits for that
+// bound. An issue that left the workflow at backlog, icebox or triage holds its task no more
+// waiting and gives it nothing, so the row's next come-due ends that retro stopped at its bound.
+// Each text names the retro by where the issue stands (record.RetroName).
 func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.RetroBoundEnded) (intake.Result, error) {
 	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
 	if err != nil || run == nil || !run.Open() {
 		return intake.Result{}, err
 	}
-	if e.now().Before(*run.BoundAt) {
-		return intake.Result{}, wait.Until(*run.BoundAt, fmt.Sprintf("the retro after the close of %s run %d is bound at %s", fact.Issue, fact.Generation, run.BoundAt.Format(time.RFC3339)))
-	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
+	}
+	name := record.RetroName(*issue)
+	if e.now().Before(*run.BoundAt) {
+		return intake.Result{}, wait.Until(*run.BoundAt, fmt.Sprintf("the %s of %s run %d is bound at %s", name, fact.Issue, fact.Generation, run.BoundAt.Format(time.RFC3339)))
 	}
 	if retroTaskWaits(*issue, *run) {
 		// The wait rolls the fact back, so no line logged on its commit would show; the outbox
 		// logs the wait with this reason.
 		again := e.now().Add(RetroAfterCloseBound)
-		return intake.Result{}, wait.Until(again, fmt.Sprintf("the bound of the retro beside the merge of %s run %d, at %s, ends nothing: its task waits for the next pass of its task's last step while the issue stands in %s; the bound comes due again at %s",
-			fact.Issue, fact.Generation, run.BoundAt.Format(time.RFC3339), issue.Phase, again.Format(time.RFC3339)))
+		return intake.Result{}, wait.Until(again, fmt.Sprintf("the bound of the %s of %s run %d, at %s, ends nothing: its task waits for the issue's next move into merging while it stands in %s; the bound comes due again at %s",
+			name, fact.Issue, fact.Generation, run.BoundAt.Format(time.RFC3339), issue.Phase, again.Format(time.RFC3339)))
 	}
 	if err := e.nameRetroEnd(ctx, tx, *issue, run.Generation, stepStopped); err != nil {
 		return intake.Result{}, err
@@ -562,7 +571,7 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	if err != nil {
 		return intake.Result{}, err
 	}
-	e.warnOnCommit(ctx, "workflow: the retro after the close ended at its bound with no report", "issue", issue.Key, "run", run.Generation,
+	e.warnOnCommit(ctx, "workflow: the "+name+" ended at its bound with no report", "issue", issue.Key, "run", run.Generation,
 		"agent", run.Agent, "bound", *run.BoundAt)
 	return intake.Result{}, e.finishRetroAfterClose(ctx, tx, *issue, ended)
 }
@@ -596,7 +605,10 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || !ok {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a todo ended the open retro after the close", "issue", issue.Key, "run", open.Generation, "agent", open.Agent)
+	// Where admission re-admits the issue (admit's readmit), issue is the record of the run the
+	// todo takes it into, which says nothing of where it stood in the retro's run, so the log names
+	// the retro by its run (record.RetroName would name the new run's standing).
+	e.logOnCommit(ctx, "workflow: a todo ended the open retro of the run before it", "issue", issue.Key, "run", open.Generation, "agent", open.Agent)
 	return e.finishRetroAfterClose(ctx, tx, issue, ended)
 }
 

@@ -452,10 +452,15 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 // (record.StandsIn) of the one phase, and stays a question of its own rather than folding into
 // record.Accepted: a root in retro has been accepted and does not await its merge, and this is
 // what closes an issue at its merge (merged, closeMerged), what closes an issue on a merge already
-// recorded (closeAwaitingMerge) and what keeps that merge against a later pull request
-// (pullRequestOpened).
+// recorded (closeAwaitingMerge, the boot's sweepMerged) and what keeps that merge against a later
+// pull request (pullRequestOpened). A parent held from merging for its children
+// (record.HeldForChildren) awaits no merge: that hold stands in place of its merge and its retro
+// while an issue beneath it, a root that rests on its approval or an open Dispatch child holds it,
+// as the same hold from retro does, and its release moves it into merging, which closes it on a
+// merge already made (StartHeldRetro).
 func awaitsMerge(issue record.Issue) bool {
-	return issue.Phase == phase.Merging || issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.From == phase.Merging
+	return issue.Phase == phase.Merging ||
+		issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.From == phase.Merging && !record.HeldForChildren(issue)
 }
 
 // InWorkflow says whether an issue is in the workflow: its status is one the workflow runs in and
