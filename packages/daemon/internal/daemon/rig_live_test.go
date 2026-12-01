@@ -475,12 +475,14 @@ func (r *rig) token(key string, role claim.Role) claim.Token {
 // boot starts the daemon over the rig, on the API port every pane was told. The daemon is the
 // top-level test's, so one a step restarts runs on into the next step. A boot that fails, a daemon
 // that exits before it serves or does not answer /healthz, fails the running test (r.t) rather than
-// the top-level one (startDaemonLoggingFor), and the daemon's reads fail that test too: in a step,
-// that step alone.
+// the top-level one (startDaemonLoggingFor), at the assertion daemon-boot, and the daemon's reads
+// fail that test too: in a step, that step alone.
 func (r *rig) boot() {
 	r.t.Helper()
 	r.booted = time.Now()
+	r.failedAt = "daemon-boot"
 	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, r.overrides(), slog.New(r.daemon))
+	r.failedAt = ""
 	r.d.t = r.t
 }
 
