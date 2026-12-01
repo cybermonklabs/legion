@@ -53,6 +53,7 @@ func fixture(t *testing.T) (*session, manifest.Model, *bytes.Buffer) {
 	root, work := t.TempDir(), t.TempDir()
 	var stdout bytes.Buffer
 	s := &session{Runner: Runner{Root: root, Stdout: &stdout, Stderr: io.Discard}, work: work, options: Options{Depth: "ci"}, env: checker.Environment()}
+	withFakeServers(t, s)
 	m := manifest.Model{ID: "fixture", Kind: "quint", Dir: "model", Code: []string{"source/logic.go"},
 		Inputs:     []manifest.Input{{Use: "go-test-data", Depth: "ci", Path: "fixed/data.json"}},
 		GoTests:    []manifest.GoTest{{Name: "comparison", Module: "mod", Package: "./checks", Run: "TestComp", Tags: []string{"linux_model", "lean"}}},

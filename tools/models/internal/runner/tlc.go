@@ -3,6 +3,7 @@ package runner
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -145,17 +146,25 @@ func (s *session) removeTree(tree string) {
 	os.RemoveAll(tree)
 }
 
+// transpile runs `quint compile --target=tlaplus` against the run's one Apalache server, which it
+// starts first where none runs. The server's start has the transpile's bound and the command its
+// whole bound, as when quint started a server inside the command. The TLA+ is stdout, which begins
+// with its `---- MODULE` line; `--out` would write quint's JSON.
 func (q *search) transpile(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, error) {
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
 	}
-	endpoint, release, err := tlcPorts.reserve(ctx)
+	server := q.session.apalacheServer()
+	port, proc, err := server.endpoint(ctx, q, limit)
 	if err != nil {
-		return "", checker.Output{}, err
+		out := checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
+		if errors.As(err, new(lateServer)) {
+			out.Timeout = limit
+		}
+		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
-	defer release()
 	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module,
-		"--invariant", "true", "--apalache-version", q.apalache, endpoint, "--verbosity=0", file}
+		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", file}
 	out := q.session.capture(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, SplitStderr: true})
 	// Quint writes this notice to stdout at any verbosity, before the TLA+.
 	if tool := verdict.Fetched(out); tool != "" {
@@ -165,6 +174,13 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 		detail := out.Problem
 		if detail == "" {
 			detail = manifest.OneLine(cmp.Or(strings.TrimSpace(out.Stderr), strings.TrimSpace(out.Text), "no TLA+ on stdout"))
+		}
+		// A command that failed while the server went away failed for the server, not the model.
+		if out.Problem == "" {
+			if gone := server.gone(port, proc); gone != "" {
+				out.Code, out.Problem = -1, manifest.OneLine(gone+"; quint: "+detail)
+				detail = out.Problem
+			}
 		}
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, detail)
 	}
