@@ -329,8 +329,10 @@ type Machine struct {
 	// DefaultNarrowingCheckBudget and DefaultNarrowingCheckMint.
 	NarrowingCheckBudget time.Duration
 	NarrowingCheckMint   time.Duration
-	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on; nil is the wall clock
-	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound.
+	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on, and what Create stamps a
+	// pending request's deadline from, PendingTTL past its present; nil is the wall clock
+	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound, or one it sets so
+	// as to read that deadline exactly.
 	Clock clock.Clock
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
@@ -1049,7 +1051,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			req.GrantID = &grantID
 		}
 	} else {
-		r.pendingExpiresAt = time.Now().Add(m.PendingTTL)
+		r.pendingExpiresAt = m.clock().Now().Add(m.PendingTTL)
 		r.judgeHolds = judgeHolds
 		pending, err := m.createPending(ctx, tx, enr, r, obj)
 		if err != nil {
