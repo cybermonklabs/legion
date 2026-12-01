@@ -10,10 +10,11 @@ const FOCUS_AT_CLICK = "data-safari-press-focus";
  * on: WebKit's press walks up from the element pressed to the first element above it that takes a
  * mouse focus and focuses that, and leaves the focus on the page's body only where there is none.
  * An element with a `tabindex` takes one, and a form control does not, on macOS and iOS. So the
- * press takes the focus to the nearest element above the button with a `tabindex` - `<main>`, an
- * Agents row or the Details sheet in these rows - or to the page's body where none has one, outside
- * a form that closes under the press. Playwright's WebKit on Linux focuses the button pressed, as
- * Chromium does, so no engine this suite runs makes that press by itself. The press here is
+ * press takes the focus to the nearest element above the button with a `tabindex` - `<main>`, or a
+ * closer one such as an Agents row, the history's box or the Details sheet - or to the page's body
+ * where none has one; in the rows of a form that closes under the press, that element is outside
+ * the form. Playwright's WebKit on Linux focuses the button pressed, as Chromium does, so no
+ * engine this suite runs makes that press by itself. The press here is
  * therefore a real click whose `mousedown` default - the move of the focus to the button - is
  * prevented, and whose `mousedown` then makes the walk: it focuses the closest element above the
  * button with a `tabindex`, and takes the focus off to the body only where no element has one.
