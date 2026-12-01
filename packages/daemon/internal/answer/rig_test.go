@@ -117,6 +117,14 @@ func anthropicToolUse(call toolUse) sseBlock {
 	}
 }
 
+// anthropicToolUseCut is call's tool_use block with its input JSON stopped halfway, so that it is
+// no JSON: the block a stream cut at the output bound leaves, or one a model wrote out of JSON.
+func anthropicToolUseCut(call toolUse) sseBlock {
+	block := anthropicToolUse(call)
+	block.deltas = []string{`{"type":"input_json_delta","partial_json":` + quote(call.input[:len(call.input)/2]) + `}`}
+	return block
+}
+
 // anthropicStream is an Anthropic Messages streaming response of blocks.
 func anthropicStream(stopReason string, u usage, blocks ...sseBlock) string {
 	var b strings.Builder

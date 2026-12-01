@@ -178,27 +178,32 @@ type form struct {
 	needs string
 }
 
-// replySchema is the JSON schema of the reply tool's arguments: exactly one object of the form, its
-// kind one of those this message offers (none only for a message that may ask nothing), and its
-// text and needs strings, all three required and no other property. What the schema cannot say in
-// the strict subset providers constrain generation to — a not_answered or needs_work reply names a
-// need, and every kind but none carries text — its descriptions say to the model and parseReply
-// checks, a reply it refuses answered as an error result the model may reply again after.
+// replySchema is the JSON schema of the reply tool's arguments: one object of the form's three
+// properties, kind, text and needs, each with the description the model reads, which names the
+// kinds this message offers (none only for a message that may ask nothing) and what text and needs
+// hold for each, and no check of any of it: no type but the object's own, no enum, no required
+// property and no bar on other properties. Oh My Pi checks a call's arguments against its tool's
+// schema before it hands the call to the engine (host_tool_call), and answers a call they fail with
+// an error of its own and calls the model again, so a reply call that failed a check of the schema
+// would never reach run.reply, and on the answer's last allowed model call the answer would run on
+// to the model_calls bound. With none, every reply call whose arguments are JSON reaches run.reply
+// and parseReply judges its form; on the last allowed model call run.reply ends the answer as
+// Malformed and leaves the call pending, so Oh My Pi starts no other model call. A call whose
+// arguments are no JSON Oh My Pi refuses whatever the schema, which run.refusedReply reads. Outside
+// the strict subset (every property typed and required, no other property), the tool goes to
+// OpenAI's Responses API without strict, so no provider constrains the reply's generation to the
+// form.
 func replySchema(mayAskNothing bool) json.RawMessage {
 	var schema replyArgsSchema
 	schema.Type = "object"
-	schema.Properties.Kind.Type = "string"
-	schema.Properties.Kind.Enum = []Kind{Answered, NotAnswered, NeedsWork}
-	schema.Properties.Text.Type = "string"
+	schema.Properties.Kind.Description = `The reply's kind, one of "answered", "not_answered" and "needs_work".`
 	schema.Properties.Text.Description = "What the asker reads. Never empty."
-	schema.Properties.Needs.Type = "string"
 	schema.Properties.Needs.Description = "For not_answered, what you would need to answer, such as your working copy; for needs_work, the work the message asks for. Never empty for those two kinds; empty for answered."
 	if mayAskNothing {
-		schema.Properties.Kind.Enum = append(schema.Properties.Kind.Enum, None)
+		schema.Properties.Kind.Description = `The reply's kind, one of "answered", "not_answered", "needs_work" and "none".`
 		schema.Properties.Text.Description = "What the asker reads. Never empty, but for none, where it is empty."
 		schema.Properties.Needs.Description = "For not_answered, what you would need to answer, such as your working copy; for needs_work, the work the message asks for. Never empty for those two kinds; empty for answered and for none."
 	}
-	schema.Required = []string{"kind", "text", "needs"}
 	encoded, _ := json.Marshal(schema)
 	return encoded
 }
@@ -209,15 +214,15 @@ func replySchema(mayAskNothing bool) json.RawMessage {
 type replyArgsSchema struct {
 	Type       string `json:"type"`
 	Properties struct {
-		Kind struct {
-			Type string `json:"type"`
-			Enum []Kind `json:"enum"`
-		} `json:"kind"`
-		Text  describedString `json:"text"`
-		Needs describedString `json:"needs"`
+		Kind  described `json:"kind"`
+		Text  described `json:"text"`
+		Needs described `json:"needs"`
 	} `json:"properties"`
-	Required             []string `json:"required"`
-	AdditionalProperties bool     `json:"additionalProperties"`
+}
+
+// described is a property of a schema that checks nothing, with the description the model reads.
+type described struct {
+	Description string `json:"description"`
 }
 
 // describedString is a string property of a schema with the description the model reads.

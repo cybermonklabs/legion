@@ -85,9 +85,16 @@ const (
 	// in form.
 	ModelCalls Fault = "model_calls"
 	// Length is a run whose last model call was cut at the output_tokens bound, with no reply in
-	// form before it.
+	// form before it; the engine ends the answer at that call's message_end (run.handle). Oh My Pi
+	// answers a tool call cut at the bound itself and starts its next model call by itself, so that
+	// call's request can reach the provider before the engine's abort lands, and the engine counts
+	// no tokens of it.
 	Length Fault = "length"
-	// Malformed is a run that ended after a reply out of form and before any reply in form.
+	// Malformed is a run that ended after a reply out of form and before any reply in form. On the
+	// last allowed model call, a reply call Oh My Pi refused itself, for arguments that are no JSON,
+	// ends it too (run.refusedReply): Oh My Pi then starts its next model call by itself, so that
+	// call's request can reach the provider before the engine's abort lands, and the engine counts
+	// no tokens of it.
 	Malformed Fault = "malformed"
 	// NoReply is a run that ended with no reply call at all.
 	NoReply Fault = "no_reply"
