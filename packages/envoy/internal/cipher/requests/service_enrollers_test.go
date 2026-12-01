@@ -70,3 +70,47 @@ func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 		}
 	})
 }
+
+// TestAPodOfAnUnlistedLoginAsksAsNoService pins the rest of R2 while BROKER_SERVICE_ENROLLERS is
+// set: legion-daemon=legion-worker gives legion-worker only to a pod whose launcher credential logs
+// in as legion-daemon. A pod whose account BROKER_SERVICES binds to legion-worker, and whose
+// launcher credential logs in as other-launcher, which the setting lists for no service, asks as
+// no service, so WORKER_KEY is denied requester-not-listed. Such an enrolment is reachable without
+// the setting's help: a service's login a person approved carries no subject and so is held to
+// no launcher rule at Create (enroll.Service.podUnderTokenLogin), and a pod other-launcher enrolled
+// while the setting listed other-launcher=legion-worker outlives that entry. The same account
+// under a legion-daemon login is granted WORKER_KEY in the same fixture, so the denial is the
+// launcher's service and nothing else. It catches a requester that admits the pod service of any
+// entry rather than of the entries of the launcher's own service.
+func TestAPodOfAnUnlistedLoginAsksAsNoService(t *testing.T) {
+	t.Parallel()
+	const (
+		daemonService = "legion-daemon"
+		workerService = "legion-worker"
+		otherService  = "other-launcher"
+		workerAccount = "system:serviceaccount:legion:legion-worker"
+		workerKey     = "WORKER_KEY"
+	)
+	ctx := context.Background()
+	m, _, _, _ := newFixture(t)
+	fixtureStore(m).Put(listedSecret(workerKey, policy.OwnerShared, policy.TierAgent, workerService))
+	m.Policy = policytest.Current(t, fixtureStore(m), fixtureService, workerService, daemonService)
+	m.ServicesByAccount = map[string]string{workerAccount: workerService}
+	m.ServiceEnrollers = map[string][]string{daemonService: {workerService}}
+
+	unlisted, unlistedKey := newServiceEnrollment(t, m.Store, otherService, workerAccount, "pod-other-launcher")
+	const want = workerKey + ": " + policy.ReasonRequesterNotListed
+	denied, err := m.Create(ctx, unlisted, signRequestFor(t, m, unlistedKey, anHour, workerKey), "")
+	if err != nil || denied.State != "denied" || denied.GrantID != nil {
+		t.Fatalf("Create(%s, a pod other-launcher enrolled, the setting listing legion-daemon=legion-worker alone) = %+v, %v; want it denied with no grant: the pod asks as no service", workerKey, denied, err)
+	}
+	if denied.Detail == nil || *denied.Detail != want {
+		t.Fatalf("the denied request's detail = %v, want %q", denied.Detail, want)
+	}
+
+	listed, listedKey := newServiceEnrollment(t, m.Store, daemonService, workerAccount, "pod-legion-daemon")
+	granted, err := m.Create(ctx, listed, signRequestFor(t, m, listedKey, anHour, workerKey), "")
+	if err != nil || granted.State != "granted" || granted.GrantID == nil {
+		t.Fatalf("Create(%s, a pod legion-daemon enrolled) = %+v, %v; want it granted at once to the pod that asks as legion-worker", workerKey, granted, err)
+	}
+}
