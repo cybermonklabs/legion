@@ -126,12 +126,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 39 minutes: the filter generation's 9
-    # (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the
-    # base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the two
-    # cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the
-    # upload and the paths filter, and 1 each for the ref, the scope and the statement of what
-    # decided each slow suite.
+    # why: .github/ci-notes/ci.md#the-changes-jobs-timeout
     timeout-minutes: 40
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
@@ -1015,7 +1010,7 @@ jobs:
     if: needs.changes.outputs.browser_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
-    permissions:
+    permissions: &image-build
       contents: read
       packages: write
       actions: read
@@ -1034,13 +1029,7 @@ jobs:
     if: needs.changes.outputs.pgvector_textsearch_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-      checks: write
-      id-token: write
-      attestations: write
+    permissions: *image-build
     with:
       dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context: .github/pgvector-textsearch

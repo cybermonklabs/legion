@@ -11,8 +11,11 @@ services:
   postgres-acceptance:
     image: ghcr.io/cybermonklabs/legion/ci@sha256:f1e37b7e778d829006d769363a4afba9add5c27c477344bbf4dad4d87e0d4c9b
     network_mode: host
+    # The old image left postgresql.conf without a preload line on dispatch-acceptance-pg18.
+    # The command-line setting applies to both new and existing volumes.
     command:
-      ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "port=${DISPATCH_ACCEPTANCE_PG_PORT:-55434}"]
+      ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "port=${DISPATCH_ACCEPTANCE_PG_PORT:-55434}",
+       "-c", "shared_preload_libraries=pg_textsearch"]
     environment:
       POSTGRES_PASSWORD: ${DISPATCH_ACCEPTANCE_PG_PASSWORD:-dispatch}
       POSTGRES_DB: dispatch_acceptance

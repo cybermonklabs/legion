@@ -2153,6 +2153,15 @@ names one of them: then that job's own `lane:<output>`, never `full-ci`, stays o
 it that job's own check run (`test`) concludes `skipped`, no job of the file it calls starts, and
 the run the check names (`test / test`) is absent.
 
+## The changes job's timeout
+
+The changes job's `timeout-minutes` of 40 is above the sum of its steps' own timeouts, 39
+minutes: the filter generation's 9 (ci-filters-generate.sh stops this tree's run at 300 s and
+kills it 15 s later, and bounds the base's fetch at 65 s and its install at 125 s, so it ends
+within 505 s), 3 each for the two cache restores, the checkout, the Go install, Bun's setup and
+install, the merge base, the upload and the paths filter, and 1 each for the ref, the scope and
+the statement of what decided each slow suite.
+
 ## The changes job says what decided each slow suite
 
 dorny/paths-filter's own log prints `Filter <name> = true` for each filter whose paths matched,

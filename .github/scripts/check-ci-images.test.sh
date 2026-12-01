@@ -325,7 +325,7 @@ browser_job() {
 YAML
 }
 
-# recipe <root> [dockerfile] [workflow]: the sha256 of that tree's build recipe — the
+# recipe <root> [dockerfile]: the sha256 of that tree's build recipe — the
 # Dockerfile's own path, every file of the directory it sits in and the build workflow — which is
 # what the build stamps into the image it pushes and what rule 10 holds that label to. The rule
 # is .github/scripts/ci_images.py's recipe_sha256, the one the check under test reads it with,
@@ -337,7 +337,7 @@ YAML
 recipe() {
   (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts \
     DOCKERFILE="${2:-.github/docker/browser.Dockerfile}" \
-    WORKFLOW="${3:-$BUILT_WORKFLOW}" python3 -c '
+    WORKFLOW="$BUILT_WORKFLOW" python3 -c '
 import os
 
 from ci_images import recipe_sha256

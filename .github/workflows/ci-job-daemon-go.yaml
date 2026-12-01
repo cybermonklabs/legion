@@ -430,12 +430,12 @@ jobs:
     # at most, then the Postgres ceiling step's 19 s (its cold build of the connections command
     # and, before the service took its settings on its command line, the service's restart, as
     # envoy-go-race's job 137890840698 took them), then, in leg 4 alone, the PostgreSQL 18
-    # install's own timeout-minutes of 9, then the race step's 36.3 and its 30 minutes, then the
-    # connections report's own minute. That is under 79 minutes, and 79 is the limit. Leg 4's
+    # install's own timeout-minutes of 5, then the race step's 36.3 and its 30 minutes, then the
+    # connections report's own minute. That is under 75 minutes, and 75 is the limit. Leg 4's
     # race step also runs the TestPGDisk tests that install lets run: in job 141467141200 of run
     # 46299134442, internal/launcher took 195.9 s under the race detector with them, far below the
     # race step's 36.3 minutes.
-    timeout-minutes: 79
+    timeout-minutes: 75
     services:
       postgres:
         # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -454,7 +454,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 79 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # internal/daemon's, internal/launcher's and internal/intake's store (testpg).
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # internal/daemon's broker tests (release_broker_test.go, dispatchcredential_test.go) drive
@@ -530,11 +530,10 @@ jobs:
       # under /usr/lib/postgresql. Its check is the verdict that this is PostgreSQL 18 with both
       # extensions installed: TestPGDisk uses pgvector and legion-testpg preloads pg_textsearch
       # and creates it in template1. This runs only in leg 4, which runs internal/launcher.
-      # The apt-only step took 15 s in job 141467141200 of run 46299134442. The extra four minutes
-      # allow for the source fetch and C build, an estimate until the first CI run measures them.
+      # The install and build took 30 s in leg 4 of run 46692840556 (job 142808248789).
       - name: Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)
         if: matrix.leg == 4
-        timeout-minutes: 9
+        timeout-minutes: 5
         run: |
           dockerfile=packages/daemon/docker/worker.Dockerfile
           sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
