@@ -31,9 +31,8 @@ type Options struct {
 	NoCommit          bool
 }
 
-// Result is what a carry did: its exit code (0 clean, 1 refused or failed before writing, 2
-// conflicts left for the author, 3 failed after writing began), the maps it applied in order, and
-// the paths it left conflicted.
+// Result is what a carry that returned no error did: its exit code (0 clean, 2 conflicts left for
+// the author), the maps it applied in order, and the paths it left conflicted.
 type Result struct {
 	Exit       int
 	Moves      []string
@@ -41,18 +40,9 @@ type Result struct {
 }
 
 // Run carries the branch checked out in o.Dir onto o.Target. It prints its report to stdout and
-// returns any refusal or failure for the caller to print with refuse.Print; Result.Exit is the
-// process's exit code either way. With no map in B..U it makes the same merge over B, an ordinary
-// merge.
-func Run(ctx context.Context, o Options, stdout, stderr io.Writer) (Result, error) {
-	result, err := run(ctx, o, stdout)
-	if err != nil {
-		result.Exit = refuse.Code(err)
-	}
-	return result, err
-}
-
-func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
+// returns any refusal or failure for the caller to print with refuse.Print, which gives its exit
+// code. With no map in B..U it makes the same merge over B, an ordinary merge.
+func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	co, err := vcs.Detect(ctx, o.Dir)
 	if err != nil {
 		return Result{}, err
@@ -78,13 +68,13 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		_, _ = fmt.Fprintf(stdout, "legion-carry: --base %s: these commits of the base, which %s does not hold, are treated as already in %s:\n", short(base), target, target)
+		_, _ = fmt.Fprintf(stdout, "legion-carry: --base %s: these commits of the base, which %s does not hold, are treated as already in %s:\n", gitx.Short(base), target, target)
 		for line := range strings.Lines(string(held)) {
 			_, _ = fmt.Fprintf(stdout, "  %s", line)
 		}
 	}
 	if base == upstream {
-		_, _ = fmt.Fprintf(stdout, "legion-carry: the branch at %s already holds %s (%s): nothing to carry\n", short(head), target, short(upstream))
+		_, _ = fmt.Fprintf(stdout, "legion-carry: the branch at %s already holds %s (%s): nothing to carry\n", gitx.Short(head), target, gitx.Short(upstream))
 		return Result{}, nil
 	}
 	moves, err := manifest.Enumerate(ctx, r, base, upstream)
@@ -96,18 +86,18 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		result.Moves = append(result.Moves, m.ID)
 	}
 	if len(moves) == 0 {
-		_, _ = fmt.Fprintf(stdout, "legion-carry: no move map in %s..%s: an ordinary merge over %s\n", short(base), short(upstream), short(base))
+		_, _ = fmt.Fprintf(stdout, "legion-carry: no move map in %s..%s: an ordinary merge over %s\n", gitx.Short(base), gitx.Short(upstream), gitx.Short(base))
 	} else {
-		_, _ = fmt.Fprintf(stdout, "legion-carry: moves in %s..%s, in %s's first-parent order: %s\n", short(base), short(upstream), target, strings.Join(result.Moves, ", "))
+		_, _ = fmt.Fprintf(stdout, "legion-carry: moves in %s..%s, in %s's first-parent order: %s\n", gitx.Short(base), gitx.Short(upstream), target, strings.Join(result.Moves, ", "))
 	}
 
 	baseSide, headSide := base, head
 	if len(moves) > 0 {
 		if baseSide, err = transform.Compose(ctx, r, base+"^{tree}", moves); err != nil {
-			return result, fmt.Errorf("T(B), the merge base %s with the moves applied: %w", short(base), err)
+			return result, fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
 		}
 		if headSide, err = transform.Compose(ctx, r, head+"^{tree}", moves); err != nil {
-			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", short(head), err)
+			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
 		}
 	}
 	merged, err := r.MergeTree(ctx, baseSide, upstream, headSide)
@@ -120,18 +110,20 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		}
 	}
 
+	m := vcs.Merge{Tree: merged.Tree, Head: head, Upstream: upstream, Target: target}
 	if merged.Clean {
-		if err := co.WriteClean(ctx, merged.Tree, head, upstream, o.NoCommit); err != nil {
+		if err := co.WriteClean(ctx, m, o.NoCommit); err != nil {
 			return result, err
 		}
 		if o.NoCommit {
-			_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: the merge of %s (%s) into %s is left for you to commit\nNext: %s\n", target, short(upstream), short(head), co.Next(vcs.Staged, nil))
+			_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: the merge of %s (%s) into %s is left for you to commit\nNext: %s\n", target, gitx.Short(upstream), gitx.Short(head), co.Next(vcs.Staged, m))
 		} else {
-			_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: merged %s (%s) into %s, parents %s then %s\nNext: %s\n", target, short(upstream), short(head), short(head), short(upstream), co.Next(vcs.Committed, nil))
+			_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: merged %s (%s) into %s, parents %s then %s\nNext: %s\n", target, gitx.Short(upstream), gitx.Short(head), gitx.Short(head), gitx.Short(upstream), co.Next(vcs.Committed, m))
 		}
 		return result, nil
 	}
-	if err := co.WriteConflict(ctx, vcs.Conflict{Tree: merged.Tree, Head: head, Upstream: upstream, Stages: merged.Stages}); err != nil {
+	m.Stages = merged.Stages
+	if err := co.WriteConflict(ctx, m); err != nil {
 		return result, err
 	}
 	result.Conflicted = merged.Conflicted
@@ -140,7 +132,7 @@ func run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	for _, p := range merged.Conflicted {
 		_, _ = fmt.Fprintf(stdout, "  %s\n", p)
 	}
-	_, _ = fmt.Fprintf(stdout, "Next: %s\n", co.Next(vcs.Conflicted, merged.Conflicted))
+	_, _ = fmt.Fprintf(stdout, "Next: %s\n", co.Next(vcs.Conflicted, m))
 	return result, nil
 }
 
@@ -160,7 +152,7 @@ func mergeBase(ctx context.Context, r *gitx.Repo, explicit, head, upstream strin
 			return "", err
 		}
 		if !ancestor {
-			return "", &refuse.Refusal{Kind: "base-not-ancestor", Subject: short(base), Reason: fmt.Sprintf("--base %s is not in the branch's history (%s)", short(base), short(head)),
+			return "", &refuse.Refusal{Kind: "base-not-ancestor", Subject: gitx.Short(base), Reason: fmt.Sprintf("--base %s is not in the branch's history (%s)", gitx.Short(base), gitx.Short(head)),
 				Next: "name the last commit of the parent branch that this branch holds, by its SHA"}
 		}
 		own, err := r.Line(ctx, "rev-list", "--first-parent", "--count", base+".."+head)
@@ -168,8 +160,8 @@ func mergeBase(ctx context.Context, r *gitx.Repo, explicit, head, upstream strin
 			return "", err
 		}
 		if own == "0" {
-			return "", &refuse.Refusal{Kind: "base-holds-branch", Subject: short(base),
-				Reason: fmt.Sprintf("--base %s holds every commit of the branch's first-parent history up to %s, so the carry would merge nothing of the branch and drop its work", short(base), short(head)),
+			return "", &refuse.Refusal{Kind: "base-holds-branch", Subject: gitx.Short(base),
+				Reason: fmt.Sprintf("--base %s holds every commit of the branch's first-parent history up to %s, so the carry would merge nothing of the branch and drop its work", gitx.Short(base), gitx.Short(head)),
 				Next:   "name the last commit of the parent branch that this branch holds, which the branch's own commits follow (`git log --first-parent --oneline` lists them)"}
 		}
 		return base, nil
@@ -182,7 +174,7 @@ func mergeBase(ctx context.Context, r *gitx.Repo, explicit, head, upstream strin
 	case 1:
 		return bases[0], nil
 	case 0:
-		return "", &refuse.Refusal{Kind: "no-merge-base", Subject: short(head), Reason: fmt.Sprintf("the branch %s and the target %s share no history", short(head), short(upstream)),
+		return "", &refuse.Refusal{Kind: "no-merge-base", Subject: gitx.Short(head), Reason: fmt.Sprintf("the branch %s and the target %s share no history", gitx.Short(head), gitx.Short(upstream)),
 			Next: "carry onto a target the branch was made from"}
 	}
 	return "", &refuse.Refusal{
@@ -191,11 +183,4 @@ func mergeBase(ctx context.Context, r *gitx.Repo, explicit, head, upstream strin
 		Reason:  fmt.Sprintf("the branch and the target have %d merge bases (a criss-cross history), and choosing one can silently drop changes", len(bases)),
 		Next:    "merge or rebuild the branch's edits onto the target by hand; legion-carry carries a history with one merge base",
 	}
-}
-
-func short(id string) string {
-	if len(id) > 12 {
-		return id[:12]
-	}
-	return id
 }

@@ -38,12 +38,11 @@ func holdTo(ctx context.Context, r *gitx.Repo, head, main string) (Report, error
 	if _, err := r.Commit(ctx, main); err != nil {
 		return report, fmt.Errorf("cannot read %s in %s, the branch the head's moves are checked against (`git fetch origin main` makes it): %w", main, r.Dir, err)
 	}
-	bases, err := r.MergeBases(ctx, head, main)
-	if err != nil || len(bases) != 1 {
-		shallow, _ := r.Line(ctx, "rev-parse", "--is-shallow-repository")
-		return report, fmt.Errorf("cannot read one merge base of the head %s and %s (merge bases %v, shallow history: %s): %v", head, main, bases, shallow, err)
+	base, err := mergeBase(ctx, r, head, main)
+	if err != nil {
+		return report, err
 	}
-	report.Base = bases[0]
+	report.Base = base
 	moves, err := manifest.Enumerate(ctx, r, report.Base, head)
 	if err != nil {
 		return report, fmt.Errorf("cannot read the move maps the head adds over %s: %w", report.Base, err)

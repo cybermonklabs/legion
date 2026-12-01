@@ -108,26 +108,26 @@ var _ = other.X
 }
 
 type outcome struct {
-	result         carry.Result
-	err            error
-	stdout, stderr string
-	printed        string
-	code           int
+	result  carry.Result
+	err     error
+	stdout  string
+	printed string
+	code    int
 }
 
 func runCarry(t *testing.T, o carry.Options) outcome {
 	t.Helper()
-	var stdout, stderr, printed bytes.Buffer
-	result, err := carry.Run(context.Background(), o, &stdout, &stderr)
+	var stdout, printed bytes.Buffer
+	result, err := carry.Run(context.Background(), o, &stdout)
 	code := refuse.Print(&printed, err)
 	if err == nil {
 		code = result.Exit
 	}
-	return outcome{result: result, err: err, stdout: stdout.String(), stderr: stderr.String(), printed: printed.String(), code: code}
+	return outcome{result: result, err: err, stdout: stdout.String(), printed: printed.String(), code: code}
 }
 
 func (o outcome) String() string {
-	return "exit " + string(rune('0'+o.code)) + "\nstdout:\n" + o.stdout + "\nstderr:\n" + o.stderr + "\nerror:\n" + o.printed
+	return "exit " + string(rune('0'+o.code)) + "\nstdout:\n" + o.stdout + "\nerror:\n" + o.printed
 }
 
 func openRepo(t *testing.T, dir string) *gitx.Repo {

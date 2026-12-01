@@ -44,7 +44,8 @@
 # clone, such as a developer's, it fetches with no depth, since a depth would make the clone
 # shallow and cut the history that every worktree of the clone reads.
 #
-# Run inside the checkout: .github/scripts/edited-migrations-base.sh
+# Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor].
+# The flag also fetches ancestry from HEAD to an explicit migration-base for registry checks.
 # Its tests are in edited-migrations-base.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -53,6 +54,10 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
+case "$#:${1:-}" in
+  0:|1:--require-ancestor) ;;
+  *) echo "usage: edited-migrations-base.sh [--require-ancestor]" >&2; exit 2 ;;
+esac
 
 if [ "$event" != workflow_dispatch ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
@@ -65,6 +70,34 @@ fi
 ref=${GITHUB_REF:?GITHUB_REF must name the ref the run was started on}
 if [ -n "${MIGRATION_BASE:-}" ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
+  if [ "${1:-}" = --require-ancestor ]; then
+    depth=64
+    shallow_file=$(git rev-parse --git-path shallow)
+    while :; do
+      if git merge-base --is-ancestor "$MIGRATION_BASE" "$sha"; then
+        break
+      else
+        status=$?
+      fi
+      if [ "$status" -ne 1 ]; then
+        echo "::error::git could not check ancestry from $sha to $MIGRATION_BASE (exit $status)" >&2
+        exit 2
+      fi
+      cut_off=()
+      if [ -s "$shallow_file" ]; then
+        mapfile -t cut_off < "$shallow_file"
+      fi
+      # An unrelated shallow ref does not make HEAD's ancestry incomplete.
+      commits=$(git rev-list --count "$sha")
+      uncut=$(git rev-list --count "$sha" --not "${cut_off[@]}")
+      if [ "$commits" -eq "$uncut" ]; then
+        echo "::error::migration-base $MIGRATION_BASE is not an ancestor of $sha" >&2
+        exit 2
+      fi
+      "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" >&2
+      depth=$((depth * 4))
+    done
+  fi
   echo "edited-migrations base: $MIGRATION_BASE, the migration-base this workflow_dispatch run on $ref names" >&2
   echo "$MIGRATION_BASE"
   exit 0

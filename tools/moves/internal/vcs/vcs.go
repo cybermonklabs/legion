@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -49,28 +48,36 @@ type Checkout interface {
 	Heads(ctx context.Context, target string) (head, upstream string, err error)
 	// WriteTree puts tree into the working copy (and git's index) as uncommitted changes on H.
 	WriteTree(ctx context.Context, tree string) error
-	// WriteClean makes the merge of head and upstream whose tree is tree, parents [head,
-	// upstream]: committed, or with noCommit left for the author to commit.
-	WriteClean(ctx context.Context, tree, head, upstream string, noCommit bool) error
-	// WriteConflict leaves c's merge in the checkout with exactly the paths merge-tree left
+	// WriteClean makes m's merge, tree m.Tree and parents [m.Head, m.Upstream]: committed, or
+	// with noCommit left for the author to commit.
+	WriteClean(ctx context.Context, m Merge, noCommit bool) error
+	// WriteConflict leaves m's merge in the checkout with exactly the paths m.Stages names
 	// conflicted, for the author to resolve: nothing commits or pushes until they do.
-	WriteConflict(ctx context.Context, c Conflict) error
-	// Next is the command line that tells the author what to do after outcome o; paths are the
-	// conflicted paths for Conflicted.
-	Next(o Outcome, paths []string) string
+	WriteConflict(ctx context.Context, m Merge) error
+	// Next is the command line that tells the author what to do after outcome o on m.
+	Next(o Outcome, m Merge) string
 }
 
-// Conflict is a carry's merge that git's merge-tree left conflicted.
-type Conflict struct {
-	// Tree is merge-tree's tree: each conflicted file holds diff3 marker text.
-	Tree string
-	// Head is H, the branch head commit.
-	Head string
-	// Upstream is U, the target commit.
-	Upstream string
+// Merge is one merge the carry writes: its tree, the branch head H and the target commit U it
+// joins, the target as the run named it, and, for a merge git's merge-tree left conflicted,
+// every unmerged entry it reported. For a conflict, Tree's conflicted files hold diff3 marker
+// text.
+type Merge struct {
+	Tree, Head, Upstream, Target string
 	// Stages is every unmerged entry merge-tree reported, in its numbering: 1 the base, 2 U,
 	// 3 the branch.
 	Stages []gitx.Stage
+}
+
+// Paths lists the distinct paths of m.Stages, in their order.
+func (m Merge) Paths() []string {
+	var paths []string
+	for _, s := range m.Stages {
+		if !slices.Contains(paths, s.Path) {
+			paths = append(paths, s.Path)
+		}
+	}
+	return paths
 }
 
 // Detect finds the innermost checkout that holds dir (gitx.Open): a jj workspace, colocated or
@@ -81,8 +88,7 @@ func Detect(ctx context.Context, dir string) (Checkout, error) {
 		return nil, err
 	}
 	if repo.JJ {
-		colocated := filepath.Dir(repo.GitDir) == repo.Dir && filepath.Base(repo.GitDir) == ".git"
-		return &jjCheckout{root: repo.Dir, repo: repo, colocated: colocated}, nil
+		return &jjCheckout{root: repo.Dir, repo: repo, colocated: repo.Colocated}, nil
 	}
 	return &gitCheckout{root: repo.Dir, repo: repo}, nil
 }
@@ -115,12 +121,4 @@ func run(ctx context.Context, dir string, program string, args ...string) (strin
 // holds.
 func shellQuoted(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// short is a commit id cut to 12 characters for a message.
-func short(id string) string {
-	if len(id) > 12 {
-		return id[:12]
-	}
-	return id
 }

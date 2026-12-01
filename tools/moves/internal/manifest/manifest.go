@@ -181,12 +181,10 @@ func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Manifest, error) {
 	return m, nil
 }
 
-// Loaded is a map as the carry applies it: read from the target, with its registry directory and
-// the commit of the target's first-parent history that added it.
+// Loaded is a map as the carry applies it: read from the target, with its registry directory.
 type Loaded struct {
 	Manifest
-	Dir    string
-	Commit string
+	Dir string
 }
 
 // RegistryIDs lists the registry directories rev's tree holds, none where it has no registry.
@@ -230,15 +228,15 @@ func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded
 		return nil, err
 	}
 	var loaded []Loaded
-	for _, a := range order {
-		m, err := Read(ctx, r, target, a.id)
+	for _, id := range order {
+		m, err := Read(ctx, r, target, id)
 		if err != nil {
 			return nil, err
 		}
-		loaded = append(loaded, Loaded{Manifest: m, Dir: RegistryDir + "/" + a.id, Commit: a.commit})
+		loaded = append(loaded, Loaded{Manifest: m, Dir: RegistryDir + "/" + id})
 	}
 	for _, id := range added {
-		if !slices.ContainsFunc(order, func(a addition) bool { return a.id == id }) {
+		if !slices.Contains(order, id) {
 			return nil, &refuse.Refusal{Kind: "unordered-move-map", Subject: RegistryDir + "/" + id,
 				Reason: fmt.Sprintf("%s holds this map and %s does not, but no first-parent commit of %s after %s adds it, so its order among the moves is unknown", target, base, target, base),
 				Next:   "carry onto a target whose first-parent history holds the move's merge, such as origin/main after `git fetch origin`"}
@@ -247,15 +245,12 @@ func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded
 	return loaded, nil
 }
 
-// addition is a map and the commit of the outermost first-parent history that added it.
-type addition struct{ id, commit string }
-
 // ordered lists the maps of wanted that tip's first-parent history after stop adds, in the order
 // it adds them. Where one commit adds several of them and is a merge of two parents, they keep
 // the order of its second parent's first-parent history after its first parent, read the same
 // way: a stacked parent's carry merge brings every map main added since the parent's base at
 // once. One commit that adds several and is no such merge gives them no order, and is refused.
-func ordered(ctx context.Context, r *gitx.Repo, tip, stop string, wanted []string) ([]addition, error) {
+func ordered(ctx context.Context, r *gitx.Repo, tip, stop string, wanted []string) ([]string, error) {
 	// Each first-parent commit of tip after stop with the files it adds under the registry,
 	// against its first parent: "\x00<commit> <parents>\x00" then its paths, oldest first.
 	out, err := r.Run(ctx, nil, "log", "--first-parent", "--diff-merges=first-parent", "--reverse", "--no-renames",
@@ -291,11 +286,11 @@ func ordered(ctx context.Context, r *gitx.Repo, tip, stop string, wanted []strin
 			last.adds = append(last.adds, id)
 		}
 	}
-	var order []addition
+	var order []string
 	for _, c := range commits {
 		switch {
 		case len(c.adds) == 1:
-			order = append(order, addition{c.adds[0], c.id})
+			order = append(order, c.adds[0])
 		case len(c.adds) > 1 && len(c.parents) == 2:
 			inner, err := ordered(ctx, r, c.parents[1], c.parents[0], c.adds)
 			if err != nil {
@@ -304,9 +299,7 @@ func ordered(ctx context.Context, r *gitx.Repo, tip, stop string, wanted []strin
 			if len(inner) != len(c.adds) {
 				return nil, unordered(c.id, c.adds, "it is a merge whose second parent's first-parent history does not add each of them in its own commit")
 			}
-			for _, a := range inner {
-				order = append(order, addition{a.id, c.id})
-			}
+			order = append(order, inner...)
 		case len(c.adds) > 1:
 			return nil, unordered(c.id, c.adds, "it adds them in one commit")
 		}

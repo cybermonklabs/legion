@@ -54,8 +54,3 @@ func Print(w io.Writer, err error) int {
 	_, _ = fmt.Fprintf(w, "legion-carry: FAILED: %s\nNext: nothing was written; fix the cause above and run the same command again\n", err)
 	return 1
 }
-
-// Code is the exit code Print would return for err, without printing it.
-func Code(err error) int {
-	return Print(io.Discard, err)
-}

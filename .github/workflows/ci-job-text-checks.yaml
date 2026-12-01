@@ -120,17 +120,16 @@ jobs:
       # jj is installed first. tools/moves/registry's TestRegistryMoves holds the head to each move
       # map it adds over origin/main and fails when it cannot read origin/main or the merge base;
       # the checkout is one commit deep and holds no origin/main, so the step before the tests
-      # points origin/main at the commit this run's tree lands onto, which
-      # .github/scripts/edited-migrations-base.sh picks and fetches as it does for envoy-go-build's
-      # migration check: the first parent of the commit checked out on a pull request or in the
-      # merge queue (a fetch two commits deep, with no other branch), migration-base on a dispatch
-      # of main, and the merge base with main on a dispatch of another branch.
+      # points origin/main at the commit this run's tree lands onto. The base script fetches
+      # the first parent on a pull request or merge-group run, the merge base with main on a
+      # branch dispatch, and migration-base on a main dispatch. --require-ancestor also
+      # connects a shallow HEAD to the pinned migration-base.
       - uses: ./.github/actions/install-jj
       - name: Point origin/main at the commit this run's tree lands onto
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
-          base=$(.github/scripts/edited-migrations-base.sh)
+          base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
           git update-ref refs/remotes/origin/main "$base"
       - name: Test the tools module
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/tools.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./...
