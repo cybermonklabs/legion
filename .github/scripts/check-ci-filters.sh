@@ -117,8 +117,8 @@
 #      own result decides then gets no failing ci-ok until the ci-ok job has waited for every
 #      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or that
 #      CI_OK_SELECTED_BY also maps, or
-#      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok
-#      and pr-title), or named by an expression that can evaluate to one, that is not the job of
+#      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
+#      pr-title and private-names), or named by an expression that can evaluate to one, that is not the job of
 #      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
 #      needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}`, pr-title
 #      any but `${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' ||
@@ -137,8 +137,13 @@
 #      reports that check on a pull request or a merge group, or whose `if:` is any but `${{
 #      !github.event.pull_request.draft }}`, since GitHub names a job it skips by its name
 #      expression's literal text, so a dispatch must run it to name it pr-title (dispatch); a
+#      private-names job that is missing, since the merge queue gets that check from it alone,
+#      whose `if:` is any but `github.event_name == 'merge_group' && github.run_attempt == '1'`, or
+#      whose `name:` is any but `${{ <that if:> && 'private-names' || 'private-names (not run)' }}`,
+#      since a pull request's head gets the check from .github/workflows/private-names.yaml and
+#      nothing else may post it there; a
 #      ci-ok job — the verdict, whose own
-#      check run is the other check that ruleset requires — that is missing, that CI_OK_EXEMPT
+#      check run is another check that ruleset requires — that is missing, that CI_OK_EXEMPT
 #      does not name, or whose
 #      needs: is not every job of the file but itself and the exempt ones, since a job outside
 #      that list ends after a verdict that says nothing about it; and a job of the file that is
@@ -233,11 +238,13 @@
 #      tested once, and `gh run rerun --failed` leaves out a `changes` that succeeded and hands
 #      the attempt that job's outputs again, so a job gated on `needs.changes.outputs.<x>`
 #      alone runs in full on a re-run attempt of a merge-group run and posts a ci-ok on a head
-#      the queue has thrown away. Each job needs the one term and never both, and the two jobs
-#      named for a check main's ruleset requires, `ci-ok` and `pr-title`, must hold neither: a
-#      skipped job's check run is a passing required check, so a term that held one of them back
-#      on such an attempt would hand the group that check concluded by nothing. Each of the two
-#      runs on every attempt and refuses one above the first in a step.
+#      the queue has thrown away. Each job needs the one term and never both, and the jobs named
+#      for a check main's ruleset requires that run on every event, `ci-ok` and `pr-title`, must
+#      hold neither: a skipped job's check run is a passing required check, so a term that held one
+#      of them back on such an attempt would hand the group that check concluded by nothing. Each
+#      of the two runs on every attempt and refuses one above the first in a step. `private-names`,
+#      named for a required check only on a merge group's first attempt (its name's condition is
+#      its `if:`), holds the attempt term, as a merge-group-only job does.
 #  13. a workspace of the root package.json that ci_job_reads.py's WORKSPACES does not name, or a
 #      WORKSPACES entry the root manifest does not list, naming the workspace. A frozen
 #      `bun install` reads every workspace manifest, so the table declares each of them a read of
@@ -463,6 +470,17 @@
 #      everything, and its restore step shows the miss as "Cache not found" - and no rule holds the
 #      runner of any other fill family either; and GOPROXY, which decides where a module comes from
 #      and enters no key.
+#  26. a job of any workflow of .github/workflows with a step whose uses: is
+#      ./.github/actions/dispatch-results (ci_report_rule.py's RESULTS_ACTION, the path of the step
+#      this rule looks for), and that runs go test other than as a line of
+#      ci_report_rule.py's REPORT_FORMS, whole and word for word: each line of its run: steps that
+#      holds the word go and after it the word test, but a comment, and is no line of that list,
+#      naming the file, the job, the step, the line and the list; or such a job none of whose lines
+#      is on the list. No line of the list passes a -v or -test.v: go test -json runs the test
+#      binary with -test.v=test2json, whose frame lines carry a mark, and any other value replaces
+#      it, so a test could print a line that reads as its own pass. The rule reads lines as text,
+#      not as bash, and does not look for a go test that a script hides. A job with no such step
+#      is not read.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
@@ -677,9 +695,10 @@ export CI_FILTERS_MODE="${1:-check}"
 
 # The engine (ci_filter_coverage.py), its data (ci_job_reads.py, which reads the files of
 # .github/ci-gates and the //ci: lines of the Go files through ci_filter_sources.py), the rules
-# that read no filter and no go command (ci_workflow_rules.py: rules 10 to 14 above, the workspace
-# one given that data's WORKSPACES by main() rather than importing the data itself, the merge-group
-# one reading .github/workflows itself) and the path
+# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16 and 25
+# above, the workspace one given that data's WORKSPACES by main() rather than importing the data
+# itself, the merge-group one reading .github/workflows itself; ci_report_rule.py: rule 26, given
+# the workflows of .github/workflows by main() as ci_workflow_rules read them) and the path
 # model (workflow_paths.py) sit beside this script in the repository it checks. The engine is
 # imported, not run as a script, so the data's `from ci_filter_coverage import ...` binds the
 # same classes. A gate file or a //ci: line the import cannot read ends the run with one
@@ -803,6 +822,7 @@ with contextlib.ExitStack() as stop:
         loaded = time.monotonic() - started
         progress = ci_filter_coverage.early_progress()
         import ci_workflow_rules
+        import ci_report_rule
     print(f"::{token}::", flush=True)
     print(f"the table, its gate files and the //ci: lines loaded in {loaded:.1f} s", flush=True)
     if progress is not None:
