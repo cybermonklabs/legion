@@ -332,8 +332,8 @@ export function useIssueTableActions({
         const keys = group.map(({ key }) => key).join(", ");
         const what = group.length === 1 ? `the change to ${keys}` : `the change to each of ${keys}`;
         // The batch runs through `writes.run` with no hook, so no `KeyedWriteResult` is in hand
-        // to read the method from; each issues-table change is this `PATCH`.
-        return [` ${stoppedWriteNote(what, "saved", { method: "PATCH", stopped: first.error })}`];
+        // for `stoppedNote`.
+        return [` ${stoppedWriteNote(what, "saved", { stopped: first.error })}`];
       });
       const unconfirmed = notes.join("");
       const saved = `${operations.length - failed.length} of ${operations.length} changes saved.`;
@@ -489,7 +489,7 @@ export function useIssueTableActions({
       const why =
         error instanceof SendStoppedError
           ? id === undefined
-            ? `${stoppedWriteNote(what, "made", { method: "POST", stopped: error })} Retry it in Pending changes.`
+            ? `${stoppedWriteNote(what, "made", { stopped: error })} Retry it in Pending changes.`
             : stoppedWriteNote(what, "made", {
                 anew: `Finish the interrupted action: it checks ${epic} again and asks before it moves it.`,
               })
@@ -825,7 +825,6 @@ export function useIssueTableActions({
           key,
           label: `Create epic “${title}”`,
           presentation: "indicator",
-          method: "POST",
           write: (bounds) =>
             api.createIssue(
               { project, title, labels: ["epic"], ...(force ? { force: true } : {}) },
@@ -840,8 +839,8 @@ export function useIssueTableActions({
           throw error instanceof SendStoppedError
             ? new Error(
                 // The epic goes through `writes.run` with no hook, so no `KeyedWriteResult` is in
-                // hand to read the method from; creating an epic is this `POST`.
-                `${stoppedWriteNote(`the epic “${title}”`, "made", { method: "POST", stopped: error })} Retry it in Pending changes.`,
+                // hand for `stoppedNote`.
+                `${stoppedWriteNote(`the epic “${title}”`, "made", { stopped: error })} Retry it in Pending changes.`,
                 { cause: error }
               )
             : error;

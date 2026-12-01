@@ -33,7 +33,7 @@ const fresh: MarkV2 = {
  */
 async function nextPinAfter(end: (client: QueryClient) => void) {
   const client = signedIn("alice");
-  const getMyState = spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": fresh });
+  const getIssueMark = spyOn(api, "getIssueMark").mockResolvedValue(fresh);
   const alicesAnswer: MarkV2 = { ...fresh, pinned_items: [pinnedItemMarker("ask:a")], seq: 1 };
   const put = spyOn(api, "putIssueState")
     .mockResolvedValueOnce(alicesAnswer)
@@ -48,10 +48,12 @@ async function nextPinAfter(end: (client: QueryClient) => void) {
     put.mockResolvedValue({ ...fresh, seq: 1 });
     writePin(client, "CORE-1", { id: "ask:c", op: "pin" });
     await settle();
+    // Alice's first pin read the issue's state, and so did bob's: nothing of hers is written over.
+    expect(getIssueMark.mock.calls).toEqual([["CORE-1"], ["CORE-1"]]);
     return put.mock.calls.at(-1)?.[1];
   } finally {
     writesOf(client).clear();
-    getMyState.mockRestore();
+    getIssueMark.mockRestore();
     put.mockRestore();
   }
 }
@@ -81,15 +83,22 @@ test("a sign-out lets go of the last pin's answer", async () => {
 });
 
 /** Dispatch's answers to the reads of the viewer's issue states, each held until the test gives
- *  it: `asked[n]` is the read made n-th, the page's and a pin's own alike. */
+ *  it: `asked[n]` is the page's n-th read of every issue state, and `marked[n]` the n-th read of
+ *  one issue's mark that a pin makes of the state it writes over. */
 function heldStateReads() {
   const asked: ReturnType<typeof Promise.withResolvers<Marks>>[] = [];
+  const marked: ReturnType<typeof Promise.withResolvers<MarkV2>>[] = [];
   const getMyState = spyOn(api, "getMyState").mockImplementation(() => {
     const read = Promise.withResolvers<Marks>();
     asked.push(read);
     return read.promise;
   });
-  return { asked, getMyState };
+  const getIssueMark = spyOn(api, "getIssueMark").mockImplementation(() => {
+    const read = Promise.withResolvers<MarkV2>();
+    marked.push(read);
+    return read.promise;
+  });
+  return { asked, getIssueMark, getMyState, marked };
 }
 
 /** The page's read of the viewer's issue states, mounted on `client` until the answer is called. */
@@ -127,24 +136,25 @@ test("a read asked before a pin's answer does not unpin the item when it answers
     writePin(client, "CORE-1", { id: "ask:a", op: "pin" });
     await settle();
     // The pin's own read of the state it writes over.
-    reads.asked[1]?.resolve({ "CORE-1": fresh });
+    reads.marked[0]?.resolve(fresh);
     await settle();
     expect(put).toHaveBeenCalledTimes(1);
 
     readStatesAgain(client);
     await settle();
-    expect(reads.asked).toHaveLength(3);
+    expect(reads.asked).toHaveLength(2);
 
     write.resolve(pinAnswer);
     await settle();
     expect(shown(client)).toEqual(pinAnswer);
-    reads.asked[2]?.resolve({ "CORE-1": fresh });
+    reads.asked[1]?.resolve({ "CORE-1": fresh });
     await settle();
     expect(shown(client)).toEqual(pinAnswer);
   } finally {
     stopReading();
     writesOf(client).clear();
     reads.getMyState.mockRestore();
+    reads.getIssueMark.mockRestore();
     put.mockRestore();
   }
 });
@@ -169,9 +179,9 @@ test("a read asked before a pin press does not unpin the item when it answers", 
     writePin(client, "CORE-1", { id: "ask:a", op: "pin" });
     expect(shown(client)?.pinned_items).toEqual([pinnedItemMarker("ask:a")]);
     await settle();
-    // The pin reads the state for itself, last; a read the press gave up and asked again comes
-    // before it, and is left out here.
-    reads.asked.at(-1)?.resolve({ "CORE-1": fresh });
+    // The pin reads the state for itself; the read the press gave up and asked again is left out
+    // here.
+    reads.marked.at(-1)?.resolve(fresh);
     await settle();
     expect(put).toHaveBeenCalledTimes(1);
 
@@ -187,6 +197,7 @@ test("a read asked before a pin press does not unpin the item when it answers", 
     stopReading();
     writesOf(client).clear();
     reads.getMyState.mockRestore();
+    reads.getIssueMark.mockRestore();
     put.mockRestore();
   }
 });
@@ -210,13 +221,13 @@ test("a read asked while a pin is out waits until the pin is decided", async () 
     writePin(client, "CORE-1", { id: "ask:a", op: "pin" });
     await settle();
     // The pin's own read of the state it writes over, which no hold keeps back.
-    reads.asked[1]?.resolve({ "CORE-1": fresh });
+    reads.marked[0]?.resolve(fresh);
     await settle();
     expect(put).toHaveBeenCalledTimes(1);
 
     readStatesAgain(client);
     await settle();
-    expect(reads.getMyState).toHaveBeenCalledTimes(2);
+    expect(reads.getMyState).toHaveBeenCalledTimes(1);
     expect(shown(client)?.pinned_items).toEqual([pinnedItemMarker("ask:a")]);
 
     write.resolve(pinAnswer);
@@ -225,18 +236,19 @@ test("a read asked while a pin is out waits until the pin is decided", async () 
 
     // The read goes out once the pin is decided, and what Dispatch holds now - another issue read
     // in another browser as well - is what the page shows.
-    expect(reads.getMyState).toHaveBeenCalledTimes(3);
+    expect(reads.getMyState).toHaveBeenCalledTimes(2);
     const after: Marks = {
       "CORE-1": pinAnswer,
       "CORE-2": { ...fresh, id: "CORE-2", last_read_seq: 4 },
     };
-    reads.asked[2]?.resolve(after);
+    reads.asked[1]?.resolve(after);
     await settle();
     expect(client.getQueryData<Marks>(userStateQuery().queryKey)).toEqual(after);
   } finally {
     stopReading();
     writesOf(client).clear();
     reads.getMyState.mockRestore();
+    reads.getIssueMark.mockRestore();
     put.mockRestore();
   }
 });

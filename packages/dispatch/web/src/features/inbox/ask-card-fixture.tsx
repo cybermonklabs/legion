@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { AskAnswer, AskV2, AskWithThread, Comment } from "../../api/types";
+import { referencesRead } from "../refs/reference-fixture";
 
 // The card `AskCard.test.tsx` and `AskCard.stopped-writes.test.tsx` both render, and the reads
 // every render of it answers.
@@ -23,13 +24,9 @@ export function installAskCardApiMocks() {
       kind: "user",
       login: "alice",
     });
-    getReferences = spyOn(api, "getReferences").mockResolvedValue({
-      items: [],
-      limit: 50,
-      node: graphNode({ id: "ask-1", kind: "ask" }),
-      offset: 0,
-      total: 0,
-    });
+    getReferences = spyOn(api, "getReferences").mockResolvedValue(
+      referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
+    );
     // Every card with an issue names who the ask reaches, which reads the issue's subscribers;
     // nobody is subscribed here, so the card lists its followers alone.
     getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);

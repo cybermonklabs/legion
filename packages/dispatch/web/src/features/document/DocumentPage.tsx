@@ -47,7 +47,6 @@ function DocumentSubscribers({ artifact }: { readonly artifact: ArtifactV2 }): R
       `${agentText.sessionText(sessionId, subscribers.data?.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${name}`,
     // An unsubscribe made again after one that landed finds the session no longer subscribed
     // (`404 SUBSCRIBER_NOT_FOUND`), which is the unsubscribe done (`removedEvenIfGone`).
-    method: "DELETE",
     write: async ({ artifactId, sessionId }, bounds) => {
       await removedEvenIfGone(
         api.unsubscribeArtifactSession(artifactId, sessionId, bounds),

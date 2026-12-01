@@ -277,7 +277,6 @@ export function DeclineControl({
   // press carries that line as it reads at the press, so it names its own ask's question too.
   const write = useOutstandingAnswerWrite({
     label: (press: DeclinePress) => `Decline of “${press.questionWords}”`,
-    method: "POST",
     write: (press: DeclinePress, bounds) => decline(press.ask.id, press.input, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: (declined, press) => {

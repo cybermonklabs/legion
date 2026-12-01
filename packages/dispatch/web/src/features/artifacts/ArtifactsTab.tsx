@@ -41,7 +41,7 @@ import {
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { formatArtifactBytes } from "./ArtifactHeader";
+import { artifactUpdatedAt, formatArtifactBytes } from "./ArtifactHeader";
 import { ArtifactDropZone, ArtifactUploadRow, useArtifactUpload } from "./ArtifactUpload";
 import { CLOSED_ISSUE_DOCUMENT_REFUSAL, CreateDocument } from "./CreateDocument";
 import {
@@ -50,6 +50,7 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
+import { DownloadVersionLink } from "./DownloadVersionLink";
 
 function kindIcon(kind: ArtifactV2["kind"]): ReactNode {
   const common = {
@@ -312,11 +313,6 @@ const References = memo(function References({
   );
 });
 
-/** When a row was last updated: its newest version's time, or its own where it holds none. */
-function updatedAt(artifact: ListedArtifact): string {
-  return artifact.latest_version_at ?? artifact.created_at;
-}
-
 /**
  * One artifact of the issue. Its groups, in this order: the name (the kind's icon, an image's
  * thumbnail, the name, which truncates, and under it the facts - kind, versions, size and when it
@@ -375,7 +371,7 @@ function ArtifactRow({
               </>
             )}
             <span className="whitespace-nowrap">
-              Updated <Timestamp at={updatedAt(artifact)} />
+              Updated <Timestamp at={artifactUpdatedAt(artifact)} />
             </span>
           </p>
         </div>
@@ -393,13 +389,11 @@ function ArtifactRow({
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
         <CopyRefButton route={documentRoute(artifact)} />
         {latestNumber === null ? null : (
-          <a
+          <DownloadVersionLink
+            artifactId={artifact.id}
             className={`shrink-0 text-sm font-medium underline ${linkText} ${linkHoverText}`}
-            download=""
-            href={artifactVersionPath(artifact.id, latestNumber, { download: true })}
-          >
-            Download version {latestNumber}
-          </a>
+            version={latestNumber}
+          />
         )}
         {/* A removal is offered only where the server can take one: a document of this issue
             that is neither its spec nor a document that plays a role, since those are refused
@@ -463,7 +457,8 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
           return left.primary ? -1 : 1;
         }
         return (
-          compareTimestamps(updatedAt(right), updatedAt(left)) || left.id.localeCompare(right.id)
+          compareTimestamps(artifactUpdatedAt(right), artifactUpdatedAt(left)) ||
+          left.id.localeCompare(right.id)
         );
       }),
     [artifacts.data]

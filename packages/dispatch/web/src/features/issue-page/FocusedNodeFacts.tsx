@@ -217,10 +217,10 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
  * with each one's thread (`GET /api/v2/issues/{key}/asks?include=thread`, under `["asks", key,
  * "thread"]`), the thread is that read's, watched and never asked for, so it costs no request.
  * Where it does not, the thread is the question's own read (`askThreadQuery`,
- * `GET /api/v2/asks/{id}?include=thread`), sent only while Details is open, and once for each question: it
- * never goes stale on its own, and an event that changes the question reads it again
- * (`api/event-refresh.ts`). It is asked again as every read of the app is (`queryRetry`), and a
- * read that still failed is said with Retry, as Details says each of its failed reads.
+ * `GET /api/v2/asks/{id}?include=thread`), sent only while Details is open, and once for each
+ * question: it never goes stale on its own, and an event that changes the question reads it
+ * again (`api/event-refresh.ts`). It is asked again as every read of the app is (`queryRetry`),
+ * and a read that still failed is said with Retry, as Details says each of its failed reads.
  */
 function AskThreadFacts({
   askId,
@@ -369,7 +369,6 @@ function ItemControls({
   });
   const retry = useKeyedWrite({
     label: () => CONTROL_LABELS.retry_delivery,
-    method: "POST",
     // The write stays out until the reads it set off have landed, failed or not, so that its
     // Retry reads busy until the page shows what it did.
     onSuccess: () =>
@@ -490,9 +489,9 @@ function ItemControls({
           aria-pressed={pinned}
           className={control}
           onClick={() =>
-            writePin(queryClient, issueKey, (dismissed) => ({
+            writePin(queryClient, issueKey, (pinnedItems) => ({
               id: pinId,
-              op: isPinnedConversation(dismissed, pinId) ? "unpin" : "pin",
+              op: isPinnedConversation(pinnedItems, pinId) ? "unpin" : "pin",
             }))
           }
           ref={pinControl}

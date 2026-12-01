@@ -290,7 +290,7 @@ test("answers older than the app's staleTime are not read again as the seam moun
   }
 });
 
-// R8: a decisions read that holds no decision, or none of its `decisions` member, gives no
+// R8: a decisions read that holds no decision, or none of its `items` member, gives no
 // decision and no error, and the view draws the questions alone. The tree is the one the page
 // builds from that same read, which holds no decision node (`tree-drafts.ts`'s `addDecisions`).
 // Such a read holds its answer all the same (`readsHeld`). While any one of the four reads has
@@ -300,9 +300,9 @@ test("answers older than the app's staleTime are not read again as the seam moun
 // of the first two refused before it first answers is the seam's to name, with a retry of its
 // own, so the body can say so without naming a read; one refused only on a later read keeps
 // the answer it gave, and is none.
-test("an empty decisions member gives the questions alone and no error", async () => {
+test("an empty items member gives the questions alone and no error", async () => {
   const children = [statement("s1"), openAsk("q-open")];
-  // A read with no `decisions` member, which its type does not allow and an answer can still be.
+  // A read with no `items` member, which its type does not allow and an answer can still be.
   const { document, open_questions } = decisionsRead([]);
   const missing = {
     document,

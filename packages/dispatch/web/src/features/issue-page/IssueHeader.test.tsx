@@ -942,7 +942,6 @@ test("a pin the reader stopped says it may have been saved, not that it failed",
       within(view.container).getByText(/^Dispatch has not confirmed the pin status/).textContent
     ).toBe(
       stoppedWriteNote("the pin status", "saved", {
-        method: "PUT",
         stopped: new SendStoppedError(),
       })
     );

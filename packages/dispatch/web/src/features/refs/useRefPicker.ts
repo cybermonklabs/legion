@@ -257,8 +257,7 @@ function blockRows(
 ): RefPickerRow[] {
   const route = parseNodeReference(holder);
   if (route === undefined) return [];
-  // A node nothing points at is answered with `items` null, which is the empty list: no blocks.
-  return (references.items ?? []).flatMap((edge) => {
+  return references.items.flatMap((edge) => {
     const blockId = edge.node.block_id;
     if (edge.kind !== "part_of" || edge.node.kind !== "block" || blockId === undefined) return [];
     const blockRoute = withBlock(route, blockId);

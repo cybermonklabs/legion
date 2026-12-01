@@ -49,7 +49,7 @@ export interface CollaboratorSections {
 
 /** The session rows of the list: `GET /api/v2/issues/{key}/collaborators` answers people and
  *  sessions as one list, each row's `kind` saying which. */
-function sessionRows(collaborators: IssueCollaboratorsV2): SessionCollaborator[] {
+export function sessionRows(collaborators: IssueCollaboratorsV2): SessionCollaborator[] {
   return (collaborators.items ?? []).filter(
     (row): row is SessionCollaborator => row.kind === "session" && row.session_id !== undefined
   );
@@ -130,10 +130,10 @@ function Worked({
 
 /**
  * Everyone who worked the issue, running or not (`GET /api/v2/issues/{key}/collaborators`):
- * Legion's
- * agents by role, other agent sessions, and people. Each agent is an `AgentName` link to its live
- * conversation, its running state from the agents registry, so a replaced or stopped agent is one
- * click from the conversation it had; a person is their login as plain text, as everywhere.
+ * Legion's agents by role, other agent sessions, and people. Each agent is an `AgentName` link to
+ * its live conversation, its running state from the agents registry, so a replaced or stopped
+ * agent is one click from the conversation it had; a person is their login as plain text, as
+ * everywhere.
  */
 export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode {
   const query = useQuery(issueCollaboratorsQuery(issueKey));

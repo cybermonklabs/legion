@@ -129,7 +129,6 @@ export function LegionDaemonsSection(): ReactNode {
   // answers before it takes the write can still show the old row until the write settles and the
   // project is read again.
   const saveDaemon = useKeyedWrite<LegionSetting, DaemonInput, PreviousDaemon>({
-    method: "PUT",
     write: ({ project: named, state_url: url }, bounds) => api.putLegionDaemon(named, url, bounds),
     inline: true,
     label: ({ project: named }) => `${named}'s Legion daemon`,
@@ -140,9 +139,8 @@ export function LegionDaemonsSection(): ReactNode {
         message:
           error instanceof SendStoppedError
             ? // Built inside `saveDaemon`'s own `onError`, where its `KeyedWriteResult` is not in
-              // hand to read the method from; it is this write's own `PUT` (`useKeyedWrite` method).
+              // hand for `stoppedNote`.
               stoppedWriteNote(`the Legion daemon of ${variables.project}`, "saved", {
-                method: "PUT",
                 stopped: error,
               })
             : apiErrorMessage(error, `Couldn't save ${variables.project}'s Legion daemon.`),
@@ -178,7 +176,6 @@ export function LegionDaemonsSection(): ReactNode {
       queryClient.invalidateQueries({ queryKey: daemonKey(variables.project) }),
   });
   const removeDaemon = useKeyedWrite<void, string, PreviousDaemon>({
-    method: "DELETE",
     write: (named: string, bounds) => api.deleteLegionDaemon(named, bounds),
     inline: true,
     label: (named) => `${named}'s Legion daemon removed`,
@@ -189,9 +186,8 @@ export function LegionDaemonsSection(): ReactNode {
         message:
           error instanceof SendStoppedError
             ? // Built inside `removeDaemon`'s own `onError`, where its `KeyedWriteResult` is not in
-              // hand to read the method from; it is this write's own `DELETE` (`useKeyedWrite`).
+              // hand for `stoppedNote`.
               stoppedWriteNote(`the removal of ${named}'s Legion daemon`, "made", {
-                method: "DELETE",
                 stopped: error,
               })
             : apiErrorMessage(error, `Couldn't remove ${named}'s Legion daemon.`),

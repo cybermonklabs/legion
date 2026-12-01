@@ -118,7 +118,6 @@ export function MachineLoginPage(): ReactNode {
       setTicked(
         (lookedUp === null ? null : signInScopes(lookedUp))?.filter(signInScopeStartsTicked) ?? []
       ),
-    method: "POST",
     write: (lookupCode, bounds) => api.lookupMachineCredential(lookupCode, bounds),
   });
   // A lookup Dispatch answered with nothing it kept shows nothing until it is looked up again.
@@ -130,7 +129,6 @@ export function MachineLoginPage(): ReactNode {
   // An approval carries the record, the code and the scopes as they were when Approve was pressed
   // (`ApprovalPress`), so its request and the view of its answer are the press's own.
   const approve = useKeyedWrite<RecordResponse, ApprovalPress>({
-    method: "PUT",
     write: (press, bounds) =>
       api.approveCredentialRecord(
         press.recordId,
@@ -162,7 +160,6 @@ export function MachineLoginPage(): ReactNode {
       }),
   };
   const deny = useKeyedWrite<RecordResponse>({
-    method: "PUT",
     write: (_variables, bounds) =>
       api.denyCredentialRecord(record?.record_id ?? "", lookedUpCode, bounds),
     inline: true,
@@ -190,14 +187,8 @@ export function MachineLoginPage(): ReactNode {
   const denied = deny.data ?? undefined;
   // The looked-up record and its decision as the page now knows them: a decision made here leaves
   // the record decided, with the credential an approval minted.
-  const view =
-    record === undefined
-      ? undefined
-      : approved !== undefined
-        ? { decided: approved.decided, record: approved }
-        : denied !== undefined
-          ? { decided: denied.decided, record: denied }
-          : { decided: record.decided, record };
+  const shown = record === undefined ? undefined : (approved ?? denied ?? record);
+  const view = shown === undefined ? undefined : { decided: shown.decided, record: shown };
 
   return (
     // The page is as wide as the Settings page (`max-w-4xl`), which holds the machine logins list's

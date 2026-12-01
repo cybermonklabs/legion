@@ -80,7 +80,6 @@ export function ArchitectureSourcesSection(): ReactNode {
     inline: true,
     label: (input: { project: string; repo: string; branch: string }) =>
       `${input.project}'s architecture source ${input.repo}`,
-    method: "PUT",
     write: (input, bounds) =>
       api.putArchitectureSource(input.project, input.repo, { branch: input.branch }, bounds),
     onSettled: () => submitGuard.release(),
@@ -96,7 +95,6 @@ export function ArchitectureSourcesSection(): ReactNode {
     label: (source: SourceKey) => `${source.project}'s architecture source ${source.repo} removed`,
     // A removal made again after one that landed finds no source (`404 SOURCE_NOT_FOUND`), which
     // is the removal done (`removedEvenIfGone`).
-    method: "DELETE",
     write: (source, bounds) =>
       removedEvenIfGone(
         api.deleteArchitectureSource(source.project, source.repo, bounds),
@@ -111,7 +109,6 @@ export function ArchitectureSourcesSection(): ReactNode {
   const refreshSource = useKeyedWrite({
     label: (source: SourceKey) =>
       `Refresh of ${source.project}'s architecture source ${source.repo}`,
-    method: "POST",
     write: (source, bounds) => api.syncArchitectureSource(source.project, source.repo, bounds),
     onSettled: () =>
       void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),

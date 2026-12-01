@@ -466,9 +466,9 @@ export function IssueHistory({
     if (readsOn) readOlderPage();
   });
   const togglePin = (eventId: number) =>
-    writePin(queryClient, issueKey, (dismissed) => ({
+    writePin(queryClient, issueKey, (pinnedItems) => ({
       id: eventItemId({ id: eventId }),
-      op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
+      op: isPinnedEvent(pinnedItems, eventId) ? "unpin" : "pin",
     }));
   // The history's anchor, which keeps the reader's place in Details (`ViewportAnchor` below).
   const anchor = useRef<ViewportAnchor>(null);

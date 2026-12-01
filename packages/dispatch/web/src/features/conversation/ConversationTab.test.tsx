@@ -438,7 +438,7 @@ test("a message reply that names a passage quotes it, and says so once the passa
 // pin over the state Dispatch holds then, so after both land the issue holds both.
 test("each refused pin is retried on its own, over the state Dispatch holds", async () => {
   const user = userEvent.setup();
-  const originalGetMyState = api.getMyState;
+  const originalGetIssueMark = api.getIssueMark;
   const originalPutIssueState = api.putIssueState;
   const stub = stubLists({
     messages: [
@@ -453,7 +453,7 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
   let unmount: (() => void) | undefined;
 
   try {
-    api.getMyState = async () => ({ "CORE-1": issueState(saved) });
+    api.getIssueMark = async () => issueState(saved);
     api.putIssueState = async (_issueKey, input) => {
       if (failures > 0) {
         failures -= 1;
@@ -489,7 +489,7 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
     ]);
   } finally {
     unmount?.();
-    api.getMyState = originalGetMyState;
+    api.getIssueMark = originalGetIssueMark;
     api.putIssueState = originalPutIssueState;
     stub.restore();
   }

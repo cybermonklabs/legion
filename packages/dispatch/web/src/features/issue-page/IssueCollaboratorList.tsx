@@ -11,7 +11,7 @@ import {
   pagePaperBg,
   pageQuietText,
 } from "../../theme/classes";
-import { collaboratorSections } from "../issue/CollaboratorsTab";
+import { collaboratorSections, sessionRows } from "../issue/CollaboratorsTab";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
@@ -74,10 +74,11 @@ function Worked({
 }
 
 /**
- * Everyone who worked the issue, running or not (`GET /issues/{key}/collaborators`): Legion's
- * agents by role, other agent sessions, and people. Each agent is an `AgentName` link to its live
- * conversation, its running state from the agents registry, so a replaced or stopped agent is one
- * click from the conversation it had; a person is their login as plain text, as everywhere.
+ * Everyone who worked the issue, running or not (`GET /api/v2/issues/{key}/collaborators`):
+ * Legion's agents by role, other agent sessions, and people. Each agent is an `AgentName` link to
+ * its live conversation, its running state from the agents registry, so a replaced or stopped
+ * agent is one click from the conversation it had; a person is their login as plain text, as
+ * everywhere.
  *
  * It is drawn in the People section of the issue page's one right-hand panel, behind that
  * section's own disclosure (`details-more.tsx`), where the nine-tab
@@ -129,8 +130,7 @@ export function IssueCollaboratorList({
   }
   const collaborators = query.data;
   const sections = collaboratorSections(collaborators);
-  // Every session row of the list: Legion's agents and the others together.
-  const agents = [...sections.legion.flatMap((group) => group.agents), ...sections.others];
+  const agents = sessionRows(collaborators);
   const titles = new Map(agents.map((agent) => [agent.session_id, agent.title ?? undefined]));
   const unavailable = collaborators.legion_registry === "unavailable";
   const empty = agents.length === 0 && sections.people.length === 0;

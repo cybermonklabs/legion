@@ -577,7 +577,6 @@ export function usePriorityWrites(
     detail: (input: CreatePriorityInput) => input.title,
     kind: newPriorityWrite,
     label: (input) => `New priority “${input.title}”`,
-    method: "POST",
     write: (input, bounds) => api.createPriority(input, bounds),
     onSettled: () => void refresh(),
   });

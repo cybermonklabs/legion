@@ -38,7 +38,6 @@ function renderAnswerWrite(settled: AnswerWriteSettled = {}) {
       inline: true,
       label: () => "Answer to “Ship?”",
       ...settled,
-      method: "POST",
       write: (input: { selected: string[] }, bounds) =>
         api.answerAsk("ask-1", { expected_edited_at: null, ...input }, bounds),
     })
@@ -51,7 +50,6 @@ function renderShownAnswerWrite() {
   return renderOnQueue(() =>
     useKeyedWrite({
       label: () => "Answer to “Ship?”",
-      method: "POST",
       write: (input: { selected: string[] }, bounds) =>
         api.answerAsk("ask-1", { expected_edited_at: null, ...input }, bounds),
     })
@@ -65,7 +63,6 @@ function renderRenameWrite() {
     useKeyedWrite({
       inline: true,
       label: (name: string) => `Rename to ${name}`,
-      method: "PATCH",
       write: (name: string, bounds) => api.renameArtifact("artifact-1", { name }, bounds),
     })
   );
@@ -208,7 +205,10 @@ test("a stopped press the store's Retry lands is the hook's stopped press no lon
     expect(answerAsk.mock.calls.at(-1)?.[2]?.key).toBe(stoppedKey);
     expect(writesOf(client).rows(), "the store's Retry did not land").toEqual([]);
     expect(hook.result.current.error, "the landed press still ends stopped").toBeNull();
-    expect(hook.result.current.method).toBeUndefined();
+    expect(answerAsk.mock.calls.at(-1)?.[1], "the store's Retry sent another request").toEqual({
+      expected_edited_at: null,
+      selected: ["Ship"],
+    });
     expect(
       hook.result.current.stopped(() => true),
       "the hook still holds the landed press"
@@ -662,7 +662,6 @@ function renderHeldWrite() {
         holds: () => ({ keys: [["things"]] }),
         inline: true,
         label: () => "A thing",
-        method: "POST",
         onError: (_error, _variables, context) => {
           client.setQueryData(["things"], context?.previous);
         },

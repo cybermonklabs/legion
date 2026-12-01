@@ -226,13 +226,13 @@ export function retryNote(keyed: boolean, refusal: Error, made: string): string 
 }
 
 /** What a surface's control does with a write the reader stopped (`stoppedWriteNote`): a control
- *  that makes that very press again (`retry`, `again`), with `method` the write's own. A plain
- *  Retry button the sentence does not name carries no label; one with its own words carries
- *  `again`, named so the sentence says which control to press. `anew` says what a control that is
- *  a press of its own sends (`mutate`, under a key of its own). */
+ *  that makes that very press again (`retry`, `again`). A plain Retry button the sentence does not
+ *  name carries no label; one with its own words carries `again`, named so the sentence says
+ *  which control to press. `anew` says what a control that is a press of its own sends
+ *  (`mutate`, under a key of its own). */
 export type StoppedControl =
-  | { readonly method: WriteMethod; readonly stopped: SendStoppedError }
-  | { readonly again: string; readonly method: WriteMethod; readonly stopped: SendStoppedError }
+  | { readonly stopped: SendStoppedError }
+  | { readonly again: string; readonly stopped: SendStoppedError }
   | { readonly anew: string };
 
 /**

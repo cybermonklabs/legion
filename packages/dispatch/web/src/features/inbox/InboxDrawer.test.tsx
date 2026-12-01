@@ -10,7 +10,8 @@ import type { InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { InboxDrawer } from "./InboxDrawer";
-import { installInboxApiMocks, issueAsk, mockAskReads, withSnooze } from "./inbox-fixture";
+import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { withSnooze } from "./snooze";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

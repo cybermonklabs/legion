@@ -625,7 +625,7 @@ const unpinned: Marks = {
   [issue.key]: { id: issue.key, kind: "issue", last_read_seq: 0, pinned: false, seq: 0 },
 };
 
-/** The pin's PUT's answer: Dispatch's mark of the issue once it took the pin. */
+/** The pin's PATCH's answer: Dispatch's mark of the issue once it took the pin. */
 const pinnedState: MarkV2 = {
   id: issue.key,
   kind: "issue",
@@ -663,10 +663,11 @@ function signedInWrapper(client: QueryClient) {
     createElement(QueryClientProvider, { client }, children);
 }
 
-// The pin's answer went into the cache under a read of the viewer's state asked while the PUT was
-// out, and that read's answer, of the state from before Dispatch took the pin, landed over it: the
-// issue read as unpinned again wherever the state was next drawn. Nothing draws the state here,
-// as when the reader has left the page, so the pin's settling does not read it again over that.
+// The pin's answer went into the cache under a read of the viewer's state asked while the PATCH
+// was out, and that read's answer, of the state from before Dispatch took the pin, landed over
+// it: the issue read as unpinned again wherever the state was next drawn. Nothing draws the
+// state here, as when the reader has left the page, so the pin's settling does not read it again
+// over that.
 test("a read of the state asked while the pin is out does not put back the unpinned state its answer replaced", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -687,7 +688,7 @@ test("a read of the state asked while the pin is out does not put back the unpin
       pinGuard.guard(() => pin.mutate({ issueKey: issue.key, pinned: true }));
     });
     await waitFor(() => expect(putIssueState).toHaveBeenCalledTimes(1));
-    // While the PUT is out the state is read again; Dispatch has not taken the pin yet.
+    // While the PATCH is out the state is read again; Dispatch has not taken the pin yet.
     act(() => {
       void client.refetchQueries({ queryKey: userStateQuery().queryKey });
     });

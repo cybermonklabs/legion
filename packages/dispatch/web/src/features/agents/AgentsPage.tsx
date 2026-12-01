@@ -227,7 +227,6 @@ function AgentExchangeReply({
     // is the press's the retry began under (`pressOfWrite`).
     onMutate: pressOfWrite,
     onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
-    method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
   });
   const replies = read.replies ?? [];
@@ -320,7 +319,6 @@ function AgentTargetedMessage({
     // the same way.
     onMutate: pressOfWrite,
     onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
-    method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(read.id, delivery, bounds),
   });
   const replies = read.replies ?? [];
@@ -454,7 +452,6 @@ function AgentMessageList({
   // compared against `created_at` (the server's clock), so a slow browser clock would otherwise
   // make Clear a silent no-op. This hides exactly what the viewer saw.
   const clear = useKeyedWrite({
-    method: "PUT",
     write: (cutoff: string, bounds) =>
       api.putAgentState(agent.session_id, { cleared_before: cutoff }, bounds),
     label: () => `Conversation with ${label} cleared`,

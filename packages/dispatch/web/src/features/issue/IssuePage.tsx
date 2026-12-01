@@ -1,20 +1,10 @@
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import * as React from "react";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
-
-import { ApiError, isOlderBuild } from "../../api/client";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import type { ArtifactV2, IssuePriority } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  textMutedOnCanvas,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/classes";
+import { dangerText, textMutedOnCanvas, textPrimaryOnCanvas } from "../../theme/classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
@@ -39,6 +29,7 @@ import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader } from "./IssueHeader";
+import { IssueReadFailure } from "./IssueReadFailure";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
@@ -388,37 +379,15 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
   if (issue.isError || state.isError) {
-    // The 404 the client builds once its no-route retries are spent says that a new release is
-    // in progress and nothing of the issue, so it is not the 404 of an issue that is missing.
-    const olderBuild = isOlderBuild(issue.error);
-    const notFound = !olderBuild && issue.error instanceof ApiError && issue.error.status === 404;
     return (
-      <section>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError
-              message={olderBuild ? NO_ROUTE_ROLLING_RELEASE_MESSAGE : "Couldn't load this issue."}
-              onRetry={() => {
-                void issue.refetch();
-                void state.refetch();
-              }}
-            />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueReadFailure
+        error={issue.error}
+        issueKey={route.key}
+        onRetry={() => {
+          void issue.refetch();
+          void state.refetch();
+        }}
+      />
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending") {

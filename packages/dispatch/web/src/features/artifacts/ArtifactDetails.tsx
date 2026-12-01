@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { isText } from "../../api/artifact-version";
-import { api, artifactVersionPath } from "../../api/client";
+import { api } from "../../api/client";
 import { artifactVersionsQuery } from "../../api/queries";
 import type { ArtifactV2, Version } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -21,6 +21,7 @@ import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { formatArtifactBytes, versionLabel, versionsNewestFirst } from "./ArtifactHeader";
+import { DownloadVersionLink } from "./DownloadVersionLink";
 
 // A file or an image has no markdown to diff, so its "compare" is size and checksum, not a text
 // diff.
@@ -106,6 +107,57 @@ function CompareVersionSelect({
   );
 }
 
+/** One version of the history: its label, the link that downloads it and its facts. A version
+ *  stored as a file (`isFileVersion`) also gives its type and its SHA-256. */
+function VersionRow({ artifact, version }: { artifact: ArtifactV2; version: Version }): ReactNode {
+  const isFile = isFileVersion(artifact, version);
+  return (
+    <li className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <span className={textSecondaryOnSurface}>{versionLabel(version)}</span>
+      <DownloadVersionLink
+        artifactId={artifact.id}
+        className={`inline-flex min-h-11 items-center font-medium ${linkText}`}
+        version={version.number}
+      />
+      <span className={`w-full break-all text-xs ${textMutedOnSurface}`}>
+        <Timestamp at={version.created_at} />
+        {isFile && version.mime !== undefined ? ` · ${version.mime}` : null}
+        {version.size === undefined ? null : ` · ${formatArtifactBytes(version.size)}`}
+        {isFile ? ` · SHA-256 ${version.sha256 ?? "unavailable"}` : null}
+      </span>
+    </li>
+  );
+}
+
+/** The version history under its heading: what the read says while it is out, failed or holds
+ *  nothing to list, else a row for each of `versions`. */
+function VersionHistory({
+  artifact,
+  isError,
+  isPending,
+  versions,
+}: {
+  artifact: ArtifactV2;
+  isError: boolean;
+  isPending: boolean;
+  versions: readonly Version[];
+}): ReactNode {
+  if (isPending) return <p className={`text-sm ${textMutedOnSurface}`}>Loading versions…</p>;
+  if (isError) {
+    return <p className={`text-sm ${dangerText}`}>Could not load this document's versions.</p>;
+  }
+  if (versions.length === 0) {
+    return <p className={`text-sm ${textMutedOnSurface}`}>No named versions yet.</p>;
+  }
+  return (
+    <ul className="space-y-1">
+      {versions.map((version) => (
+        <VersionRow artifact={artifact} key={version.number} version={version} />
+      ))}
+    </ul>
+  );
+}
+
 // Rendered below the document/blob on the artifact page only: the version history, a From/To
 // compare across any two versions, and the artifact's own inbound references. The page's
 // `ArtifactHeader` already offers a version picker plus "Diff vs current" for documents (only
@@ -117,7 +169,7 @@ export function ArtifactDetails({ artifact }: { artifact: ArtifactV2 }): ReactNo
   const [compareOpen, setCompareOpen] = useState(false);
   // A document's own read carries only its latest version's number: the history is its own list.
   const versionList = useQuery(artifactVersionsQuery(artifact.id));
-  const versions = versionsNewestFirst(versionList.data ?? null);
+  const versions = versionsNewestFirst(versionList.data);
   const namedVersions = versions.filter((version) => version.named);
   const displayedVersions = showAllVersions ? versions : namedVersions;
   // A document's compare is of its text, so it offers the document's text versions alone: a file
@@ -160,41 +212,12 @@ export function ArtifactDetails({ artifact }: { artifact: ArtifactV2 }): ReactNo
             </button>
           ) : null}
         </div>
-        {versionList.isPending ? (
-          <p className={`text-sm ${textMutedOnSurface}`}>Loading versions…</p>
-        ) : versionList.isError ? (
-          <p className={`text-sm ${dangerText}`}>Could not load this document's versions.</p>
-        ) : displayedVersions.length === 0 ? (
-          <p className={`text-sm ${textMutedOnSurface}`}>No named versions yet.</p>
-        ) : (
-          <ul className="space-y-1">
-            {displayedVersions.map((version) => (
-              <li
-                className="flex flex-wrap items-center justify-between gap-2 text-sm"
-                key={version.number}
-              >
-                <span className={textSecondaryOnSurface}>{versionLabel(version)}</span>
-                <a
-                  className={`inline-flex min-h-11 items-center font-medium ${linkText}`}
-                  download=""
-                  href={artifactVersionPath(artifact.id, version.number, { download: true })}
-                >
-                  Download version {version.number}
-                </a>
-                <span className={`w-full break-all text-xs ${textMutedOnSurface}`}>
-                  <Timestamp at={version.created_at} />
-                  {isFileVersion(artifact, version) && version.mime !== undefined
-                    ? ` · ${version.mime}`
-                    : null}
-                  {version.size === undefined ? null : ` · ${formatArtifactBytes(version.size)}`}
-                  {isFileVersion(artifact, version)
-                    ? ` · SHA-256 ${version.sha256 ?? "unavailable"}`
-                    : null}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
+        <VersionHistory
+          artifact={artifact}
+          isError={versionList.isError}
+          isPending={versionList.isPending}
+          versions={displayedVersions}
+        />
       </section>
 
       {comparable.length >= 2 ? (

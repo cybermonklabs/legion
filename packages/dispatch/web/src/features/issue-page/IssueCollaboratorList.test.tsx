@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { issueCollaborators } from "../../__tests__/search-fixture";
 import { api, type WholeList } from "../../api/client";
 import type { Agent, CollaboratorV2 } from "../../api/types";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
@@ -73,14 +74,7 @@ function collaboratorsRead(
   items: CollaboratorV2[],
   legionRegistry: CollaboratorsRead["legion_registry"] = "ok"
 ): CollaboratorsRead {
-  return {
-    issue_key: "CORE-1",
-    items,
-    legion_registry: legionRegistry,
-    limit: 50,
-    offset: 0,
-    total: items.length,
-  };
+  return issueCollaborators({ items, legion_registry: legionRegistry });
 }
 
 function live(sessionId: string): Agent {

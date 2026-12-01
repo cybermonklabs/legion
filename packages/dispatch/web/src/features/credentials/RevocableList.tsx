@@ -95,7 +95,6 @@ export function RevocableList<Row>({
     label: (row: Row) => `${heading}: revoke ${rowKey(row)}`,
     onSettled: () => submitGuard.release(),
     onSuccess: onRevoked,
-    method: "POST",
     write: revoke,
   });
   const refused = useRefusalOfSubject(

@@ -15,6 +15,7 @@ import {
   type ConversationPinKind,
   conversationItemId,
   eventItemId,
+  NO_PINS,
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
@@ -69,17 +70,17 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
  * its chrome.
  */
 export function IssuePins({
-  dismissed,
   issueKey,
+  pinnedItems,
 }: {
-  /** The reader's pins and dismissals of this issue (`UserIssueState.dismissed`), or
-   *  `undefined` while the reader's state has not answered. */
-  dismissed: readonly string[] | undefined;
   issueKey: string;
+  /** The markers of the issue's items the reader pinned (`IssueState.pinned_items`), or
+   *  `undefined` while the reader's state has not answered. */
+  pinnedItems: readonly string[] | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const pins = pinnedConversations([...(dismissed ?? [])]);
-  const eventPins = pinnedEventIds([...(dismissed ?? [])]);
+  const pins = pinnedConversations(pinnedItems ?? NO_PINS);
+  const eventPins = pinnedEventIds(pinnedItems ?? NO_PINS);
   const reading = pins.length > 0;
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
@@ -183,7 +184,7 @@ export function IssuePins({
       >
         {CONTROL_LABELS.pinned}
       </h2>
-      {dismissed === undefined ? null : pins.length + eventPins.length === 0 ? (
+      {pinnedItems === undefined ? null : pins.length + eventPins.length === 0 ? (
         <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
           {CONTROL_LABELS.none}
         </p>

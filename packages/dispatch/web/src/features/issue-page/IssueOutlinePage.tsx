@@ -1,19 +1,10 @@
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
-
-import { ApiError, isOlderBuild } from "../../api/client";
+import { useLocation } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
-import { QueryError } from "../../components/QueryError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import {
-  linkHoverText,
-  linkText,
-  textMutedOnCanvas,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { IssueReadFailure } from "../issue/IssueReadFailure";
 import { type IssueRoute, parseIssuePath } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -70,34 +61,13 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
   if (issue.isError) {
-    // The 404 the client builds once its no-route retries are spent says that a new release is
-    // in progress and nothing of the issue, so it is not the 404 of an issue that is missing.
-    const olderBuild = isOlderBuild(issue.error);
-    const notFound = !olderBuild && issue.error instanceof ApiError && issue.error.status === 404;
     return (
-      <section className={`pt-2 ${PAGE_INSET}`}>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError
-              message={olderBuild ? NO_ROUTE_ROLLING_RELEASE_MESSAGE : "Couldn't load this issue."}
-              onRetry={() => void issue.refetch()}
-            />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueReadFailure
+        className={`pt-2 ${PAGE_INSET}`}
+        error={issue.error}
+        issueKey={route.key}
+        onRetry={() => void issue.refetch()}
+      />
     );
   }
   if (issue.data === undefined) {

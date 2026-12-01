@@ -160,7 +160,7 @@ test("ActivityTab names a session author by its registered title", async () => {
 // it waits, so the Pin buttons stay live.
 test("a pin the server refuses shows refused in the store, and Retry re-sends it", async () => {
   const user = userEvent.setup();
-  const originalGetMyState = api.getMyState;
+  const originalGetIssueMark = api.getIssueMark;
   const originalPutIssueState = api.putIssueState;
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([message(1)]);
   const writes: string[][] = [];
@@ -170,7 +170,7 @@ test("a pin the server refuses shows refused in the store, and Retry re-sends it
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
   try {
-    api.getMyState = async () => ({ "CORE-1": issueState(9) });
+    api.getIssueMark = async () => issueState(9);
     api.putIssueState = async (_issueKey, input) => {
       const pinned = input.pinned_items ?? [];
       writes.push(pinned);
@@ -197,7 +197,7 @@ test("a pin the server refuses shows refused in the store, and Retry re-sends it
     expect(writes).toEqual([["pinned_items:event:1"], ["pinned_items:event:1"]]);
   } finally {
     unmount?.();
-    api.getMyState = originalGetMyState;
+    api.getIssueMark = originalGetIssueMark;
     api.putIssueState = originalPutIssueState;
     getIssueEvents.mockRestore();
   }

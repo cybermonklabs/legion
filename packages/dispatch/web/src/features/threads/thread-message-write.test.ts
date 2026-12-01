@@ -37,7 +37,6 @@ test("a message of a box of Threads a reload interrupted is made again once, und
           detail: { body: "Under the root.", issueKey: "ACME-1" },
           kind: threadMessageWrite,
           label: "Reply",
-          method: "POST",
           presentation: "indicator",
           write: (bounds) =>
             api.createMessage("ACME-1", { body: "Under the root.", in_reply_to: "m-0" }, bounds),

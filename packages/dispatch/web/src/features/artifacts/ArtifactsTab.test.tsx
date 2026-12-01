@@ -14,7 +14,7 @@ import { ApiError, api, REQUEST_DEADLINE_MS, type WholeList } from "../../api/cl
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactUploadV2, ArtifactV2, DisplayTree, ReferenceRowV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { issueSummary } from "../refs/reference-fixture";
+import { issueSummary, pageOf } from "../refs/reference-fixture";
 import { buildIssuePath } from "../refs/routes";
 import { ArtifactsTab } from "./ArtifactsTab";
 import { type DocumentFixture, documentRead } from "./artifact-fixture";
@@ -41,7 +41,7 @@ interface ReferenceLists {
  *  them all: a row a test names no document of names none. */
 function referencesPage(rows: readonly ReferenceRow[]): References {
   const items = rows.map((row) => ({ artifact: null, ...row }));
-  return { items, limit: 50, offset: 0, total: items.length };
+  return pageOf(items);
 }
 
 /** Answers the tab's two reads of the issue's references from `lists`, each by the relation it

@@ -127,7 +127,6 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
       submitGuard.release();
       void queryClient.invalidateQueries({ queryKey: credentialPendingQuery().queryKey });
     },
-    method: "POST",
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
   });
 

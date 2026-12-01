@@ -18,7 +18,8 @@ import type { DispatchEvent, InboxRow, MarkV2 } from "../../api/types";
 import { markOf } from "../agents/marks-fixture";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
-import { issueAsk, withSnooze } from "./inbox-fixture";
+import { issueAsk } from "./inbox-fixture";
+import { withSnooze } from "./snooze";
 import { type AskSnoozeFailure, useAskSnooze, useAskSnoozeMany } from "./useAskSnooze";
 
 const UNTIL = "2026-11-20T09:00:00Z";

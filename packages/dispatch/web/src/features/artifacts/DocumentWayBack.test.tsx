@@ -662,7 +662,6 @@ test("a removal the reader stopped says Remove makes it again, not that it faile
     expect(screen.getByRole("alert").textContent).toBe(
       stoppedWriteNote("the removal of “Lauch notes”", "made", {
         again: "Remove",
-        method: "DELETE",
         stopped: new SendStoppedError(),
       })
     );

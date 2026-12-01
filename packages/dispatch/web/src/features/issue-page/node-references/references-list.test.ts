@@ -81,8 +81,6 @@ function taskRows(
 
 /** One edge of the references read, its excerpt with the server's reading of it where the read
  *  sent one (`text_tree`). */
-type ReadEdge = GraphEdgeWithTrees;
-
 function edge(fields: {
   at?: string;
   excerpt?: string;
@@ -96,7 +94,7 @@ function edge(fields: {
   reading?: DisplayTree;
   ref?: string;
   text?: string;
-}): ReadEdge {
+}): GraphEdgeWithTrees {
   return {
     created_at: fields.at ?? AT,
     direction: "in",

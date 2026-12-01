@@ -5,7 +5,7 @@ import { holdBackReads, replaceQueryData } from "../../api/query-client";
 import type { Marks, MarkV2 } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, isLive, ofKind, type Writes, writesOf } from "../writes/write-store";
-import { pinnedItemMarker, stateForIssue } from "./pins";
+import { issueStateOf, pinnedItemMarker, stateForIssue } from "./pins";
 
 export type PinStateOperation = { readonly id: string; readonly op: "pin" | "unpin" };
 
@@ -20,15 +20,15 @@ const keptPin = shape.record({
   operation: shape.record({ id: shape.string, op: shape.oneOf("pin", "unpin") }),
 }) satisfies Shape<PinWrite>;
 
-/** `pinned_items` with `operation` applied: the item's marker in it for a pin, out of it for an
+/** `pinnedItems` with `operation` applied: the item's marker in it for a pin, out of it for an
  *  unpin. */
 export function applyPinStateOperation(
-  dismissed: readonly string[],
+  pinnedItems: readonly string[],
   operation: PinStateOperation
 ): string[] {
   const marker = pinnedItemMarker(operation.id);
-  if (operation.op === "unpin") return dismissed.filter((item) => item !== marker);
-  return dismissed.includes(marker) ? [...dismissed] : [...dismissed, marker];
+  if (operation.op === "unpin") return pinnedItems.filter((item) => item !== marker);
+  return pinnedItems.includes(marker) ? [...pinnedItems] : [...pinnedItems, marker];
 }
 
 /** The viewer's mark of each issue as Dispatch last answered it, which each pin writes over:
@@ -43,17 +43,14 @@ function staleState(error: unknown): MarkV2 | undefined {
 
 /**
  * One attempt of a pin: the viewer's state of the issue - as the last pin's answer left it, or
- * read afresh - with the item pinned or unpinned, put back under the next sequence. Dispatch
- * answers a write another tab or device got in first with `STATE_STALE` and its current row,
- * which the pin is put on once more.
+ * read afresh (`getIssueMark`, which answers the default state where they have none) - with the
+ * item pinned or unpinned, put back under the next sequence. Dispatch answers a write another tab
+ * or device got in first with `STATE_STALE` and its current row, which the pin is put on once
+ * more.
  */
 function pinAttempt({ issueKey, operation }: PinWrite) {
   return async (bounds: WriteBounds): Promise<MarkV2> => {
-    const held = authoritative.get(issueKey);
-    let base = stateForIssue(
-      held === undefined ? await api.getMyState() : { [issueKey]: held },
-      issueKey
-    );
+    let base = issueStateOf(authoritative.get(issueKey) ?? (await api.getIssueMark(issueKey)));
     for (let stale = 0; ; stale += 1) {
       try {
         const next = await api.putIssueState(
@@ -70,7 +67,7 @@ function pinAttempt({ issueKey, operation }: PinWrite) {
         const current = staleState(error);
         if (current === undefined || stale > 0) throw error;
         authoritative.set(issueKey, current);
-        base = stateForIssue({ [issueKey]: current }, issueKey);
+        base = issueStateOf(current);
       }
     }
   };
@@ -160,7 +157,6 @@ export function writePin(
       label: `${applied.op === "pin" ? "Pin" : "Unpin"} on ${issueKey}`,
       presentation: "indicator",
       target: `pin:${issueKey}`,
-      method: "PUT",
       write: pinAttempt(detail),
     })
     .catch(() => {})

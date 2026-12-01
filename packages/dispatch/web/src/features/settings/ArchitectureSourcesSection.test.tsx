@@ -514,7 +514,6 @@ test("a source save the reader stopped says Retry sends it again, not that it fa
     // The alert's paragraph, without its Retry button's name.
     expect(page.section.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the architecture source", "saved", {
-        method: "PUT",
         stopped: new SendStoppedError(),
       })
     );
@@ -536,7 +535,6 @@ test("a source removal the reader stopped says Retry sends it again, not that it
     await stopTheLateWrite(page.queryClient);
     expect(page.section.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the removal of the architecture source legion/arch for CORE", "made", {
-        method: "DELETE",
         stopped: new SendStoppedError(),
       })
     );
@@ -588,7 +586,6 @@ test("a source refresh the reader stopped says Retry asks again under its key", 
     await stopTheLateWrite(page.queryClient);
     expect(page.section.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the refresh of the architecture source legion/arch for CORE", "made", {
-        method: "POST",
         stopped: new SendStoppedError(),
       })
     );

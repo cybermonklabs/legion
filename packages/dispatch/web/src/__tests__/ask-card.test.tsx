@@ -22,10 +22,9 @@ import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
 import { AskCard } from "../features/inbox/AskCard";
 import { AskReplyComposer } from "../features/inbox/AskThread";
-import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { askRow, askWithThread } from "../features/refs/reference-fixture";
+import { askRow, askWithThread, referencesRead } from "../features/refs/reference-fixture";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
@@ -40,19 +39,15 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-  items: [],
-  limit: 50,
-  node: graphNode({ id: "ask-1", kind: "ask" }),
-  offset: 0,
-  total: 0,
-});
+const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+  referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
+);
 
 afterAll(() => {
   getReferences.mockRestore();
 });
 
-function ask(overrides: Partial<OwnedAsk> = {}): OwnedAsk {
+function ask(overrides: Partial<AskV2> = {}): AskV2 {
   return askRow({
     author: { kind: "session", id: "session-1" },
     id: "ask-1",
@@ -67,10 +62,10 @@ function ask(overrides: Partial<OwnedAsk> = {}): OwnedAsk {
 /** `input` answered. `selected` is the answer as the route table carries it, so a submission
  *  this card made is passed straight in: a submission that picked nothing reads as no options. */
 function answered(
-  input: OwnedAsk,
+  input: AskV2,
   selected: string[] | null | undefined,
   text: string | null = null
-): OwnedAsk {
+): AskV2 {
   return {
     ...input,
     answer: { at: "2026-09-09T00:05:00Z", selected: selected ?? null, text, user: "alice" },
@@ -1538,7 +1533,7 @@ for (const pressed of ["header", "card"] as const) {
 /** A request of two documents, the spec at version 12 and the Verification document at
  *  `verification`, as Legion's architect requests them (`--include-verification`), and the
  *  Verification document's page that reads that request. */
-function twoDocumentRequest(verification: number): { input: OwnedAsk; document: ArtifactV2 } {
+function twoDocumentRequest(verification: number): { input: AskV2; document: ArtifactV2 } {
   const documents = [
     { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
     {
@@ -1829,7 +1824,7 @@ test("a form refusal of Approve that lands after the card moves to another reque
     options: [{ label: "Approve" }, { label: "Request changes" }],
     question: "Approve the first spec?",
   });
-  const next: OwnedAsk = {
+  const next: AskV2 = {
     ...first,
     approval: {
       artifact_id: "artifact-2",
@@ -1852,7 +1847,7 @@ test("a form refusal of Approve that lands after the card moves to another reque
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const draw = (input: OwnedAsk) => (
+  const draw = (input: AskV2) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <AskCard answerAsk={answerAsk} ask={input} getAskThread={emptyThread(input)} />
@@ -2348,7 +2343,7 @@ test("the thread composer appears only once an ask is no longer open", async () 
   const { view: answeredView } = renderCard(
     <AskCard ask={answeredAsk} getAskThread={emptyThread(answeredAsk)} />
   );
-  const resolvedAsk: OwnedAsk = {
+  const resolvedAsk: AskV2 = {
     ...ask({ id: "ask-resolved" }),
     resolution: {
       actor: { id: "session-1", kind: "session" },
@@ -2705,7 +2700,7 @@ test("AskCard with no replies offers Write a reply only once the ask is not open
   const { view: answered } = renderCard(
     <AskCard ask={answeredInput} getAskThread={emptyThread(answeredInput)} thread="collapsed" />
   );
-  const resolvedInput: OwnedAsk = {
+  const resolvedInput: AskV2 = {
     ...ask({ id: "ask-resolved" }),
     resolution: {
       actor: { id: "session-1", kind: "session" },

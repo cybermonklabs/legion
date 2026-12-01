@@ -58,7 +58,7 @@ import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { issueSummary } from "../refs/reference-fixture";
+import { issueSummary, pageOf } from "../refs/reference-fixture";
 import {
   type PublishedReferences,
   ReferenceNamesProvider,
@@ -154,12 +154,6 @@ const decisionsDocument: ArtifactV2 = {
   unsettled: null,
   version_count: 0,
 };
-
-/** A list route's whole answer holding `items`, every row of it on the one page, as `/api/v2`
- *  answers one. */
-function pageOf<T>(items: T[]): { items: T[]; limit: number; offset: number; total: number } {
-  return { items, limit: 50, offset: 0, total: items.length };
-}
 
 const specDocument: ArtifactV2 = {
   ...decisionsDocument,
@@ -11988,7 +11982,14 @@ test.each([
 // state of that issue alone. A read by another session that then drops the focused row is still
 // none of the reader's doing, so the focus stays on the page's body and nothing scrolls.
 test("a read that drops the focused row after a pin of another issue landed leaves the focus on the page's body and scrolls nothing", async () => {
-  const states = spyOn(api, "getMyState").mockResolvedValue({});
+  const states = spyOn(api, "getIssueMark").mockResolvedValue({
+    id: "OTHER-9",
+    kind: "issue",
+    last_read_seq: 0,
+    pinned: false,
+    pinned_items: [],
+    seq: 0,
+  });
   const pinned = spyOn(api, "putIssueState").mockResolvedValue({
     id: "OTHER-9",
     kind: "issue",

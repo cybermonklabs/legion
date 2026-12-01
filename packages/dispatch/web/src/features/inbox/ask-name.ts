@@ -7,10 +7,6 @@
 
 import type { AskV2 } from "../../api/types";
 
-/** An ask as a surface may be handed one: the ask as every `/api/v2` ask read answers it, with
- *  the issue and the document it was asked on, each `null` where it has none. */
-export type OwnedAsk = AskV2;
-
 /** What the naming rules read off a row: the ask's own fields, not a copy of their shapes. */
 export type NamedAsk = Pick<AskV2, "document" | "id" | "issue" | "issue_key" | "question">;
 

@@ -1,7 +1,7 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 
-import { api, type WriteBounds, type WriteMethod } from "../../api/client";
+import { api, type WriteBounds } from "../../api/client";
 import { isLiveQuery } from "../../api/query-refresh";
 import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
@@ -31,13 +31,11 @@ import { storedSessionTitle } from "./lib/sessionTitles";
 import { useHoldUntilDrawn } from "./useHoldUntilDrawn";
 
 /** One change to the groups: what it is, as the editor's sentences name it (`the rename of the
- *  group Crew`), the group it changes, the method of its request and one attempt of it. A delete
- *  is idempotent and goes without the key. A create changes no group yet and names what it makes
- *  (`made`), which the editor says was made when Dispatch lost its answer. */
+ *  group Crew`), the group it changes and one attempt of it. A create changes no group yet and
+ *  names what it makes (`made`), which the editor says was made when Dispatch lost its answer. */
 interface GroupChange {
   readonly group?: DeliverySessionGroup;
   readonly made?: string;
-  readonly method: WriteMethod;
   readonly run: (bounds: WriteBounds) => Promise<unknown>;
   readonly what: string;
 }
@@ -223,7 +221,6 @@ function GroupCard({
             send(
               {
                 group,
-                method: "PATCH",
                 run: (bounds) =>
                   api.updateDeliverySessionGroup(group.id, { name: name.trim() }, bounds),
                 what: `the rename of the group ${group.name}`,
@@ -278,7 +275,6 @@ function GroupCard({
               {...heldPress(held, () =>
                 send({
                   group,
-                  method: "PATCH",
                   run: (bounds) =>
                     api.updateDeliverySessionGroup(group.id, { remove: [session] }, bounds),
                   what: `the removal of ${text.sessionText(session, storedTitle(session))} from ${group.name}`,
@@ -297,7 +293,6 @@ function GroupCard({
           {...heldPress(held || addable.length === 0, () =>
             send({
               group,
-              method: "PATCH",
               run: (bounds) => api.updateDeliverySessionGroup(group.id, { add: addable }, bounds),
               what: `the sessions added to ${group.name}`,
             })
@@ -311,7 +306,6 @@ function GroupCard({
           {...heldPress(held, () =>
             send({
               group,
-              method: "DELETE",
               run: (bounds) => api.deleteDeliverySessionGroup(group.id, bounds),
               what: `the deletion of the group ${group.name}`,
             })
@@ -385,7 +379,6 @@ export function SessionGroupsEditor({
         predicate: (query) => !isLiveQuery(query),
       });
     },
-    method: (change) => change.method,
     write: (change, bounds) => change.run(bounds),
   });
   // One refusal speaks for every group, so it names the change it refused, the group's name with
@@ -419,7 +412,6 @@ export function SessionGroupsEditor({
     save.mutate(
       {
         made: `The group “${name.trim()}”`,
-        method: "POST",
         run: (bounds) =>
           api.createDeliverySessionGroup({ name: name.trim(), sessions: selected }, bounds),
         what: `the new group ${name.trim()}`,

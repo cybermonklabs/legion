@@ -264,7 +264,6 @@ export function AgentTokensSection(): ReactNode {
       before: readonly string[];
       scopes: readonly DispatchTokenScope[];
     }) => `New agent token ${input.name}`,
-    method: "POST",
     // The whole set the boxes hold, `read` among them for a read-only token.
     write: ({ name: label, scopes }, bounds) =>
       api.createAgentToken({ name: label, scopes: [...scopes] }, bounds),
@@ -294,7 +293,6 @@ export function AgentTokensSection(): ReactNode {
   });
   const revokeToken = useKeyedWrite({
     label: (id: string) => `Agent token ${id} revoked`,
-    method: "DELETE",
     write: (id: string, bounds) => api.revokeAgentToken(id, bounds),
     onSuccess: (_result, id) => {
       replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) =>
@@ -311,7 +309,6 @@ export function AgentTokensSection(): ReactNode {
   const setTokenScopes = useKeyedWrite({
     label: (input: { id: string; name: string; scopes: DispatchScope[] }) =>
       `What agent token ${input.name} may do`,
-    method: "PATCH",
     write: (input, bounds) => api.setAgentTokenScopes(input.id, input.scopes, bounds),
     onSuccess: (updated, input) => {
       replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) =>

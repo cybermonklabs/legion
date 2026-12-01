@@ -25,7 +25,7 @@ import type {
 import type { StatementWords } from "../decision-card/adapters";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { askRow, questionsRead } from "../refs/reference-fixture";
+import { askRow, pageOf, questionsRead } from "../refs/reference-fixture";
 import { DecisionCard, DecisionList } from "./DecisionCard";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
@@ -413,7 +413,7 @@ test("a refused read of the statements' names is told after the decisions' regio
         const named = SHAPED.find((one) => one.ref === ref);
         return named === undefined ? [] : [{ gone: false, kind: "block", name: named.name, ref }];
       });
-      return { items, limit: 50, offset: 0, total: items.length };
+      return pageOf(items);
     });
   const decisions = [
     item({ heading: "Store notices in a table", links: [tie(SHAPED[0])] }),

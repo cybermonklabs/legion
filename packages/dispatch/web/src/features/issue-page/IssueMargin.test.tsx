@@ -56,7 +56,7 @@ import {
 } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferencedBy } from "../refs/ReferencedBy";
-import { askRow } from "../refs/reference-fixture";
+import { askRow, pageOf } from "../refs/reference-fixture";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference, buildIssuePath } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -135,11 +135,6 @@ type GraphReferences = WholeList<"/api/v2/references">;
 
 /** The names read's answer, every page (`api.getReferenceTargets`). */
 type ReferenceTargets = WholeList<"/api/v2/reference-targets">;
-
-/** A list route's whole answer holding `items`, every row of it on the one page. */
-function pageOf<T>(items: T[]): { items: T[]; limit: number; offset: number; total: number } {
-  return { items, limit: 50, offset: 0, total: items.length };
-}
 
 /** What references CORE-1, the answer of Referenced by's list: nothing. */
 const NOTHING_REFERENCES: GraphReferences = {
@@ -5464,7 +5459,6 @@ test("a stopped repository pick offers its Retry while the issue is open, and sa
     const row = detailsRow(PROPERTY_LABELS.repository);
     expect(within(row).getByRole("alert").textContent).toBe(
       stoppedWriteNote("the repository of CORE-1", "saved", {
-        method: "PATCH",
         stopped: new SendStoppedError(),
       })
     );

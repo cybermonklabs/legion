@@ -45,6 +45,7 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
+import { DownloadVersionLink } from "./DownloadVersionLink";
 
 export function formatArtifactBytes(bytes: number | undefined): string {
   if (bytes === undefined) {
@@ -59,13 +60,18 @@ export function formatArtifactBytes(bytes: number | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** When an artifact was last updated: its newest version's time, or its own where it holds none. */
+export function artifactUpdatedAt(artifact: ListedArtifact): string {
+  return artifact.latest_version_at ?? artifact.created_at;
+}
+
 export function versionLabel(version: Version): string {
   // A version's summary, as its writer gave it: the reading list's `artifact-version-summary`.
   return `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
 }
 
 /** A copy of `versions` ordered latest first, the order every version list and picker shows. */
-export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
+export function versionsNewestFirst(versions: readonly Version[] | null | undefined): Version[] {
   return [...(versions ?? [])].sort((left, right) => right.number - left.number);
 }
 
@@ -98,14 +104,14 @@ export function ArtifactHeader({
     ...artifactVersionsQuery(artifact.id),
     enabled: showVersionPicker && toolbar === undefined,
   });
-  const versions = versionsNewestFirst(toolbar?.versions ?? versionList.data ?? null);
+  const versions = versionsNewestFirst(toolbar?.versions ?? versionList.data);
   const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
   // The list's value for the version shown: `""` is the current document, as the route says.
   const shown = version === undefined ? "" : String(version);
   const [versionsOpen, setVersionsOpen] = useState(false);
-  // A version that carries a SHA-256 is stored as a file: the bytes a plan, a Verification
-  // document or a decisions document was uploaded as before a Markdown upload made it a document.
-  // It holds no text to diff against the current one, so it is offered no diff.
+  // A version that carries a SHA-256 is stored as a file (`isFileVersion` in
+  // `ArtifactDetails.tsx`). It holds no text to diff against the current one, so it is offered
+  // no diff.
   const versionIsFile = versions.find((item) => item.number === version)?.sha256 !== undefined;
   // An artifact of an agent's conversation (a picture sent in a direct message) belongs to no
   // issue or project; its page is under the agent's session.
@@ -337,7 +343,7 @@ export function ArtifactBlobView({
   version: number | undefined;
 }): ReactNode {
   const versionList = useQuery(artifactVersionsQuery(artifact.id));
-  const latest = versionsNewestFirst(versionList.data ?? null)[0];
+  const latest = versionsNewestFirst(versionList.data)[0];
   const selected =
     version === undefined
       ? latest
@@ -383,13 +389,7 @@ export function ArtifactBlobView({
       <p className={`text-sm ${textMutedOnCanvas}`}>
         Uploaded <Timestamp at={selected.created_at} />
       </p>
-      <a
-        className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
-        download=""
-        href={artifactVersionPath(artifact.id, selected.number, { download: true })}
-      >
-        Download version {selected.number}
-      </a>
+      <DownloadVersionLink artifactId={artifact.id} version={selected.number} />
     </section>
   );
 }

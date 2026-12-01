@@ -64,6 +64,7 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { referencesRead } from "../refs/reference-fixture";
 import { relativeTimeLabel, Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
@@ -295,13 +296,7 @@ function answerDefaults(): void {
     total: 0,
   });
   stubs.getIssueSubscribers.mockResolvedValue([]);
-  stubs.getReferences.mockResolvedValue({
-    items: [],
-    limit: 50,
-    node: graphNode({ id: "ask-1", kind: "ask" }),
-    offset: 0,
-    total: 0,
-  });
+  stubs.getReferences.mockResolvedValue(referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
   stubs.githubRest.mockImplementation(async (path) => {
     if (path === "repos/owner/repository/pulls/7") {
       return githubAnswer({

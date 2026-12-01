@@ -156,3 +156,14 @@ export function questionsRead(items: AskV2[], document = "doc-1"): WholeList<"/a
     waiting_on_human: human,
   };
 }
+
+/** A list route's whole answer holding `items`, every row of it on the one page, as `/api/v2`
+ *  answers one. */
+export function pageOf<T>(items: T[]): {
+  items: T[];
+  limit: number;
+  offset: number;
+  total: number;
+} {
+  return { items, limit: 50, offset: 0, total: items.length };
+}

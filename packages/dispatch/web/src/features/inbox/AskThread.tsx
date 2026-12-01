@@ -222,7 +222,6 @@ export function AskReplyComposer({
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
   // host draws this composer for by then.
   const submit = useKeyedWrite({
-    method: "POST",
     write: (press: ReplyPress, bounds) => {
       if (press.ask.issue_key === null) {
         return api.createArtifactComment(

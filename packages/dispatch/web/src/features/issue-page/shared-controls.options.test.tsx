@@ -83,6 +83,7 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
+import { referencesRead } from "../refs/reference-fixture";
 import { Timestamp } from "../refs/Timestamp";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
@@ -243,13 +244,9 @@ beforeEach(() => {
       total: 0,
     }),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
-    getReferences: spyOn(api, "getReferences").mockResolvedValue({
-      items: [],
-      limit: 50,
-      node: graphNode({ id: "ask-1", kind: "ask" }),
-      offset: 0,
-      total: 0,
-    }),
+    getReferences: spyOn(api, "getReferences").mockResolvedValue(
+      referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
+    ),
     githubRest: spyOn(api, "githubRest").mockImplementation(async (path) => {
       const answer = (body: unknown) =>
         new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
@@ -3038,28 +3035,22 @@ test("the default shapes keep their recorded class strings", async () => {
   }));
   stubs.getReferences.mockImplementation(async (_reference, options) =>
     options?.kind === "part_of"
-      ? {
-          items: [
-            {
-              created_at: "2026-09-10T00:00:00Z",
-              direction: "in",
-              excerpt: { block_id: "block-1", text: "The live document" },
-              kind: "part_of",
-              node: graphNode({
-                block_id: "block-1",
-                changed_version: 2,
-                id: "CORE-1/spec#block-1",
-                kind: "block",
-              }),
-              source_seq: null,
-            },
-          ],
-          limit: 50,
-          node: graphNode({ id: specDocument.id, kind: "artifact" }),
-          offset: 0,
-          total: 1,
-        }
-      : { items: [], limit: 50, node: graphNode({ id: "ask-1", kind: "ask" }), offset: 0, total: 0 }
+      ? referencesRead(graphNode({ id: specDocument.id, kind: "artifact" }), [
+          {
+            created_at: "2026-09-10T00:00:00Z",
+            direction: "in",
+            excerpt: { block_id: "block-1", text: "The live document" },
+            kind: "part_of",
+            node: graphNode({
+              block_id: "block-1",
+              changed_version: 2,
+              id: "CORE-1/spec#block-1",
+              kind: "block",
+            }),
+            source_seq: null,
+          },
+        ])
+      : referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
   );
   const decisions = draw(proofDocument(), "outside");
   try {
@@ -3085,13 +3076,7 @@ test("the default shapes keep their recorded class strings", async () => {
   }
   stubs.listIssueAsks.mockResolvedValue([]);
   stubs.getDocumentRead.mockImplementation(async (id) => ({ id, kind: "document" }));
-  stubs.getReferences.mockResolvedValue({
-    items: [],
-    limit: 50,
-    node: graphNode({ id: "ask-1", kind: "ask" }),
-    offset: 0,
-    total: 0,
-  });
+  stubs.getReferences.mockResolvedValue(referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
   // Every read of the document's text is refused, not the first alone: a load that reads the
   // text more than once, as one that reads it before it connects and again when it admits the
   // document does, meets the same refusal each time.

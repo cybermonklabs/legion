@@ -1,4 +1,4 @@
-import type { AskMarkV2 } from "../../api/types";
+import type { AskMarkV2, InboxRow } from "../../api/types";
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -102,4 +102,10 @@ export function isSnoozed(
 export function isIndefinite(snoozedUntil: string): boolean {
   const at = Date.parse(snoozedUntil);
   return !Number.isNaN(at) && at >= INDEFINITE_AT;
+}
+
+/** `row` as a snooze until `until` leaves it, or as an un-snooze leaves it for `null`: the
+ *  snooze is the reader's own mark on the ask, so that is what moves. */
+export function withSnooze(row: InboxRow, until: string | null): InboxRow {
+  return { ...row, mark: { ...row.mark, snoozed_until: until } };
 }

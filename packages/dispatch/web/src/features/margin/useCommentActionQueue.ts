@@ -1,12 +1,6 @@
 import { useRef, useState } from "react";
 
-import {
-  api,
-  apiErrorCodeIn,
-  apiErrorMessage,
-  type WriteBounds,
-  type WriteMethod,
-} from "../../api/client";
+import { api, apiErrorCodeIn, apiErrorMessage, type WriteBounds } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -36,10 +30,7 @@ const permanentRefusals = new Set([
 
 /** What the card says of `action`'s failed press, of the comment `id`. One the reader stopped may
  *  have been saved, and the card's Retry makes it again under its key (`retryItem`). */
-function actionFailure(
-  id: string,
-  action: { readonly error: Error; readonly method: WriteMethod | undefined }
-): CommentActionFailure {
+function actionFailure(id: string, action: { readonly error: Error }): CommentActionFailure {
   return {
     id,
     message:
@@ -99,8 +90,6 @@ export function useCommentActionQueue<TContext = undefined>({
     issue,
     label: ({ kind }) => ACTION_LABELS[kind],
     holds,
-    // Every action is a `POST` of its own route (`submitCommentAction`).
-    method: "POST",
     write: submitCommentAction,
     onError,
     onMutate,

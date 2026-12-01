@@ -891,9 +891,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       writesOf(queryClient).signedOut(signingOut);
       signIns.signedOut(signingOut);
     },
-    // A reload never takes the sign-out up again: no request of it goes through `api.send` to be
-    // kept.
-    method: "POST",
     // Dispatch's own 401 (`NO_IDENTITY`) says the session the sign-out would end is already gone
     // - an earlier attempt ended it and its answer was lost, or a sign-out in another browser
     // revoked it - so the sign-out has done what it was for, whatever the sign-in check can be

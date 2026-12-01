@@ -3,7 +3,7 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import { artifactVersionsQuery, whoAmIQuery } from "../../api/queries";
+import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/classes";
@@ -194,9 +194,6 @@ function ApprovalBody({
       ? undefined
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
   const latestVersion = artifact?.latest_version ?? undefined;
-  // When the drawn version was made, which the document's own read does not carry: its list of
-  // versions does, and the column draws without it until the list answers.
-  const versionList = useQuery({ ...artifactVersionsQuery(artifactId), enabled: settled });
   // A document the column cannot read, and a request on a document that holds no version to
   // show, both fall back to the card.
   const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
@@ -349,9 +346,7 @@ function ApprovalBody({
             // block's answer is the server's read of its ask (`servedAsk`).
             asks={[]}
             changeBaseline={changeBaseline}
-            createdAt={
-              versionList.data?.find((version) => version.number === latestVersion)?.created_at
-            }
+            createdAt={artifact.latest_version_at ?? undefined}
             highlight={undefined}
             issueKey={artifact.issue_key}
             owner={

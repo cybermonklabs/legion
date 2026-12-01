@@ -584,7 +584,6 @@ test("an upload the reader stopped says what Upload does, staged and let go", as
     expect(screen.getByRole("alert").textContent).toBe(
       stoppedWriteNote("the upload", "stored", {
         again: "Upload",
-        method: "POST",
         stopped: new SendStoppedError(),
       })
     );
@@ -626,7 +625,6 @@ test("a draft's upload the reader stopped says Retry makes it again, not that it
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the upload", "stored", {
-        method: "POST",
         stopped: new SendStoppedError(),
       })
     );

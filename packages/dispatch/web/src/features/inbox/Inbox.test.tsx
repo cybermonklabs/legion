@@ -46,7 +46,6 @@ import {
   installInboxApiMocks,
   issueAsk,
   mockAskReads,
-  withSnooze,
 } from "./inbox-fixture";
 import {
   address,
@@ -64,6 +63,7 @@ import {
   soon,
 } from "./inbox-page-fixture";
 import { SnoozeControl } from "./SnoozeControl";
+import { withSnooze } from "./snooze";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -2309,7 +2309,6 @@ test("a snooze the reader stopped says what Retry does, not a message's words", 
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the snooze", "saved", {
-        method: "PUT",
         stopped: new SendStoppedError(),
       })
     );

@@ -379,7 +379,7 @@ function outlineRefusalMessage(refusal: Error, answers: OutlineAnswers): string 
  *  them; one Dispatch refused by a code the box has words for; and one sentence for every other
  *  end - never Dispatch's own words. */
 function outlineUploadMessage(
-  upload: Pick<DraftUpload<number>, "error" | "method">,
+  upload: Pick<DraftUpload<number>, "error">,
   words: OutlineAnswers["upload"]
 ): string {
   if (endedStopped(upload)) {

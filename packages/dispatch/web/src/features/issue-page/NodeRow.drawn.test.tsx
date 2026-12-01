@@ -26,7 +26,7 @@ import { actorLabelText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
-import { documentRow, issueSummary } from "../refs/reference-fixture";
+import { documentRow, issueSummary, pageOf, referencesRead } from "../refs/reference-fixture";
 import {
   NOTHING_PUBLISHED,
   PublishedReferenceNames,
@@ -970,10 +970,8 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
     { body: false, published: { ...targetNaming(reads), asked: new Set([block]) } }
   );
   // The link to the block, which reads the block itself, as every rendered body's does.
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    items: [],
-    limit: 50,
-    node: {
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead({
       ...graphNodeFields(),
       block_id: "r1",
       document: "dispatch://CORE-2/spec",
@@ -984,10 +982,8 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
       ref: block,
       text,
       text_tree: readingOf(text),
-    },
-    offset: 0,
-    total: 0,
-  });
+    })
+  );
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
     issueSummary({ key: "CORE-2", status: "in_progress", title: "Drain the queue" })
   );
@@ -1156,7 +1152,7 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
       if (ref === spec) return [{ gone: false, kind: "artifact", name: "spec.md", ref }];
       return ref === other ? [{ gone: false, kind: "issue", name: title, ref }] : [];
     });
-    return { items, limit: 50, offset: 0, total: items.length };
+    return pageOf(items);
   });
   // The link and a line's own read, which read the other issue's summary.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(

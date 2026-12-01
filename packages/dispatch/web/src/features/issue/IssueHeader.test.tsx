@@ -105,7 +105,7 @@ const unpinnedMark = markOf("issue", issue.key, {
 /** The viewer's marks as Dispatch holds them before the pin. */
 const unpinned: Marks = { [issue.key]: unpinnedMark };
 
-/** The pin's PUT's answer: Dispatch's mark of the issue once it took the pin. */
+/** The pin's PATCH's answer: Dispatch's mark of the issue once it took the pin. */
 const pinnedState: MarkV2 = { ...unpinnedMark, pinned: true, seq: 1 };
 
 /** The header given the viewer's state of `issue`. */
@@ -129,7 +129,7 @@ function PageHeader(): ReactNode {
 }
 
 /** `ui` on `client`, signed in as alice, with every read of the viewer's state (`getMyState`) and
- *  the pin's PUT (`pinSave`) held until the test answers it. The header's other reads find no
+ *  the pin's PATCH (`pinSave`) held until the test answers it. The header's other reads find no
  *  project default repository, architecture source or subscriber. */
 function renderHeader(client: QueryClient, ui: ReactNode) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -171,10 +171,11 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
   };
 }
 
-// The pin's answer went into the cache under a read of the viewer's state asked while the PUT was
-// out, and that read's answer, of the state from before Dispatch took the pin, landed over it: the
-// issue read as unpinned again wherever the state was next drawn. Nothing reads the state here,
-// as when the reader has left the page, so the pin's settling does not read it again over that.
+// The pin's answer went into the cache under a read of the viewer's state asked while the PATCH
+// was out, and that read's answer, of the state from before Dispatch took the pin, landed over
+// it: the issue read as unpinned again wherever the state was next drawn. Nothing reads the state
+// here, as when the reader has left the page, so the pin's settling does not read it again over
+// that.
 test("a read of the state asked while the header's pin is out does not put back the unpinned state its answer replaced", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -188,7 +189,7 @@ test("a read of the state asked while the header's pin is out does not put back 
     });
     await view.user.click(view.q.getByRole("button", { name: "Pin issue" }));
     await waitFor(() => expect(view.putIssueState).toHaveBeenCalledTimes(1));
-    // While the PUT is out the state is read again; Dispatch has not taken the pin yet.
+    // While the PATCH is out the state is read again; Dispatch has not taken the pin yet.
     act(() => {
       void client.refetchQueries({ queryKey: userStateQuery().queryKey });
     });

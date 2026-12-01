@@ -163,14 +163,12 @@ interface PinRollback {
 
 export function useIssueHeaderWrites(issue: IssueDetails, state: IssueState): IssueHeaderWrites {
   const queryClient = useQueryClient();
-  // Every write here states its method - `write` with its own, a `request` with the request's -
-  // and takes the issue it is of from its press, never from the issue this hook is drawn for
-  // when a callback or a Retry runs. `write` comes first: its answer and its variables are what
-  // the callbacks below read.
+  // Every write here takes the issue it is of from its press, never from the issue this hook is
+  // drawn for when a callback or a Retry runs. `write` comes first: its answer and its variables
+  // are what the callbacks below read.
   const releaseClaim = useKeyedWrite({
     // A release made again after one that landed needs no `removedEvenIfGone`: Dispatch answers a
     // release of an issue nobody holds with the issue, as it answers the first.
-    method: "DELETE",
     write: (issueKey: string, bounds) => api.releaseIssueClaim(issueKey, bounds),
     inline: true,
     label: (issueKey) => `Claim on ${issueKey} released`,
@@ -252,7 +250,6 @@ export function useIssueHeaderWrites(issue: IssueDetails, state: IssueState): Is
     // is the viewer's alone, so the wait keeps back nobody else's change.
     holds: () => ({ keys: [userStateQuery().queryKey] }),
     label: ({ issueKey, pinned }: IssuePinSave) => `${issueKey} ${pinned ? "pinned" : "unpinned"}`,
-    method: "PUT",
     write: ({ issueKey, pinned }, bounds) => api.putIssueState(issueKey, { pinned }, bounds),
     onSettled: () => {
       pinGuard.release();

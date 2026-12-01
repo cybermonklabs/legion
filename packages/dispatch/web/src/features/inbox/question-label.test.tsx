@@ -8,13 +8,13 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
+import type { AskV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { askRow, askWithThread, issueSummary, referencesRead } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
-import type { OwnedAsk } from "./ask-name";
 
 /**
  * The label of every write on an ask - the line the Writes indicator reads - holds the question's
@@ -56,7 +56,7 @@ afterEach(() => {
 
 /** An open question on CORE-1 whose words are `QUESTION`, carrying the reading the server sends
  *  beside them, as an Inbox read does. */
-function openAsk(overrides: Partial<OwnedAsk> = {}): OwnedAsk {
+function openAsk(overrides: Partial<AskV2> = {}): AskV2 {
   return askRow({
     author: { id: "session-1", kind: "session" },
     id: "ask-1",

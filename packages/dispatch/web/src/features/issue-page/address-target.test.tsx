@@ -19,12 +19,13 @@ import ask404Body from "./threads/fixtures/ask-404.json";
 import comment404Body from "./threads/fixtures/comment-404.json";
 import messagesListBody from "./threads/fixtures/messages-list.json";
 import messagesNoneBody from "./threads/fixtures/messages-none.json";
-import { answerThreads, ISSUE, KEY, stubWindow } from "./threads/threads-view-fixture";
+import { KEY } from "./threads/thread-fixtures";
+import { answerThreads, ISSUE, stubWindow } from "./threads/threads-view-fixture";
 
 /**
  * Where `/issues/<KEY>/messages/<id>` opens on the new page (`useAddressFallback`,
  * dispatch://INFRA-5704/spec#b-r-addresses, R12, decision 501 (7)), over the server's answers
- * captured at the stack base (`threads/fixtures/README.md`): a message of a thread between agents
+ * captured (`threads/fixtures/README.md`): a message of a thread between agents
  * or of an agent's note opens in Threads with its record open and the message focused, and a
  * message of a thread a person wrote in, or of one the Legion daemon began, lands in the outline
  * as on `main`. The page's stage is drawn as the page's root draws it, with the outline's reads

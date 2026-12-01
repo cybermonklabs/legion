@@ -203,9 +203,9 @@ export interface HistoryInput {
    *  it reports (`runsOf`). */
   readonly runs: readonly StepTask[] | undefined;
   /** Every handoff of the issue as its list answers it, with no body
-   *  (`GET /issues/{key}/handoffs`), or undefined while that read holds no answer. A handoff is
-   *  drawn from its entry here, never from its event: in the entry of the run that reports it,
-   *  else in an entry of its own. */
+   *  (`GET /api/v2/issues/{key}/handoffs`), or undefined while that read holds no answer. A
+   *  handoff is drawn from its entry here, never from its event: in the entry of the run that
+   *  reports it, else in an entry of its own. */
   readonly handoffs: readonly HandoffSummary[] | undefined;
   /** When the issue was made, where a run stands that holds no time, reports no handoff of the
    *  list and has no later run in its task (`runsOf`). */

@@ -96,6 +96,7 @@ export function IssueRouteControl({
   ) : (
     <RouteReachUnknownMarker className="shrink-0" testId="issue-route-unknown" />
   );
+  const routed = routedIssue(issue);
   return (
     <>
       {editing ? null : routeSession === undefined ? (
@@ -113,11 +114,8 @@ export function IssueRouteControl({
           saved hides it until the next read judges it. */}
       {route === (issue.route ?? "") ? (
         <>
-          <UnreachableRouteMarker
-            issue={routedIssue(issue)}
-            testId="issue-details-route-unreachable"
-          />
-          <UnresponsiveRouteMarker issue={routedIssue(issue)} />
+          <UnreachableRouteMarker issue={routed} testId="issue-details-route-unreachable" />
+          <UnresponsiveRouteMarker issue={routed} />
           {reachUnknown}
         </>
       ) : null}

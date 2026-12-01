@@ -303,7 +303,6 @@ function DeliverySettingsFields({
   const [drawing, holdUntilDrawn, undrawn] = useHoldUntilDrawn(version);
   // The form shows its own refusal, under the fields it was refused over.
   const save = useKeyedWrite({
-    method: "PUT",
     write: (input: DeliverySettingsInput, bounds) => api.putDeliverySettings(input, bounds),
     inline: true,
     label: () => "Delivery settings saved",

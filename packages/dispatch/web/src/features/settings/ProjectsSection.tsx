@@ -3,7 +3,7 @@ import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
-import { api, apiErrorMessage, type WriteBounds, type WriteMethod } from "../../api/client";
+import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
 import {
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -81,7 +81,6 @@ export function ProjectsSection(): ReactNode {
   const createProject = useKeyedWrite({
     inline: true,
     label: (input: CreateProjectInput) => `New project ${input.key}`,
-    method: "POST",
     write: (input, bounds) => api.createProject(input, bounds),
     onSettled: () => projectSubmitGuard.release(),
     // Made either way, so the form empties; with no answer to give, it says what was made
@@ -405,7 +404,6 @@ interface ProjectSettingWrite<TValue> {
  *  value, and that read is refetched after each save that reached the server settles. */
 function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   label,
-  method,
   project,
   queryKey,
   save,
@@ -415,10 +413,6 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
 }: {
   /** What the shell's pending-writes indicator names a pick. */
   label: (value: TValue) => string;
-  /** The method of the request `save` makes, which the sentence of a stopped save names: the row
-   *  reads its refusal from the mutation cache, not from a `KeyedWriteResult`, so no write is in
-   *  hand there to read it from. */
-  method: WriteMethod;
   project: string;
   queryKey: QueryKey;
   save: (value: TValue, bounds: WriteBounds) => Promise<TAnswer>;
@@ -440,7 +434,6 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
     // The row shows its newest save's refusal itself, beside the control it was refused over.
     inline: true,
     label: (pick) => label(pick.value),
-    method,
     write: async (pick, bounds): Promise<TAnswer | SettingSuperseded> => {
       // The cache lists mutations in the order they were made, so the last pending one is the
       // newest pick. Any other is waiting behind this save, and only it need reach the server.
@@ -509,7 +502,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
       error === null
         ? null
         : error instanceof SendStoppedError
-          ? stoppedWriteNote(what, "saved", { method, stopped: error })
+          ? stoppedWriteNote(what, "saved", { stopped: error })
           : apiErrorMessage(error, `Couldn't update ${what}.`),
     retry: () => {
       // The pick is read from the mutation cache rather than from `saves`, which
@@ -543,7 +536,6 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
 function useDefaultAssigneeWrite(project: string): ProjectSettingWrite<string> {
   return useProjectSettingWrite({
     label: (assignee: string) => `${project}'s default assignee ${assignee}`,
-    method: "PATCH",
     project,
     queryKey: projectDefaultAssigneesQuery().queryKey,
     save: (assignee, bounds) => api.putProjectDefaultAssignee(project, assignee, bounds),
@@ -752,7 +744,6 @@ function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string 
       repo === null
         ? `${project}'s default repository cleared`
         : `${project}'s default repository ${repo}`,
-    method: "PATCH",
     project,
     queryKey: projectsQuery().queryKey,
     save: (repo, bounds) => api.putProjectDefaultRepository(project, repo, bounds),

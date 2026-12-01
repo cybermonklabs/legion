@@ -281,7 +281,6 @@ export function AskRecipients({
   // stopped, and what its landing reads again, are of that press's ask, not of the one the card
   // shows.
   const unfollow = useKeyedWrite({
-    method: "DELETE",
     write: (press: { askId: string; sessionId: string }, bounds) =>
       removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
     label: (press) => `${text.sessionText(press.sessionId, undefined)} taken off this ask`,
@@ -289,7 +288,6 @@ export function AskRecipients({
       queryClient.invalidateQueries({ queryKey: ["ask-thread", press.askId] }),
   });
   const unsubscribe = useKeyedWrite({
-    method: "DELETE",
     write: async (
       press: { sessionId: string; subscription: OwnerSubscription | undefined },
       bounds

@@ -807,9 +807,9 @@ export type BlockedByRefusalWords = keyof typeof BLOCKED_BY_REFUSALS;
 
 /**
  * How a document of the issue stands with its reviewers, in words (R5): the head's "How it gets
- * done" row says this of the plan. The keys are `ArtifactApprovalWithTrees.state`; the version a review
- * covers is no part of the word, because the head is one line and the document's own toolbar
- * carries the version.
+ * done" row says this of the plan. The keys are `ArtifactApprovalWithTrees.state`; the version a
+ * review covers is no part of the word, because the head is one line and the document's own
+ * toolbar carries the version.
  */
 export const APPROVAL_STATE_WORDS = joinWords("APPROVAL_STATE_WORDS", {
   approved: "Approved",
@@ -1316,7 +1316,7 @@ export function blockAttributeLabel(name: string): string {
  */
 export const NODE_FACT_LABELS = joinWords("NODE_FACT_LABELS", {
   /** Why a check CI proves has no result: the server's own sentence for what its run showed at
-   *  the head it read (`CheckBlock.ci.detail`), drawn where an ordinary check draws none. */
+   *  the head it read (`CheckV2.ci.detail`), drawn where an ordinary check draws none. */
   ci_unproved: "why no result",
   commit: "commit",
   excluded: "excluded",

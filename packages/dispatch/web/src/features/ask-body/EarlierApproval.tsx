@@ -82,10 +82,9 @@ function ApprovedChangeView({
       </p>
     );
   }
-  // A version stored as a file - the bytes a plan, a Verification document or a decisions
-  // document was uploaded as before a Markdown upload made it a document - answers those bytes
-  // and no text, so there is nothing to compare it with: each such version is named with its
-  // type and size and the link that downloads it, where the comparison would wait for ever.
+  // A version stored as a file (`isFileVersion` in `ArtifactDetails.tsx`) answers its bytes and
+  // no text, so there is nothing to compare it with: each such version is named with its type
+  // and size and the link that downloads it, where the comparison would wait for ever.
   const files = [before.data, after.data].flatMap((content) =>
     content === undefined || isText(content) ? [] : [content]
   );

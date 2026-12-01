@@ -1010,7 +1010,6 @@ test("an action the reader stopped says Retry makes it again, not that it failed
 
     expect(actionFailureShown()).toEqual({
       message: stoppedWriteNote("this action", "saved", {
-        method: "POST",
         stopped: new SendStoppedError(),
       }),
       retryable: true,

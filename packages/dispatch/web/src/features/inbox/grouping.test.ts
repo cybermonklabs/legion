@@ -3,8 +3,9 @@ import { expect, test } from "bun:test";
 import type { InboxRow, MyReplyThreadRow } from "../../api/types";
 import { agentRow, replyRow } from "../threads/replies-fixture";
 import { dimensionValue, filterCounts, group, inFieldFilter, sortRows } from "./grouping";
-import { issueAsk, withSnooze } from "./inbox-fixture";
+import { issueAsk } from "./inbox-fixture";
 import type { InboxListRow } from "./list-row";
+import { withSnooze } from "./snooze";
 
 const viewer = "alice";
 const titles = { agent: "Waiting on agents", human: "Waiting on you", later: "Later" };

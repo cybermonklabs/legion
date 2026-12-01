@@ -10,6 +10,7 @@ import type { ArtifactV2 } from "../../api/types";
 import { specArtifact } from "../margin/margin-fixture";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "../margin/useMarginItems";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import { referencesRead } from "../refs/reference-fixture";
 import { buildDispatchReference } from "../refs/routes";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
@@ -175,13 +176,9 @@ test.each(BESIDE)(
 // (`IssueMargin.test.tsx`'s window-focus case).
 test("with no drawer, a focus past 30 s reads Referenced by's list again", async () => {
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    items: [],
-    limit: 50,
-    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-    offset: 0,
-    total: 0,
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }))
+  );
   restore = () => getReferences.mockRestore();
   const client = appClient();
   const view = render(

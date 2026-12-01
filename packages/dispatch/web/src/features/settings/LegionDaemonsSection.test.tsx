@@ -368,7 +368,6 @@ test("a daemon save the reader stopped says Retry sends it again, not that it fa
     // The alert's paragraph, without its Retry button's name.
     expect(section.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the Legion daemon of ACME", "saved", {
-        method: "PUT",
         stopped: new SendStoppedError(),
       })
     );
@@ -398,7 +397,6 @@ test("a daemon removal the reader stopped says Retry makes it again, not that it
     // The alert's paragraph, without its Retry button's name.
     expect(section.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the removal of ACME's Legion daemon", "made", {
-        method: "DELETE",
         stopped: new SendStoppedError(),
       })
     );

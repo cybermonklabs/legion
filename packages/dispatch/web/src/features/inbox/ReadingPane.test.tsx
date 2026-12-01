@@ -55,7 +55,6 @@ const SETTLE_MS = 200;
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getIssue: Mock<typeof api.getIssue>;
-let listArtifactVersions: Mock<typeof api.listArtifactVersions>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"));
@@ -65,9 +64,6 @@ beforeEach(() => {
     token: "",
     unsettled: true,
   });
-  // A document's versions, which the column reads for when the version it draws was made: a
-  // document a test seeds carries its own (`seedDocument`), and every other holds none.
-  listArtifactVersions = spyOn(api, "listArtifactVersions").mockResolvedValue([]);
   // The pane reads one field of the issue: whether it is closed, which it hands the document.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
@@ -78,7 +74,6 @@ afterEach(() => {
   getArtifact.mockRestore();
   getArtifactText.mockRestore();
   getIssue.mockRestore();
-  listArtifactVersions.mockRestore();
 });
 
 function version(number: number): Version {

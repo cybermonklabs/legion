@@ -62,15 +62,13 @@ import { type Draft, treeDrafts } from "./tree-drafts";
  *   so it is a block and nothing more, and no statement (`isStatement`); so is a `check` block of
  *   any document but the Verification document, which is no check (`isCheck`).
  * - **No `shaped` on a decision.** The decisions read answers `kind` and a boolean `unsure`
- *   (`Decision`, `packages/contracts/src/dispatch-api-v2.generated.ts:3655-3677`) and no
- *   `shaped` edge, so today a decision's links to spec blocks stand for it: they are its chips,
- *   and they are what the `shaped_disagreement` gap reads, drawn on a requirement whose `from`
- *   names a node other than a decision that links to it. No requirement carries a `from`
- *   (above), so no disagreement is found in today's data. What places a decision is the asks
- *   its blocks mention (`Decision.asks`), which is the question it answers.
+ *   (`Decision`) and no `shaped` edge, so today a decision's links to spec blocks stand for it:
+ *   they are its chips, and they are what the `shaped_disagreement` gap reads, drawn on a
+ *   requirement whose `from` names a node other than a decision that links to it. No requirement
+ *   carries a `from` (above), so no disagreement is found in today's data. What places a
+ *   decision is the asks its blocks mention (`Decision.asks`), which is the question it answers.
  * - **No identities behind a requirement's coverage.** The coverage read counts the serving
- *   checks and plan tasks without naming them (`RequirementCoverage`,
- *   `packages/contracts/src/dispatch-api-v2.generated.ts:5677-5690`), so a requirement draws
+ *   checks and plan tasks without naming them (`RequirementCoverage`), so a requirement draws
  *   those two counts and coverage's own gaps; what serves it is placed from each check's and
  *   each plan task's own `serves` pointer instead, which is the same edge read from the other
  *   end.

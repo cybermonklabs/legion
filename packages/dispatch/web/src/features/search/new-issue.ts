@@ -1,4 +1,4 @@
-import { api, type WriteMethod } from "../../api/client";
+import { api } from "../../api/client";
 import type { Issue, NewIssueSettings } from "../../api/types";
 import type { Attempt, Writes } from "../writes/write-store";
 import { press, type UnconfirmedWrite, unconfirmedWrite } from "./offer";
@@ -53,11 +53,10 @@ async function writeOnto<T>(
   writes: Writes,
   what: string,
   label: string,
-  method: WriteMethod,
   write: Attempt<T>
 ): Promise<RefusedWrite | undefined> {
   try {
-    await press(writes, label, method, write);
+    await press(writes, label, write);
     return undefined;
   } catch (error) {
     return { ...unconfirmedWrite(error, "the write did not reach Dispatch."), what };
@@ -83,7 +82,7 @@ export async function fileNewIssue(
   writes: Writes,
   { project, settings, words }: NewIssueWrite
 ): Promise<FiledIssue | undefined> {
-  const issue = await press(writes, `New issue “${words}”`, "POST", (bounds) =>
+  const issue = await press(writes, `New issue “${words}”`, (bounds) =>
     api.createIssue(
       { project, title: words, ...(settings.label === "" ? {} : { labels: [settings.label] }) },
       bounds
@@ -101,7 +100,6 @@ export async function fileNewIssue(
     writes,
     "its first criterion",
     `The first criterion of ${issue.key}`,
-    "POST",
     (bounds) =>
       api.uploadArtifact(
         { issue: issue.key },
@@ -117,19 +115,14 @@ export async function fileNewIssue(
     writes,
     `its route to the session ${settings.session}`,
     `${issue.key} to ${settings.session}`,
-    "PATCH",
     (bounds) => api.patchIssue(issue.key, { route: target }, bounds)
   );
   if (route !== undefined) {
     return filed(route);
   }
   return filed(
-    await writeOnto(
-      writes,
-      "its first message",
-      `The first message on ${issue.key}`,
-      "POST",
-      (bounds) => api.createMessage(issue.key, { body: words, delivery: "aside", target }, bounds)
+    await writeOnto(writes, "its first message", `The first message on ${issue.key}`, (bounds) =>
+      api.createMessage(issue.key, { body: words, delivery: "aside", target }, bounds)
     )
   );
 }

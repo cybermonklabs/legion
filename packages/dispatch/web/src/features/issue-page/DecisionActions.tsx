@@ -136,11 +136,11 @@ export function ChangeDraftsProvider({ children }: { children: ReactNode }): Rea
  * Change at a time, on the decision in front of the reader.
  *
  * Both writes are the ones that tab made, unchanged: Keep is the issue's
- * `PUT /issues/{key}/decisions/{block_id}/state` to `kept`, carrying the sum of the text this
- * node drew, so a decision the agent changed since is refused rather than agreed with, and Change
- * is a comment anchored to the words of the decision's first block (`anchorQuote`). They are read
- * from the decisions read the tree is already built from (`["decisions", <key>]`), so the node
- * makes no read of its own.
+ * `PUT /api/v2/issues/{key}/decisions/{block_id}/state` to `kept`, carrying the sum of the text
+ * this node drew, so a decision the agent changed since is refused rather than agreed with, and
+ * Change is a comment anchored to the words of the decision's first block (`anchorQuote`). They
+ * are read from the decisions read the tree is already built from (`["decisions", <key>]`), so
+ * the node makes no read of its own.
  */
 export function DecisionActions({
   document,
@@ -215,7 +215,6 @@ function DecisionControls({
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.keep_decision} ${name}`,
-    method: "PUT",
     // The sum of the text this node showed: a decision the agent changed since is refused
     // (`409 DECISION_CHANGED`), so a Keep never stands over words the reader did not see. The
     // keep is the issue's (`PUT /api/v2/issues/{key}/decisions/{block_id}/state`): the route
@@ -348,7 +347,6 @@ function ChangeComposer({
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.change_decision} ${name}`,
-    method: "POST",
     write: (input: { anchor: ChangeAnchor; body: string }, bounds) =>
       api.createComment(issueKey, changeCommentInput(documentId, input), bounds),
     // The change is a comment of the issue's, and the comments read is what tells the page a

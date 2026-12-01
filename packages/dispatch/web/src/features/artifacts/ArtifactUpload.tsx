@@ -18,7 +18,6 @@ import {
   isArtifactNotFound,
   isDocumentSchemaError,
   type WriteBounds,
-  type WriteMethod,
 } from "../../api/client";
 import type { ArtifactUploadV2 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
@@ -283,9 +282,6 @@ export interface DraftUpload<Draft = void> {
   /** Uploads still out. */
   pending: number;
   error: unknown;
-  /** The method of the newest upload's request where the reader stopped it
-   *  (`KeyedWriteResult.method`). */
-  method: WriteMethod | undefined;
   isError: boolean;
   isPending: boolean;
   /** The name of the last file Dispatch stored with no answer to give for it, so its reference
@@ -332,7 +328,6 @@ export function useDraftUpload<Draft = void>(
     { file: File; owner: ArtifactOwner; result: ArtifactUploadV2 },
     { base: UploadBase; draft: Draft; file: File; owner: ArtifactOwner }
   >({
-    method: "POST",
     write: async ({ base, file, owner }, bounds) => ({
       file,
       owner,
@@ -388,7 +383,6 @@ export function useDraftUpload<Draft = void>(
     isPending: upload.isPending,
     madeUnanswered:
       upload.unanswered === undefined ? null : upload.unanswered.variables.file.name || "the file",
-    method: upload.method,
     paste: (event, owner, draft) => receive(event.clipboardData.files, owner, draft, event),
     pending,
     refusedDraft: upload.variables?.draft,
@@ -479,9 +473,6 @@ export interface ArtifactUpload {
   isPending: boolean;
   /** The name of the last file Dispatch stored with no answer to give for it; null otherwise. */
   madeUnanswered: string | null;
-  /** The method of the newest upload's request where the reader stopped it
-   *  (`KeyedWriteResult.method`). */
-  method: WriteMethod | undefined;
   openPicker(): void;
   pendingFile: File | null;
   /** Why no file can be uploaded here - its issue is closed - or null while one can. */
@@ -542,7 +533,6 @@ export function useArtifactUpload(
   // that read would be a second upload, which `isPending` is too late to hold.
   const pressGuard = useSubmitGuard();
   const upload = useKeyedWrite<ArtifactUploadV2, UploadPress>({
-    method: "POST",
     write: ({ base, file, name, summary }, bounds) =>
       uploadFile(owner, file, { base, name, summary }, bounds),
     file: ({ file }) => file,
@@ -643,7 +633,6 @@ export function useArtifactUpload(
         ? null
         : (upload.unanswered.variables.name ??
           (upload.unanswered.variables.file.name || "the file")),
-    method: upload.method,
     openPicker: () => {
       if (refusal === null) fileInputRef.current?.click();
     },
@@ -748,7 +737,7 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
           "the upload",
           "stored",
           staged
-            ? { again: "Upload", method: upload.method, stopped: upload.error }
+            ? { again: "Upload", stopped: upload.error }
             : {
                 anew: "Uploading the file again is a new upload, which Dispatch may store a second time.",
               }

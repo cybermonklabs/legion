@@ -16,6 +16,7 @@ import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskV2, AskWithThread, DispatchEvent, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { referencesRead } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
@@ -37,13 +38,9 @@ beforeEach(() => {
     kind: "user",
     login: "alice",
   });
-  getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    items: [],
-    limit: 50,
-    node: graphNode({ id: "ask-1", kind: "ask" }),
-    offset: 0,
-    total: 0,
-  });
+  getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
+  );
   // Every card with an issue names who the ask reaches, which reads the issue's subscribers;
   // nobody is subscribed here, so the card lists its followers alone.
   getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);

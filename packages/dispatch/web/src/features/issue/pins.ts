@@ -1,6 +1,10 @@
-import type { DispatchEvent, Marks } from "../../api/types";
+import type { DispatchEvent, Marks, MarkV2 } from "../../api/types";
 
 const pinnedItemPrefix = "pinned_items:";
+
+/** The pinned items of an issue the viewer has no state of: one list for every reader of it, so
+ *  what is derived from it holds between renders. */
+export const NO_PINS: readonly string[] = [];
 
 export function eventItemId(event: Pick<DispatchEvent, "id">): string {
   return `event:${event.id}`;
@@ -11,13 +15,13 @@ export function pinnedItemMarker(id: string): string {
   return `${pinnedItemPrefix}${id}`;
 }
 
-export function isPinnedEvent(dismissed: readonly string[], eventId: number): boolean {
-  return dismissed.includes(pinnedItemMarker(eventItemId({ id: eventId })));
+export function isPinnedEvent(pinnedItems: readonly string[], eventId: number): boolean {
+  return pinnedItems.includes(pinnedItemMarker(eventItemId({ id: eventId })));
 }
 
-export function pinnedEventIds(dismissed: readonly string[]): string[] {
+export function pinnedEventIds(pinnedItems: readonly string[]): string[] {
   const prefix = `${pinnedItemPrefix}event:`;
-  return dismissed
+  return pinnedItems
     .filter((item) => item.startsWith(prefix))
     .map((item) => item.slice(prefix.length));
 }
@@ -45,15 +49,15 @@ export function conversationItemId(kind: ConversationPinKind, id: string): strin
 /** `conversationId` is a conversation's own id (`ask:<id>`, `comment:<id>`, `message:<id>`,
  *  `handoff:<id>`). */
 export function isPinnedConversation(
-  dismissed: readonly string[],
+  pinnedItems: readonly string[],
   conversationId: string
 ): boolean {
-  return dismissed.includes(pinnedItemMarker(conversationId));
+  return pinnedItems.includes(pinnedItemMarker(conversationId));
 }
 
-export function pinnedConversations(dismissed: readonly string[]): PinnedConversation[] {
+export function pinnedConversations(pinnedItems: readonly string[]): PinnedConversation[] {
   const pinned: PinnedConversation[] = [];
-  for (const item of dismissed) {
+  for (const item of pinnedItems) {
     if (!item.startsWith(pinnedItemPrefix)) continue;
     const marker = item.slice(pinnedItemPrefix.length);
     const separator = marker.indexOf(":");
@@ -75,13 +79,18 @@ export interface IssueState {
   readonly seq: number;
 }
 
-/** The viewer's state of an issue, defaulted: no mark and an unvisited issue read alike. */
-export function stateForIssue(state: Marks | undefined, issueKey: string): IssueState {
-  const mark = state?.[issueKey];
+/** The viewer's state of an issue from its mark, defaulted: no mark and an unvisited issue read
+ *  alike. */
+export function issueStateOf(mark: MarkV2 | undefined): IssueState {
   return {
     last_read_seq: mark?.last_read_seq ?? 0,
     pinned: mark?.pinned ?? false,
     pinned_items: mark?.pinned_items ?? [],
     seq: mark?.seq ?? 0,
   };
+}
+
+/** The viewer's state of the issue `issueKey` among `state`'s marks (`issueStateOf`). */
+export function stateForIssue(state: Marks | undefined, issueKey: string): IssueState {
+  return issueStateOf(state?.[issueKey]);
 }

@@ -3,6 +3,7 @@ import { type ReactNode, useContext, useId, useState } from "react";
 import type { AnswerAskInput, DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
   AskUrgency,
+  AskV2,
   AskWithThread,
   AskWriteV2,
   Comment,
@@ -42,14 +43,13 @@ import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead
 import { AskRecipients } from "./AskRecipients";
 import { AskThread } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
-import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
 export interface AskCardProps {
   artifactSlug?: string;
-  ask: OwnedAsk;
+  ask: AskV2;
   /** The project document that owns an ask whose read lacks `document` (only Inbox rows carry
    *  it), so the card can still name the ask's `dispatch://` reference. */
   owner?: { project: string; slug: string };

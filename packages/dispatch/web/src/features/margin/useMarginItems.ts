@@ -25,6 +25,7 @@ import { useProjectArtifact } from "../document/useProjectArtifact";
 import {
   type ConversationPinKind,
   conversationItemId,
+  NO_PINS,
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
@@ -130,7 +131,7 @@ export interface PinnedConversationCard {
   readonly edited: string | null;
   /** The reading Go made of `body`, which the card draws (`MarkdownBody`). */
   readonly tree?: DisplayTree;
-  /** The `dismissed` id it is pinned under, which Unpin removes: `<kind>:<id>`. */
+  /** The `pinned_items` marker it is pinned under, which Unpin removes: `<kind>:<id>`. */
   readonly id: string;
   readonly kind: ConversationPinKind;
   /** The record's own id, without the kind the pin marker spells before it: what names the
@@ -139,8 +140,6 @@ export interface PinnedConversationCard {
   /** The issue that record is on. */
   readonly issue: string | null;
 }
-
-const NO_PINS: string[] = [];
 
 const pinnedEventBatchSize = 50;
 
@@ -391,9 +390,9 @@ export function useMarginItems(
     ...freshness,
   });
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
-  const dismissed =
+  const pinnedItems =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.pinned_items ?? NO_PINS) : NO_PINS;
-  const pinnedIds = pinnedEventIds(dismissed);
+  const pinnedIds = pinnedEventIds(pinnedItems);
   const pinned = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedIds.length > 0,
     queryKey: ["events", issueKey, "margin-pinned", pinnedIds],
@@ -408,7 +407,7 @@ export function useMarginItems(
   // A Conversation card is pinned under its own id (`features/issue/pins.ts`), so the Pinned tab
   // resolves it from the lists this margin already reads: the issue's asks and its comments.
   // Only a pinned message needs a read of its own, and only while the tab is open.
-  const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
+  const pinnedMarkers = useMemo(() => pinnedConversations(pinnedItems), [pinnedItems]);
   const pinnedMessageIds = useMemo(
     () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
     [pinnedMarkers]

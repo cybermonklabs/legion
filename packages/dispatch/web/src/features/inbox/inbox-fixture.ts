@@ -3,6 +3,7 @@ import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
+import { referencesRead } from "../refs/reference-fixture";
 
 /** The mocks every Inbox render needs: the signed-in login, and the credential requests waiting
  *  on it; an open ask card also reads its owner's subscribers and its backlinks. */
@@ -32,13 +33,9 @@ export function installInboxApiMocks(): InboxApiMocks {
     mocks.getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue([]);
     mocks.getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
     mocks.getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
-    mocks.getReferences = spyOn(api, "getReferences").mockResolvedValue({
-      items: [],
-      limit: 50,
-      node: graphNode({ id: "", kind: "ask" }),
-      offset: 0,
-      total: 0,
-    });
+    mocks.getReferences = spyOn(api, "getReferences").mockResolvedValue(
+      referencesRead(graphNode({ id: "", kind: "ask" }))
+    );
   });
   afterEach(() => {
     mocks.whoAmI.mockRestore();
@@ -131,12 +128,6 @@ export function issueAsk(
     ...overrides,
   };
   return withWaitingOnPerson(row, projectDefault);
-}
-
-/** `row` as the reader's snooze until `until` leaves it, and as an un-snooze leaves it for
- *  `null`: the snooze is the reader's own mark on the ask. */
-export function withSnooze(row: InboxRow, until: string | null): InboxRow {
-  return { ...row, mark: { ...row.mark, snoozed_until: until } };
 }
 
 /** Resolves `getAsk` for each row with the same fixture `getInbox` already seeded: an Inbox row

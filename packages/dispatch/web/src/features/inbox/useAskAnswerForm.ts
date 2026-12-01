@@ -19,7 +19,6 @@ import {
   apiErrorMessage,
   isSpecFormRefusal,
   type WriteBounds,
-  type WriteMethod,
 } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
@@ -228,10 +227,7 @@ export interface AskAnswerForm {
  * An answer the reader stopped may have been saved, and the card's Retry makes that very press
  * again (`retryLast`). Any other failure may pass on a retry.
  */
-function answerFailure(answer: {
-  readonly error: Error;
-  readonly method: WriteMethod | undefined;
-}): AskAnswerFailure {
+function answerFailure(answer: { readonly error: Error }): AskAnswerFailure {
   const stopped = stoppedNote(answer, "your answer", "saved");
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };
@@ -420,7 +416,6 @@ export function useAskAnswerForm({
     // A write's label is one line the Writes indicator reads as text, so it holds the question's
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
-    method: "POST",
     write: (press: AnswerPress, bounds) => answer(press.ask.id, press.input, bounds),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out.
@@ -506,7 +501,6 @@ export function useAskAnswerForm({
     inline: true,
     // The same line of the Writes indicator: `write-label` again (see above).
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
-    method: "POST",
     write: (press: ClarificationPress, bounds) => {
       if (press.ask.issue_key === null) {
         return api.createArtifactComment(
@@ -779,8 +773,7 @@ export function useAskAnswerForm({
 
   return {
     answerFailure:
-      pressFailure ??
-      (formRefusal === undefined ? null : answerFailure({ error: formRefusal, method: undefined })),
+      pressFailure ?? (formRefusal === undefined ? null : answerFailure({ error: formRefusal })),
     answerFieldId,
     answerPlaceholder,
     answers,

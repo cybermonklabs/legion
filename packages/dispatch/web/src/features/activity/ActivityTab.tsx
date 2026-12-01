@@ -78,9 +78,9 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   );
 
   const togglePin = (eventId: number) =>
-    writePin(queryClient, issueKey, (dismissed) => ({
+    writePin(queryClient, issueKey, (pinnedItems) => ({
       id: eventItemId({ id: eventId }),
-      op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
+      op: isPinnedEvent(pinnedItems, eventId) ? "unpin" : "pin",
     }));
 
   if (log.isPending) {

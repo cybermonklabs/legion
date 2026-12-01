@@ -19,6 +19,7 @@ import { pageStateText } from "../../theme/classes";
 import { blockWords } from "../decision-card/adapters";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { pageOf } from "../refs/reference-fixture";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -968,11 +969,6 @@ function fullyReadIssue(): TreeNode {
     issue: issueDetails(),
     targets: [summaryTarget()],
   });
-}
-
-/** A list route's whole answer holding `items`, every row of it on the one page. */
-function pageOf<T>(items: T[]): { items: T[]; limit: number; offset: number; total: number } {
-  return { items, limit: 50, offset: 0, total: items.length };
 }
 
 /** A client holding every read the Contents slot's tree is built from, answered with nothing but

@@ -16,7 +16,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import { TitleForm } from "./TitleForm";
 
@@ -107,7 +107,6 @@ export function CorrectTitle({
     // write runs under.
     label: ({ artifact: corrected, name }: { artifact: ArtifactV2; name: string }) =>
       `Rename ${corrected.name} to ${name}`,
-    method: "PATCH",
     write: ({ artifact: corrected, name }, bounds) =>
       api.renameArtifact(corrected.id, { name }, bounds),
     onSettled: () => submitGuard.release(),
@@ -243,7 +242,6 @@ export function RemoveDocument({
     // A removal made again after one that landed finds no document (`404 ARTIFACT_NOT_FOUND`),
     // which is the removal done (`removedEvenIfGone`): it lands as a `204` does (`onSuccess`), and
     // no refusal is shown.
-    method: "DELETE",
     write: ({ id }, bounds) =>
       removedEvenIfGone(api.deleteArtifact(id, bounds), isArtifactNotFound),
     onSettled: () => submitGuard.release(),
@@ -266,10 +264,9 @@ export function RemoveDocument({
   // A removal the reader stopped may have been made, and Remove is its Retry (`onPress`). A list
   // read that has not settled is said in the words the Artifacts tab says for one that failed.
   const problem = remove.isError
-    ? endedStopped(remove)
+    ? remove.error instanceof SendStoppedError
       ? stoppedWriteNote(`the removal of “${(remove.variables ?? artifact).name}”`, "made", {
           again: "Remove",
-          method: remove.method,
           stopped: remove.error,
         })
       : apiErrorMessage(remove.error, "Could not remove the document.")

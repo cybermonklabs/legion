@@ -621,9 +621,8 @@ function addTurns(
  * spine parent is absent does, and never inside `decisions.md`, which is no node at all. It
  * carries no gap for that: a lack every such decision shares tells none of them apart (R10). It
  * names every spec block it links as a chip, since a link places nothing. The read carries no
- * `shaped` edge (`Decision`, `packages/contracts/src/dispatch-api-v2.generated.ts:3655-3677`), so
- * today a decision's links stand for it: they are its chips here, and what `addRequirements`
- * reads a `shaped_disagreement` from.
+ * `shaped` edge (`Decision`), so today a decision's links stand for it: they are its chips here,
+ * and what `addRequirements` reads a `shaped_disagreement` from.
  */
 function addDecisions(
   drafts: Map<string, Draft>,

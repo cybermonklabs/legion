@@ -11,11 +11,10 @@ import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } fr
  * write a build of the page older than `/api/v2` kept holds an `/api/v1` path, and goes there:
  * Dispatch's record of its key holds that route, so the same key sent to the route's `/api/v2`
  * successor would be refused `422 KEY_REUSED`, and a new key would make a write that landed twice.
- * Each write is one entry, `dispatch.write:<key>`, in one
- * versioned format for every kind (`KeptWrite`): its key and whether it goes under it, its kind
- * and how it is shown, the login of the person who pressed it and when, the target its line is
- * ordered on, where it stood and its refusal, the request as it last went out, what its key has
- * carried, and its kind's own record.
+ * Each write is one entry, `dispatch.write:<key>`, in one versioned format for every kind
+ * (`KeptWrite`): its key and whether it goes under it, its kind and how it is shown, the login of
+ * the person who pressed it and when, the target its line is ordered on, where it stood and its
+ * refusal, the request as it last went out, what its key has carried, and its kind's own record.
  * An entry that does not parse - another version's, or damaged - is dropped when the page loads,
  * as is every entry of another person's. While any of them the reader sees is unconfirmed the
  * page asks the browser to confirm leaving (`beforeunload`), since a closed tab would lose it; a

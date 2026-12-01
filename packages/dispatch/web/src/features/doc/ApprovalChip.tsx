@@ -478,7 +478,6 @@ export function ApprovalChip({
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
     onSettled: () => submitGuard.release(),
-    method: "POST",
     write: ({ artifact: reviewed, input }, bounds) =>
       api.createArtifactReview(reviewed.id, input, bounds),
     onError: (error, { artifact: reviewed, at, input }) => {

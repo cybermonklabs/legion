@@ -279,8 +279,6 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
          *  and no other: `Writes.run` refuses one that names an attempt (`write`) instead. */
         readonly request: WriteRequest<T>;
         readonly write?: undefined;
-        /** The request's own (`request.method`). */
-        readonly method?: undefined;
       }
     | {
         readonly request?: undefined;
@@ -288,9 +286,6 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
          *  the state the last answer left); the request is kept as its first attempt goes out,
          *  and every attempt must make that one (`OneRequestPerWriteError`). */
         readonly write: Attempt<T>;
-        /** The method of the request every attempt of `write` makes, which no attempt says
-         *  until it goes out. */
-        readonly method: WriteMethod;
       }
   );
 

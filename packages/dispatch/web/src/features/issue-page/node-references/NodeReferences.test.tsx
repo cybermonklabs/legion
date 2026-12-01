@@ -10,6 +10,7 @@ import { api, type WholeList } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { CommentWithTrees, GraphEdgeWithTrees, ReferenceTarget } from "../../../api/types";
 import { markdownClassName } from "../../refs/markdown-engine";
+import { pageOf } from "../../refs/reference-fixture";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
@@ -25,11 +26,6 @@ type GraphReferences = WholeList<"/api/v2/references">;
 
 /** The names read's answer, every page (`api.getReferenceTargets`). */
 type ReferenceTargets = WholeList<"/api/v2/reference-targets">;
-
-/** A list route's whole answer holding `items`, every row of it on the one page. */
-function pageOf<T>(items: T[]): { items: T[]; limit: number; offset: number; total: number } {
-  return { items, limit: 50, offset: 0, total: items.length };
-}
 
 const ANSWER: GraphReferences = {
   ...pageOf<GraphEdgeWithTrees>([

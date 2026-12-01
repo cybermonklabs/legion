@@ -52,7 +52,6 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
   // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
   // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.
   const mutation = useKeyedWrite({
-    method: "PUT",
     write: (press: { ask: Ask; askedOf: string }, bounds) =>
       api.handAskTo(press.ask.id, press.askedOf, bounds),
     holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),

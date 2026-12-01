@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, screen } from "@testing-library/react";
@@ -10,7 +10,7 @@ import { IssueOutlinePage } from "./IssueOutlinePage";
 /** Draws the page at an issue's address with the issue's read refused as `error`. A failed read
  *  draws before any slot mounts, so nothing but the router and the query client stands around it. */
 function drawRefused(error: ApiError): RenderResult {
-  spyOn(api, "getIssue").mockRejectedValue(error);
+  getIssue.mockRejectedValue(error);
   return render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <QueryClientProvider
@@ -22,8 +22,14 @@ function drawRefused(error: ApiError): RenderResult {
   );
 }
 
+let getIssue: Mock<typeof api.getIssue>;
+
+beforeEach(() => {
+  getIssue = spyOn(api, "getIssue");
+});
+
 afterEach(() => {
-  spyOn(api, "getIssue").mockRestore();
+  getIssue.mockRestore();
 });
 
 // A release that rolls out answers a page of the new build from a server of the one before it,

@@ -2314,7 +2314,6 @@ function releaseClaim(client: DispatchQueryClient, answer: Promise<Issue>): void
         kind: plainWrite,
         label: `Claim on ${issue.key} released`,
         presentation: "indicator",
-        method: "DELETE",
         write: (bounds) => {
           bounds.sent?.({ method: "DELETE", path: `/api/v2/issues/${issue.key}/claim` });
           return answer;

@@ -22,17 +22,15 @@ import { API_V1_ENDED_REASON, PendingWritesIndicator } from "./PendingWritesIndi
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
 
-/** One write the indicator shows, labelled `label`, its attempt `write`, which makes a request of
- *  `method`. */
+/** One write the indicator shows, labelled `label`, its attempt `write`. */
 function indicatorWrite(
   writes: Writes,
   label: string,
-  method: WriteMethod,
   write: (bounds: WriteBounds) => Promise<unknown>
 ): void {
   act(() => {
     void writes
-      .run({ detail: null, kind: plainWrite, label, method, presentation: "indicator", write })
+      .run({ detail: null, kind: plainWrite, label, presentation: "indicator", write })
       .catch(() => undefined);
   });
 }
@@ -83,10 +81,10 @@ test("the indicator counts the writes out, names a late one, and clears when it 
   const writes = writesOf(client);
 
   try {
-    indicatorWrite(writes, "CORE-1 set to done", "PATCH", (bounds) =>
+    indicatorWrite(writes, "CORE-1 set to done", (bounds) =>
       api.patchIssue("CORE-1", { status: "done" }, bounds)
     );
-    indicatorWrite(writes, "CORE-2 pinned", "PUT", (bounds) =>
+    indicatorWrite(writes, "CORE-2 pinned", (bounds) =>
       api.putIssueState("CORE-2", { pinned: true }, bounds)
     );
     await settle();
@@ -187,7 +185,6 @@ async function lateInlineWrite(writes: Writes, attempt: Promise<never>): Promise
         inline: true,
         kind: plainWrite,
         label: "CORE-1 set to done",
-        method: "PATCH",
         presentation: "indicator",
         write: () => attempt,
       })
@@ -251,7 +248,7 @@ test("a Discard that takes the indicator away gives the focus to the main region
   const user = userEvent.setup();
   const { dropElsewhere, unmount, writes } = mountOnPage();
   try {
-    indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => Promise.reject(verdict));
+    indicatorWrite(writes, "CORE-1 set to done", () => Promise.reject(verdict));
     await settle();
     const indicator = await screen.findByTestId("pending-writes");
     act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
@@ -314,8 +311,8 @@ test("a press that leaves the indicator drawn keeps the focus in it, in the same
   const second = Promise.withResolvers<never>();
   const { unmount, writes } = mountOnPage();
   try {
-    indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => first.promise);
-    indicatorWrite(writes, "CORE-2 set to done", "PATCH", () => second.promise);
+    indicatorWrite(writes, "CORE-1 set to done", () => first.promise);
+    indicatorWrite(writes, "CORE-2 set to done", () => second.promise);
     await settle();
     await jump(SEND_DEADLINE_MS);
     const indicator = screen.getByTestId("pending-writes");
@@ -354,8 +351,8 @@ test("a press that leaves the indicator drawn keeps the focus in it, in the same
 async function twoRefusedWrites(
   writes: Writes
 ): Promise<{ discard: HTMLElement; indicator: HTMLElement }> {
-  indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => Promise.reject(verdict));
-  indicatorWrite(writes, "CORE-2 set to done", "PATCH", () => Promise.reject(verdict));
+  indicatorWrite(writes, "CORE-1 set to done", () => Promise.reject(verdict));
+  indicatorWrite(writes, "CORE-2 set to done", () => Promise.reject(verdict));
   await settle();
   const indicator = screen.getByTestId("pending-writes");
   const line = within(indicator).getByText(/^Not saved: CORE-2 set to done/);
@@ -534,7 +531,7 @@ test("a touch press on the indicator that the browser cancels lets it note the f
   const attempt = Promise.withResolvers<never>();
   const { unmount, writes } = mountOnPage();
   try {
-    indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => attempt.promise);
+    indicatorWrite(writes, "CORE-1 set to done", () => attempt.promise);
     await settle();
     await jump(SEND_DEADLINE_MS);
     const indicator = screen.getByTestId("pending-writes");
@@ -620,8 +617,8 @@ test("a write that lands by itself, or is refused, while its Stop trying holds t
     const { unmount, writes } = mountOnPage();
     const moves = watchMoves();
     try {
-      indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => new Promise(() => undefined));
-      indicatorWrite(writes, "CORE-2 set to done", "PATCH", () => second.promise);
+      indicatorWrite(writes, "CORE-1 set to done", () => new Promise(() => undefined));
+      indicatorWrite(writes, "CORE-2 set to done", () => second.promise);
       await settle();
       await jump(SEND_DEADLINE_MS);
       const indicator = screen.getByTestId("pending-writes");
@@ -708,7 +705,7 @@ for (const press of ["Stop trying", "Retry", "Discard"] as const) {
       const laidOut = scrollAway(/CORE-1/);
       const moves = watchMoves();
       try {
-        indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => Promise.reject(verdict));
+        indicatorWrite(writes, "CORE-1 set to done", () => Promise.reject(verdict));
         if (press === "Stop trying") {
           act(() => {
             void writes
@@ -717,7 +714,6 @@ for (const press of ["Stop trying", "Retry", "Discard"] as const) {
                 inline: true,
                 kind: plainWrite,
                 label: "CORE-2 set to done",
-                method: "PATCH",
                 presentation: "indicator",
                 write: () => last.promise,
               })
@@ -725,13 +721,13 @@ for (const press of ["Stop trying", "Retry", "Discard"] as const) {
           });
         } else {
           let attempts = 0;
-          indicatorWrite(writes, "CORE-2 set to done", "PATCH", () => {
+          indicatorWrite(writes, "CORE-2 set to done", () => {
             attempts += 1;
             return attempts === 1 ? Promise.reject(verdict) : last.promise;
           });
         }
         if (shown) {
-          indicatorWrite(writes, "CORE-3 set to done", "PATCH", () => Promise.reject(verdict));
+          indicatorWrite(writes, "CORE-3 set to done", () => Promise.reject(verdict));
         }
         await settle();
         if (press === "Stop trying") await jump(SEND_DEADLINE_MS);
@@ -780,8 +776,8 @@ test("a Stop trying pressed by keyboard whose row stays keeps the focus, with no
   const laidOut = scrollAway(/CORE-1/);
   const moves = watchMoves();
   try {
-    indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => Promise.reject(verdict));
-    indicatorWrite(writes, "CORE-2 set to done", "PATCH", () => new Promise(() => undefined));
+    indicatorWrite(writes, "CORE-1 set to done", () => Promise.reject(verdict));
+    indicatorWrite(writes, "CORE-2 set to done", () => new Promise(() => undefined));
     await settle();
     await jump(SEND_DEADLINE_MS);
     const stop = within(screen.getByTestId("pending-writes")).getByRole("button", {
@@ -814,7 +810,7 @@ test("a refused write names Dispatch's reason, and Retry sends it again", async 
   const writes = writesOf(client);
 
   try {
-    indicatorWrite(writes, "CORE-1 set to done", "PATCH", (bounds) =>
+    indicatorWrite(writes, "CORE-1 set to done", (bounds) =>
       api.patchIssue("CORE-1", { status: "done" }, bounds)
     );
     await settle();
@@ -893,7 +889,7 @@ test("an upload in progress reads Uploading… N% until an attempt fails", async
   const first = Promise.withResolvers<never>();
   let attempts = 0;
   try {
-    indicatorWrite(writes, "Upload of spec.md", "POST", (bounds) => {
+    indicatorWrite(writes, "Upload of spec.md", (bounds) => {
       attempts += 1;
       bounds.sent?.({
         body: { name: "spec.md" },
@@ -945,7 +941,6 @@ test("a write whose key has run out says a Retry saves it again, with Retry and 
           key: spent,
           kind: plainWrite,
           label: "CORE-1 set to done",
-          method: "PATCH",
           presentation: "indicator",
           write: (bounds) => {
             attempts += 1;
@@ -1035,7 +1030,6 @@ test("a conflict reads why, offers the reader's text to copy and Discard, and no
           detail: { text },
           kind: draftedWrite,
           label: "Rename the priority “P1”",
-          method: "PATCH",
           presentation: "indicator",
           write: () =>
             Promise.reject(
@@ -1248,7 +1242,7 @@ async function stoppedIn(method: WriteMethod, label: string) {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { client, unmount } = mountIndicator();
-  indicatorWrite(writesOf(client), label, method, (bounds) => {
+  indicatorWrite(writesOf(client), label, (bounds) => {
     bounds.sent?.({ method, path: "/api/v2/issues/CORE-1" });
     return Promise.reject(refusal);
   });

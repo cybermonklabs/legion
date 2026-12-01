@@ -4,16 +4,12 @@ import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from
 import type { Doc } from "yjs";
 
 import { isText } from "../../api/artifact-version";
-import { api, artifactVersionPath } from "../../api/client";
+import { api } from "../../api/client";
 import { artifactVersionsQuery, whoAmIQuery } from "../../api/queries";
 import type { AskV2 } from "../../api/types";
-import {
-  linkHoverText,
-  linkText,
-  textMutedOnCanvas,
-  textPrimaryOnCanvas,
-} from "../../theme/classes";
+import { textMutedOnCanvas, textPrimaryOnCanvas } from "../../theme/classes";
 import { formatArtifactBytes } from "../artifacts/ArtifactHeader";
+import { DownloadVersionLink } from "../artifacts/DownloadVersionLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
@@ -81,10 +77,9 @@ export function VersionView({
     queryKey: ["artifact", artifactId, "version", version],
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
-  // A version stored as a file - the bytes a plan, a Verification document or a decisions
-  // document was uploaded as before a Markdown upload made it a document - answers those bytes
-  // and no text. It is shown as a file is, with the SHA-256 its entry in the version list
-  // carries; the list is read for such a version alone.
+  // A version stored as a file (`isFileVersion` in `ArtifactDetails.tsx`) answers its bytes and
+  // no text. It is shown as a file is, with the SHA-256 its entry in the version list carries;
+  // the list is read for such a version alone.
   const file =
     versionQuery.data === undefined || isText(versionQuery.data) ? undefined : versionQuery.data;
   const fileEntry = useQuery({
@@ -288,13 +283,7 @@ export function VersionView({
             </div>
           )}
         </dl>
-        <a
-          className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
-          download=""
-          href={artifactVersionPath(artifactId, version, { download: true })}
-        >
-          Download version {version}
-        </a>
+        <DownloadVersionLink artifactId={artifactId} version={version} />
       </section>
     );
   }

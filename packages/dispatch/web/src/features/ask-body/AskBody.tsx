@@ -2,7 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ArtifactOwner, DeclineAskInput, WriteBounds } from "../../api/client";
-import type { AskWriteV2 } from "../../api/types";
+import type { AskV2, AskWriteV2 } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -38,7 +38,6 @@ import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { UnsentBox } from "../inbox/AskThread";
-import type { OwnedAsk } from "../inbox/ask-name";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
@@ -106,7 +105,7 @@ const ON_PAGE = {
 /** The project of the document an ask was asked on: the Inbox row's `document`, else the
  *  caller's `owner`, else the document the ask is anchored to. */
 function askDocumentProject(
-  ask: OwnedAsk,
+  ask: AskV2,
   displayedAsk: AskWriteV2,
   owner: { project: string; slug: string } | undefined
 ): string | undefined {
@@ -118,7 +117,7 @@ function askDocumentProject(
  *  `document` is the Inbox row's: the ask read carries no owner, so the fresher `displayedAsk`
  *  cannot name it. */
 export function askUploadOwner(
-  ask: OwnedAsk,
+  ask: AskV2,
   displayedAsk: AskWriteV2,
   owner: { project: string; slug: string } | undefined
 ): ArtifactOwner | undefined {
@@ -138,7 +137,7 @@ export interface AskBodyProps {
   /** The ask as the caller holds it. An Inbox row's carries its document and its issue's
    *  assignee, which no read of the ask does; what the body draws is the form's fresher
    *  `displayedAsk`. */
-  ask: OwnedAsk;
+  ask: AskV2;
   /** A session asker's name as a control of the caller's: the card's toggle of its copy
    *  handles. Without it the name is the agent alone. */
   askerControl?: (name: ReactNode) => ReactNode;

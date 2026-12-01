@@ -51,6 +51,7 @@ import {
   type DeclineAskStateInput,
   type DispatchEvent,
   type DuplicateCandidate,
+  type EventsPage,
   type IDCandidate,
   type InboxRow,
   ISSUE_DETAILS,
@@ -1536,11 +1537,9 @@ export class DispatchApiClient {
     key: string,
     query: Query<"/api/v2/issues/{key}/events", "get"> = {}
   ): Promise<DispatchEvent[]> {
-    const page = await this.json<
-      Omit<Json200<Op<"/api/v2/issues/{key}/events", "get">>, "items"> & {
-        items: DispatchEvent[] | null;
-      }
-    >(routeUrl("/api/v2/issues/{key}/events" satisfies PathsOf<"get">, { key }, query));
+    const page = await this.json<EventsPage>(
+      routeUrl("/api/v2/issues/{key}/events" satisfies PathsOf<"get">, { key }, query)
+    );
     return page.items ?? [];
   }
 
@@ -2406,6 +2405,12 @@ export class DispatchApiClient {
    *  issue`, every page), by issue key: the page reads one issue's state by its key. */
   getMyState(): Promise<Marks> {
     return this.readMarks("issue");
+  }
+
+  /** The person's mark of one issue (`GET /api/v2/me/marks/issue/{key}`), which is the issue's
+   *  default state, nothing pinned and nothing read, where they have written none. */
+  getIssueMark(key: string): Promise<MarkV2> {
+    return this.read("/api/v2/me/marks/{kind}/{id}", { id: key, kind: "issue" });
   }
 
   async putIssueState(key: string, input: IssueMarkV2Input, bounds: WriteBounds) {

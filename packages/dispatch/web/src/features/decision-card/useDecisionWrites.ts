@@ -57,7 +57,6 @@ export function useDecisionWrites({
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${DECISION_ACT_WORDS.keep} ${name}`,
-    method: "PUT",
     // The keep is the issue's: the route names the issue, never the decisions.md that holds the
     // decision.
     write: (key: string, bounds) =>
@@ -77,7 +76,6 @@ export function useDecisionWrites({
     // A write's label holds no markup: the reading list's `decision-heading-words`. It names the
     // write as today's Decisions tab named it on `main`: "Change to <heading>".
     label: () => `${DECISION_ACT_WORDS.change_to} ${name}`,
-    method: "POST",
     write: (input: { anchor: ChangeAnchor; body: string }, bounds) =>
       api.createComment(issueKey, changeCommentInput(documentId, input), bounds),
   });

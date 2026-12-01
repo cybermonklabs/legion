@@ -18,6 +18,7 @@ import { type DocumentFixture, documentRead, serveVersions } from "../artifacts/
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { referencesRead } from "../refs/reference-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { DocumentPage } from "./DocumentPage";
 
@@ -63,13 +64,9 @@ const text: ArtifactText = {
   version: 1,
 };
 
-const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-  items: [],
-  limit: 50,
-  node: graphNode({ id: "artifact-1", kind: "artifact" }),
-  offset: 0,
-  total: 0,
-});
+const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+  referencesRead(graphNode({ id: "artifact-1", kind: "artifact" }))
+);
 // The document's own blocks and the asks anchored in it: every rendered page reads both, and
 // none of these rows carries either. Its versions are its own list, which the header's picker
 // reads.
@@ -395,7 +392,6 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("this agent's unsubscribe from “Design notes”", "made", {
-        method: "DELETE",
         stopped: new SendStoppedError(),
       })
     );

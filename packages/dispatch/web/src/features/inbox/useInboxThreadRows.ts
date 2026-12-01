@@ -78,8 +78,8 @@ export function useInboxThreadRows({
     // one snapshot its later pages walk on from.
     asOf: show === "dismissed" ? pages?.[0]?.as_of : threads.data?.as_of,
     // A settled read whose rows the hold still keeps back is not ready: the hold's first value
-    // is the `undefined` from before the read landed. A read that answered no rows at all (`rows:
-    // null`) has nothing to keep back.
+    // is the `undefined` from before the read landed. A read that answered no rows at all
+    // (`items: null`) has nothing to keep back.
     ready:
       !reads ||
       (shownRead.isFetched && (shownRead.isError || read === undefined || adopted !== undefined)),

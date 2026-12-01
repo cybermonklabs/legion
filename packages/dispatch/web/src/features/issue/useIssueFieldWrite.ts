@@ -1,7 +1,6 @@
 import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import type { WriteMethod } from "../../api/client";
 import { newSendKey } from "../../lib/send-key";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { waitingToSend } from "../writes/PendingWritesIndicator";
@@ -48,12 +47,10 @@ export interface IssueFieldWrite<Value> {
   submit: (value: Value) => void;
 }
 
-/** A refused pick as the picker reports it: what ended it, the method of its request, the value
- *  to pick again, the write it was - whose record is the pick, its issue and its value - and
- *  whether Retry may pick it - not while a newer live write of its field is left, whose landing
- *  then ends the report. */
+/** A refused pick as the picker reports it: what ended it, the value to pick again, the write it
+ *  was - whose record is the pick, its issue and its value - and whether Retry may pick it - not
+ *  while a newer live write of its field is left, whose landing then ends the report. */
 interface Refused<Value> {
-  readonly method: WriteMethod;
   readonly refusal: Error;
   readonly retryable: boolean;
   readonly value: Value;
@@ -84,13 +81,13 @@ function picksOf(writes: Writes, of: Pick<IssueFieldPick, "field" | "issueKey">)
 
 /** What the picker says of a pick the reader stopped: Dispatch has not confirmed the field of the
  *  pick's own issue, and what pressing the picker does now. With Retry offered, that makes the
- *  very pick again (`retryNote`, by the request's method); with a newer live write of the field
- *  left, no Retry is offered, and the newer write the screen shows goes after it. */
+ *  very pick again (`retryNote`); with a newer live write of the field left, no Retry is offered,
+ *  and the newer write the screen shows goes after it. */
 function stoppedPickNote(refused: Refused<unknown>, stopped: SendStoppedError): string {
   const { field, issueKey } = refused.write.detail;
   const what = `the ${FIELD_WORDS[field]} of ${issueKey}`;
   return refused.retryable
-    ? stoppedWriteNote(what, "saved", { method: refused.method, stopped })
+    ? stoppedWriteNote(what, "saved", { stopped })
     : stoppedWriteNote(what, "saved", {
         anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
       });
@@ -230,7 +227,6 @@ export function useIssueFieldWrite<F extends IssueField>(
         // Where a newer live write of the field is left in the line, the screen shows it, and the
         // refusal is reported with no Retry to join behind it.
         report({
-          method: request.method,
           refusal: claimed.refusal,
           retryable: !newerWriteOf(client, joined),
           value: hold.value,

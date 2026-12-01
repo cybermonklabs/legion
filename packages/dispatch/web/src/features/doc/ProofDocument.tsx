@@ -471,7 +471,6 @@ export function ProofDocument({
   const nameVersion = useKeyedWrite({
     // `write` comes first: `onSuccess` reads its answer.
     write: (summary: string, bounds) => api.createArtifactVersion(artifact.id, { summary }, bounds),
-    method: "POST",
     inline: true,
     label: () => `New version of ${artifact.name}`,
     onSuccess: (created) => {
@@ -505,7 +504,6 @@ export function ProofDocument({
       if (tooltips) return;
       return reread;
     },
-    method: "POST",
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
@@ -513,10 +511,7 @@ export function ProofDocument({
     versionQuery.data !== undefined && "markdown" in versionQuery.data
       ? versionQuery.data.markdown
       : undefined;
-  const versions = useMemo(
-    () => versionsNewestFirst(versionsQuery.data ?? null),
-    [versionsQuery.data]
-  );
+  const versions = useMemo(() => versionsNewestFirst(versionsQuery.data), [versionsQuery.data]);
   // An issue's live spec on its own page marks the blocks its decisions and the person's last
   // read call out, and records what it shows as read.
   const specMarks = useSpecMarks({
@@ -1400,9 +1395,9 @@ export function ProofDocument({
         // The exact characters a change swaps: the reading list's `change-view-diff`.
         <ChangeView after={liveMarkdown} before={versionMarkdown} />
       ) : (
-        // A version stored as a file (a role document's bytes from before a Markdown upload made it
-        // a document) answers no text: the version view shows it as a file, and with no text to
-        // diff against the current one, a diff of it shows that same view.
+        // A version stored as a file (`isFileVersion` in `ArtifactDetails.tsx`) answers no text:
+        // the version view shows it as a file, and with no text to diff against the current one,
+        // a diff of it shows that same view.
         <div data-testid="version-view">
           <VersionView
             artifactId={artifact.id}

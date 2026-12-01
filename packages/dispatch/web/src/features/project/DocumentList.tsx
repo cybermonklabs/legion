@@ -20,7 +20,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/classes";
-import { formatArtifactBytes } from "../artifacts/ArtifactHeader";
+import { artifactUpdatedAt, formatArtifactBytes } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadStatus,
@@ -93,10 +93,7 @@ function DocumentRow({ document }: { document: ListedArtifact }): ReactNode {
           </Link>
         )}
       </span>
-      <Timestamp
-        at={document.latest_version_at ?? document.created_at}
-        className={`text-xs ${textMutedOnCanvas}`}
-      />
+      <Timestamp at={artifactUpdatedAt(document)} className={`text-xs ${textMutedOnCanvas}`} />
     </li>
   );
 }

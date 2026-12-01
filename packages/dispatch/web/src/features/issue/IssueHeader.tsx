@@ -155,7 +155,6 @@ export function IssueHeader({
   const unsubscribe = useKeyedWrite({
     // An unsubscribe made again after one that landed finds the session no longer subscribed
     // (`404 SUBSCRIBER_NOT_FOUND`), which is the unsubscribe done (`removedEvenIfGone`).
-    method: "DELETE",
     write: (sessionId: string, bounds) =>
       removedEvenIfGone(
         api.unsubscribeIssueSession(issue.key, sessionId, bounds),
@@ -171,7 +170,6 @@ export function IssueHeader({
   const releaseClaim = useKeyedWrite({
     // A release made again after one that landed needs no `removedEvenIfGone`: Dispatch answers a
     // release of an issue nobody holds with the issue, as it answers the first.
-    method: "DELETE",
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
     inline: true,
     label: () => `Claim on ${issue.key} released`,
@@ -274,6 +272,7 @@ export function IssueHeader({
     routeUnread !== null &&
     routeUnread.seq === issue.last_seq &&
     routeUnread.route !== (issue.route ?? "");
+  const routed = routedIssue(issue);
   const pendingStatus =
     checkingStatus ?? (statusSaving ? updateIssue.variables?.status : undefined);
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
@@ -317,7 +316,6 @@ export function IssueHeader({
     // is the viewer's alone, so the wait keeps back nobody else's change.
     holds: () => ({ keys: [userStateQuery().queryKey] }),
     label: (pinned: boolean) => `${issue.key} ${pinned ? "pinned" : "unpinned"}`,
-    method: "PUT",
     write: (pinned: boolean, bounds) => api.putIssueState(issue.key, { pinned }, bounds),
     onSettled: () => {
       pinGuard.release();
@@ -703,8 +701,8 @@ export function IssueHeader({
             )}
             {!routeSaving && !routeAwaitsRead ? (
               <>
-                <UnreachableRouteMarker issue={routedIssue(issue)} showRoute />
-                <UnresponsiveRouteMarker issue={routedIssue(issue)} showRoute />
+                <UnreachableRouteMarker issue={routed} showRoute />
+                <UnresponsiveRouteMarker issue={routed} showRoute />
                 {issue.route !== null && issue.reach.route_status === "unknown" ? (
                   issue.reach.route_status_reason === "refilling" ? (
                     <span

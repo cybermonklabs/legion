@@ -129,7 +129,6 @@ export function MessageBox({
     kind: threadMessageWrite,
     label: (press) =>
       press.input.in_reply_to === undefined ? THREADS_WORDS.new_thread : CONTROL_LABELS.reply,
-    method: "POST",
     mutationKey: sendKey,
     onSuccess: (message, press) => {
       // The words leave the store once Dispatch took them, unless the reader has written more

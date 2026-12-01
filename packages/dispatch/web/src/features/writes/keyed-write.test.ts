@@ -244,36 +244,31 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
     "a control that is a press of its own": stoppedWriteNote("the new issue", "made", {
       anew: "Pressing Make a new issue again sends it as a new create.",
     }),
-    "a Retry of a POST": stoppedWriteNote("your reply", "posted", { method: "POST", stopped }),
-    "a Retry of a PUT": stoppedWriteNote("the snooze", "saved", { method: "PUT", stopped }),
-    "a Retry of a DELETE": stoppedWriteNote("the un-snooze", "saved", {
-      method: "DELETE",
-      stopped,
-    }),
+    "a Retry of a reply": stoppedWriteNote("your reply", "posted", { stopped }),
+    "a Retry of a snooze": stoppedWriteNote("the snooze", "saved", { stopped }),
+    "a Retry of an un-snooze": stoppedWriteNote("the un-snooze", "saved", { stopped }),
     "a named control": stoppedWriteNote("the upload", "stored", {
       again: "Upload",
-      method: "POST",
       stopped,
     }),
     "a Retry under a key that ran out": stoppedWriteNote("the priority of CORE-1", "saved", {
-      method: "PATCH",
       stopped: new SendExpiredError(),
     }),
   }).toEqual({
     "a control that is a press of its own":
       "Dispatch has not confirmed the new issue: it may have been made. Pressing Make a new " +
       "issue again sends it as a new create.",
-    "a Retry of a POST":
+    "a Retry of a reply":
       "Dispatch has not confirmed your reply: it may have been posted. Retry asks again under " +
       "the same key, so it is posted at most once if you retry within 24 hours of the first " +
       "try. After that Dispatch no longer knows the key: a Retry is a new write and may be " +
       "posted twice.",
-    "a Retry of a PUT":
+    "a Retry of a snooze":
       "Dispatch has not confirmed the snooze: it may have been saved. Retry asks again under the " +
       "same key, so it is saved at most once if you retry within 24 hours of the first try. " +
       "After that Dispatch no longer knows the key: a Retry is a new write and may be saved " +
       "twice.",
-    "a Retry of a DELETE":
+    "a Retry of an un-snooze":
       "Dispatch has not confirmed the un-snooze: it may have been saved. Retry asks again under " +
       "the same key, so it is saved at most once if you retry within 24 hours of the first " +
       "try. After that Dispatch no longer knows the key: a Retry is a new write and may be " +
