@@ -59,9 +59,9 @@ jobs:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The built model the two runs below and the mutants step's Go mutants compare the Go code
       # against. Naming no file makes FuzzAirlock, TestModelAgreesOnHostShapes and
-      # TestTheModelRefusesAHostlessEntry skip (modelPath in
-      # internal/cipher/proxyrules/airlock_fuzz_test.go), and a skip is a pass, so the build step
-      # checks the binary is there before those runs read this.
+      # TestTheModelRefusesAHostlessEntry fail on GitHub Actions, naming this job (modelPath and
+      # requireModel in internal/cipher/proxyrules/airlock_fuzz_test.go, through testprereq.Require),
+      # and the build step checks the binary is there before those runs read this.
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,8 +80,8 @@ jobs:
       # go-envoy-test, the envoy module's family that envoy-go's jobs fill: the mutants step tests
       # internal/cipher/proxy, policy and requests, which import third-party modules (pgx, the AWS
       # SDK, go-jose), in a copy of the module per mutant. The proxyrules runs import only the
-      # standard library and internal/fold. The gotestsum install uses no Actions cache: it fetches
-      # the release tarball its .github/ci-tools.yaml row pins.
+      # standard library, internal/fold and testprereq. The gotestsum install uses no Actions
+      # cache: it fetches the release tarball its .github/ci-tools.yaml row pins.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

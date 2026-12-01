@@ -499,8 +499,8 @@ It names the packages as `go list` does under the run's own flags, so a pattern 
 listed package, then `database_skips=N` and, for a run of its own, `go_test_exit=E`, go-test.sh's
 exit status. The tests
 `EXPECTED_SKIPS` names in the script skip by their own design in every CI run, which sets the
-database variables and none of what those tests need (a built Lean model, the variable a
-helper's parent test sets), and are not counted; each line gives its reason, and a line without one
+database variables and none of what those tests need (the variable a helper's parent test sets),
+and are not counted; each line gives its reason, and a line without one
 is refused. A report that is missing or empty, one in which a listed package with test files
 holds no test that passed or failed (its tests all skipped, or its `TestMain` returned before
 it ran them), and an `EXPECTED_SKIPS` line whose package is listed but whose test the report
@@ -518,8 +518,10 @@ each package's `pass|fail PACKAGE <seconds>s` on stderr.
 over the packages `.github/go-legs.yaml` lists for that leg, with `--timeout 20m`, `--skip` of
 the web display fixture's two tests, which `envoy-go-build` runs, of the five that
 `envoy-go-skips`' "Count the store-form rows on each backend" runs (`backend-count.sh`, above),
-and of the 38 rows whose bound is on time, which `envoy-go-alone` runs on a runner nothing else
-loads (`UNIT_ALONE_TESTS` in `.github/scripts/ci_job_reads.py`), `--count-table`, and a step
+of the 45 rows whose bound is on time, which `envoy-go-alone` runs on a runner nothing else
+loads (`UNIT_ALONE_TESTS` in `.github/scripts/ci_job_reads.py`), of the pmdoc differential's two,
+which `envoy-go-differential` runs, and of the airlock's three comparisons with its Lean model,
+which `airlock-lean` runs (`AIRLOCK_MODEL_TESTS` there), `--count-table`, and a step
 limit of its own (`timeout-minutes: 30`) that its time budget counts; one go test a leg lets the
 broker's packages share its `-p` slots with the rest of the leg.
 `envoy-go-race-api` runs the Dispatch API through it in three legs, each piping its group's

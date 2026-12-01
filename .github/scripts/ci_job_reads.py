@@ -717,6 +717,12 @@ def under_runner(workdir, command):
     return f"{up_to_root(workdir)}/.github/scripts/go-test.sh {command}"
 
 
+def names_pattern(names):
+    """The anchored alternation of whole test names a step's -run or -skip writes, quoted for the
+    shell: `'^(Name|Name|…)$'`, the names sorted."""
+    return f"'^({'|'.join(sorted(names))})$'"
+
+
 RELEASE_PATHS_STEP = "Check the legion release's version paths cover every package the binary links"
 RELEASE_PATHS_CHECK = ".github/scripts/check-legion-release-paths.sh"
 RELEASE_BUILD_LEGION = ".github/scripts/release-build-legion.sh"
@@ -836,8 +842,16 @@ pattern=$(../../{TAGGED_TESTS} serverchange ./cmd/listener)
 AIRLOCK_JOB = "airlock-lean"
 AIRLOCK_LEAN = f"{ENVOY}/internal/cipher/proxyrules/lean"
 AIRLOCK_PKGS = ["./internal/cipher/proxyrules/"]
+# The tests that compare the Go airlock with the built Lean model, which airlock-lean alone builds
+# and names in AIRLOCK_MODEL: its seed step runs them by name, and envoy-go's unit legs leave them
+# out by name (UNIT_SKIP_TESTS), where without the model each would fail on GitHub Actions
+# (testprereq.Require). Both step texts are built from this one list, and check-ci-filters.sh pins
+# each step's whole script, so the -run and the -skip cannot come to name different tests. Each
+# name is declared in internal/cipher/proxyrules alone, so the legs' -skip, which every package of
+# a leg reads, leaves out no other package's test.
+AIRLOCK_MODEL_TESTS = ["FuzzAirlock", "TestModelAgreesOnHostShapes", "TestTheModelRefusesAHostlessEntry"]
 AIRLOCK_SEED_STEP = "Compare the Go airlock with the model over the seed corpus"
-AIRLOCK_SEED_SCRIPT = under_runner(ENVOY, "go test -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules/")
+AIRLOCK_SEED_SCRIPT = under_runner(ENVOY, f"go test -run {names_pattern(AIRLOCK_MODEL_TESTS)} ./internal/cipher/proxyrules/")
 AIRLOCK_FUZZ_STEP = "Fuzz the Go airlock against the model"
 AIRLOCK_FUZZ_SCRIPT = under_runner(ENVOY, "go test -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/")
 AIRLOCK_BUILD_STEP = "Build the Lean model"
@@ -1373,13 +1387,6 @@ hold_daemon_legs(DAEMON_LEGS)
 # covers a new package's test files before anyone lists it.
 DAEMON_PLAIN_PACKAGES = leg_run_packages(DAEMON_LEGS, DAEMON_PLAIN_JOB, go_legs.go_packages(DAEMON))
 DAEMON_RACE_LEG_PACKAGES = go_legs.job_packages(DAEMON_LEGS[DAEMON_RACE_JOB])
-
-
-def names_pattern(names):
-    """The anchored alternation of whole test names a step's -run or -skip writes, quoted for the
-    shell: `'^(Name|Name|…)$'`, the names sorted."""
-    return f"'^({'|'.join(sorted(names))})$'"
-
 
 # The three tests of this module the plugin-pack job runs: the plugin pack test and the two tests
 # of agentmodels_omp_test.go (a fourth that loads a plugin on the real Oh My Pi,
@@ -2267,7 +2274,7 @@ UNIT_ALONE_SCRIPT = "\n".join(
     under_runner(ENVOY, f"go test -count=1 -parallel 1 -timeout 10m -run {names_pattern(names)} ./{package}/")
     for package, names in sorted(UNIT_ALONE_TESTS.items()))
 UNIT_SKIP_TESTS = (WEB_FIXTURE_TESTS + DIFFERENTIAL_TESTS + [t for ts in BACKEND_COUNT_TESTS.values() for t in ts]
-                   + [t for ts in UNIT_ALONE_TESTS.values() for t in ts])
+                   + [t for ts in UNIT_ALONE_TESTS.values() for t in ts] + AIRLOCK_MODEL_TESTS)
 # Each leg's packages in one go test through the skip counter, which counts the skips of the
 # table's packages among them (DATABASE_SKIPS_PKGS above says why one go test, and why a leg).
 UNIT_TEST_SCRIPT = legs_script(

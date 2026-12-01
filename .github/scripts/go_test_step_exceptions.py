@@ -165,55 +165,16 @@ EXCEPTIONS = (
         steps=frozenset({
             (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
             (".github/workflows/ci-job-airlock-lean.yaml", "Fuzz the Go airlock against the model"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
         }),
         package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
         functions=("FuzzAirlock",),
         requirement=(
             "R3 (dispatch://INFRA-1408/spec): airlock-lean holds the Go airlock to its Lean model, "
-            "and its filter takes files envoy_go's does not - its own job file, "
-            ".github/actions/install-elan/** and packages/envoy/scripts/airlock-lean-axioms.sh - "
-            "so on such a change envoy-go does not run and the seed corpus would run nowhere. Its "
-            "own two steps are the corpus comparison and the 120-second fuzz, which seeds from "
-            "that same corpus, so both name the function. envoy-go's step \"Unit test envoy Go "
-            "package\" runs every broker package through "
-            "packages/envoy/scripts/database-skips.sh, so a listing counts the function run there "
-            "too, but it skips there for want of AIRLOCK_MODEL, as that script's EXPECTED_SKIPS "
-            "records, so the corpus runs only in airlock-lean."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
-        package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
-        functions=("TestModelAgreesOnHostShapes",),
-        requirement=(
-            "The same reason as FuzzAirlock above: airlock-lean's corpus comparison runs the host "
-            "shapes a rules file may hold through both the Go validation and the Lean model's, "
-            "with AIRLOCK_MODEL set, and runs on changes that do not start envoy-go. envoy-go's "
-            "step \"Unit test envoy Go package\" runs every broker package through "
-            "packages/envoy/scripts/database-skips.sh, so a listing counts "
-            "the function run there too, but it skips there for want of AIRLOCK_MODEL, as that "
-            "script's EXPECTED_SKIPS records, so the comparison runs only in airlock-lean. The fuzz "
-            "step runs FuzzAirlock alone and does not name it."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
-        package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
-        functions=("TestTheModelRefusesAHostlessEntry",),
-        requirement=(
-            "The same reason as TestModelAgreesOnHostShapes above: airlock-lean's corpus "
-            "comparison runs a host-less entry carrying guidance, a field the generator never "
-            "writes, through both the Go validation and the Lean model's, which each refuse it, "
-            "with AIRLOCK_MODEL set. envoy-go's step \"Unit test envoy Go package\" "
-            "lists it too, and it skips there for want of AIRLOCK_MODEL, as that script's "
-            "EXPECTED_SKIPS records, so the comparison runs only in airlock-lean."
+            "which it alone of ci.yaml's jobs builds and names in AIRLOCK_MODEL. Its own two steps "
+            "are the corpus comparison and the 120-second fuzz, which seeds from that same corpus, "
+            "so both name the function. envoy-go's step \"Unit test envoy Go package\" leaves it "
+            "out by name (ci_job_reads.AIRLOCK_MODEL_TESTS), since without the model it would fail "
+            "there (testprereq.Require), so the corpus is compared with the model only in airlock-lean."
         ),
     ),
     Exception_(

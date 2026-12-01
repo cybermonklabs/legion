@@ -22,7 +22,8 @@
 #      passing run's own, and one that passed in the first run and was running when the second
 #      timed out is printed as unfinished; a package spelled other than canonically
 #      (`./cmd/./cipherd/`, `.//cmd/cipherd/`, `./cmd/cipherd/../cipherd/`) is still counted; and a
-#      report of the broker's tests whose only skips are the expected ones passes;
+#      report of the broker's tests and the Dispatch API's whose only skips are the expected ones
+#      passes;
 #   4. --timeout 1s on ./internal/cipher/api/, beside a planted parallel test that runs three
 #      seconds and one that passes first, ends the package's binary on its timeout: the counter
 #      prints a go_test_exit that is not 0, the timeout's panic (which test2json files under the
@@ -172,11 +173,9 @@ said() { grep -qF -- "$2" "$WORK/$1.err"; }
 # table_tests PACKAGE: the tests EXPECTED_SKIPS lists for PACKAGE, read off the counter's own
 # table, one per line.
 table_tests() { sed -n "s|^\(EXPECTED_SKIPS='\)\{0,1\}$1 \([A-Za-z0-9_]*\) .*|\2|p" "$COUNTER"; }
-airlock="$MODULE/internal/cipher/proxyrules"
 api_expected="$(table_tests "$API" | paste -sd '|')"
-airlock_expected="$(table_tests "$airlock" | paste -sd '|')"
-if [ -z "$api_expected" ] || [ -z "$airlock_expected" ]; then
-  echo "database-skips.test.sh: EXPECTED_SKIPS in $COUNTER names no test of $API or of $airlock, which controls 3 and 5 read" >&2
+if [ -z "$api_expected" ]; then
+  echo "database-skips.test.sh: EXPECTED_SKIPS in $COUNTER names no test of $API, which controls 1, 3 and 5 read" >&2
   echo "database-skips.test.sh: failed (UNKNOWN: the expected-skip table)"
   exit 1
 fi
@@ -228,7 +227,7 @@ echo "database-skips.test.sh: control 2, the variable unset" >&2
 # not the default packages' whole run, and fail this control rather than the step's time limit.
 # The first run calls the counter by its path, as both CI steps do, so a counter that lost its
 # executable bit fails here (exit 126, nothing printed) rather than in the merge queue.
-default_run="-run=^(TestHealthzIsPublic|TestBootBindsOnlyAfterTheCatchUp|$airlock_expected)$"
+default_run='-run=^(TestHealthzIsPublic|TestBootBindsOnlyAfterTheCatchUp)$'
 count unset env -u BROKER_TEST_DATABASE_URL GOFLAGS="$default_run" "$COUNTER"
 judge "$([ "$(code unset)" = 1 ] && [ "$(out unset)" = 'database_skips=UNKNOWN' ] &&
   said unset 'BROKER_TEST_DATABASE_URL is unset or empty' && echo 0 || echo 1)" \
@@ -239,8 +238,8 @@ judge "$([ "$(code empty)" = 1 ] && [ "$(out empty)" = 'database_skips=UNKNOWN' 
   "control 2: with BROKER_TEST_DATABASE_URL empty the counter prints UNKNOWN naming it and runs no test" "$(seen empty)"
 
 echo "database-skips.test.sh: control 3, reports" >&2
-# airlock_skips: a skip event of each test EXPECTED_SKIPS lists for the proxyrules package.
-airlock_skips() { table_tests "$airlock" | while IFS= read -r test; do ev skip "$airlock" "$test"; done; }
+# api_skips: a skip event of each test EXPECTED_SKIPS lists for the Dispatch API's package.
+api_skips() { table_tests "$API" | while IFS= read -r test; do ev skip "$API" "$test"; done; }
 brokerapi="$MODULE/internal/cipher/api"
 cmdbroker="$MODULE/cmd/cipherd"
 # ev ACTION PACKAGE [TEST]: one event of a go test -json report.
@@ -267,9 +266,9 @@ count missing-report bash "$COUNTER" --report "$WORK/missing.json"
 judge "$([ "$(code empty-report)" = 1 ] && [ "$(out empty-report)" = 'database_skips=UNKNOWN' ] &&
   [ "$(code missing-report)" = 1 ] && [ "$(out missing-report)" = 'database_skips=UNKNOWN' ] && echo 0 || echo 1)" \
   "control 3: an empty and a missing report are UNKNOWN" "empty: $(seen empty-report); missing: $(seen missing-report)"
-{ airlock_skips; ev pass "$airlock"; } >"$WORK/all-expected.json"
-count all-expected bash "$COUNTER" --report "$WORK/all-expected.json" ./internal/cipher/proxyrules/
-unknown_report all-expected 'holds no test of a package under ./internal/cipher/proxyrules/ that passed or failed' \
+{ api_skips; ev pass "$API"; } >"$WORK/all-expected.json"
+count all-expected bash "$COUNTER" --report "$WORK/all-expected.json" ./internal/dispatch/api/
+unknown_report all-expected 'holds no test of a package under ./internal/dispatch/api/ that passed or failed' \
   "a report whose only tests are expected skips is UNKNOWN"
 { ev pass "$brokerapi" TestHealthzIsPublic; ev pass "$brokerapi"; ev pass "$cmdbroker"; } >"$WORK/silent.json"
 count silent bash "$COUNTER" --report "$WORK/silent.json" ./internal/cipher/api/ ./cmd/cipherd/
@@ -345,17 +344,17 @@ for spelling in ./cmd/./cipherd/ .//cmd/cipherd/ ./cmd/cipherd/../cipherd/; do
     grep -qxF 'database_skips=1' "$WORK/spelled.out" && echo 0 || echo 1)" \
     "control 3: a skip in a package spelled $spelling is counted" "$(seen spelled)"
 done
-QUIET=(./internal/cipher/api/ ./cmd/cipherd/ ./internal/cipher/proxyrules/)
+QUIET=(./internal/cipher/api/ ./cmd/cipherd/ ./internal/dispatch/api/)
 { ev pass "$brokerapi" TestHealthzIsPublic; ev pass "$brokerapi"
   ev pass "$cmdbroker" TestBootBindsOnlyAfterTheCatchUp; ev pass "$cmdbroker"
-  ev pass "$airlock" TestPlantedAirlockPass; airlock_skips
-  ev pass "$airlock"; } >"$WORK/quiet.json"
+  ev pass "$API" "$API_ANCHOR"; api_skips
+  ev pass "$API"; } >"$WORK/quiet.json"
 count quiet bash "$COUNTER" --report "$WORK/quiet.json" "${QUIET[@]}"
 judge "$([ "$(code quiet)" = 0 ] && [ "$(out quiet)" = 'database_skips=0' ] && echo 0 || echo 1)" \
-  "control 3: a report of the broker's tests whose only skips are the expected ones passes" "$(seen quiet)"
-grep -v '"FuzzAirlock"' "$WORK/quiet.json" >"$WORK/stale.json"
+  "control 3: a report of the broker's tests and the Dispatch API's whose only skips are the expected ones passes" "$(seen quiet)"
+grep -v '"TestGrowsLinearlyRejectsQuadraticFinalRungHelper"' "$WORK/quiet.json" >"$WORK/stale.json"
 count stale bash "$COUNTER" --report "$WORK/stale.json" "${QUIET[@]}"
-unknown_report stale "EXPECTED_SKIPS names $airlock FuzzAirlock" \
+unknown_report stale "EXPECTED_SKIPS names $API TestGrowsLinearlyRejectsQuadraticFinalRungHelper" \
   "an EXPECTED_SKIPS line whose test a report of its package does not hold is UNKNOWN"
 
 echo "database-skips.test.sh: control 4, --timeout" >&2
