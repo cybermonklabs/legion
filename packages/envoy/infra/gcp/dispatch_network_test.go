@@ -377,3 +377,26 @@ func TestDispatchNetworkPlanDefaultToClusterOnly(t *testing.T) {
 		{connectionType, "example-dispatch-services"}:    stepDelete,
 	})
 }
+
+// The regional network's Cloud NAT gives each VM 1,024 ports at least and, with dynamic port
+// allocation, doubles a VM's ports on demand up to 65,536. Google refuses dynamic port allocation
+// while endpoint-independent mapping is on, so the NAT sets it off. These are the settings of
+// agent-infra's other NATs. With Google's default static allocation the busy nodes of the cluster
+// dispatch used all of their ports, and the NAT dropped their new connections (INFRA-7252).
+// The test reads the RouterNat's registered inputs and fails unless they set all four, so a NAT
+// that misses one fails: an unset endpoint-independent mapping fails as an enabled one does.
+func TestDispatchRouterNatAllocatesPortsOnDemand(t *testing.T) {
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	nat := m.Named(t, routerNatType, "example-dispatch")
+	got := map[string]any{}
+	for _, key := range []string{"minPortsPerVm", "maxPortsPerVm", "enableDynamicPortAllocation", "enableEndpointIndependentMapping"} {
+		got[key] = normalizedProperty(nat.Inputs[resource.PropertyKey(key)])
+	}
+	require.Equal(t, map[string]any{
+		"minPortsPerVm":                    1024.0,
+		"maxPortsPerVm":                    65536.0,
+		"enableDynamicPortAllocation":      true,
+		"enableEndpointIndependentMapping": false,
+	}, got, "the Cloud NAT sets 1,024 ports per VM at least, dynamic port allocation up to 65,536 and endpoint-independent mapping off")
+}
