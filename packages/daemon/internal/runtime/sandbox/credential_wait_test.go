@@ -18,31 +18,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// A launcher's hello says whether it waits for a start's credential, and the runtime answers it for
-// the slot (launchers.credentialWaits): a launcher of an image before that wait answers its pod's
-// uid and false, which a re-role into its slot waits out; a launcher that waits answers true; and a
-// slot with no launcher connected, or one whose connection closed, answers true, since the launch
-// then builds or waits for a pod of this release.
+// A launcher's hello says whether it waits for a start's credential and whether it answers a
+// credential check, and the runtime reads both for the slot at once (launchers.helloOf): a
+// launcher of an image before that wait says neither, with its pod's uid, which a re-role into its
+// slot waits out; a launcher that waits and checks says both; and a slot with no launcher
+// connected, or one whose connection closed, reads as none connected, which every reader answers
+// as a launcher that waits and checks, since the launch then builds or waits for a pod of this
+// release.
 func TestASlotsLauncherSaysWhetherItWaitsForTheCredential(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
-	if pod, waits := launchers.credentialWaits(workerToken); pod != "" || !waits {
-		t.Fatalf("with no launcher connected = %q, %t; want none, waits", pod, waits)
+	if hello, connected := launchers.helloOf(workerToken); connected {
+		t.Fatalf("with no launcher connected = %+v; want none connected", hello)
 	}
 	old := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "old"})
-	if pod, waits := launchers.credentialWaits(workerToken); pod != "pod-1" || waits {
-		t.Fatalf("a launcher that said no credential wait = %q, %t; want pod-1, no wait", pod, waits)
+	if hello, connected := launchers.helloOf(workerToken); !connected || hello != (launcherHello{podUID: "pod-1"}) {
+		t.Fatalf("a launcher that said no credential wait and no check = %+v, %t; want pod-1, neither", hello, connected)
 	}
-	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-2", LauncherID: "new", CredentialWait: true})
-	if pod, waits := launchers.credentialWaits(workerToken); pod != "pod-2" || !waits {
-		t.Fatalf("a launcher that waits = %q, %t; want pod-2, waits", pod, waits)
+	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-2", LauncherID: "new", CredentialWait: true, CredentialCheck: true})
+	if hello, connected := launchers.helloOf(workerToken); !connected || hello != (launcherHello{podUID: "pod-2", credentialWait: true, credentialCheck: true}) {
+		t.Fatalf("a launcher that waits and checks = %+v, %t; want pod-2, both", hello, connected)
 	}
 	if !old.closed {
 		t.Fatal("the earlier launcher's connection is still open: the case's premise")
 	}
 	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-3", LauncherID: "newest"}).close()
-	if pod, waits := launchers.credentialWaits(workerToken); pod != "" || !waits {
-		t.Fatalf("after the launcher's connection closed = %q, %t; want none, waits", pod, waits)
+	if hello, connected := launchers.helloOf(workerToken); connected {
+		t.Fatalf("after the launcher's connection closed = %+v; want none connected", hello)
 	}
 }
 

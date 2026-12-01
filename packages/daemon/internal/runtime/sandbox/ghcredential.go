@@ -333,7 +333,7 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 // pod holding the one role.
 func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, held map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles) {
 	var role claim.Role
-	judge := r.judgeSlot(held, pod.Name, slot)
+	judge := r.judgeSlot(held, pod, slot)
 	if _, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles.Bundle, slotWrite{role: func(ctx context.Context, secret *corev1.Secret) (claim.Role, error) {
 		var err error
 		if role, err = judge(ctx, secret); err != nil {
@@ -352,16 +352,17 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 	}
 }
 
-// judgeSlot judges, on the Secret a write of slot of the pod of sandbox reads, the role whose App
-// the slot is written for (slotAppRole, over held, the stored claims by slot): the judgment of
-// every write of a slot of a pod that is running (writeSlotCredential) but a launch's, which judges
-// for the role it launches (writeLaunchCredential). It reads the runtime's ActsAs at each read of
-// the Secret, so under that read's resourceVersion: an act of the owner's that began or ended since,
-// a step, a retro or a merge forward asked of it, is in the judgment, or the Secret was written since
-// and the write is refused and judged again.
-func (r *Runtime) judgeSlot(held map[slotKey]slotHolder, sandbox string, slot claim.Agent) func(context.Context, *corev1.Secret) (claim.Role, error) {
+// judgeSlot judges, on the Secret a write of slot of pod reads, the role whose App the slot is
+// written for (slotAppRole, over held, the stored claims by slot): the judgment of every write of a
+// slot of a pod that is running (writeSlotCredential) but a launch's, which judges for the role it
+// launches (writeLaunchCredential). It judges at each read of the Secret (slotActsAs, which reads
+// the runtime's ActsAs and the hello of the slot's launcher in pod), so under that read's
+// resourceVersion: an act of the owner's that began or ended since, a step, a retro or a merge
+// forward asked of it, is in the judgment, or the Secret was written since and the write is
+// refused and judged again.
+func (r *Runtime) judgeSlot(held map[slotKey]slotHolder, pod *corev1.Pod, slot claim.Agent) func(context.Context, *corev1.Secret) (claim.Role, error) {
 	return func(ctx context.Context, secret *corev1.Secret) (claim.Role, error) {
-		return r.slotAppRole(ctx, held, sandbox, slot, secret.Annotations[launchedRoleAnnotation])
+		return r.slotAppRole(ctx, held, pod.Name, string(pod.UID), slot, secret.Annotations[launchedRoleAnnotation])
 	}
 }
 
@@ -697,10 +698,10 @@ func (r *Runtime) claimBundle(ctx context.Context, issue string, role claim.Role
 const secretProjectionBound = 2 * time.Minute
 
 // writeLaunchCredential writes the slot of spec's claim in pod, a pod the launch keeps, for the App
-// of the step the claim does now (runtime.SlotRole), at once and with the one-slot write
+// of the step the claim does now (slotActsAs), at once and with the one-slot write
 // (writeSlotCredential), records on the Secret in that write the role the launch's process runs
 // as (launchedRoleAnnotation), which the refresher renders the slot for from then on unless the
-// runtime's ActsAs gives another role (runtime.SlotRole), and answers
+// runtime's ActsAs gives another role (slotActsAs), and answers
 // what the slot's gh files must hold before the child starts: the default owner's hosts.yml and
 // the digest of its token, with no bound on the launcher's wait for it, which relaunch sets from
 // its own deadline. The role is judged on each read of the Secret the write makes, so a step of
@@ -720,7 +721,7 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, sp
 	repo, _ := fetchRepository(pod)
 	held, err := r.writeSlotCredential(ctx, pod, owner.UID, slot, repo, r.claimBundle, slotWrite{
 		role: func(ctx context.Context, _ *corev1.Secret) (claim.Role, error) {
-			return runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
+			return r.slotActsAs(ctx, string(pod.UID), spec.Claim, spec.Role)
 		},
 		launched: launchedRecord(spec.Generation, spec.Role),
 	})
@@ -748,9 +749,10 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, sp
 // relaunch asks it only of a launcher that does not wait for a start's credential.
 //
 // It asks the runtime's ActsAs once, for the claim (runtime.Acting, the ask runtime.SlotRole
-// answers from). A claim ActsAs gives a role answers false, with no other read: SlotRole judges
-// every write of its slot for that role, whatever role the claim is launched for and whatever
-// role the slot's Secret records, so no role of the slot names another App for it. For any other
+// answers from). A claim ActsAs gives a role answers false, with no other read: one rule judges
+// every write of its slot, the launch's among them (slotActsAs), whatever role the claim is
+// launched for and whatever role the slot's Secret records, so no role of the slot names another
+// App for it. For any other
 // claim, the App of the role the launch's process runs as, spec's, is compared with that of the
 // slot's own name, the role a slot of a pod the release before built ran as, and that of the role
 // the slot's last launch recorded on its Secret (launchedRoleAnnotation), where it records one
@@ -854,15 +856,16 @@ func slotHeld(c supervise.Claim) (slotKey, slotHolder, bool) {
 	return slotKey{sandbox: SandboxName(c.Token), slot: slot}, slotHolder{token: c.Token, role: c.Role, generation: c.Generation}, true
 }
 
-// slotAppRole is the role whose App slot of the pod of sandbox holds: runtime.SlotRole of the
-// stored claim that runs in it, for the role its process was launched as where launched, the
-// record a launch's write of the slot's Secret left (launchedRoleAnnotation), is of the stored
-// claim's generation or a later one, and otherwise for that claim's stored role in held. A record
-// of a later generation than held's is a launch held was read before, whose role is the one its
-// process runs; a record of an earlier one is of a process a later launch replaced, by a release
-// that leaves no record, whose role the stored claim holds. SlotRole gives the claim's role unless
-// the runtime's ActsAs gives another. A slot is named by its agent, not by the role its claim
-// holds: two claims of one issue can hold one role (record.WorkerClaim).
+// slotAppRole is the role whose App slot of the pod of sandbox, whose uid is podUID, holds:
+// slotActsAs of the stored claim that runs in it, for the role its process was launched as where
+// launched, the record a launch's write of the slot's Secret left (launchedRoleAnnotation), is of
+// the stored claim's generation or a later one, and otherwise for that claim's stored role in held.
+// A record of a later generation than held's is a launch held was read before, whose role is the
+// one its process runs; a record of an earlier one is of a process a later launch replaced, by a
+// release that leaves no record, whose role the stored claim holds. slotActsAs gives the claim's
+// role unless the runtime's ActsAs gives another. A slot is named by its agent, not by the role its
+// claim holds: two claims of one issue can hold one role (record.WorkerClaim). A pod a launch
+// builds has no uid yet, and is read with podUID "": no launcher is connected from it.
 //
 // Where no stored claim runs in the slot, it is the slot's own name, and only where that name is a
 // role the runtime writes a slot for with no claim (launcherRoles: its issue roles and the
@@ -870,7 +873,7 @@ func slotHeld(c supervise.Claim) (slotKey, slotHolder, bool) {
 // agent of the plan whose name is no role (`implementer-2`) names no App, so it is
 // refused: the pod's build writes it for the App of its agent's first step (gitHubBundles), and
 // its claim's launch for that claim's role (writeLaunchCredential).
-func (r *Runtime) slotAppRole(ctx context.Context, held map[slotKey]slotHolder, sandbox string, slot claim.Agent, launched string) (claim.Role, error) {
+func (r *Runtime) slotAppRole(ctx context.Context, held map[slotKey]slotHolder, sandbox, podUID string, slot claim.Agent, launched string) (claim.Role, error) {
 	h, ok := held[slotKey{sandbox: sandbox, slot: slot}]
 	if !ok {
 		own := launcherOf(slot)
@@ -882,7 +885,28 @@ func (r *Runtime) slotAppRole(ctx context.Context, held map[slotKey]slotHolder, 
 	if generation, role, ok := readLaunched(launched); ok && generation >= h.generation {
 		h.role = role
 	}
-	return runtime.SlotRole(ctx, r.actsAs, h.token, h.role)
+	return r.slotActsAs(ctx, podUID, h.token, h.role)
+}
+
+// slotActsAs is the role whose App a write of the slot of token in the pod podUID gives the slot,
+// the claim of token holding role there: runtime.SlotRole, the role of the act the runtime's ActsAs
+// gives token where it gives one, and role otherwise; but role itself where the launcher of the
+// slot connected from that pod said in its hello that it answers no credential check
+// (launchers.helloOf), a launcher of an image before the check. The daemon tells the owner no act
+// of another role's App until a launcher of its slot says the slot's gh files hold that App
+// (SlotHoldsCredential), which such a launcher never says, so the act waits for the pod's update
+// round (the daemon's ownerCheckDrift) and is never told in that pod: written for the act's App
+// there, the slot would have the owner's gh act as an App it was not told it acts as, for the
+// whole wait. Where no launcher of the slot is connected from podUID, as for the slots of a pod a
+// launch builds and for every slot right after a daemon restart, ActsAs judges, so the slot of an
+// act that was told keeps that act's App. It is the one judgment of a write of a slot whose App
+// ActsAs can change: the refresh's and the outbox's (judgeSlot, slotAppRole) and a launch's
+// (writeLaunchCredential).
+func (r *Runtime) slotActsAs(ctx context.Context, podUID string, token claim.Token, role claim.Role) (claim.Role, error) {
+	if hello, connected := r.launchers.helloOf(token); connected && podUID != "" && hello.podUID == podUID && !hello.credentialCheck {
+		return role, nil
+	}
+	return runtime.SlotRole(ctx, r.actsAs, token, role)
 }
 
 // servedLayout is what the refresh writes into slot's Secret of pod out of bundle, rendered for

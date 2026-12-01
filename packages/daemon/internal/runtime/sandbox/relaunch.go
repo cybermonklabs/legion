@@ -1793,7 +1793,7 @@ func (r *Runtime) builtSlotApp(ctx context.Context, l *launch, holders map[slotK
 	if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; !runs && planned {
 		return first, nil
 	}
-	app, err := r.slotAppRole(ctx, holders, l.name, slot, "")
+	app, err := r.slotAppRole(ctx, holders, l.name, "", slot, "")
 	if err != nil || slot == launching {
 		return app, err
 	}
@@ -1803,7 +1803,7 @@ func (r *Runtime) builtSlotApp(ctx context.Context, l *launch, holders map[slotK
 	if planned {
 		return first, nil
 	}
-	return r.slotAppRole(ctx, nil, l.name, slot, "")
+	return r.slotAppRole(ctx, nil, l.name, "", slot, "")
 }
 
 // ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles

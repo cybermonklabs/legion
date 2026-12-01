@@ -53,7 +53,7 @@ func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) er
 			return fmt.Errorf("write the slot of %s: the stored claim: %w", token, err)
 		}
 		repo, _ := fetchRepository(pod)
-		_, err = r.writeSlotCredential(ctx, pod, uid, slot, repo, r.claimBundle, slotWrite{role: r.judgeSlot(held, pod.Name, slot)})
+		_, err = r.writeSlotCredential(ctx, pod, uid, slot, repo, r.claimBundle, slotWrite{role: r.judgeSlot(held, pod, slot)})
 		if !errors.Is(err, errSlotLaunching) {
 			if err != nil {
 				return fmt.Errorf("write the slot of %s: %w", token, err)

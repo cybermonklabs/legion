@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // While its owner does a step, the architect's slot holds the App of that step: the rig's
@@ -63,5 +65,38 @@ func TestTheOwnersSlotHoldsTheAppOfItsStep(t *testing.T) {
 	sum := sha256.Sum256([]byte(implement))
 	if start := lastStart(t, g, rootToken); start.GitHubCredential == nil || start.GitHubCredential.TokenDigest != hex.EncodeToString(sum[:]) {
 		t.Fatalf("the architect's start frame names the credential %+v, want the digest of %q", start.GitHubCredential, implement)
+	}
+}
+
+// While its owner does a step of another App, a refresh tick writes the architect's slot for the
+// owner's own App where the launcher of that slot connected from the pod said in its hello that it
+// answers no credential check, a launcher of an image before the check: the daemon tells the owner
+// no such act until a launcher of its slot says the slot holds that App, which this one never says,
+// so the slot keeps the owner's own App for the whole wait. Once a launcher that answers the check
+// connects from the pod, the next tick writes the step's App.
+//
+// The control: a tick that judges the slot by ActsAs alone writes the implement App's token over
+// the launcher that cannot check.
+func TestARefreshKeepsTheOwnersOwnAppOnALauncherThatCannotCheck(t *testing.T) {
+	t.Parallel()
+	var acting atomic.Value
+	g := newRig(t, nil, actingOwner(&acting))
+	g.spawn(rootSpec(t))
+	issue := SandboxName(rootToken)
+	pod := string(g.pod(issue).UID)
+	storeOwner(g)
+	implement, review := staticCredentialToken(claim.RoleImplementer), staticCredentialToken(claim.RoleArchitect)
+	acting.Store(claim.RoleImplementer)
+
+	g.r.launchers.accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: pod, LauncherID: "before-the-check"})
+	g.r.refreshGitHubCredentials(g.ctx)
+	if got := slotToken(t, g, issue, claim.RoleArchitect); got != review {
+		t.Fatalf("the architect slot holds %q after a tick over a launcher that cannot check, want the owner's own App's %q", got, review)
+	}
+
+	g.r.launchers.accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: pod, LauncherID: "checks", CredentialWait: true, CredentialCheck: true})
+	g.r.refreshGitHubCredentials(g.ctx)
+	if got := slotToken(t, g, issue, claim.RoleArchitect); got != implement {
+		t.Fatalf("the architect slot holds %q after a tick over a launcher that checks, want the implement App's %q", got, implement)
 	}
 }
