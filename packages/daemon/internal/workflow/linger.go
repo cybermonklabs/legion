@@ -94,9 +94,11 @@ import (
 // conflict afresh. This is the one place an issue leaves the workflow, so it is the one clear of
 // a departure.
 //
-// An earlier run's open production check closes when the new run leaves (closeCheckOfARunThatLeft).
-// A new check can replace it. Otherwise it closes as not run before the leave closes any claim.
-// This closes the check alone: the leave decides the issue's status, claims and pod.
+// The leave closes an earlier run's open production check as not run before closing any
+// claim, unless closeCheckOfARunThatLeft leaves it open for openCheck to replace.
+// A root whose tree an operator holds leaves through leaveUnderOperator, which skips
+// applyCheckPath. A check kept for replacement stays open in that branch.
+// Closing the check does not change the issue's status, close its claims, or suspend its pod.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
@@ -466,9 +468,12 @@ func (e *Engine) applyCheckPath(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return nil
 }
 
-// closeCheckOfARunThatLeft closes the earlier run's open check as not run. If this leave opens
-// a check on a different merge, openCheck closes the earlier check and records its replacement.
+// closeCheckOfARunThatLeft closes an earlier run's open production check as not run.
+// On done, a stackedCheckOpen path to a different merge keeps the earlier check open
+// for openCheck to replace.
 // A wait for a stacked base or an unknown merge path does not open a replacement at the leave.
+// A root whose tree an operator holds leaves through leaveUnderOperator, which skips
+// applyCheckPath. A check kept for replacement stays open in that branch.
 // This close ends the check and its look, not the claim or pod. An issue that did not run again
 // keeps its check.
 func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
