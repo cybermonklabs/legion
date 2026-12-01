@@ -95,6 +95,9 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
+	// deployed is plan.deploymentApps, set once openWorkflow returns, which identity and
+	// knownIdentity read each role's App over (appauth.AppRoleFor).
+	deployed appauth.DeploymentApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter
@@ -1478,27 +1481,36 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	return admission
 }
 
-// engineWorkspaceDir is the directory the runtime cfg names starts an issue's role processes in,
+// engineWorkspaceDir is the directory the runtime cfg names starts an issue's role process in,
 // which every task the engine composes names (workflow.Config.WorkspaceDir) and every send of a
-// worker's task names again (workingCopy): each runtime's own function that places the workspace,
-// sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir under the state directory under
-// tmux, asked for the issue key and the repository it is handed: at a composing the repository the
-// issue's record holds (workflow.WorkingCopy), and at a send the one the claim's process works
-// (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none. A record
-// that holds no repository, or one that does not parse, is not asked of the runtime: no launch of
-// it reaches the runtime (specs.workerSpawnSpec refuses it), so its task names the branch alone.
-// The runtime answers the zero Repository as its launch does: tmux places such a pane in
-// `<state_dir>/workspaces/<issue>`, and the Sandbox runtime refuses it (workspace.Location). A
-// repository the runtime refuses names no directory, and the task names the branch alone.
-func engineWorkspaceDir(cfg config.Config) func(key string, repo ghrepo.Repository) string {
+// worker's task names again (workingCopy): for every role but the reviewer, each runtime's own
+// function that places the workspace, sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir
+// under the state directory under tmux; for the reviewer, its own clone of the issue
+// (workspace.ReviewLocation) under the root each runtime keeps it under, sandbox.TreeRoot on the
+// issue's volume and the state directory on the daemon's host, since the reviewer works there and
+// no other role does. It is asked for the issue key, the repository it is handed and the role: at
+// a composing the repository the issue's record holds and the phase's worker
+// (workflow.WorkingCopy), and at a send the one the claim's process works
+// (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none, and the
+// claim's role. A record that holds no repository, or one that does not parse, is not asked of
+// the runtime: no launch of it reaches the runtime (specs.workerSpawnSpec refuses it), so its task
+// names the branch alone. The runtime answers the zero Repository as its launch does: tmux places
+// such a pane in `<state_dir>/workspaces/<issue>`, and the Sandbox runtime refuses it
+// (workspace.Location). A repository the runtime refuses names no directory, and the task names
+// the branch alone.
+func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
+	root := cfg.StateDir
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
-		place = sandbox.WorkspaceDir
+		root, place = sandbox.TreeRoot, sandbox.WorkspaceDir
 	}
-	return func(key string, repo ghrepo.Repository) string {
+	return func(key string, repo ghrepo.Repository, role claim.Role) string {
 		dir, err := place(repo, key)
+		if err == nil && role == claim.RoleReviewer && !repo.IsZero() {
+			dir, err = workspace.ReviewLocation(root, repo, key)
+		}
 		if err != nil {
 			return ""
 		}
@@ -2075,7 +2087,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
+	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository, c.Role)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -2083,7 +2095,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
+	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository, c.Role)
 	if own == carried.Task {
 		return task, d.News, nil
 	}
@@ -2345,9 +2357,11 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	return refused, nil
 }
 
-// identity is the bot a role's commits are authored by: its App's, from the lease the token
-// source mints for the owner whose installation holds the repository the role works (the identity
-// is fetched once per App and cached).
+// identity is the bot a role's commits are authored by: its App's (appauth.AppRoleFor, over the
+// deployment's roles), from the lease the token source mints for the owner whose installation
+// holds the repository the role works (the identity is fetched once per App and cached). A role
+// that neither Legion nor the deployment defines is given no App by AppRoleFor, and its identity
+// is that error.
 //
 // recorded is the repository the issue's record names, and the mint is made for the owner GitHub
 // serves it under now (repositories.serving): the record keeps the name it was written under
@@ -2358,10 +2372,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 // adoption (adoptIdentity) — so neither can mint on an owner the repository has left and fail
 // every launch of a tree open at the transfer.
 func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
-	served := w.repositories.serving(recorded)
-	lease, err := w.tokens.Token(ctx, appauth.AppRoleFor(role), served.Owner())
+	app, err := appauth.AppRoleFor(role, w.deployed)
 	if err != nil {
-		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", appauth.AppRoleFor(role), role, served, err)
+		return runtime.GitIdentity{}, err
+	}
+	served := w.repositories.serving(recorded)
+	lease, err := w.tokens.Token(ctx, app, served.Owner())
+	if err != nil {
+		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", app, role, served, err)
 	}
 	return lease.Identity, nil
 }
@@ -2372,13 +2390,17 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 // such read, a test's fake among them. A bot identity is the App's own and no owner's, so it
 // needs no repository. A launch's table of every role's identity reads it for the roles of the
 // other App than the claim's own (specs.knownIdentity), so it costs that App no mint while the
-// daemon knows its identity.
+// daemon knows its identity. A role that acts as no App (appauth.ErrRoleNotDefined) has none.
 func (w *workflowRuntime) knownIdentity(role claim.Role) (runtime.GitIdentity, bool) {
 	known, ok := w.tokens.(appauth.KnownIdentities)
 	if !ok {
 		return runtime.GitIdentity{}, false
 	}
-	return known.KnownIdentity(appauth.AppRoleFor(role))
+	app, err := appauth.AppRoleFor(role, w.deployed)
+	if err != nil {
+		return runtime.GitIdentity{}, false
+	}
+	return known.KnownIdentity(app)
 }
 
 // ensureWorkspace provisions an issue's workspace on the daemon's host when a launch finds it
@@ -2390,6 +2412,17 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 		return fmt.Errorf("provision the workspace of %s: the workflow's outbox is not attached yet", issue)
 	}
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
+}
+
+// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings the
+// one there to head, the head the launch gives the reviewer, at every reviewer launch
+// (outbox.ensureReviewClone), through the outbox, which orders it with every other provision of
+// the shared clone it is made from.
+func (w *workflowRuntime) ensureReviewClone(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error {
+	if w.outbox == nil {
+		return fmt.Errorf("provision the review clone of %s: the workflow's outbox is not attached yet", issue)
+	}
+	return w.outbox.ensureReviewClone(ctx, issue, repo, defaultBranch, head)
 }
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns

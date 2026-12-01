@@ -162,11 +162,8 @@ func (d *postingDispatch) ListIssues(context.Context, string, []string) ([]dispa
 func (d *postingDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key}, nil
 }
-func (d *postingDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
+func (d *postingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, errors.New("postingDispatch takes no status")
-}
-func (d *postingDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("postingDispatch takes no hand-over")
@@ -249,7 +246,7 @@ func (d *laneBoard) GetIssue(_ context.Context, key string) (dispatch.Issue, err
 	defer d.mu.Unlock()
 	return dispatch.Issue{Key: key, Status: d.status}, nil
 }
-func (d *laneBoard) SetStatus(_ context.Context, _ string, status string) (dispatch.Issue, error) {
+func (d *laneBoard) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.failures > 0 {
@@ -259,9 +256,6 @@ func (d *laneBoard) SetStatus(_ context.Context, _ string, status string) (dispa
 	d.status = status
 	d.landed = append(d.landed, status)
 	return dispatch.Issue{}, nil
-}
-func (d *laneBoard) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("laneBoard takes no hand-over")

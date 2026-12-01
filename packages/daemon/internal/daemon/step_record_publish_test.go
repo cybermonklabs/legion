@@ -109,17 +109,13 @@ func recordPutAnswer(ctx context.Context, n int, answer func(int) error, hold ch
 	return answer(n)
 }
 
-func (d *stepRecordDispatch) SetStatus(_ context.Context, _ string, status string) (dispatch.Issue, error) {
+// SetStatusAt is the write the outbox's status row makes (record.StatusWrite's fence). Without it
+// the embedded stand-in's own SetStatusAt would take the write, and statusWrites would show none.
+func (d *stepRecordDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.statuses = append(d.statuses, status)
 	return dispatch.Issue{}, nil
-}
-
-// SetStatusAt is the write the outbox's status row makes (record.StatusWrite's fence). Without it
-// the embedded stand-in's own SetStatus would take the write, and statusWrites would show none.
-func (d *stepRecordDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 
 func (d *stepRecordDispatch) received() []stepPut {
