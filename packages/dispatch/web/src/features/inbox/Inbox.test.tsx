@@ -7637,6 +7637,38 @@ test("the Inbox's range keys", async () => {
   }
 });
 
+test("Shift+X includes a listed row held in its old priority band", async () => {
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
+  const held = inboxIssue("ask-b", "CORE-2", "Which format?", { priority: 2 });
+  const rows = [first, held];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const { queryClient, unmount } = renderInbox("/?group=priority");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    await user.click(markOf("ask-a"));
+    const row = shortRow("ask-b");
+    row.focus();
+
+    getInbox.mockResolvedValue([first, { ...held, priority: 0 }]);
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    expect(rowIds()).toEqual(["ask-a", "ask-b"]);
+    expect(row).toHaveFocus();
+    expect(markOf("ask-b")).not.toBeChecked();
+
+    await user.keyboard("{Shift>}X{/Shift}");
+    expect(markOf("ask-a")).toBeChecked();
+    expect(markOf("ask-b")).toBeChecked();
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("l reads the column, and Escape returns the focus to the row l was pressed on", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -9239,6 +9271,53 @@ test("a bulk snooze of the selected row keeps the list and the picker the reader
     getInbox.mockRestore();
     getIssue.mockRestore();
     snoozeAsk.mockRestore();
+  }
+});
+
+test("a pending bulk Snooze does not advance the reading view when another device dismisses its row", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+    inboxIssue("ask-c", "CORE-3", "Which owner?"),
+    inboxIssue("ask-d", "CORE-4", "Which date?"),
+  ];
+  const remaining = rows.filter(({ id }) => id !== "ask-c");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const landing = Promise.withResolvers<void>();
+  const snoozeAsk = answerAskSnoozes().mockImplementation(async (_id, { snoozed_until }) => {
+    await landing.promise;
+    return { snoozed_until };
+  });
+  const { queryClient, unmount } = renderInbox("/?group=none");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c", "ask-d"]));
+    await user.click(markOf("ask-a"));
+    await user.click(markOf("ask-b"));
+
+    await user.click(shortRow("ask-c"));
+    const view = await screen.findByTestId("inbox-reading-view");
+    expect(within(view).getByTestId("ask-ask-c")).toBeInTheDocument();
+    await pickIn(user, () => screen.getByLabelText("Snooze selected asks"), "Tomorrow");
+    await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
+    await screen.findByText("Snoozing 2…");
+
+    getInbox.mockResolvedValue(remaining);
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
+    expect(screen.getByText("This item left your Inbox.")).toHaveAttribute("role", "status");
+    expect(screen.getByText("Snoozing 2…")).toBeInTheDocument();
+  } finally {
+    unmount();
+    await act(async () => landing.resolve());
+    snoozeAsk.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
   }
 });
 

@@ -1629,14 +1629,10 @@ function InboxBody({
     candidates,
     drawnIds,
     filters,
-    // The rows a range runs over, read at the click: the rows the list draws, in its order, less
-    // a row it holds in place after the server dropped it (`heldRow`), which is in no range. The
-    // Dismissed view draws every row it has loaded, whether in sight or not.
-    order: () =>
-      presented.current.flatMap(({ row }) => {
-        const id = rowId(row);
-        return byId.has(id) && (handHeld === undefined || rowId(handHeld.row) !== id) ? [id] : [];
-      }),
+    // Read the drawn order when the reader extends the range. A row still listed but held in
+    // its old band counts where it is drawn; a row held after the server dropped it does not.
+    // The Dismissed view draws every row it has loaded, whether in sight or not.
+    order: () => presented.current.flatMap(({ row }) => (byId.has(rowId(row)) ? [rowId(row)] : [])),
     rows: byId,
     showDismissed,
   });
@@ -1672,7 +1668,7 @@ function InboxBody({
     filter,
     leftByReader: (id) =>
       writtenHere.current.has(id) ||
-      bulkSnoozing.size > 0 ||
+      bulkSnoozing.has(id) ||
       dismissedHere(id) ||
       dismissWrite.pending.has(id) ||
       answered.current === id,
