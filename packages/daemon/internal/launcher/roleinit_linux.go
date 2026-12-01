@@ -19,9 +19,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/programfile"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"golang.org/x/sys/unix"
 )
 
@@ -71,7 +74,94 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
+	if err := roleWorkspace(stop, cfg); err != nil {
+		return fmt.Errorf("role-init: %w", err)
+	}
 	return runRoleShim(stop, cfg, exits)
+}
+
+// roleWorkspace readies the workspace the role is told it works in (LEGION_WORKSPACE), in the
+// role's own namespace once it is built, and makes it the directory the shim starts in. A
+// reviewer whose LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation of the
+// issue's workspace on the same volume) makes that clone from the issue's shared clone, or brings
+// the one there to the head the daemon gives it (workspace.ReviewHeadEnv), refusing to start
+// where the clone cannot stand there, with the first compiled git and jj on its PATH, the image's
+// own and never their wrappers (workspace.ProvisionReviewClone). Each of those git and jj
+// commands starts in the role's own unprivileged user namespace, as the role's shim does
+// (enterRoleUserNamespace), where the covers role-init made are locked: the clone's configuration
+// and the reviewer's home are the reviewer's to write, and a command either names runs with no
+// power over the mounts that hide every other role's credentials. This runs as the reviewer's
+// role-init, after the launcher has answered the start, so the wait counts against the
+// registration deadline a launching role is given, which holds the pod's provisioning bound.
+// Every other role covers the volume's reviews directory with an empty filesystem of its own, as
+// the roles directory is covered, so no role but the reviewer sees or writes a reviewer's clone. A
+// role told no workspace, the controller, has none to ready.
+func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
+	dir := os.Getenv("LEGION_WORKSPACE")
+	if dir == "" {
+		return nil
+	}
+	issue := workspace.IssueWorkspace(dir)
+	switch {
+	case cfg.Role == string(claim.RoleReviewer) && issue != dir:
+		request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
+		if err != nil {
+			return err
+		}
+		request.Log = func(line string) { fmt.Fprintln(os.Stderr, "role-init: the reviewer's own clone: "+line) }
+		tools := map[string]string{}
+		for _, name := range []string{"git", "jj"} {
+			if tools[name] = compiledOnPath(name); tools[name] == "" {
+				return fmt.Errorf("the reviewer's own clone: no compiled %s on PATH (%s)", name, os.Getenv("PATH"))
+			}
+		}
+		run := workspace.NewRunnerEntering(workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
+		if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
+			return fmt.Errorf("the reviewer's own clone: %w", err)
+		}
+	case cfg.Role != string(claim.RoleReviewer):
+		// A workspace outside a state directory's layout has no reviews directory beside it, and
+		// no reviewer's clone the layout could name.
+		if root, err := workspace.ReviewRootOf(issue); err == nil {
+			if err := coverReviews(root); err != nil {
+				return err
+			}
+		}
+	}
+	if err := os.Chdir(dir); err != nil {
+		return fmt.Errorf("start the role in its workspace: %w", err)
+	}
+	return nil
+}
+
+// coverReviews puts an empty filesystem of the role's own over root, the volume's reviews
+// directory, making root first where no reviewer has yet. A link there is refused rather than
+// followed: the cover would land on what it names and leave root itself uncovered.
+func coverReviews(root string) error {
+	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("cover %s: it is a link", root)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cover %s: %w", root, err)
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return fmt.Errorf("cover %s: %w", root, err)
+	}
+	if err := mountTmpfs(root, "size=1m,mode=0755"); err != nil {
+		return fmt.Errorf("cover %s: %w", root, err)
+	}
+	return nil
+}
+
+// compiledOnPath is the first executable named name on PATH that is a compiled program
+// (lookpath.Kind), "" when there is none: the image's own git and jj, behind its wrappers.
+func compiledOnPath(name string) string {
+	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
+	for _, tool := range found {
+		if _, compiled, err := lookpath.Kind(tool.Path); err == nil && compiled {
+			return tool.Path
+		}
+	}
+	return ""
 }
 
 // prepareRoleNamespace is everything the role's mount namespace holds that the container's does
@@ -511,6 +601,22 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 	return nil
 }
 
+// enterRoleUserNamespace writes into a child's process attributes the role's own unprivileged user
+// namespace, nested in role-init's: the image's unprivileged user (roleUID) mapped to host, the
+// uid the child's parent runs as (0, role-init's own, in a role's namespaces), and setgroups off.
+// The child holds no capability outside that namespace, so every mount role-init made — the covers
+// over the roles directory, the home mounts and each other role's reviews directory — is locked to
+// it: it can neither unmount nor remount one. The role's shim starts in it (runRoleShim), and so
+// does every git and jj of the reviewer's own clone's provisioning (roleWorkspace).
+func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
+	return func(attr *syscall.SysProcAttr) {
+		attr.Cloneflags |= syscall.CLONE_NEWUSER
+		attr.UidMappings = []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: host, Size: 1}}
+		attr.GidMappings = []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: host, Size: 1}}
+		attr.GidMappingsEnableSetgroups = false
+	}
+}
+
 // runRoleShim runs the generation's shim as this init's own child, in a nested user namespace as
 // the image's unprivileged user with no capability outside it. role-init stays the role's PID 1:
 // it reaps the orphans the role leaves behind, reports the shim's own wait status, and ends the
@@ -560,12 +666,8 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags:                 syscall.CLONE_NEWUSER,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: 0, Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: 0, Size: 1}},
-		GidMappingsEnableSetgroups: false,
-	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{}
+	enterRoleUserNamespace(0)(cmd.SysProcAttr)
 	dropped := make(chan os.Signal, len(roleInitDropped))
 	signal.Notify(dropped, roleInitDropped...)
 	defer signal.Stop(dropped)
@@ -973,6 +1075,55 @@ func containDeletions(cover RoleCover) error {
 		return fmt.Errorf("stand the deletions at the root of their own namespace: %w", err)
 	}
 	return nil
+}
+
+// containWorkspaceRead is the launcher's workspace read of dir put where it sees no more than a
+// role sees (WorkspaceRead): the deletions' own containment (containDeletions), which covers every
+// path a role's namespace covers, the roles directory and every launcher token in it among them,
+// and gives the process a procfs of its own PID namespace; then the volume's reviews directory
+// beside dir, which every role's namespace but the reviewer's covers apart (coverReviews), since
+// the read needs the workspace alone and a program jj runs must not write the reviewer's clone;
+// and then a home of the read's own on an empty filesystem of its own (workspaceReadHome), which it
+// answers. /legion is otherwise left as the container mounted it, since the workspace is there.
+// Every jj of the read then starts in the role's own unprivileged user namespace
+// (nestedReadStarter), where these covers are locked.
+func containWorkspaceRead(cover RoleCover, dir string) (string, error) {
+	if err := containDeletions(cover); err != nil {
+		return "", err
+	}
+	// A workspace outside a state directory's layout has no reviews directory beside it, and the
+	// read's guards refuse it (workspace.GuardJJ).
+	if root, err := workspace.ReviewRootOf(dir); err == nil {
+		if err := coverReviews(root); err != nil {
+			return "", err
+		}
+	}
+	home, err := os.MkdirTemp("", "legion-workspace-read-")
+	if err != nil {
+		return "", fmt.Errorf("make the read's own home: %w", err)
+	}
+	if err := mountTmpfs(home, workspaceReadHome); err != nil {
+		return "", fmt.Errorf("give the read's home a filesystem of its own: %w", err)
+	}
+	return home, nil
+}
+
+// workspaceReadHome is the options of the read's home's own filesystem: room for the repository
+// and workspace configuration jj generates there and its state, which the covers' 1 MiB filesystem
+// would not hold, and no one but the read's own user.
+const workspaceReadHome = "size=64m,mode=0700"
+
+// nestedReadStarter starts each jj of the launcher's workspace read in the role's own unprivileged
+// user namespace nested in the read's (enterRoleUserNamespace, with the read's own root mapped to
+// it), so a program jj runs can neither unmount nor remount a cover the read's namespace made. The
+// read's process is PID 1 of its own PID namespace and reaps no child it did not start, so the
+// start is cmd.Start itself, and nothing is owed once the wait has read the exit.
+func nestedReadStarter(cmd *exec.Cmd) (func(), error) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	enterRoleUserNamespace(0)(cmd.SysProcAttr)
+	return func() {}, cmd.Start()
 }
 
 func mountTmpfs(path, options string) error {

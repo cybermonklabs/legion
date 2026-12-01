@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -48,7 +50,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	}
 	defer client.Close()
 	store := openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"))
+	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -146,7 +148,7 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 	}
 	defer client.Close()
 
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"))
+	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
 	if !errors.Is(err, natsgo.ErrBucketNotFound) {
 		t.Fatalf("OpenWriter without the bucket = %v, want %v", err, natsgo.ErrBucketNotFound)
 	}
@@ -158,10 +160,19 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 	}
 }
 
-// HasRecord answers from the bucket: false for a head no record is held of, and true for one
-// another store wrote, which this writer's own process never wrote and no cache of its own could
-// answer for.
-func TestHasRecordReadsTheBucketRatherThanACache(t *testing.T) {
+// CarriesHead answers from the bucket, for a record another store wrote, which this writer's own
+// process never wrote and no cache of its own could answer for: false for a head no record is held
+// of, for a record that carries nothing on by itself -- commit statuses alone, or a completed suite
+// that holds nothing -- and for a record no webhook marked: one Dispatch's read made, and one
+// written without the mark, as every record written before it is. It is true for a record a
+// webhook wrote that holds a check run, kept by a read of the head written into it, for one whose
+// only entry is GitHub Actions' completed suite waiting for approval with no pull request listed
+// (action_required, a fork's), which holds the head (suiteHolds) so the listener asks reads of it,
+// and for one that overflowed, which no read mends. The same suite listing its pull request, and
+// another App's action_required suite, hold nothing. The control for the record written without
+// the mark is the rule that a record carries its head unless a read made it, under which that
+// record carries its head.
+func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -170,53 +181,90 @@ func TestHasRecordReadsTheBucketRatherThanACache(t *testing.T) {
 	}
 	defer client.Close()
 	store := openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"))
+	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
-
-	const (
-		owner    = "example-org"
-		repo     = "example-repo"
-		number   = "42"
-		recorded = "1111111111111111111111111111111111111111"
-		unknown  = "2222222222222222222222222222222222222222"
-	)
-	has, err := writer.HasRecord(owner, repo, number, recorded)
-	if err != nil {
-		t.Fatalf("HasRecord before the record: %v", err)
+	const owner, repo = "example-org", "example-repo"
+	suite := func(number, sha, app, conclusion string, listsNoPullRequest bool) contracts.CIObservation {
+		return contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, AppID: app, SuiteID: "9" + number,
+			Status: "completed", Conclusion: conclusion, ObservedAt: "2026-11-30T05:32:00Z", SuiteListsNoPullRequest: listsNoPullRequest}
 	}
-	if has {
-		t.Fatal("HasRecord is true for a head the bucket holds no record of")
-	}
-
-	if err := store.Record(ctx, contracts.CIObservation{
-		Owner:      owner,
-		Repo:       repo,
-		Number:     number,
-		SHA:        recorded,
-		CheckName:  "build",
-		CheckRunID: 7,
-		Status:     "completed",
-		Conclusion: "success",
-		ObservedAt: "2026-09-07T03:01:00Z",
-	}); err != nil {
-		t.Fatalf("the second store's check run: %v", err)
-	}
-
-	has, err = writer.HasRecord(owner, repo, number, recorded)
-	if err != nil {
-		t.Fatalf("HasRecord after the record: %v", err)
-	}
-	if !has {
-		t.Fatal("HasRecord is false for a head the bucket holds the record of")
-	}
-	has, err = writer.HasRecord(owner, repo, number, unknown)
-	if err != nil {
-		t.Fatalf("HasRecord for another head: %v", err)
-	}
-	if has {
-		t.Fatal("HasRecord is true for a head nothing wrote")
+	for _, c := range []struct {
+		name   string
+		number string
+		write  func(sha string) error
+		want   bool
+	}{
+		{"no record", "40", func(string) error { return nil }, false},
+		{"a check run", "41", func(sha string) error {
+			return store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "41", SHA: sha, CheckName: "build",
+				CheckRunID: 7, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z"})
+		}, true},
+		{"a commit status alone", "42", func(sha string) error {
+			_, err := writer.RecordStatus(ctx, contracts.StatusObservation{Owner: owner, Repo: repo, Number: "42", SHA: sha,
+				Context: "ci", State: "success", CreatedAt: "2026-11-30T05:32:00Z"})
+			return err
+		}, false},
+		{"a completed suite that holds nothing", "43", func(sha string) error {
+			return store.RecordSuite(ctx, suite("43", sha, "15368", "success", true))
+		}, false},
+		{"GitHub Actions' suite of a fork waiting for approval", "44", func(sha string) error {
+			return store.RecordSuite(ctx, suite("44", sha, "15368", "action_required", true))
+		}, true},
+		{"another App's action_required suite", "45", func(sha string) error {
+			return store.RecordSuite(ctx, suite("45", sha, "777", "action_required", true))
+		}, false},
+		{"GitHub Actions' action_required suite that lists its pull request", "46", func(sha string) error {
+			return store.RecordSuite(ctx, suite("46", sha, "15368", "action_required", false))
+		}, false},
+		{"a record that overflowed", "47", func(sha string) error {
+			// Job names at the envelope text cap, in a character that costs six bytes in the record:
+			// 200 of them pass the record's bound, and the record is written empty, marked overflowed.
+			runs := make([]contracts.CIObservation, 0, 200)
+			for i := range 200 {
+				runs = append(runs, contracts.CIObservation{Owner: owner, Repo: repo, Number: "47", SHA: sha,
+					CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
+					Status: "completed", Conclusion: "success", ObservedAt: "2026-11-30T05:32:00Z"})
+			}
+			if _, err := writer.RecordRuns(ctx, runs); !errors.Is(err, bus.ErrTooLarge) {
+				return fmt.Errorf("runs past the bound answered %v, want bus.ErrTooLarge", err)
+			}
+			return nil
+		}, true},
+		{"a check run Dispatch's read wrote", "48", func(sha string) error {
+			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{{Owner: owner, Repo: repo, Number: "48", SHA: sha, CheckName: "build",
+				CheckRunID: 8, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-30T05:32:00Z"}})
+			return err
+		}, false},
+		{"a read of a head written into a record a webhook wrote", "49", func(sha string) error {
+			if err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
+				CheckRunID: 9, Status: "in_progress", ObservedAt: "2026-11-30T05:32:00Z"}); err != nil {
+				return err
+			}
+			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
+				CheckRunID: 9, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-30T05:40:00Z"}})
+			return err
+		}, true},
+		{"a check run in a record written without the webhook mark", "50", func(sha string) error {
+			kv, err := client.JS().KeyValue(bus.CIStateBucket)
+			if err != nil {
+				return err
+			}
+			_, err = kv.Put(cistore.Key(owner, repo, "50", sha), []byte(`{"owner":"`+owner+`","repo":"`+repo+`","number":"50","sha":"`+sha+`",`+
+				`"checks":{"build":{"name":"build","check_run_id":10,"url":"","status":"completed","conclusion":"success","observed_at":"2026-11-29T05:32:00Z"}},`+
+				`"suites":{},"last_event_at":1764394320000,"generation":1,"emitted_count":1,"settled_emitted":true,"schema":1}`))
+			return err
+		}, false},
+	} {
+		sha := fmt.Sprintf("%040s", c.number)
+		if err := c.write(sha); err != nil {
+			t.Fatalf("%s: write the record: %v", c.name, err)
+		}
+		carried, err := writer.CarriesHead(owner, repo, c.number, sha)
+		if err != nil || carried != c.want {
+			t.Fatalf("%s: CarriesHead = %t (%v), want %t", c.name, carried, err, c.want)
+		}
 	}
 }
 
@@ -235,7 +283,7 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 	// The listener's store makes the bucket a writer only binds; no cache of this test's own is
 	// read, since the writer answers from what it wrote.
 	openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"))
+	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -303,7 +351,7 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	// The listener's store makes the bucket a writer only binds; the record itself is read out of
 	// that bucket below, since a writer keeps no cache to read it from.
 	openListener(t, client.Conn)
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"))
+	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}

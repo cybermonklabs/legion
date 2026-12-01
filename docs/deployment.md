@@ -7,7 +7,7 @@ Kubernetes deployments (`docs/kubernetes.md`) get a pod boundary instead.
 
 The daemon gets GitHub App installation tokens from the secrets broker; the App private keys
 stay in the broker.
-Raw key secrets are not used.
+This runbook's daemon holds no App private key.
 Configure each App with `app_id` and `token_command`, as [the App section](#the-legion-implementer-and-legion-reviewer-apps) shows.
 
 `secrets` and `agent-secrets` are two CLIs over two stores, and a name can exist in both.
@@ -172,7 +172,7 @@ The controller's default owner is refused at once instead, because `ControllerCr
 The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 What an install changes for a running pod is in `docs/kubernetes.md`.
 
-Each App needs its own `app_id` and `token_command`, with no second credential source.
+Each App needs its own `app_id` and exactly one credential source, and this runbook's is `token_command`.
 See [Rotating broker-held App keys](#rotating-broker-held-app-keys) for the rotation procedure.
 
 ## What a pane's `gh`, `git` and `jj` are
@@ -185,7 +185,8 @@ jj of 0.38 or later — the jj bound it refuses to boot below (`resolveTools`, n
 first `gh` on its `PATH`, refused when that is a script), which every pane is told as `LEGION_GH_PATH`. A pane's GitHub identity is
 a set of files that binary reads, one directory per GitHub owner the role's App is installed on,
 one more per owner a configured rename moved a repository away from while the project serves the
-name it moved to, and one for the issue's own recorded owner: the
+name it moved to, and one for the issue's own recorded owner, less each, save the one the issue's
+repository routes to, whose lease GitHub definitively refuses: the
 daemon writes gh's own `hosts.yml` (an App installation token, user `x-access-token`) and
 `config.yml` under `<state_dir>/secrets/<claim>-gh/<dir>` (0700, files 0600) when it opens the
 pane — in every directory the role's App token on that owner's installation, asked for with the
@@ -301,6 +302,23 @@ In a pod every role runs as one user, so this keeps out another user and not ano
 It reads the help from gh again when one of these changes: the gh binary, the file the `LEGION_GH_PATH` path's links end at (its path, device, inode, size, modification time, change time or mode); `config.yml` or `hosts.yml` in `GH_CONFIG_DIR` (gh lists its aliases in its help, and prints no help when either file does not parse); gh's extensions directory; or one of those variables.
 Where the links end at a file not named `gh`, such as the `mise` binary a mise shim links to, which picks the gh it runs on each run, it keeps nothing and reads every help from gh.
 The leak guard's own visibility reads and `gh api rate_limit` read no help at all.
+`legion gh` adds `--interval 60` to a `gh run watch` that gives no interval or a last one under 60 seconds, so a watch polls GitHub at most once a minute; it passes every other argument as given, and prints one line on standard error saying so.
+In a pod, `legion gh` writes JSON lines for each call on the `roles` container's log, behind the role's prefix, and none of them to the caller: `"msg":"legion_gh_calls"`, with `time`, `started`, `pid`, `role`, `issue`, `app_slug` (the role's App, from its commit identity `<slug>[bot]`), `owner` (whose installation's token ran it; under a caller's `GH_TOKEN`, the owner the call names), `repository`, `command` (gh's command path), `rest` (with `rest_paths`, each request's path after the repository, ids as `*`), `graphql`, `other_hosts`, `cached`, `guard`, `guard_source`, `guard_rest`, `guard_graphql`, `seconds`, `unwritten` (earlier lines of the call the log did not take within 2 seconds) and, on the last line, `final: true` and `status`.
+It writes them on the standard error of the role's `legion worker-shim`, the nearest process above a role's process (one whose environment names `LEGION_ROLE`) whose second argument is `worker-shim`, where that is a pipe; a tmux pane's shim writes to the pane's terminal, so a pane writes no line.
+It counts from gh's own request lines: each request's `* Request at <time>`, `* Request to <URL>` and `* Request took <duration>`.
+gh runs with `GH_DEBUG=1`, which writes them on its standard error, and `legion gh` reads that stream through a filter that takes out the lines `GH_DEBUG` adds (those three, the error line of a failed round trip, `[git …]` for each git gh runs, and the `lookup` line of a DNS error) and passes every other byte on to the caller in order.
+The filter takes a `to` line only at a line's start after an `at` line, with a URL of no control character (gh writes a query as it was given, a space, a quote and non-ASCII text among it), a `took` line only at a line's start while a request is open, and an `at` line only with its time's monotonic reading (` m=+…`), so a line of gh's own standard error that merely holds such text is passed on; one that has their exact shape where they could come, such as a quoted `GH_DEBUG` capture, is taken out with them.
+gh's standard output passes through no filter: it reaches the caller whole.
+Where the caller's standard output and standard error are one file, as an agent's shell gives a command, a line of gh's standard error can reach that file at another place among gh's standard output than a direct run puts it, since one of the two reaches the file through `legion gh`; that is this path's one limit, and no byte of gh's output is changed or dropped but the lines the filter takes out.
+`gh api --verbose` prints its request lines on standard output as the call's own output: gh then runs with no `GH_DEBUG`, and `legion gh` copies that output to the caller unchanged and counts the requests whose `at` and `to` lines start lines of it.
+A caller's own `GH_DEBUG` never reaches gh, so no caller reads gh's debug output.
+gh logs a request its on-disk cache answers as a request, so `cached` counts those that took under a millisecond and did not fail, which no round trip to GitHub does; `rest`, `graphql` and `other_hosts` include them.
+gh's request lines show no status, so a 304 is not counted apart.
+A call is not counted, and its line says `counted: false` and why, where the caller's standard error is a terminal, which gh reads its spinner and colour from, except `gh api --verbose`, which is counted from its standard output; where it is `gh attestation` with a terminal standard output; where it is `gh api --verbose` with a terminal standard output; and where no pipe could be made to read gh's output through.
+`guard` is how much of the leak guard ran (`none`, `whole`, `checked-only`, `no-rules` or `refused`), `guard_source` where its visibility answer came from, and `guard_rest` and `guard_graphql` the requests of its own visibility reads, which hand their counts to the call's line through a file under `$XDG_STATE_HOME/legion-gh`; a read with no such file, such as a push's pre-push hook's, writes a line of its own with `visibility_read: true`.
+A call that runs longer writes a line every 50 seconds while gh runs, with `final: false`; each line counts what the call made since its previous line, so a sum over any span counts each request once.
+Once gh has exited, `legion gh` passes on all it wrote, and stops reading after 2 seconds with nothing more from a process gh left holding its output, whose later writes then reach no one.
+`legion gh auth git-credential` writes a line only where it reads a fork from GitHub, for a fork whose owner the bundle holds no directory for: that one REST read, with `GH_CONFIG_DIR`'s token; its line of the call log then names that fork as its repository.
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
 the shared check's own visibility read, which `legion gh` answers itself with the guard's read;
@@ -1177,8 +1195,8 @@ provider_keys:
 - **`provider_keys`** values of the form `file:/abs/path` are read once at boot, as the daemon,
   into the same daemon-held 0600 files a secretsd key lands in. The file is read by the rules every
   other secret file the daemon reads follows: one that cannot be read, is not a regular file, holds
-  nothing, or is readable by its group or others refuses the boot, naming the variable and the
-  file. Kubernetes refuses the form: a file on the daemon's disk reaches no pod.
+  nothing, or is readable by its group or others refuses the boot, naming the entry and the file.
+  Kubernetes refuses the form: a file on the daemon's disk reaches no pod.
   Under tmux the loader, and so `legion config check`, refuses with the reason `pane_env` gives a
   key named for a variable that places the session a resume reads, one the runtime tells a Claude
   Code pane or a resumed Oh My Pi pane after the operator's variables, a launch secret's pointer,
@@ -1190,12 +1208,12 @@ provider_keys:
   a digit), as every provider's variable is: one with a lowercase letter refuses the load as
   `provider_keys entry <n>: its key (the variable OMP reads) must be an upper-case environment
   variable name …`, so rename it, and the `models.yml` or overlay that reads it, to upper case.
-  A variable that holds a run of 8 hex digits, or of 10 letters and digits that holds a digit,
-  read in any case, as an upper-case token pasted in its place does, is never printed by the
-  loader: each of its refusals names `the variable of entry <n>`, or `provider_keys entry <n>`,
-  instead. The boot's key resolution names it as `provider_keys.<VAR>`: a refusal to read a key,
-  from its file or from secretsd, or to write the key's file, and the warning that a key is of
-  the human tier.
+  The daemon treats a variable as token-shaped if it contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes.
+  Both checks ignore case.
+  For a token-shaped variable, the loader uses `the variable of entry <n>` or `provider_keys entry <n>` instead of the variable name.
+  At boot, refusals to read a key from a file or secretsd, refusals to write the key's file, and human-tier warnings use `provider_keys entry <n>` for a token-shaped variable and `provider_keys.<VAR>` otherwise.
+  Entry numbers start at 1.
+  A write or removal error uses `[the variable name]` for a token-shaped filename in the provider keys directory.
 - **`controller: daemon`** works under tmux too: the daemon launches the controller in a pane of
   its own window, `controller`, working in `<state_dir>/controller`, told `LEGION_CONTROLLER=1` and
   an empty `LEGION_SLACK_CHANNELS`, and supervises it like a root architect. It needs
@@ -1265,11 +1283,46 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
+The reviewer works in no issue workspace. At every reviewer launch the daemon makes, or brings to
+the head, a clone of the issue's repository that is the reviewer's own, at
+`<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>`, and the reviewer's pane starts there
+(`workspace.ProvisionReviewClone`, `workspace.ReviewLocation`). It is a partial clone of the
+issue's shared clone over that clone's `file://` URL:
+`git clone --no-checkout --filter=blob:none --upload-pack='git -c uploadpack.allowFilter=true upload-pack'`,
+with that upload-pack recorded as the clone's own `remote.origin.uploadpack`. Over `file://` git
+copies each object it reads through `upload-pack` and checks it against its name, so the review
+clone shares no object file with the shared clone, which every other role writes; a clone from a
+plain path would hard-link the object files and ignore `--filter`. The review clone holds the
+shared clone's commits and trees, and only the blobs the review reads, which git fetches from the
+shared clone at the first read. The head is the head of the issue's pull request that the daemon
+records; a head the shared clone lacks is fetched from GitHub straight into a clone made for it,
+with the implement App's read token, and never through the shared clone's configuration. Where the
+daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
+or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
+in the clone is not that head. Every git command the reviewer runs reads no global or system
+configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and a diff, log,
+show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--no-ext-diff
+--no-textconv`; a command that names `--ext-diff` or `--textconv`, a `range-diff` and a
+`format-patch --range-diff` are refused (`workspace/reviewgit.go`, the shim at
+`<state_dir>/review-git/bin/git`). The clone goes with the issue's workspace when that is removed.
+
+A reviewer's pane outlives its round, and nothing moves its clone while the pane runs. So before
+the daemon sends a reviewer a task, or publishes it a merge forward's hold or landed message, it
+reads the pull request's head again. Where that head is not the one the pane's launch was given,
+the pane is started again on its session first (`supervise.ReviewHeadMoved`), and that launch
+brings the clone to the head as above. The claim's row keeps the head each launch was given
+(`claims.review_launch_head`), so a daemon that restarts goes on sending a live reviewer its tasks
+in the pane it found while the head has not moved; only a pane an earlier release launched, whose
+row records no head, is started again at its next task. The task or message goes to the new pane
+once it is ready, and the old pane is sent nothing. A relaunch whose launch still gives the
+reviewer another head is not raised a second time for that head: the task waits, with one error
+line, until the record holds another head.
+
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
 ([An issue's repository](kubernetes.md#operator-configuration)) and replaces nothing here, because
 a pane runs in no pod: each pane goes on in the workspace of the repository the issue left until
-its next launch, which provisions the new repository's workspace, as above. Whatever that pane
-never pushed stays in the old workspace directory.
+its next launch, which provisions the new repository's workspace, as above, and the reviewer's
+own clone of it. Whatever that pane never pushed stays in the old workspace directory.
 
 ## Moving a project onto tmux
 

@@ -253,13 +253,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters and a from not before to are 400 INVALID_QUERY, and a q over "+
 	"%d characters 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
-	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. Each "+
-	"keyword and meaning statement of a search runs under a %s statement_timeout, the second search for the rarest "+
-	"words under its own; a statement that runs past it finds nothing and answers 503 SEARCH_TIMEOUT, with a message "+
-	"naming the bound, so a client tries again later or narrows the query rather than sending the same request "+
-	"again at once.",
+	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. ",
 	contracts.SearchKindDepth, searchBroadenWords, searchMaxLimit,
-	searchDefaultLimit, contracts.SearchQueryMax, searchStatementBound)
+	searchDefaultLimit, contracts.SearchQueryMax) + searchTimeoutDescription()
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
 type searchResultsV2Query struct {
@@ -544,7 +540,7 @@ func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	passes, err := cireconcile.Passes(r.Context(), s.deps.Store.Pool, from, query.To)
+	passes, err := cireconcile.Passes(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
