@@ -417,18 +417,19 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []
 // which such a rule reads with its wait stopping no phase, record.SlotRule.StartedParents), and,
 // in accepting, retro or merging, the issues beneath it its close waits for — a held sign-off, or
 // a merge whose close waits for them (record.LineFacts.BeneathWaits). A blocked_by link of an
-// issue in one of those phases (record.InSlotlessPhase, the daemon's own rule's complement, which
-// is the phases after the review of the default steps) is no wait there: it holds no start and
-// gives no cover, as the rule's spec states. A root that waits on a person and a root that arrived
-// carrying the row of the tree it left wait on nothing here, as waitsOf exempts them from the
-// release; a tree's own root whose design gate has never opened is a waiter, so what its design
-// waits on can start on its slot.
+// issue in accepting, retro or merging (record.PastReviewSlotPhase, the phases after the review
+// of the default steps) is no wait, whatever slot the issue holds: it holds no start and
+// gives no cover, as the rule's spec states.
+//
+// A root that waits on a person and a root that arrived carrying the row of the tree it left
+// wait on nothing here, as waitsOf exempts them from the release. A tree's own root whose
+// design gate has never opened is a waiter, so what its design waits on can start on its slot.
 func CoverWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	if !record.InWorkflow(issue) || issue.AwaitingPerson() || record.QueuedRoot(issue, facts.Lifecycles[issue.Tree], facts.Gates[issue.Tree]) {
 		return nil
 	}
 	var waits []string
-	if !record.InSlotlessPhase(issue) {
+	if !record.PastReviewSlotPhase(record.StandsAt(issue)) {
 		waits = Unfinished(rows, issue.Key)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {

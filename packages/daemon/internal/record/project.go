@@ -168,7 +168,7 @@ func StandsAt(issue Issue) phase.Phase {
 // them as standing there. It is the one shape every question about where an issue stands in a
 // list of phases is written over — the workflow's own awaitsMerge, its close of a merged issue
 // and its open review round — so no two of those questions read a held issue differently;
-// Accepted and InSlotlessPhase read StandsAt as they do, Accepted through AcceptedPhase.
+// Accepted also reads StandsAt, through AcceptedPhase.
 func StandsIn(issue Issue, phases ...phase.Phase) bool {
 	return slices.Contains(phases, StandsAt(issue))
 }
@@ -1495,28 +1495,6 @@ func AtWork(issue Issue, gate TreeGate) bool {
 // rule they name is still stated where they point.
 func KeepsSlot(issue Issue) bool {
 	return MainRule.KeepsSlot(issue)
-}
-
-// InSlotlessPhase says whether issue stands, as StandsAt reads it, in accepting, retro or merging:
-// the phases after the review of the default steps, where the daemon's own rule keeps a slot only
-// for an issue with a live binding (PastReviewSlotPhase, SlotRule.KeepsSlotAt).
-//
-// Its readers mean the phases after the review of the default steps whatever rule they judge
-// under, and whatever slot the issue holds: the cover's wait (blockers.CoverWaits).
-// The readers that mean "holds no slot because the rule keeps none here" ask the rule they were
-// given instead (SlotRule.InSlotlessPhase, through LineFacts.InSlotlessPhase), which reads the
-// binding: the repair of a worker with no task (admit's resumeSlottedWorkers), which must reach an
-// unbound issue in one of those phases because such an issue holds no row and the repair's own
-// domain is the slot holders, and the `why` of an issue at work in one of them, which is no answer
-// (projection's atWorkInSlotlessPhase).
-//
-// It is not Accepted, and the two must not be merged: Accepted names the two phases whose head,
-// the one the last step of the task passed, the daemon has accepted, which is the rule the
-// acceptance order is written over (its doc names them there and nowhere else), and leaves out a
-// parent held before its retro for its children; this one counts accepting, and that parent, with
-// them.
-func InSlotlessPhase(issue Issue) bool {
-	return PastReviewSlotPhase(StandsAt(issue))
 }
 
 // NeedsSlot says whether issue must hold one of the cap's slots now: its tree is running — live,

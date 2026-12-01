@@ -388,10 +388,8 @@ func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
 // InSlotlessPhase is r's phase half read the other way round over the working phases: issue
 // stands, as StandsAt reads it, in a phase of phase.Order where KeepsSlotAt says no. Under
 // MainRule this is accepting, retro and merging without a live binding, and a parent held before
-// its retro; the package's InSlotlessPhase reads those three phases alone, with no binding, for
-// the readers that mean the phases after the review whatever slot the issue holds. Under any
-// rule, it names the working phases that rule leaves without a slot for this issue, whatever
-// their place in the workflow.
+// its retro. Under any rule, it names the working phases that rule leaves without a slot for
+// this issue, whatever their place in the workflow.
 //
 // It is what the two readers of "holds no slot because its phase keeps none" ask: the repair of
 // a worker with no task, whose own domain is the slot holders and which must reach such an issue

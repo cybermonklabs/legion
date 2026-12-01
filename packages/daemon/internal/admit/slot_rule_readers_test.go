@@ -758,8 +758,9 @@ func slotRuleReaders() []slotRuleReader {
 				"by the moment it arrived",
 		},
 		slotRuleReader{
-			// The two choices of rework-first-keep together: keeping a slot without a binding
-			// puts the issue in accepting that gave its slot back for a wait in the returned part.
+			// This row sets Order = record.LineReworkFirst and BindsPastReview = false.
+			// Keeping a slot without a binding puts the issue in accepting that gave its
+			// slot back for a wait in the returned part.
 			// Work in progress first puts a started tree's child ahead of a tree not yet opened.
 			// Each choice alone gives an outcome of its own, which the reverted runs of
 			// TestTheChoicesOfARuleAreTheReadersRows tell apart.

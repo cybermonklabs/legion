@@ -79,16 +79,17 @@ const (
 	// HeldAtWork is the ladder's `!KeepsSlot(issue)` for an issue not standing in held: an issue
 	// that keeps none of the cap's slots where it stands, whose workers run as they did and which
 	// no other issue holds. KeepsSlot is asked of the rule the ladder's facts carry
-	// (LineFacts.KeepsSlot): under the daemon's own it is InWorkflow and a phase that keeps a slot
-	// (SlotRule.PhaseKeepsSlot, over StandsAt), and HeldList keeps only InWorkflow candidates, so the
-	// issues that read this word are the ones in accepting, retro or merging (InSlotlessPhase), whose
-	// sign-off, retro and merge run on no slot at all. An issue held from one of those
-	// phases keeps no slot either, but its hold stopped its work, so it does not read this word:
-	// a parent held there for its children reads children_before_retro, a stopped task reads
-	// task_stopped, and any other hold falls to unclassified (HeldReasonOf states why at the
-	// clause). Of the issues that read it, one whose tree runs is served no `why` (projection's
-	// atWorkInSlotlessPhase), so `why` serves this word's sentence only to a member in accepting, retro or merging of
-	// a tree that runs nothing. This is the one statement of that; every other reader points here.
+	// (LineFacts.KeepsSlot): under the daemon's own rule it requires InWorkflow and
+	// SlotRule.KeepsSlotAt at the phase StandsAt reads. HeldList keeps only InWorkflow candidates,
+	// so the issues that read this word are in accepting, retro or merging with no live binding.
+	// Their sign-off, retro and merge run on no slot. An issue held from one of those phases can
+	// also keep no slot, but its hold stops its work, so it does not read this word: a parent held
+	// for its children reads children_before_retro, a stopped task reads task_stopped, and any
+	// other hold falls to unclassified (HeldReasonOf states why at the clause). Of the issues
+	// that read at_work, one whose tree runs is served no `why` (projection's atWorkInSlotlessPhase),
+	// so `why` serves this word's sentence only to a member in accepting, retro or merging with
+	// no live binding whose tree runs nothing.
+	// This is the one statement of that; every other reader points here.
 	HeldAtWork HeldReason = "at_work"
 	// HeldUnclassified is an issue none of the words above is true of (C2). The record holds
 	// it in the workflow and no rule here says what it waits for, which is a gap in the words
