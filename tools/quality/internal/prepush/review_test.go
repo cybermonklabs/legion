@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -331,4 +332,21 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.w.Write(p)
+}
+
+// The package's tests, run inside a step of an outer prepush run, write nothing into that run's
+// files: the shim test that refuses a docker pull on purpose leaves the outer run's file empty.
+func TestTestsWriteNothingIntoAnOuterRun(t *testing.T) {
+	outer := filepath.Join(t.TempDir(), "outer-run")
+	if err := os.WriteFile(outer, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestTheTestBinaryIsTheShimByName$", "-test.count=1")
+	cmd.Env = append(os.Environ(), run.RunIncompleteFile+"="+outer, run.IncompleteFile+"="+outer, "GITHUB_JOB=outer")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the shim test: %v\n%s", err, out)
+	}
+	if raw, _ := os.ReadFile(outer); len(raw) != 0 {
+		t.Fatalf("the outer run's file holds %q", raw)
+	}
 }

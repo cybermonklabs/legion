@@ -372,3 +372,53 @@ func fullOfTree(local run.CIResult, full []CIJob, tree string) []CIJob {
 	}
 	return full
 }
+
+// CompareWithMergeGroup holds a local run of a merge group's own head, merged into the group's
+// base (so the tree is the group's), to that group's run, which runs every check, the ones CI
+// holds back on a pull request among them: each check or completion that ran here ran there,
+// with the same verdict. It returns one line per disagreement, an incomplete local step being
+// UNKNOWN, and the lane-only checks it compared.
+func CompareWithMergeGroup(local run.CIResult, group []CIJob) (findings, lane []string) {
+	jobs := latest(group)
+	compared := 0
+	for _, r := range local.Steps {
+		if r.Index < 0 || (r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion)) || r.Status == run.StepNotApplicable {
+			continue
+		}
+		job, onCI := jobs[r.Job]
+		name := fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, ciNumber(job, r.Index))
+		if r.Status == run.StepIncomplete {
+			findings = append(findings, fmt.Sprintf("%s: UNKNOWN: the local run could not complete it (%s)", name, r.Reason))
+			continue
+		}
+		var ci CIStep
+		found := false
+		for _, s := range job.Steps {
+			if s.Number == ciNumber(job, r.Index) {
+				ci, found = s, true
+			}
+		}
+		switch {
+		case !onCI || !found:
+			findings = append(findings, fmt.Sprintf("%s: the merge group's run holds no such step", name))
+			continue
+		case !sameStep(r, ci):
+			findings = append(findings, fmt.Sprintf("%s: the merge group's record names step %d %q, not this step", name, ci.Number, ci.Name))
+			continue
+		case stoppedBefore(job, ci):
+			continue
+		case !ci.ran():
+			findings = append(findings, fmt.Sprintf("%s: the local run ran it and the merge group did not (%s)", name, ci.Conclusion))
+			continue
+		}
+		compared++
+		findings = append(findings, verdictFinding(name, r, ci)...)
+		if r.SelectedBy == "lane" {
+			lane = append(lane, name)
+		}
+	}
+	if compared == 0 {
+		findings = append(findings, "UNKNOWN: no step of the local run was held to the merge group's record, so nothing was compared")
+	}
+	return findings, lane
+}

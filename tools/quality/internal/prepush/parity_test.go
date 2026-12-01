@@ -108,3 +108,28 @@ func TestAFullRunOfAnotherTreeIsNotCompared(t *testing.T) {
 		t.Fatalf("a full run of another tree: %v", got)
 	}
 }
+
+// A merge group's run runs every check, the ones CI holds back on a pull request among them, so a
+// local run of the group's own head holds each check that ran here to the group's verdict, and
+// names the lane-only checks it compared.
+func TestCompareWithMergeGroup(t *testing.T) {
+	group := []CIJob{ciJob("test / test", 1,
+		CIStep{Number: 1, Name: "Set up job", Conclusion: "success"},
+		CIStep{Number: 2, Name: "Test the notices", Conclusion: "success"},
+		CIStep{Number: 3, Name: "Test the checker", Conclusion: "failure"},
+		CIStep{Number: 4, Name: "Test the docs", Conclusion: "skipped"})}
+	agree := local(localCheck("test / test", "Test the notices", 0, run.StepPassed, "lane"), localCheck("test / test", "Test the checker", 1, run.StepFailed, "ci"))
+	findings, lane := CompareWithMergeGroup(agree, group)
+	if len(findings) != 0 || len(lane) != 1 || !strings.Contains(lane[0], "Test the notices") {
+		t.Fatalf("agreeing runs: findings %v, lane %v", findings, lane)
+	}
+	for name, l := range map[string]run.CIResult{
+		"a verdict that differs":          local(localCheck("test / test", "Test the notices", 0, run.StepFailed, "lane")),
+		"a check the group did not run":   local(localCheck("test / test", "Test the docs", 2, run.StepPassed, "lane")),
+		"a check the local run left open": local(localCheck("test / test", "Test the notices", 0, run.StepIncomplete, "lane")),
+	} {
+		if got, _ := CompareWithMergeGroup(l, group); len(got) == 0 {
+			t.Errorf("%s: no finding", name)
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/fetch"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
@@ -31,6 +32,12 @@ func TestMain(m *testing.M) {
 	}
 	if code, ok := ShimMain(os.Args, os.Stdout, os.Stderr); ok {
 		os.Exit(code)
+	}
+	// Run as a step of an outer prepush run (the tools module's own test step), the package's
+	// tests write nothing into that run's files: a shim a test refuses on purpose would otherwise
+	// make the outer step incomplete.
+	for _, name := range []string{run.IncompleteFile, run.RunIncompleteFile, MissingEnv, gitx.RunTokenEnv} {
+		os.Unsetenv(name)
 	}
 	state, err := os.MkdirTemp("", "prepush-state-")
 	if err != nil {

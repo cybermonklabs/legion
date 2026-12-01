@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,8 +58,12 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	if err := ghJSON(ctx, gh, "repos/"+repo+"/actions/runs/"+strconv.FormatInt(id, 10), &meta); err != nil {
 		t.Fatal(err)
 	}
+	if meta.Event == "merge_group" {
+		mergeGroupParity(t, ctx, gh, repo, id, meta.HeadSHA, meta.HeadBranch)
+		return
+	}
 	if meta.Event != "pull_request" {
-		t.Fatalf("run %d is a %s run; the driver compares a pull request's", id, meta.Event)
+		t.Fatalf("run %d is a %s run; the driver compares a pull request's or a merge group's", id, meta.Event)
 	}
 	base := "main"
 	if len(meta.Pulls) > 0 {
@@ -246,4 +251,65 @@ func pickFlip(res run.CIResult) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// mergeGroupParity holds prepush to a merge group's run: it runs the command on the group's own
+// head merged into the group's base (the head's parent), whose tree is the group's by
+// construction, and compares every check that ran here with the group's verdicts, the lane-only
+// ones among them (CompareWithMergeGroup). A head GitHub no longer serves is UNKNOWN.
+func mergeGroupParity(t *testing.T, ctx context.Context, gh, repo string, id int64, head, branch string) {
+	m := regexp.MustCompile(`^gh-readonly-queue/([^/]+)/pr-([0-9]+)-[0-9a-f]{40}$`).FindStringSubmatch(branch)
+	if m == nil {
+		t.Fatalf("run %d's branch %q is no merge queue branch", id, branch)
+	}
+	base := m[1]
+	jobs, err := ReadRunJobs(ctx, gh, repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var load func(context.Context, string) (run.CIPlan, error)
+	var unclassified []string
+	if os.Getenv("QUALITY_PARITY_OVERLAY") == "1" {
+		marked, err := Load(ctx, repoRoot(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		load = overlayLoader(marked, &unclassified)
+	}
+	dir := filepath.Join(t.TempDir(), "legion")
+	testgit.Git(t, filepath.Dir(dir), "clone", "-q", "--no-checkout", "--filter=blob:none", "https://github.com/"+repo, dir)
+	if out, err := exec.Command("git", "-C", dir, "fetch", "-q", "origin", head).CombinedOutput(); err != nil {
+		t.Fatalf("UNKNOWN: GitHub no longer serves the merge group's head %s: %v %s", head, err, out)
+	}
+	testgit.Git(t, dir, "checkout", "-q", "-B", "pr-"+m[2], head)
+	target := strings.TrimSpace(testgit.Git(t, dir, "rev-parse", head+"^1"))
+	var stdout, stderr bytes.Buffer
+	res, err := Run(ctx, Options{Repo: dir, Target: base, targetCommit: target, GH: gh, load: load}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("prepush: %v\n%s", err, stderr.String())
+	}
+	tree := strings.TrimSpace(testgit.Git(t, dir, "rev-parse", head+"^{tree}"))
+	if res.Selection.TreeID != tree {
+		t.Fatalf("the local run checked the tree %s, and the merge group %s", res.Selection.TreeID, tree)
+	}
+	findings, lane := CompareWithMergeGroup(res, jobs)
+	findings = append(findings, unclassifiedFindings(unclassified)...)
+	if out := os.Getenv("QUALITY_PARITY_OUT"); out != "" {
+		if err := os.MkdirAll(out, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.MarshalIndent(res, "", "  ")
+		for name, data := range map[string][]byte{"local.json": raw, "ci-jobs.json": evidence(id, jobs), "findings.txt": []byte(strings.Join(findings, "\n") + "\n"), "lane-compared.txt": []byte(strings.Join(lane, "\n") + "\n")} {
+			if err := os.WriteFile(filepath.Join(out, name), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.CopyFS(filepath.Join(out, "logs"), os.DirFS(res.Logs)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range findings {
+		t.Errorf("parity: %s", f)
+	}
+	t.Logf("merge group run %d (head %s on %s): %d lane-only checks compared: %s", id, head, target, len(lane), strings.Join(lane, "; "))
 }
