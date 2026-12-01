@@ -159,6 +159,13 @@ type outbox struct {
 	// makes is written from. Set by attach after newOutbox; a test that builds the outbox by hand
 	// leaves it nil, and the fact then carries no read, so its correction writes nothing.
 	prepareHandover func(context.Context, intake.Handover) (intake.Handover, error)
+	// updatePushes answers, for each role of an issue, where it pushes at an update round's ask
+	// (supervise.UpdatePush): the sweep's own read (supervision.updatePushes), which the workflow
+	// sets where it attaches. updateAsk reads it again before it publishes an ask, so an ask is
+	// published only while the role's push is the one the ask names. nil, in a test that builds
+	// the outbox by hand, reads the zero push for every role, as the sweep of a deployment with no
+	// workflow does.
+	updatePushes func(ctx context.Context, issue string) (map[claim.Role]supervise.UpdatePush, error)
 	// now is the moment a row is listed, claimed, renewed and retried at; clock arms the lanes'
 	// timers — the sweep's, a lane's wait for its next due row, a running row's lease renewal.
 	// Both are the wall clock in production, and a test holds both still (heldClock). A test that
@@ -1112,16 +1119,26 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishRoleHolders(ctx, value)
 	case record.StepRecord:
 		// A step record carrying a rating is the rating a retro gave the plan, which Dispatch
-		// takes on the record's rating route alone (publishStepRating). One naming the experiment
-		// and the variant of its issue sends them after that write, on the record's experiment
-		// route alone (publishStepExperiment), so a Dispatch older than that route takes the
-		// record and only the variant waits.
+		// takes on the record's rating route alone (publishStepRating). One naming a commit or a
+		// fix's check sends them after that write, on the record's commits route alone
+		// (publishStepCommits), and one naming the experiment and the variant of its issue sends
+		// them after those, on the record's experiment route alone (publishStepExperiment), so a
+		// Dispatch older than either route takes the record and only the commits or the variant
+		// wait.
 		publish := r.publishStepRecord
 		if value.PlanRating != nil {
 			publish = r.publishStepRating
 		}
-		if err := publish(ctx, row, value); err != nil || value.StepExperiment == nil {
+		if err := publish(ctx, row, value); err != nil {
 			return err
+		}
+		if commits, named := stepCommitsOf(value); named {
+			if err := r.publishStepCommits(ctx, row, value, commits); err != nil {
+				return err
+			}
+		}
+		if value.StepExperiment == nil {
+			return nil
 		}
 		return r.publishStepExperiment(ctx, row, value)
 	case record.PlanRecord:
@@ -1154,6 +1171,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeForwardMessage(ctx, row, value)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
+	case record.CINews:
+		return r.ciNews(ctx, row, value)
 	default:
 		return fmt.Errorf("outbox row %d: no executor for %T", row.ID, payload)
 	}
