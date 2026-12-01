@@ -107,6 +107,7 @@ export function IssueHeader({
   const header = useRef<HTMLElement | null>(null);
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
   useIssuePalette({
+    header,
     isClosed,
     priorityWrite,
     requestStatus: writes.requestStatus,

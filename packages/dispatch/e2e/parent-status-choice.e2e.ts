@@ -1,6 +1,8 @@
 import type { Issue, StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { statusText } from "../web/src/features/project/board-model";
 import { placeNotKeptMessage } from "../web/src/features/project/board-moves";
 import { STOPPED_WRITE_WORDS } from "../web/src/features/writes/write-words";
@@ -14,6 +16,7 @@ import {
 } from "./api";
 import { mouseDrag } from "./board-drag";
 import { listTrigger, pickFromList } from "./filters";
+import { gotoIssue } from "./issue-page";
 import { type KeyedWrite, keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { goOffline, stopOfflineWrite } from "./offline-writes";
@@ -1173,6 +1176,34 @@ async function openIssuePage(page: Page, issue: Issue): Promise<void> {
   await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
 }
 
+/** The new issue page's Issue actions control, which opens its one group of actions. The header
+ *  it stands in holds the status select and the question a status write of either asks
+ *  (`features/issue-page/IssueHeader.tsx`). */
+function issueActions(page: Page): Locator {
+  return page.getByTestId("issue-header").getByRole("button", {
+    exact: true,
+    name: CONTROL_LABELS.issue_actions,
+  });
+}
+
+/** Opens `issue`'s new page at the address that draws it for a reader who has not turned it on
+ *  (`?issue_page=new`), drawn far enough for the header's controls to be there. */
+async function openNewIssuePage(page: Page, issue: Issue): Promise<void> {
+  await gotoIssue(page, `/issues/${issue.key}?issue_page=new`);
+  await expect(issueActions(page)).toBeVisible();
+}
+
+/** Opens the new page's Issue actions group and presses the action `id` in it, as a reader does,
+ *  and answers the group's own control. The group closes under that press and hands the focus to
+ *  that control before the action runs (`features/issue-page/IssueActionsMenu.tsx`), so the
+ *  question the action asks opens from it. */
+async function pressIssueAction(page: Page, id: "close" | "reopen"): Promise<Locator> {
+  const control = issueActions(page);
+  await control.click();
+  await page.locator(`button[data-issue-action="${id}"]`).click();
+  return control;
+}
+
 /** Runs the palette's row `label` on `page`: `$mod+k` opens the bar, the row's own words find it
  *  among the Actions, and Enter runs it. The bar gives the focus back to whatever held it as it
  *  opened and goes, and the row runs after that (`SearchPalette.tsx`). */
@@ -1201,6 +1232,9 @@ interface FocusRow {
   /** What opened the question, where the control itself did not: the row's title names it, so
    *  two rows that watch one control are told apart by what opened the question. */
   readonly openedBy?: string;
+  /** How the row loads the page it opens the question from, where that is not today's issue
+   *  page: the new page's own address (`openNewIssuePage`). */
+  readonly openPage?: (page: Page, opened: Issue) => Promise<void>;
   readonly seed: (name: string) => Promise<Issue>;
   readonly timeout: number;
   readonly ways: readonly FocusWayOut[];
@@ -1229,7 +1263,10 @@ async function focusAfterWayOut(
   await expect(dialog).toBeVisible();
   await leaveQuestion(page, dialog, way, row.choice);
   await expect(dialog).toHaveCount(0);
-  await expect(control, `${wayOutSaid[way]}: the focus dropped onto the page's body`).toBeFocused();
+  await expect(
+    control,
+    `${wayOutSaid[way]}: the focus did not come back to ${row.control}`
+  ).toBeFocused();
 }
 
 /** A done child under a done parent: reopening the child is a move Dispatch's rule stops, since
@@ -1349,6 +1386,119 @@ const FOCUS_ROWS: readonly FocusRow[] = [
     timeout: 150_000,
     ways: WAYS_OUT,
   },
+  // The new page's status select is held while the question is checking, asking and writing:
+  // only a closed issue disables it (`features/issue-page/IssuePropertiesRow.tsx`), since the
+  // browser takes the focus off a control that turns disabled. So the pick leaves the focus on
+  // the select, and the question gives it back there at every way out. The focus assertion fails
+  // for each way out where the select disables itself under the pick: the question then opens
+  // from the page's body, and the header's keeper lands the reader on Issue actions
+  // (`HEADER_FOCUS_FALLBACKS`, `features/issue-page/IssueHeader.tsx`) rather than on the select.
+  // The row seeds one tree of four issues for the two ways out that write nothing, and one for
+  // each of the other three, whose chosen change it holds.
+  {
+    choice: choiceLabel.include_children,
+    control: "the new page's status select",
+    open: async (page, opened) => {
+      const control = page.getByTestId("issue-header").getByRole("combobox", {
+        exact: true,
+        name: PROPERTY_LABELS.status,
+      });
+      await control.focus();
+      await control.selectOption("backlog");
+      return { control, dialog: question(page, opened.key, "backlog") };
+    },
+    openPage: openNewIssuePage,
+    seed: async (name) => (await seedTree(`Pick ${name}`)).parent,
+    timeout: 150_000,
+    ways: WAYS_OUT,
+  },
+  // Close issue stands in the new page's one group of actions, which closes under the press and
+  // hands the focus to its own control, Issue actions, before the action runs
+  // (`features/issue-page/IssueActionsMenu.tsx`): the pressed action is hidden with the closed
+  // group, so Issue actions is the control the question opens from and gives the focus back to
+  // at every way out. Where the question gives it back to nothing, the header's keeper lands the
+  // reader on that same control (`HEADER_FOCUS_FALLBACKS`,
+  // `features/issue-page/IssueHeader.tsx`), save after a press on the backdrop, which is the
+  // reader putting the focus on the page and no loss the keeper owes them. The focus assertion
+  // fails for each way out where the question leaves the focus on the page's body. The row seeds
+  // one tree of four issues for the two ways out that write nothing, and one for each of the
+  // other three, whose chosen change it holds.
+  {
+    choice: choiceLabel.include_children,
+    control: "the new page's Issue actions",
+    open: async (page, opened) => ({
+      control: await pressIssueAction(page, "close"),
+      dialog: question(page, opened.key, "done"),
+    }),
+    openedBy: "the new page's Issue actions Close issue",
+    openPage: openNewIssuePage,
+    seed: async (name) => (await seedTree(`Group ${name}`)).parent,
+    timeout: 150_000,
+    ways: WAYS_OUT,
+  },
+  // Reopen into Backlog, the closed issue's one way back, stands in the same group and is
+  // pressed the same way, and the question a reopen asks - its parent is done, and would be left
+  // done over an open child - gives the focus back to Issue actions at every way out. The focus
+  // assertion fails for each way out where the question leaves the focus on the page's body. The
+  // row seeds one closed issue under a done parent for the two ways out that write nothing, and
+  // one for each of the other three, whose chosen change it holds.
+  {
+    choice: choiceLabel.include_parent,
+    control: "the new page's Issue actions",
+    open: async (page, opened) => ({
+      control: await pressIssueAction(page, "reopen"),
+      dialog: question(page, opened.key, "backlog"),
+    }),
+    openedBy: "the new page's Issue actions Reopen into Backlog",
+    openPage: openNewIssuePage,
+    seed: (name) => seedClosedUnderDone(`Back ${name}`),
+    timeout: 150_000,
+    ways: WAYS_OUT,
+  },
+  // The new page's palette Close issue row runs with the palette gone and the focus wherever the
+  // palette gave it back, which is nowhere at all where the reader opened the palette from the
+  // page itself. So the row hands the focus to the header's own control for that move before it
+  // asks (`openFromControl`, `moveControl`, `features/issue-page/useIssuePalette.ts`): the
+  // action's button while the Issue actions group is open, and the control that opens that
+  // group - which is where the group is shut, as it is here - and the question gives the focus
+  // back there at every way out. The focus assertion fails for each way out where the row asks
+  // with the focus still on the body: the question records no opener then and leaves the reader
+  // on the page's body. The header's keeper does not stand in for the hand-off, since it leaves
+  // a focus the reader's own press put on the page (`pressedOntoPage`, `focus-keeper.ts`) and a
+  // press on the backdrop is one. The row seeds one tree of four issues for the two ways out
+  // that write nothing, and one for each of the other three, whose chosen change it holds.
+  {
+    choice: choiceLabel.include_children,
+    control: "the new page's Issue actions",
+    open: async (page, opened) => {
+      await runPaletteRow(page, "Close issue");
+      return { control: issueActions(page), dialog: question(page, opened.key, "done") };
+    },
+    openedBy: "the new page's palette Close issue",
+    openPage: openNewIssuePage,
+    seed: async (name) => (await seedTree(`Bar ${name}`)).parent,
+    timeout: 150_000,
+    ways: WAYS_OUT,
+  },
+  // The new page's palette Reopen issue row, the same way: it hands the focus to the control
+  // that opens the Issue actions group, where Reopen into Backlog stands, before it asks the
+  // question its parent being done raises. The focus assertion fails for each way out where the
+  // row asks with the focus on the page's body. The row seeds one closed issue under a done
+  // parent for the two ways out that write nothing, and one for each of the other three, whose
+  // chosen change it holds.
+  {
+    choice: choiceLabel.include_parent,
+    control: "the new page's Issue actions",
+    open: async (page, opened) => {
+      await runPaletteRow(page, "Reopen issue");
+      return { control: issueActions(page), dialog: question(page, opened.key, "backlog") };
+    },
+    openedBy: "the new page's palette Reopen issue",
+    openPage: openNewIssuePage,
+    seed: (name) => seedClosedUnderDone(`Band ${name}`),
+    timeout: 150_000,
+    ways: WAYS_OUT,
+  },
 ];
 
 for (const row of FOCUS_ROWS) {
@@ -1366,7 +1516,7 @@ for (const row of FOCUS_ROWS) {
       // issue and the page as they were: they share one seeding and one load, and the second of
       // them opens the question again on that issue.
       const kept = await row.seed("kept");
-      await openIssuePage(page, kept);
+      await (row.openPage ?? openIssuePage)(page, kept);
       for (const way of row.ways.filter((each) => !leavesChangeOut(each))) {
         await focusAfterWayOut(page, row, way, kept);
       }
@@ -1375,7 +1525,7 @@ for (const row of FOCUS_ROWS) {
       for (const way of row.ways.filter(leavesChangeOut)) {
         const opened = await row.seed(way);
         const change = await holdChosenChange(page, opened.key);
-        await openIssuePage(page, opened);
+        await (row.openPage ?? openIssuePage)(page, opened);
         await focusAfterWayOut(page, row, way, opened);
         change.land();
         await change.release();
@@ -1430,3 +1580,159 @@ test("parent-status-choice: Close while a change chosen from the palette's Close
     await context.close();
   }
 });
+
+/** One board focus row: what made the move the rule's question stopped, the board it was made
+ *  on, and the row's budget, which holds its whole run of the ways out. Each row moves a card
+ *  from Todo to Backlog, a move Dispatch's rule stops while an issue under that card is in
+ *  work. */
+interface BoardFocusRow {
+  /** Whether the board is drawn with Show lanes on: the drop by pointer aims at a cell of the
+   *  P0 lane, and the move by key is made on the flat board. */
+  readonly lanes: boolean;
+  /** What made the move, as the row's title names it. */
+  readonly made: string;
+  /** Moves `card`, the card of the seeded parent, into Backlog. */
+  readonly move: (page: Page, card: Locator) => Promise<void>;
+  /** The one word the row's seeded issues are named for. Dispatch refuses a create whose title
+   *  shares four terms with an issue of the project as a possible duplicate, so each way out's
+   *  tree is told from the others by this word and the way's own, and by nothing longer. */
+  readonly seeded: string;
+  readonly timeout: number;
+}
+
+/** The title `row` runs under: what made the move whose question the ways out close, and the
+ *  card every one of them gives the focus back to. */
+function boardFocusRowTitle(row: BoardFocusRow): string {
+  return `parent-status-choice: every way out of the question ${row.made} opened gives the focus back to the card`;
+}
+
+/** A parent in Todo with open issues two levels under it, named for `name`: one move of that
+ *  parent to Backlog - dropped into a Backlog cell, or moved there by the board's own key - is a
+ *  move Dispatch's rule stops, since a child of it is in work. */
+async function seedBoardTree(name: string): Promise<Issue> {
+  const tree = await seedTree(name);
+  await patchIssue(tree.parent.key, { status: "todo" });
+  return tree.parent;
+}
+
+/** Opens CORE's board, with the lanes on where the row is drawn with them. The board keeps the
+ *  reader's choice of lanes (`project.board-lanes`, `features/project/ProjectPage.tsx`), so a
+ *  later load of it draws them on already and its one control reads Hide lanes. */
+async function openBoard(page: Page, lanes: boolean): Promise<void> {
+  await page.goto("/projects/CORE");
+  await page.getByRole("button", { exact: true, name: "Board" }).click();
+  if (!lanes) return;
+  const show = page.getByRole("button", { exact: true, name: "Show lanes" });
+  const hide = page.getByRole("button", { exact: true, name: "Hide lanes" });
+  await expect(show.or(hide)).toBeVisible();
+  if (await show.isVisible()) {
+    await show.click();
+  }
+  await expect(hide).toBeVisible();
+}
+
+/**
+ * One way out, on a board already drawn: `row.move` moves `opened`'s card to Backlog, which asks
+ * the question, and `way` closes it. Asserts that the focus is back in the card the reader
+ * moved - on the card itself, or on a control inside it, which is where the press that moved it
+ * left the focus (`focusAfterMove`, `features/project/IssueBoard.tsx`) - and not on the page's
+ * body, which matches neither. That is what each board row below proves.
+ */
+async function boardFocusAfterWayOut(
+  page: Page,
+  row: BoardFocusRow,
+  way: FocusWayOut,
+  opened: Issue
+): Promise<void> {
+  const card = page.locator(`[data-board-card="${opened.key}"]`);
+  await expect(card).toBeVisible();
+  await row.move(page, card);
+  const dialog = question(page, opened.key, "backlog");
+  await expect(dialog).toBeVisible();
+  await leaveQuestion(page, dialog, way, choiceLabel.include_children);
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.locator(
+      `[data-board-card="${opened.key}"]:focus, [data-board-card="${opened.key}"] :focus`
+    ),
+    `${wayOutSaid[way]}: the focus did not come back to the card`
+  ).toHaveCount(1);
+}
+
+const BOARD_FOCUS_ROWS: readonly BoardFocusRow[] = [
+  // A card pressed with the mouse takes the focus as the press goes down - it is the drag's own
+  // activator and takes the focus like any other target (`IssueCard`, tabIndex -1) - so the drop
+  // is made with the focus in the card, and the question the rule's refusal raises opens from
+  // there and gives the focus back there at every way out. The card is drawn where it stood
+  // until a chosen change lands, so there is a card to come back to. The focus assertion fails
+  // for each way out where the question leaves the focus on the page's body: the board draws no
+  // keeper of its own, so nothing else would put the reader back in the card they moved, and
+  // the board's keys reach no card from the body.
+  {
+    lanes: true,
+    made: "a board drop by pointer",
+    move: (page, card) =>
+      mouseDrag(
+        page,
+        card,
+        page
+          .getByRole("region", { name: "P0 lane" })
+          .getByRole("region", { exact: true, name: "Backlog" })
+      ),
+    seeded: "Drag",
+    timeout: 240_000,
+  },
+  // The board's own keyboard move - `Shift+H`, the previous status - is made from the focused
+  // card, and the question opens from that card the same way. The focus assertion fails for each
+  // way out where the question leaves the focus on the page's body, from which the next
+  // `Shift+H` would move nothing.
+  {
+    lanes: false,
+    made: "a board move by key",
+    move: async (page, card) => {
+      await card.focus();
+      await page.keyboard.press("Shift+H");
+    },
+    seeded: "Keys",
+    timeout: 180_000,
+  },
+];
+
+for (const row of BOARD_FOCUS_ROWS) {
+  // SLOW(>=2s): one seeded tree of five issues for the ways out that write nothing and one for
+  // each way out that leaves a change going, each with a load of the board, the move's dry runs
+  // and every held change's landing.
+  test(boardFocusRowTitle(row), async ({ browser }) => {
+    test.setTimeout(row.timeout);
+    await createProject({ key: "CORE", name: "Core" });
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize({ width: 1920, height: 900 });
+      // The P0 lane is drawn for the issue in it, which the drop by pointer aims at.
+      if (row.lanes) {
+        const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
+        await patchIssue(anchor.key, { priority: 0, status: "todo" });
+      }
+      // Keep as it is and Cancel close the question before any choice, so the card is left where
+      // it stood and nothing is written: they share one seeding and one load of the board.
+      const kept = await seedBoardTree(`${row.seeded} kept`);
+      await openBoard(page, row.lanes);
+      for (const way of WAYS_OUT.filter((each) => !leavesChangeOut(each))) {
+        await boardFocusAfterWayOut(page, row, way, kept);
+      }
+      // Escape, the backdrop and Close leave the chosen change going, and it writes the issues,
+      // so each takes a tree of its own, that change held at the route, and a load of the board.
+      for (const way of WAYS_OUT.filter(leavesChangeOut)) {
+        const opened = await seedBoardTree(`${row.seeded} ${way}`);
+        const change = await holdChosenChange(page, opened.key);
+        await openBoard(page, row.lanes);
+        await boardFocusAfterWayOut(page, row, way, opened);
+        change.land();
+        await change.release();
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}

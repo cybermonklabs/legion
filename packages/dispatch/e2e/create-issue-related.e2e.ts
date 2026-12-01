@@ -262,6 +262,78 @@ test("a create that lands after its dialog closed opens its issue and leaves the
   }
 });
 
+/** Every way out the create dialog offers while a create is out: it draws no Close, so the
+ *  reader leaves it by Cancel, by Escape or by the backdrop (`CreateIssueDialog.tsx`). */
+const CREATE_WAYS_OUT = ["cancel", "escape", "backdrop"] as const;
+
+/** What each way out is called in the row's message, so a failure says which one dropped the
+ *  focus. */
+const createWayOutSaid: Readonly<Record<(typeof CREATE_WAYS_OUT)[number], string>> = {
+  backdrop: "the backdrop while the create is out",
+  cancel: "Cancel while the create is out",
+  escape: "Escape while the create is out",
+};
+
+// The new issue page draws an icon rail in place of the sidebar, and the rail's foot control,
+// Open navigation, opens the whole navigation over the page; New issue stands in that
+// navigation, and pressing it closes the navigation and opens the create dialog in one handler
+// (`app.tsx`). The control the dialog opened from goes with the navigation, so the dialog takes
+// over what the navigation was to give the focus back to (`handOverFocus`,
+// `features/shell/useDialog.ts`): Open navigation, the one control of the rail that leads back
+// to New issue. Here the reader presses Create with the create held at the route and leaves the
+// dialog each way it offers while that create is out, and each time the focus is back on Open
+// navigation. The focus assertion fails where a dialog opened as another closed leaves the
+// reader on the page's body.
+// SLOW(>=2s): an issue written, a sign-in, one load of its new page, and three creates held at
+// the route until the row lets them through.
+test("every way out of the New issue dialog opened from the issue page's rail while the create is out gives the focus back to the rail's Open navigation", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "The rail opens a create" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    // Wide enough for the frame to draw its icon rail rather than the shell's own bar.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Every create waits at the route, so each way out is taken with one still out.
+    const creates = await holdPosts(page, "**/api/v1/issues");
+    await page.goto(`/issues/${issue.key}?issue_page=new`);
+    await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
+    const rail = page.getByRole("button", { exact: true, name: "Open navigation" });
+    const dialog = page.getByRole("dialog", { name: "Create issue" });
+    for (const way of CREATE_WAYS_OUT) {
+      await rail.click();
+      await page
+        .getByRole("dialog", { name: "Navigation" })
+        .getByRole("button", { name: "New issue" })
+        .click();
+      const title = dialog.getByRole("textbox", { name: "Title" });
+      await expect(title).toBeFocused();
+      await title.fill(`Held create, left by ${way}`);
+      await dialog.getByRole("button", { exact: true, name: "Create" }).click();
+      await expect(dialog.getByRole("button", { exact: true, name: "Creating…" })).toBeVisible();
+      if (way === "cancel") {
+        await dialog.getByRole("button", { exact: true, name: "Cancel" }).click();
+      } else if (way === "escape") {
+        await page.keyboard.press("Escape");
+      } else {
+        await page.locator("div.fixed.inset-0.z-40").click({ position: { x: 4, y: 4 } });
+      }
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        rail,
+        `${createWayOutSaid[way]}: the focus did not come back to the rail's Open navigation`
+      ).toBeFocused();
+    }
+    expect(creates.posts()).toBe(CREATE_WAYS_OUT.length);
+    creates.release();
+    await creates.settled();
+  } finally {
+    await context.close();
+  }
+});
+
 // An issue Dispatch made once its create dialog had closed, with its answer lost: the create
 // reaches Dispatch, which makes the issue, and the page is answered as Dispatch answers a repeat
 // of a write it made and lost the answer to (`409 KEY_COMMITTED`). The shell's status corner says

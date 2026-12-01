@@ -1,5 +1,24 @@
+import type { RefObject } from "react";
+
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useKeymap } from "../shell/keymap";
+import { openFromControl } from "../shell/useDialog";
+import { CONTROL_LABELS } from "./page-words";
+import { firstUsable } from "./usable-control";
+
+/** The header's control for `action`, which the palette's row for the same move hands the focus
+ *  to before it asks: the action's own button in the Issue actions group while that group is
+ *  open, else the control that opens the group, since the group is hidden while it is shut and
+ *  a hidden control takes no press (`firstUsable`, `usable-control.ts`). */
+function moveControl(
+  header: HTMLElement | null,
+  action: "close" | "reopen"
+): HTMLElement | undefined {
+  return firstUsable(
+    header?.querySelector<HTMLElement>(`button[data-issue-action="${action}"]`),
+    header?.querySelector<HTMLElement>(`button[aria-label="${CONTROL_LABELS.issue_actions}"]`)
+  );
+}
 
 /**
  * The issue actions that are reachable from the command palette alone (`$mod+k`): closing and
@@ -7,15 +26,26 @@ import { useKeymap } from "../shell/keymap";
  * palette and `0`-`3`. Each row runs the same handler and carries the same guard as the control
  * the identity block draws, so a row is offered exactly while that control would take a click.
  *
+ * Closing and reopening ask the rule's question, and each hands the focus to the header's own
+ * control for that move first (`openFromControl`, `moveControl`). The palette gives the focus
+ * back to whatever held it as it opened and goes, and runs the row after that, so a row the
+ * reader reached from the page itself runs with the focus on no control: the question would
+ * record no opener and give the focus back to the page's body at every way out. The header's
+ * keeper does not cover that: it leaves a focus the reader's own press put on the page
+ * (`pressedOntoPage`, `focus-keeper.ts`), and a press on the question's backdrop is one.
+ *
  * It registers into the `issue` scope the view row pushes (`useIssueKeymap.ts`); it never
  * pushes one of its own.
  */
 export function useIssuePalette({
+  header,
   isClosed,
   priorityWrite,
   requestStatus,
   saving,
 }: {
+  /** The header the rows' controls stand in, which `moveControl` reads them from. */
+  header: RefObject<HTMLElement | null>;
   isClosed: boolean;
   priorityWrite: IssuePriorityWrite;
   /** The header's Close and Reopen (`IssueHeaderWrites.requestStatus`), which ask the rule's
@@ -30,14 +60,15 @@ export function useIssuePalette({
       id: "close",
       keys: [],
       label: "Close issue",
-      run: () => requestStatus("done"),
+      run: () => openFromControl(moveControl(header.current, "close"), () => requestStatus("done")),
       when: () => !isClosed && !saving,
     },
     {
       id: "reopen",
       keys: [],
       label: "Reopen issue",
-      run: () => requestStatus("backlog"),
+      run: () =>
+        openFromControl(moveControl(header.current, "reopen"), () => requestStatus("backlog")),
       when: () => isClosed && !saving,
     },
     ...([0, 1, 2, 3] as const).map((level) => ({
