@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // project is the Dispatch project of every issue the program publishes for. Its claim project
@@ -81,13 +82,13 @@ func main() {
 		}
 		token = read
 	}
-	topic, message, payload, key, err := ownerStep(*issue, *row, *taskBytes, *deliveryMode)
+	topic, message, payload, urgency, key, err := ownerStep(*issue, *row, *taskBytes, *deliveryMode)
 	if err != nil {
 		fail(err)
 	}
 	seen := &recorder{next: http.DefaultTransport, host: *host}
 	http.DefaultTransport = seen
-	_, publishErr := notify.New(*listener, token).Publish(context.Background(), topic, message, payload, key)
+	_, publishErr := notify.New(*listener, token).Publish(context.Background(), topic, message, payload, urgency, key)
 	exchanged, err := seen.one()
 	if err != nil {
 		fail(fmt.Errorf("%s: %w (Publish answered %v)", *answer, err, publishErr))
@@ -116,11 +117,12 @@ func ownerRole(issue string) (claim.Token, error) {
 // ownerStep is the owner-step notice of issue's acceptance as the daemon's outbox publishes it
 // (deliverNotice in internal/daemon/outbox.go): its topic is the role of the issue's owner
 // (ownerRole), its message the notice's summary, its payload the notice as Published gives it,
-// and its key the outbox row's.
-func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (topic, message string, payload any, key string, err error) {
+// its urgency the one the outbox gives the notice's reader, the architect (the daemon's
+// noticeUrgency), and its key the outbox row's.
+func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (topic, message string, payload any, urgency texts.Urgency, key string, err error) {
 	owner, err := ownerRole(issue)
 	if err != nil {
-		return "", "", nil, "", err
+		return "", "", nil, "", "", err
 	}
 	task := "Accept " + issue + ": read the pull request's checks against the issue's verification, then sign off or ask for changes."
 	if taskBytes > len(task) {
@@ -140,19 +142,20 @@ func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (top
 		// packages/envoy/cmd/listener/api.go); a notice carries none of its own.
 		encoded, err := json.Marshal(notice)
 		if err != nil {
-			return "", "", nil, "", err
+			return "", "", nil, "", "", err
 		}
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(encoded, &fields); err != nil {
-			return "", "", nil, "", err
+			return "", "", nil, "", "", err
 		}
 		fields["delivery"], err = json.Marshal(map[string]string{"mode": deliveryMode})
 		if err != nil {
-			return "", "", nil, "", err
+			return "", "", nil, "", "", err
 		}
 		payload = fields
 	}
-	return notify.RoleTopicPrefix + string(owner), string(notice.Kind) + " on " + issue, payload, key, nil
+	urgency = texts.UrgencyOf(notice.Kind, claim.RoleArchitect, texts.Variant{Role: notice.Role, Phase: notice.Phase})
+	return notify.RoleTopicPrefix + string(owner), string(notice.Kind) + " on " + issue, payload, urgency, key, nil
 }
 
 // recorder is the program's own http.RoundTripper: it hands each request to next, with the Host
