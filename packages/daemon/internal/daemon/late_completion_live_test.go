@@ -807,8 +807,8 @@ func (r *lateCompletionLive) serveGitHub() {
 		t: r.t, key: r.key, number: r.number, base: "main", sha: r.head, mergeState: "clean",
 		also: map[string]any{"/pulls": []any{map[string]any{
 			"number": r.number, "state": "open",
-			"base": map[string]string{"ref": "main"},
-			"head": map[string]string{"ref": branch, "sha": r.head},
+			"base": map[string]any{"ref": "main", "repo": map[string]string{"full_name": liveRepo}},
+			"head": map[string]any{"ref": branch, "sha": r.head, "repo": map[string]string{"full_name": liveRepo}},
 		}}},
 	}
 	r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: r.github.ServeHTTP})

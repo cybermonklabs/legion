@@ -268,8 +268,20 @@ type Deps struct {
 	// (takeoverRetry), the related-item check's allowance
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout) and the time
 	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's
-	// clock too. Every bound this package puts on a listener lookup runs on it, as the listener
-	// client's own window does. Nil, which every deployment leaves it, is clock.Real(), for a
+	// clock too. This clock also runs the keyed run bound (keyedHandlerLimit), the ticker for
+	// lease renewals (keyedLeaseRenewal, renewRequestKeyLease), and the slow-write hook's delay
+	// (waitSlowWrite). It runs the related-item check's meaning deadline (relatedMeaningAllowance)
+	// and cross-project grace (crossProjectGrace), its record and retry bounds
+	// (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
+	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
+	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
+	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
+	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
+	// Clock's now (recordDeploy, which both call), and each route that takes an
+	// agent-state cutoff - a Clear, a read mark or a dismissal mark: the agent-state write and an
+	// agent mark under /api/v2, the Inbox's read and dismissal, a thread's read mark, and the
+	// /api/v2 thread and Inbox marks - judges it against Clock's now plus agentStateCutoffSkew
+	// (parseAgentStateCutoff). Nil, which every deployment leaves it, is clock.Real(), for a
 	// server Register builds and for one built directly alike (server.clock); a test passes a
 	// clocktest.Fake and moves it.
 	Clock clock.Clock
@@ -396,8 +408,8 @@ type DepsInput struct {
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
-	// Clock is the clock the API's timers and the listener client's window run on; see
-	// Deps.Clock. Nil is clock.Real().
+	// Clock is the clock the API's timers and the listener client's window run on, and the deploy
+	// routes' and every agent-state cutoff's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
@@ -638,6 +650,13 @@ type server struct {
 	// just before the try's bound begins, so a test may block in it to hold the start of a lookup
 	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost does).
 	mentionLookupBound func(target string) time.Duration
+	// processLiveWindow overrides the live window the CI reconcile passes routes judge a pass's
+	// process by (ciPassLiveWindow); zero, which every server the deployment builds leaves it,
+	// means processes.LiveWindow. Only a test sets it (testServerOptions' processLiveWindow): a
+	// case that reads a pass as running gives it a window past any run, and a case that reads a
+	// killed process's pass a window shorter than that process's heartbeat's age. A test that
+	// wrote processes.LiveWindow instead would change the window under every test beside it.
+	processLiveWindow time.Duration
 	// rosters is how this process reads and refreshes the stored listener answer every process's
 	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
 	// register gives it non-zero TTLs.
@@ -693,12 +712,13 @@ type server struct {
 	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
 	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
 	detached backgroundWork
-	// requestKeyLease, requestKeyRenewal and requestKeyRunLimit replace a keyed request's lease
-	// (IdempotencyLease, a minute), how often a running handler renews it (keyedLeaseRenewal) and
-	// how long a handler runs (keyedHandlerLimit); zero, which every server the deployment builds
-	// leaves them, keeps those. Only a test sets them, so a handler that outlives its lease or its
-	// limit is the test's choice rather than minutes of wall clock.
-	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
+	// requestKeyRenewal and requestKeyRunLimit replace how often a running handler renews its key's
+	// lease (keyedLeaseRenewal) and how long a handler runs (keyedHandlerLimit); zero, which every
+	// server the deployment builds leaves them, keeps those. Both timers run on the server's clock
+	// (Deps.Clock), so a test that needs a renewal or the bound moves that clock. Only a test sets
+	// these: one that ages a lease in the database itself sets the renewal past the run, so no
+	// renewal lands between its aging and the read it makes.
+	requestKeyRenewal, requestKeyRunLimit time.Duration
 	// messageClaimLapse replaces the lapse of a sender's claim on a targeted message's delivery
 	// attempt (model.DeliveryClaimLapse, a minute), which every read of a message_deliveries claim
 	// in this package judges it by (messageClaimFreeSQL) and the delivery sweep waits an attempt
@@ -1040,10 +1060,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if refused := readClassRefusals(routes); len(refused) > 0 {
 		// A GET route with no class is one nobody has read for what it writes, a GET route stating
 		// no as_of kind is one nobody has decided an as_of for, a route that is not a GET stating
-		// one would open a write to a token minted only to read, and an entry of v2ReadClasses that
-		// names no GET routeRow reads as though it classed a route that is not there, so the table
-		// is refused rather than mounted with a read-only token or an as_of served or refused by
-		// nothing anyone decided (routeDecl.Read, v2ReadClasses).
+		// one would open a write to a token minted only to read, so the table is refused rather
+		// than mounted with a read-only token or an as_of served or refused by nothing anyone
+		// decided (routeDecl.Read, routeRow.Read).
 		panic("api.Register: the route table's read class does not class every GET route exactly once with its as_of kind: " + strings.Join(refused, "; "))
 	}
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
@@ -1469,12 +1488,14 @@ func parseQueryInt(query url.Values, field string, min, max int) (value int, pre
 // parseQueryBool reads one query parameter as true or false, as parseQueryInt reads one as an
 // integer: present is false when the request carried no value the route reads, and a value that
 // is neither "true" nor "false" is present with valid false, so each route writes its own code
-// and message around it. The two routes that read such a parameter read it differently, and
-// both readings are carried here rather than either being changed: trim cuts the value's
-// surrounding whitespace before it is read, which search's ?keywords_only= does and GET
-// /api/v1/projects/{key}/related does not, and readFirst reads the parameter as url.Values.Get
-// does - the first value, however many were sent, and a blank one as no value at all - which
-// that related route does where search refuses a repeated or a blank one.
+// and message around it. Three handlers read such a parameter, in two ways: search's
+// ?keywords_only= (GET /api/v1/search and GET /api/v1/search/results), the ?keywords_only= of GET
+// /api/v1/projects/{key}/related, and the ?planned_or_rated= of GET /api/v1/projects/{key}/plans.
+// Both readings are carried here rather than either being changed: trim cuts the value's
+// surrounding whitespace before it is read, which search does and the related and plans routes do
+// not, and readFirst reads the parameter as url.Values.Get does - the first value, however many
+// were sent, and a blank one as no value at all - which the related and plans routes do where
+// search refuses a repeated or a blank one.
 func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
 	values, ok := query[field]
 	if !ok {
@@ -1904,7 +1925,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. register wraps every route
 // of the table in it, both versions' alike, with the mounted route, which carries all three: its
-// read class (apiRoute.Read: a route file's routeDecl.Read, a row's v2ReadClasses entry), whether
+// read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
 // a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
 // which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
 // applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
@@ -2073,7 +2094,7 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 
 // asOfGate is the one place a request's as_of query parameter is read: register wraps every row
 // of the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read
-// class (apiRoute.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
+// class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
 // It runs just inside the limited-token gate (refuseLimitedToken), which has resolved the caller
 // (resolvedCallerKey) and refused a read-only token on every row outside the read class, and
 // outside the row's scopes, the prefix layer, the stored-text check and the keyed layer.
@@ -2684,8 +2705,10 @@ func (s *server) publish(ctx context.Context, events ...model.Event) {
 	s.storeEventDisplayTrees(ctx, events)
 }
 
-// clock is the clock the server's timers run on: Deps.Clock, clock.Real() where that is nil, for
-// a server Register builds and for one built directly alike, so no server literal sets a clock.
+// clock is the clock the server's timers run on and the deploy routes and every route that judges
+// an agent-state cutoff read their now from (Deps.Clock names each): Deps.Clock, clock.Real()
+// where that is nil, for a server Register builds and for one built directly alike, so no server
+// literal sets a clock.
 func (s *server) clock() clock.Clock {
 	if s.deps.Clock != nil {
 		return s.deps.Clock

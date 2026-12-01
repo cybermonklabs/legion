@@ -8,9 +8,11 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# for crane, changie, gotestsum, elan and the Pulumi CLI the row is the pin itself, since
-# install-crane, install-changie, install-gotestsum, install-elan and install-pulumi hold no
-# version of their own and install the version this row names,
+# the crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
+# Their installers read the row and hold no version of their own.
+#
+# The other rows read their pins from these files:
+# .github/actions/install-model-tools/quint_bundles.py for Quint, its evaluator and Apalache,
 # `packages/daemon/docker/worker.Dockerfile#ARG MISE_VERSION` for mise,
 # `packages/daemon/docker/worker.Dockerfile#ARG JJ_TOOL` for jj,
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
@@ -299,9 +301,9 @@ tools:
   # to one literal; `mirror_from` is the asset mise reads, and `mirror_member` is the binary inside
   # it, which is what the copy holds.
   - name: jj
-    version: 0.46.0-sami.20261127-111037
-    digest: 237793ea45659c2308cfcd5ec8eeaa0c11eb5f1a0d832328347fe0f729fbd893
-    digest_of: the jj binary itself, the 25843008-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261128-120945
+    digest: 5563fce2d04e98b70150ee25e56c28b51903cb39aba00c10ae86010fd9084b95
+    digest_of: the jj binary itself, the 25953792-byte `./jj` member of the release tarball
     primary_source: github-release
     primary: ""
     primary_digest: ""
@@ -309,7 +311,7 @@ tools:
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261127-111037/jj-v0.46.0-sami.20261127-111037-x86_64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # jj for an arm64 runner: the same fork release, the aarch64 musl build mise installs there. As
@@ -317,9 +319,9 @@ tools:
   # of the binary mise installs; the release's own asset digest answers for the tarball
   # `mirror_from` names, and this one was read out of it.
   - name: jj-aarch64
-    version: 0.46.0-sami.20261127-111037
-    digest: d0c73a9261baa9502daac755901e6271a6d7026bcffb07925d1e9295829b86df
-    digest_of: the jj binary itself, the 22047328-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261128-120945
+    digest: 9b013d0573e3195b8fc383c38006e8558790ea3908e5cee2222f41c6ec518ad3
+    digest_of: the jj binary itself, the 22146016-byte `./jj` member of the release tarball
     primary_source: github-release
     primary: ""
     primary_digest: ""
@@ -327,7 +329,7 @@ tools:
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261127-111037/jj-v0.46.0-sami.20261127-111037-aarch64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # Bun for an x64 runner, the version .bun-version pins. `primary` is empty on every bun row:
@@ -418,6 +420,111 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/leanprover/elan/releases/download/v4.2.4/elan-aarch64-unknown-linux-gnu.tar.gz
+    mirror_member: ""
+
+  # Quint, the standalone Linux amd64 CLI that .github/actions/install-model-tools installs.
+  - name: quint
+    version: 0.35.0
+    digest: 97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39
+    digest_of: the release binary quint-linux-amd64, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64
+    mirror_member: ""
+
+  # Quint for arm64 runners, which .github/actions/install-model-tools installs there.
+  - name: quint-aarch64
+    version: 0.35.0
+    digest: 2f0cb3f6715303114b2a36f8c1fbe99bf7163929fd4caea754f5518249bd8ee4
+    digest_of: the release binary quint-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-arm64
+    mirror_member: ""
+
+  # Quint's Rust evaluator for amd64, which .github/actions/install-model-tools installs.
+  - name: quint-evaluator
+    version: 0.8.0
+    digest: 774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51
+    digest_of: the release tarball quint_evaluator-x86_64-unknown-linux-gnu.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz
+    mirror_member: ""
+
+  # Quint's Rust evaluator for arm64, which .github/actions/install-model-tools installs there.
+  - name: quint-evaluator-aarch64
+    version: 0.8.0
+    digest: bba4edec6fc51a0491cc54add445b7204819cbcb013bd32222f5e97c00f126ef
+    digest_of: the release tarball quint_evaluator-aarch64-unknown-linux-gnu.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-aarch64-unknown-linux-gnu.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-aarch64-unknown-linux-gnu.tar.gz
+    mirror_member: ""
+
+  # Apalache, whose jar Quint uses for TLC. .github/actions/install-model-tools installs it with Java.
+  - name: apalache
+    version: 0.62.4
+    digest: 8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
+    digest_of: the release tarball apalache.tgz, whole, which is the file Quint 0.35.0 downloads; Apalache's sha256sum.txt gives the same digest
+    primary_source: github-release
+    primary: https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache.tgz
+    mirror_member: ""
+
+  # Temurin's Java runtime for amd64. .github/actions/install-model-tools installs it for TLC and Apalache.
+  - name: temurin-jre
+    version: 21.0.13.1
+    digest: 18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0
+    digest_of: the release tarball OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz
+    mirror_member: ""
+
+  # Temurin's Java runtime for arm64, which .github/actions/install-model-tools installs there.
+  - name: temurin-jre-aarch64
+    version: 21.0.13.1
+    digest: 52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72
+    digest_of: the release tarball OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_linux_hotspot_21.0.13.1_2.tar.gz
     mirror_member: ""
 
   # uv, which .github/actions/install-uv installs: the uv the worker image ships, pinned by
@@ -538,7 +645,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: e17f13c83beb6ccc86820fb9517e4be2011d045739900fa23830aef1b466c830
+    digest: cddc5893c06c7e4cd5e9ac80e073d1e828fa9f2d2f88c225257ea9536422518f
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

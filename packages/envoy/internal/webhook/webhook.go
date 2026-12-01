@@ -32,8 +32,8 @@ func BodyTooLarge(limit int64) string {
 }
 
 // deliveryFailed answers a delivery whose envelope the listener did not publish, and logs
-// `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome). Slack and Ghost
-// Wispr deliveries log it on every attempt; a GitHub delivery logs it once (failedDeliveries).
+// `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome). A Slack
+// delivery logs it on every attempt; a GitHub delivery logs it once (failedDeliveries).
 func deliveryFailed(w http.ResponseWriter, action string, err error) {
 	result, status, answer := failureOutcome(err)
 	log.Print(failureLine(action, result, err))

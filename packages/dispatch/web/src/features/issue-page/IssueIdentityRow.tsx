@@ -4,11 +4,11 @@ import { Link } from "react-router-dom";
 import { linkHoverText, pageHeaderControl, pageInkText, pageQuietText } from "../../theme/classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/routes";
+import { ShellNavigationButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { useShellNavigation } from "./shell-navigation";
 
 /**
  * Row one of the header, in this order: the breadcrumb - the project, then the parent where the
@@ -32,42 +32,12 @@ export function IssueIdentityRow({
   parent: string | null;
   project: string;
 }): ReactNode {
-  const navigation = useShellNavigation();
   const details = useMarginDrawer();
   return (
     // The row wraps rather than cutting a key: at 320 px the Details control takes a second
     // line, and nothing on the row is ever drawn short.
     <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-      {navigation === undefined ? null : (
-        <button
-          aria-expanded={navigation.open}
-          aria-haspopup="dialog"
-          aria-label="Open navigation"
-          className={pageHeaderControl}
-          onClick={navigation.onOpen}
-          type="button"
-        >
-          {/* A shape and not the text ☰, which the page's typeface lacks: as text it was drawn in
-              a face of the reader's own machine, at that face's width. It hides itself from
-              assistive technology and holds no words; its span keeps the control's 20 px line,
-              so the control is as tall as its one character made it. */}
-          <span>
-            <svg
-              aria-hidden="true"
-              className="inline-block size-[1em] align-middle"
-              viewBox="0 0 16 16"
-            >
-              <path
-                d="M2.5 4h11M2.5 8h11M2.5 12h11"
-                fill="none"
-                stroke="currentColor"
-                strokeLinecap="round"
-                strokeWidth="1.5"
-              />
-            </svg>
-          </span>
-        </button>
-      )}
+      <ShellNavigationButton className={pageHeaderControl} />
       <div
         className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
       >
