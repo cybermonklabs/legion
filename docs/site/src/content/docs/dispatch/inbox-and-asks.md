@@ -251,7 +251,8 @@ is read or it is not.
 
 To snooze several asks at once, tick each row's checkbox, or press `x` on the row the right
 column is showing (on the focused row where there is no second column). A bar appears over the
-list, at the foot of the window, so no row moves: it reads `3 selected`,
+list, at the foot of the window (at the top on a phone, as [On a phone](#on-a-phone) says), so
+no row moves: it reads `3 selected`,
 with the same four choices and **Clear selection**. If the server refuses some of them, the bar
 says how many and why, and those rows stay ticked. Press `Escape` with no row focused to drop
 every tick.
@@ -536,5 +537,14 @@ you scroll the item down and comes back as you scroll up, or as you move the foc
 stays while **⋯** is open. The item's words start right under the strip, also while the keyboard
 is up. The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the
 search box.
+
+While rows are ticked, the selection bar stands at the top in place of the Inbox's bar, or of an
+opened item's strip, 44 px tall, and nothing stands at the foot of the window: the count of
+ticked rows, **✕** to clear the selection, and **More selection actions**, which holds **Select
+all**. On the list it also holds **Snooze** and **Dismiss** in its line. Over an opened item it
+keeps the strip's **←**, **‹**, **›** and **⋯**, so you can still move to the next item with the
+rows ticked, and then **Snooze** and **Dismiss** are under **More selection actions**, beside
+**Select all**; `h` opens that menu at **Snooze**. Clearing the selection, or unticking the last
+row, brings back the Inbox's bar or the strip.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.
