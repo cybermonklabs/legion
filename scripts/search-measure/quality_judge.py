@@ -162,7 +162,11 @@ class Judge:
 
 
 def load_prompt(artifacts, name):
-    return JudgePrompt.parse(artifacts.read_document(name))
+    markdown = artifacts.read_document(name)
+    try:
+        return JudgePrompt.parse(markdown)
+    except ScoreRefused as error:
+        raise ScoreRefused(f"{name}: {error}") from error
 
 
 def pool_grades(query_set):
@@ -199,9 +203,8 @@ def kappa_text(first, second):
     return f"linear weighted kappa {value} over {len(pairs)} pairs"
 
 
-def _read_judgments(data, model, prompt_hash=None, *, label="judgments"):
+def _read_judgments(data, model, prompt_hash, *, label="judgments"):
     judgments = {}
-    agreed_hash = prompt_hash
     for number, row in _jsonl(data, label):
         qid, key, grade = row.get("query"), row.get("item"), row.get("grade")
         reasons = [row[name] for name in ("unjudged", "refused") if name in row]
@@ -210,13 +213,7 @@ def _read_judgments(data, model, prompt_hash=None, *, label="judgments"):
                 or (grade is None and (len(reasons) != 1 or not isinstance(reasons[0], str)))
                 or (grade is not None and (reasons or type(grade) is not int or not 0 <= grade <= 3))):
             raise ScoreRefused(f"{label} line {number}: invalid judgment")
-        current_hash = row.get("prompt")
-        if prompt_hash is None:
-            if (row.get("model") != model or not isinstance(current_hash, str)
-                    or not re.fullmatch(r"[a-f0-9]{12}", current_hash) or agreed_hash not in (None, current_hash)):
-                raise ScoreRefused(f"{label} line {number}: expected the set's judge model and one prompt hash")
-            agreed_hash = current_hash
-        elif row.get("model") != model or current_hash != prompt_hash:
+        if row.get("model") != model or row.get("prompt") != prompt_hash:
             raise ScoreRefused(f"{label} line {number}: expected judge {model}@{prompt_hash}")
         if (qid, key) in judgments:
             raise ScoreRefused(f"{label} line {number}: duplicate {qid} {key}")
@@ -308,9 +305,9 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     if workers < 1:
         raise ScoreRefused("--judge-workers must be positive")
     prompt = load_prompt(artifacts, prompt_name) if artifacts is not None else None
-    if artifacts is not None and prompt_name != set_prompt:
+    if artifacts is not None and set_judge and prompt_name != set_prompt:
         original = load_prompt(artifacts, set_prompt) if set_prompt in artifacts.documents else None
-        set_judge = set_judge and original is not None and prompt.hash == original.hash
+        set_judge = original is not None and prompt.hash == original.hash
     sample_model, sample = sample_grades(
         artifacts.read_sample(query_set) if artifacts is not None and set_judge else None)
     second_model = _checked_second_judge(model, models_under_test, sample_model)
@@ -394,14 +391,16 @@ class JudgingResult:
 def _judgment_input(judge, artifacts, extra):
     data, token = artifacts.read_judgments(judge.filename)
     saved = _read_judgments(data, judge.model, judge.prompt.hash, label=judge.filename)
-    local = _read_judgments(extra, judge.model, judge.prompt.hash, label=judge.filename)
+    local = _read_judgments(extra, judge.model, judge.prompt.hash)
     return local, saved, token
 
 
 def prepare_judgments(artifacts, setup, extra):
     """Validate judgments before reading items or publishing answers."""
     if setup.prompt is None:
-        inputs = {setup.model: (_read_judgments(extra, setup.model), {}, None)}
+        if extra:
+            raise ScoreRefused("a local judgments file needs the judge prompt to check its prompt hash")
+        inputs = {}
     else:
         inputs = {setup.model: _judgment_input(Judge(setup.model, setup.prompt), artifacts, extra)}
         if setup.gateway is not None and not setup.sample:
@@ -473,14 +472,12 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway, worker
 
 def read_known_grades(query_set, setup):
     """Load grades without contacting the gateway or writing judgments."""
-    prompt_name = query_set.meta["judge_prompt"]
     model = setup.model
-    local, saved, _ = setup.inputs[model]
     if setup.prompt is None:
-        rows = local
-        prompt = next(iter(rows.values()))["prompt"] if rows else prompt_name
-        judge_id = f"{model}@{prompt}"
+        rows = {}
+        judge_id = f"{model}@{query_set.meta['judge_prompt']}"
     else:
+        local, saved, _ = setup.inputs[model]
         judge = Judge(model, setup.prompt)
         rows = _merge_judgments(local, saved)
         judge_id = judge.id

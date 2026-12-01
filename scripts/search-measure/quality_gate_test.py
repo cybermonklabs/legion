@@ -253,6 +253,18 @@ class GateCommandTest(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertEqual(self.client.records, {})
 
+    def test_scratch_gate_refuses_local_judgments_without_published_prompt(self):
+        judgments = self.root / "judgments.jsonl"
+        judgments.write_bytes(json_lines({"query": self.held[0], "item": ITEM, "grade": 0,
+                                          "model": header()["judge_model"], "prompt": "0123456789ab",
+                                          "at": "2026-11-23T20:57:00Z"}))
+        with patch("quality_judge._gateway_grade") as grade:
+            out, err = self.gate("--judgments", str(judgments), status=1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, f"{ISSUE}: no judge-prompt.md document\n")
+        self.assertEqual(self.client.records, {})
+        grade.assert_not_called()
+
     def test_gate_uploads_each_input_after_grading_and_scoring_before_saving(self):
         from score_set import _prepare_scoring, compare_gate, save_record
 

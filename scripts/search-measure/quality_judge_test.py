@@ -246,6 +246,22 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])
 
+    def test_other_model_with_named_prompt_does_not_read_malformed_header_prompt(self):
+        header_path = "/api/v1/artifacts/parcel-rubric/text"
+        self.routes[header_path] = {"markdown": "# Missing prompt blocks"}
+        name, path = self.add_prompt(PROMPT)
+        out, _ = self.score("--judge-model", OTHER_MODEL, "--judge-prompt", name, line=answer("A001", ITEM))
+        self.assertIn(f"Judge {OTHER_MODEL}@{JudgePrompt.parse(PROMPT).hash}:", out)
+        self.assertIn(path, self.reads)
+        self.assertNotIn(header_path, self.reads)
+
+    def test_malformed_named_prompt_refusal_includes_document_name(self):
+        name, _ = self.add_prompt("# Missing prompt blocks")
+        _, err = self.score("--judge-prompt", name, expected=1, line=answer("A001", ITEM))
+        self.assertIn(f"{name}: judge prompt: expected a fenced block under ## System", err)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
+
     def test_named_prompt_with_different_text_grades_the_pool_baseline_and_second_sample(self):
         system = "Grade the usefulness of the parcel result."
         markdown = PROMPT.replace("Give each parcel result a grade.", system).replace("Query:", "Parcel query:")
@@ -288,6 +304,14 @@ class JudgeTest(unittest.TestCase):
         with self.assertRaisesRegex(ScoreRefused, "parcel-alternate.md"):
             quality_judge.check_judging(read_set(self.set_bytes(), ISSUE), None, no_judge=True,
                                        judge_prompt="parcel-alternate.md", models_under_test=())
+
+    def test_promptless_preparation_refuses_local_judgments(self):
+        setup = quality_judge.check_judging(read_set(self.set_bytes(), ISSUE), None, no_judge=True,
+                                           models_under_test=())
+        path = self.write_local_judgments({"item": ITEM, "grade": 0})
+        with self.assertRaisesRegex(ScoreRefused,
+                                    "a local judgments file needs the judge prompt to check its prompt hash"):
+            quality_judge.prepare_judgments(None, setup, Path(path).read_bytes())
 
     def test_preview_fills_found_context_and_joins_version_one_by_id(self):
         later = self.directory / "later.gz"
@@ -629,9 +653,18 @@ class JudgeTest(unittest.TestCase):
 
     def write_local_judgments(self, *rows):
         path = self.directory / "local-judgments.jsonl"
-        path.write_bytes(json_lines(*({"query": "A001", "model": SET_MODEL, "prompt": "0123456789ab", "at": STAMP,
+        prompt_hash = JudgePrompt.parse(PROMPT).hash
+        path.write_bytes(json_lines(*({"query": "A001", "model": SET_MODEL, "prompt": prompt_hash, "at": STAMP,
                                       **row} for row in rows)))
         return str(path)
+
+    def test_offline_score_refuses_judgments_for_another_prompt(self):
+        path = self.write_local_judgments({"item": ITEM, "grade": 0, "prompt": "0123456789ab"})
+        out, err = self.local_score("--judgments", path, expected=1, line=answer("A001", ITEM))
+        self.assertEqual(out, "")
+        self.assertIn(f"expected judge {SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}", err)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
 
     def test_offline_local_judgments_cannot_override_pool_grades(self):
         for judgment in ({"grade": 0}, {"grade": None, "unjudged": "not available"}):

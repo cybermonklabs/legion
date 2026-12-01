@@ -147,7 +147,10 @@ The run uses the set's stored grades and second-judge sample only when the model
 
 All four scoring commands validate their set, judge selection, and scoring inputs before reading result items, writing artifacts, or searching.
 They load the prompt for a Dispatch-backed set even with `--no-judge`.
-The exceptions are local scoring with the set's judge and a non-reference gate set with no published prompt, both with `--no-judge`.
+Local scoring with `--set-file` can skip the prompt.
+A gate on a non-reference set can also skip the prompt if the set has no published prompt.
+Both exceptions require `--no-judge`, the set header's model and prompt name, and no `--judgments` file.
+`--judgments` always needs the prompt to check the file's prompt hash.
 When judging is on, they also check the gateway URL and key.
 `--judge-workers` must be at least 1, including with `--no-judge`.
 

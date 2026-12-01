@@ -70,6 +70,8 @@ class OutcomeTest(unittest.TestCase):
                                             "prompt": JudgePrompt.parse(PROMPT).hash, "at": CUT}))
         self.artifacts = f"/api/v1/issues/{ISSUE}/artifacts"
         self.client = ArtifactReads({
+            self.artifacts: [{"kind": "doc", "name": "judge-prompt.md", "id": "rubric"}],
+            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
             f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": [{"key": "ACME-71"}]},
             "/api/v1/issues/ACME-71": {"children": [{"key": "ACME-72"}]},
             "/api/v1/issues/ACME-72": {"children": []},
@@ -102,9 +104,26 @@ class OutcomeTest(unittest.TestCase):
         return out
 
     def test_local_outcome_with_the_set_judge_and_baseline_does_not_read_set_artifacts(self):
-        out = self.outcome(self.clean, "--judge-model", SET_MODEL)
-        self.assertIn(f"Judge {SET_MODEL}@", out)
+        full = [answer("A03", GOOD) if line["id"] == "A03" else line for line in self.clean]
+        out = self.outcome(full, "--judge-model", SET_MODEL, local_judgments=False)
+        self.assertIn(f"Judge {SET_MODEL}@judge-prompt.md: 0 judge calls", out)
         self.assertNotIn(self.artifacts, self.client.paths)
+
+    def test_offline_outcome_refuses_judgments_for_another_prompt(self):
+        self.grades.write_bytes(json_lines({"query": "A03", "item": NOVEL, "grade": 3, "model": SET_MODEL,
+                                            "prompt": "0123456789ab", "at": CUT}))
+        write_saved_run(self.later["full"], {"mode": "full", "set_version": 1}, self.clean)
+        with (patch("score_set.ReadOnlyDispatch", return_value=self.client),
+              patch("quality_judge.write_artifact") as write,
+              patch("quality_judge._gateway_grade") as grade):
+            out, err = self.invoke(["outcome", "--set-issue", ISSUE, "--set-file", str(self.set_file),
+                                    "--baseline", str(self.baseline), "--later-full", str(self.later["full"]),
+                                    "--later-keywords", str(self.later["keywords_only"]), "--no-judge",
+                                    "--model-under-test", "none", "--judgments", str(self.grades)], expected=1)
+        self.assertEqual(out, "")
+        self.assertIn(f"expected judge {SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}", err)
+        write.assert_not_called()
+        grade.assert_not_called()
 
     def test_outcome_refuses_a_family_clash_before_item_metadata_reads(self):
         write_saved_run(self.later["full"], {"mode": "full", "set_version": 1}, self.clean)

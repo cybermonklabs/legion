@@ -117,7 +117,7 @@ def _read_set(args):
 
 def _offline(args, local_set):
     """Whether all grading inputs can come from local files, without the set's artifacts."""
-    if local_set is None or not args.no_judge:
+    if local_set is None or not args.no_judge or args.judgments:
         return False
     if args.judge_model and args.judge_model != local_set.meta["judge_model"]:
         return False
@@ -478,7 +478,7 @@ def _gate(args):
     # A scratch gate can use stored grades without publishing a prompt.
     grading_artifacts = artifacts
     set_prompt = query_set.meta["judge_prompt"]
-    if (args.no_judge and args.set_issue != REFERENCE_SET_ISSUE
+    if (args.no_judge and not args.judgments and args.set_issue != REFERENCE_SET_ISSUE
             and args.judge_prompt in (None, set_prompt) and set_prompt not in artifacts.documents):
         grading_artifacts = None
     judging = _judging_for(args, query_set, grading_artifacts)

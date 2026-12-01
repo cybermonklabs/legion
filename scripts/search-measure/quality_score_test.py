@@ -361,6 +361,10 @@ class ScoreCommandTest(unittest.TestCase):
         self.assertIn(f"Paired difference: {keywords} minus {full}", stdout.getvalue())
 
     def test_saves_normal_runs_only_after_grading(self):
+        # quality_judge_test imports this module, so its prompt is imported here, not at the top.
+        from quality_judge import JudgePrompt
+        from quality_judge_test import PROMPT
+
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, a_path, b_path, grades_path = [
             directory / name for name in ("set.gz", "a.gz", "b.gz", "judgments.jsonl")
@@ -368,7 +372,11 @@ class ScoreCommandTest(unittest.TestCase):
         set_path.write_bytes(data(agent(pool={"issue:ACME-1": 2}, opened=[], unreadable=[])))
         for path, key in ((a_path, "issue:ACME-2"), (b_path, "issue:ACME-3")):
             write_saved_run(path, {"mode": "full", "set_version": 1}, [answer("A001", key)])
-        client = FixtureReads({"/api/v1/issues/ACME-10": {"key": "ACME-10"}})
+        # A local judgments file is checked against the published prompt's hash.
+        client = FixtureReads({"/api/v1/issues/ACME-10": {"key": "ACME-10"},
+                               "/api/v1/issues/ACME-10/artifacts": [
+                                   {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}],
+                               "/api/v1/artifacts/parcel-rubric/text": {"markdown": PROMPT}})
         arguments = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
                      "--run", f"a={a_path}", "--run", f"b={b_path}", "--cache", str(directory),
                      "--model-under-test", "none", "--no-judge"]
@@ -385,7 +393,8 @@ class ScoreCommandTest(unittest.TestCase):
             with grades_path.open("w", encoding="utf-8") as stream:
                 for key in ("issue:ACME-2", "issue:ACME-3"):
                     stream.write(json.dumps({"query": "A001", "item": key, "grade": 0,
-                                             "model": header()["judge_model"], "prompt": "000000000000", "at": STAMP}) + "\n")
+                                             "model": header()["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash,
+                                             "at": STAMP}) + "\n")
             arguments += ["--judgments", str(grades_path), "--compare", "a", "b", "--seed", "17"]
             stdout = io.StringIO()
             with redirect_stdout(stdout):
