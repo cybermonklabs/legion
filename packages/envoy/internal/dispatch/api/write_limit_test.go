@@ -70,11 +70,11 @@ func TestASecondTransactionTakesAFreeSlotPastTheRequestsWaitBound(t *testing.T) 
 // blaming the caller's JSON for a read the server ended.
 func TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd(t *testing.T) {
 	// Not parallel: a wall-clock bound, each 150 ms pause between parts held well inside the
-	// drainReadLimit of a second, which a machine loaded by the package's parallel tests can miss.
-	const drainLimit = time.Second
+	// readIdleLimit of a second, which a machine loaded by the package's parallel tests can miss.
+	const idleLimit = time.Second
 	const part, pause = 3, 150 * time.Millisecond
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-	served.drainReadLimit = drainLimit
+	served.readIdleLimit = idleLimit
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	issue := createArtifactIssue(t, handler)
@@ -90,13 +90,13 @@ func TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd(t *testing.T) {
 	}
 	response, answer := held.answer()
 	elapsed := time.Since(started)
-	t.Logf("a %d-byte body sent %d bytes every %s, under a drain bound of %s, was answered %d %s after %s",
-		len(body), part, pause, drainLimit, response.StatusCode, answer, elapsed.Round(time.Millisecond))
+	t.Logf("a %d-byte body sent %d bytes every %s, under an idle deadline of %s, was answered %d %s after %s",
+		len(body), part, pause, idleLimit, response.StatusCode, answer, elapsed.Round(time.Millisecond))
 	if response.StatusCode != http.StatusCreated {
 		t.Fatalf("a body that was always arriving was answered %d %s, want 201", response.StatusCode, answer)
 	}
-	if elapsed < drainLimit {
-		t.Fatalf("the body arrived whole in %s, inside the %s bound, so this run says nothing about a body that outlasts it", elapsed, drainLimit)
+	if elapsed < idleLimit {
+		t.Fatalf("the body arrived whole in %s, inside the %s bound, so this run says nothing about a body that outlasts it", elapsed, idleLimit)
 	}
 }
 
@@ -240,7 +240,7 @@ func (b *stoppingBody) Read(p []byte) (int, error) {
 
 func (b *stoppingBody) Close() error { return nil }
 
-// At the bounds the deployment runs with - no drainReadLimit - a write's body
+// At the bounds the deployment runs with - no readIdleLimit - a write's body
 // is read under an idle deadline bodyIdleLimit after its last bytes, which every read that brings
 // more moves on, beneath a ceiling at the caller's write-request bound, docs.WriteRequestBound
 // after the route marked its request (routeContext), which comes before bodyDrainLimit after the
@@ -255,15 +255,15 @@ func (b *stoppingBody) Close() error { return nil }
 // on it, which each writer the route wraps it in hands on to http.ResponseController (the access
 // log's, the /api/v1 Link writer's, the compression layer's and the drain's Unwrap). Its body sends
 // three parts a moment apart and then fails as a connection past its deadline does. The ceiling is
-// read the same way under an idle deadline set past it: drainReadLimit moves the idle deadline
+// read the same way under an idle deadline set past it: readIdleLimit moves the idle deadline
 // alone, so every deadline the route sets is then the ceiling's.
 // TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd and
 // TestARefusalOfACutBodyKeepsTheHeadersEveryAnswerCarries read and cut bodies over a socket.
 func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderTheWriteRequestBound(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-	if served.drainReadLimit != 0 {
-		t.Fatalf("drainReadLimit = %s, want the deployment's zero", served.drainReadLimit)
+	if served.readIdleLimit != 0 {
+		t.Fatalf("readIdleLimit = %s, want the deployment's zero", served.readIdleLimit)
 	}
 	issue := createArtifactIssue(t, handler)
 	// serve posts a message whose body stops after three parts, and answers the writer the route
@@ -306,8 +306,8 @@ func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderTheWriteReques
 		}
 	})
 	t.Run("the ceiling, the caller's write-request bound, read under an idle deadline past it", func(t *testing.T) {
-		served.drainReadLimit = 2 * bodyDrainLimit
-		t.Cleanup(func() { served.drainReadLimit = 0 })
+		served.readIdleLimit = 2 * bodyDrainLimit
+		t.Cleanup(func() { served.readIdleLimit = 0 })
 		writer, body, sent := serve(t)
 		if answer := writer.Body.String(); writer.Code != http.StatusServiceUnavailable || refusalCode(writer.Body.Bytes()) != apicode.BodyTooSlow.V1Name() ||
 			!strings.Contains(answer, "after the request arrived") || !strings.Contains(answer, docs.WriteRequestBound.String()) {
@@ -351,11 +351,11 @@ func sinceEach(since time.Time, instants []time.Time) []time.Duration {
 // Continue net/http writes at the body's first read (Expect: 100-continue), and each is answered
 // at its own deadline by the refusal that names it (deadlinedBody).
 func TestSignedInCallersWhoseBodiesStallHoldNoWriteSlot(t *testing.T) {
-	// Not parallel: a wall-clock bound, the further write landing inside the 5 s drainReadLimit
+	// Not parallel: a wall-clock bound, the further write landing inside the 5 s readIdleLimit
 	// after the first body stalled, which a machine loaded by the package's parallel tests can miss.
-	const drainLimit = 5 * time.Second
+	const idleLimit = 5 * time.Second
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-	served.drainReadLimit = drainLimit
+	served.readIdleLimit = idleLimit
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	issue := createArtifactIssue(t, handler)
@@ -397,8 +397,8 @@ func TestSignedInCallersWhoseBodiesStallHoldNoWriteSlot(t *testing.T) {
 	if landed.StatusCode != http.StatusCreated {
 		t.Fatalf("a signed-in write made while %d stalled bodies were in flight was answered %d %s, want 201", len(stalled), landed.StatusCode, answer)
 	}
-	if waited := time.Since(stalling); waited >= drainLimit {
-		t.Fatalf("the write landed %s after the first body stalled, past the %s those bodies are cut at, so this run says nothing about what a stalled body holds", waited, drainLimit)
+	if waited := time.Since(stalling); waited >= idleLimit {
+		t.Fatalf("the write landed %s after the first body stalled, past the %s those bodies are cut at, so this run says nothing about what a stalled body holds", waited, idleLimit)
 	}
 	for index, body := range stalled {
 		refused, refusal := body.answer()
@@ -420,6 +420,19 @@ func (stoppedBody) Read([]byte) (int, error) {
 }
 
 func (stoppedBody) Close() error { return nil }
+
+// bodyDeadlines records each deadline a deadlinedBody sets, with the moment it set it past
+// (deadlinedBody.deadlineSet), which the body calls under its own lock.
+type bodyDeadlines struct {
+	computed []computedDeadline
+}
+
+// computedDeadline is one deadline a body set and the moment it set it past.
+type computedDeadline struct{ began, deadline time.Time }
+
+func (d *bodyDeadlines) set(began, deadline time.Time) {
+	d.computed = append(d.computed, computedDeadline{began: began, deadline: deadline})
+}
 
 // A body read is bounded by two deadlines - the idle one, idleBound after the last bytes to
 // arrive, and the ceiling over it, the earlier of bodyDrainLimit after the first read and the
@@ -460,7 +473,7 @@ func TestABodyCutByADeadlineNamesWhichOfTheTwoEndedIt(t *testing.T) {
 	} {
 		t.Run(cut.name, func(t *testing.T) {
 			t.Parallel()
-			set := &drainDeadlines{}
+			set := &bodyDeadlines{}
 			body := &deadlinedBody{ReadCloser: stoppedBody{}, writer: httptest.NewRecorder(), idle: cut.idle, whole: cut.whole, bound: cut.bound, deadlineSet: set.set}
 			if _, err := body.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Fatalf("the read answered %v, want net's own deadline error", err)
@@ -495,11 +508,11 @@ func TestABodyCutByADeadlineNamesWhichOfTheTwoEndedIt(t *testing.T) {
 // the whole header before it wrote would answer a caller whose body stopped arriving with neither
 // the sniffing protection nor the Vary a cache between it and Dispatch needs. The body is cut for
 // real: a message whose first bytes arrive and whose rest never does, over a connection of its
-// own, under a drain bound of a second.
+// own, under an idle deadline of a second.
 func TestARefusalOfACutBodyKeepsTheHeadersEveryAnswerCarries(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-	served.drainReadLimit = time.Second
+	served.readIdleLimit = time.Second
 	server := httptest.NewServer(servedAsV1(handler))
 	t.Cleanup(server.Close)
 	issue := createArtifactIssue(t, handler)

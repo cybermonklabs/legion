@@ -296,7 +296,7 @@ func TestACredentialRelayWhoseBodyStallsIsAnsweredBodyStalled(t *testing.T) {
 	t.Parallel()
 	rig := newFakeBrokerRig(t)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{agentSecretsURL: rig.server.URL})
-	served.drainReadLimit = time.Second
+	served.readIdleLimit = time.Second
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	header := http.Header{}

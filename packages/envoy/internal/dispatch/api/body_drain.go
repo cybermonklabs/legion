@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -35,13 +37,11 @@ import (
 // open - nor whatever the layer that answered it holds - for as long as it cares to.
 const bodyDrainLimit = time.Minute
 
-// drainBound is how long a drain waits for the rest of a body, from when the drain begins
-// (bodyDrainLimit; drainReadLimit in a test).
-func (s *server) drainBound() time.Duration {
-	if s.drainReadLimit > 0 {
-		return s.drainReadLimit
-	}
-	return bodyDrainLimit
+// bodyClock is the clock a read of a request's body reads its deadlines from, the drain's
+// (readFor) and a handler's (deadlinedBody) alike: Deps.BodyDrainClock, and clock.Real() where a
+// deployment leaves that nil. The connection judges each deadline on the wall clock.
+func (s *server) bodyClock() clock.Clock {
+	return cmp.Or[clock.Clock](s.deps.BodyDrainClock, clock.Real())
 }
 
 // readDeadline is the read deadline of the connection a request arrived over
@@ -71,23 +71,19 @@ func (d readDeadline) lift() {
 	_ = d.controller.SetReadDeadline(time.Time{})
 }
 
-// readFor bounds a drain of the body of the request w answers to drainBound from now, past which a
-// read fails and the drain ends; it answers what lifts the bound, which the drain calls only once
-// the body has reached its end. A drain that ends short of the body's end - its read failed, or
-// the body ran past the route's limit - leaves the deadline in place, since net/http reads on
-// after the answer itself: it discards up to 256 KiB more of a body whose Content-Length leaves
-// that little unread before it writes the answer's header, and again when it closes the body once
-// the handler returns. With the deadline those reads end where the drain's did and the connection
-// closes; lifted, a client that stopped sending would hold the connection open after its answer,
-// and withhold the answer itself where its body ran past the limit.
+// readFor bounds a drain of the body of the request w answers to bodyDrainLimit past the body's
+// clock (bodyClock) as the drain begins, past which a read fails and the drain ends; it answers
+// what lifts the bound, which the drain calls only once the body has reached its end. A drain
+// that ends short of the body's end - its read failed, or the body ran past the route's limit -
+// leaves the deadline in place, since net/http reads on after the answer itself: it discards up to
+// 256 KiB more of a body whose Content-Length leaves that little unread before it writes the
+// answer's header, and again when it closes the body once the handler returns. With the deadline
+// those reads end where the drain's did and the connection closes; lifted, a client that stopped
+// sending would hold the connection open after its answer, and withhold the answer itself where
+// its body ran past the limit.
 func (s *server) readFor(w http.ResponseWriter) (lift func()) {
 	deadline := newReadDeadline(w)
-	began := time.Now()
-	at := began.Add(s.drainBound())
-	if s.drainDeadlineSet != nil {
-		s.drainDeadlineSet(began, at)
-	}
-	if !deadline.set(at) {
+	if !deadline.set(s.bodyClock().Now().Add(bodyDrainLimit)) {
 		return func() {}
 	}
 	return deadline.lift
@@ -118,20 +114,20 @@ var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 // drainBeforeAnswer serves a route whose requests carry a body - every route but a GET - so that
 // whatever layer answers a request, and however little of its body that layer read, the answer
 // is written only once the rest of the body is read and discarded: at most the route's limit and
-// one byte more, in io.Discard's buffer, for at most drainBound (readFor). A body that runs past the
-// limit is answered as the limit answers it, 413 with the route's own refusal, in place of the
-// answer the layer gave, since no such request is taken whoever answers it; the connection then
-// closes, as net/http closes one whose body runs past what it will discard. The one answer the
-// limit does not replace is a 401: a caller that resolves to nobody is refused before any limit is
-// judged (TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding), and a page whose session
-// lapsed under a write reads that 401 as the cue to sign in again. A body that stops arriving - its
-// time up, its client gone - leaves the answer as the layer gave it, and the connection closes
-// after it. A body a layer already read to its end, or past the limit itself (its handler's 413),
-// is left as it is, and so is the body of a client that asked to be told to continue before
-// sending it (Expect: 100-continue) and was never told: it sends nothing, and the first read would
-// tell it to send all of it. The drain refuses from inside the answer's writer, where no request
-// is in reach, so the mount builds it with the version its route serves (writeVersionedError) and
-// the route's own body bound (apiRoute.BodyLimit).
+// one byte more, in io.Discard's buffer, for at most bodyDrainLimit (readFor). A body that runs
+// past the limit is answered as the limit answers it, 413 with the route's own refusal, in place
+// of the answer the layer gave, since no such request is taken whoever answers it; the connection
+// then closes, as net/http closes one whose body runs past what it will discard. The one answer
+// the limit does not replace is a 401: a caller that resolves to nobody is refused before any
+// limit is judged (TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding), and a page whose
+// session lapsed under a write reads that 401 as the cue to sign in again. A body that stops
+// arriving - its time up, its client gone - leaves the answer as the layer gave it, and the
+// connection closes after it. A body a layer already read to its end, or past the limit itself
+// (its handler's 413), is left as it is, and so is the body of a client that asked to be told to
+// continue before sending it (Expect: 100-continue) and was never told: it sends nothing, and the
+// first read would tell it to send all of it. The drain refuses from inside the answer's writer,
+// where no request is in reach, so the mount builds it with the version its route serves
+// (writeVersionedError) and the route's own body bound (apiRoute.BodyLimit).
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
 	return func(w http.ResponseWriter, r *http.Request) {

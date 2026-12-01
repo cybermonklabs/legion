@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -188,7 +190,7 @@ func (s *server) holdWriteLimit(handler http.HandlerFunc) http.HandlerFunc {
 		// The caller's write-request bound, the zero time for a request that carries no caller's
 		// mark, is the body's ceiling wherever it comes before the minute (deadlinedBody).
 		bound, _ := store.CallerWriteDeadline(r.Context())
-		body := &deadlinedBody{ReadCloser: r.Body, writer: w, idle: s.idleBound(), whole: bodyDrainLimit, bound: bound, deadlineSet: s.drainDeadlineSet}
+		body := &deadlinedBody{ReadCloser: r.Body, writer: w, clock: s.bodyClock(), idle: s.idleBound(), whole: bodyDrainLimit, bound: bound}
 		r.Body = body
 		// The drain is this request's writer, and it is what answers a cut body (drainingWriter):
 		// routeHandler puts drainBeforeAnswer directly around this layer on every route that is not
@@ -218,22 +220,23 @@ func (s *server) holdWriteLimit(handler http.HandlerFunc) http.HandlerFunc {
 const bodyIdleLimit = 20 * time.Second
 
 // idleBound is how long a handler's read of a request's body waits for the body's next bytes
-// (bodyIdleLimit; drainReadLimit in a test, which shortens the drain's own wait too, drainBound).
+// (bodyIdleLimit; readIdleLimit in a test).
 func (s *server) idleBound() time.Duration {
-	if s.drainReadLimit > 0 {
-		return s.drainReadLimit
+	if s.readIdleLimit > 0 {
+		return s.readIdleLimit
 	}
 	return bodyIdleLimit
 }
 
 // deadlinedBody is a request's body read under a deadline on the connection it arrives over (the
-// drain's own, readFor), so a client that sends headers and stops does not hold the connection
-// and the handler reading it for as long as it keeps the connection open.
+// drain's own, readFor), read off the body's clock (bodyClock), so a client that sends headers and
+// stops does not hold the connection and the handler reading it for as long as it keeps the
+// connection open.
 //
 // The deadline is an IDLE one: every read that brings bytes sets it again, idleBound ahead, so
 // what it bounds is a body that has stopped arriving and not a body that is slow. One absolute
 // deadline at the first read would cut a body still arriving steadily - 41 bytes sent three at a
-// time every 150 ms, 2.0 s in all against a drain bound of 1 s - and the decode would answer it
+// time every 150 ms, 2.0 s in all against a bound of 1 s - and the decode would answer it
 // 400 INVALID_JSON with net's "i/o timeout" behind it, which blames the caller's JSON for a read
 // the server itself ended (TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd).
 //
@@ -288,14 +291,17 @@ type deadlinedBody struct {
 	// writer answers the request, and the connection beneath it is what carries the deadline. A
 	// writer with no connection of its own (a test's recorder) bounds nothing.
 	writer http.ResponseWriter
-	idle   time.Duration
-	whole  time.Duration
+	// clock is what each deadline is set past: the server's bodyClock, and clock.Real() where it
+	// is nil.
+	clock clock.Clock
+	idle  time.Duration
+	whole time.Duration
 	// bound is the caller's write-request bound (store.CallerWriteDeadline), which is the ceiling
 	// wherever it comes before whole from the first read; the zero time for a request that carries
 	// no caller's mark, whose ceiling is whole from the first read.
 	bound time.Time
-	// deadlineSet is the server's drainDeadlineSet, which a test sets to read each deadline this
-	// body computes, as it reads each a drain computes; nil calls nothing.
+	// deadlineSet is called with the moment each deadline this body computes is set past and that
+	// deadline, which a test that builds the body sets to read them; nil calls nothing.
 	deadlineSet func(began, deadline time.Time)
 
 	mu       sync.Mutex
@@ -316,7 +322,7 @@ func (b *deadlinedBody) Read(p []byte) (int, error) {
 	if !b.begun {
 		b.begun = true
 		b.deadline = newReadDeadline(b.writer)
-		now := time.Now()
+		now := b.now()
 		b.ceiling = now.Add(b.whole)
 		if !b.bound.IsZero() && b.bound.Before(b.ceiling) {
 			b.ceiling, b.ceilingIsBound = b.bound, true
@@ -334,7 +340,7 @@ func (b *deadlinedBody) Read(p []byte) (int, error) {
 			b.deadline.lift()
 		}
 	case err == nil && n > 0 && b.bounded && !b.atCeiling:
-		b.rearm(time.Now())
+		b.rearm(b.now())
 	case errors.Is(err, os.ErrDeadlineExceeded) && b.cut == nil:
 		switch {
 		case b.atCeiling && b.ceilingIsBound:
@@ -349,6 +355,11 @@ func (b *deadlinedBody) Read(p []byte) (int, error) {
 		}
 	}
 	return n, err
+}
+
+// now is the body's clock's now, which each deadline it sets is set past.
+func (b *deadlinedBody) now() time.Time {
+	return cmp.Or[clock.Clock](b.clock, clock.Real()).Now()
 }
 
 // rearm bounds the next read at the idle deadline, or at the ceiling where the idle deadline

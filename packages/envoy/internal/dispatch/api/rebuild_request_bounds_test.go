@@ -130,7 +130,7 @@ func TestTheRebuildRouteRunsItsRebuildUnderTheWholeWriteBound(t *testing.T) {
 
 // The rebuild route is a POST under routeHandler, so its body is read under the same idle
 // deadline as every other write's (holdWriteLimit, deadlinedBody), which is bodyIdleLimit where
-// the deployment runs, with no drainReadLimit: a rebuild whose body stops arriving is answered 503
+// the deployment runs, with no readIdleLimit: a rebuild whose body stops arriving is answered 503
 // BODY_STALLED once that deadline has passed since its last bytes, and the rebuild is never asked
 // for. Mounted outside the write limit's layer, the route's read of the body has no deadline and
 // waits for as long as the client keeps the connection open: here, until the shared wait's bound,
@@ -140,7 +140,7 @@ func TestTheRebuildRouteRunsItsRebuildUnderTheWholeWriteBound(t *testing.T) {
 func TestARebuildWhoseBodyStallsIsAnsweredBodyStalledAtItsIdleDeadline(t *testing.T) {
 	t.Parallel()
 	handler, served, watch, artifact := newRebuildWatchServer(t)
-	served.drainReadLimit = time.Second
+	served.readIdleLimit = time.Second
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	header := http.Header{}
