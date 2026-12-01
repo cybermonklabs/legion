@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -39,15 +40,17 @@ func typedSources(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc
 //   - Any other is the one the settlement writing the version read (settled), else the one the
 //     durable record holds (doc_ask_block_authors, readRecordedAskAuthors): the one browser whose
 //     update introduced it, as the room's update observer recorded it.
-//   - A block none of those names is the author of the first version that holds it, where that
-//     version's row records one author alone (firstVersionAuthors): one writer wrote that version,
-//     so that writer introduced the block. A build without the typed-node pass records the authors
-//     of ask blocks alone, so a decision or a reading its write added is named this way when this
-//     build's block index reaches it.
+//   - A block none of those names is the session that wrote the first version holding it, where
+//     that version's row records one author alone and that author is a session
+//     (firstVersionAuthors). A build without the typed-node pass records the authors of ask
+//     blocks alone, so a decision or a reading its write added is named this way when this
+//     build's block index reaches it. That writer is inferred, not recorded, and is not always
+//     the block's author, so only a session is named this way: a decided_by naming a person
+//     makes the decision that person's own, which waits for nobody's review (decisionread).
 //
 // A block several browsers' update introduced is recorded under SettlementActor, who is nobody,
-// and a block whose first version several people wrote is absent: its node takes no author, since
-// such a version cannot say which of them introduced it.
+// and a block whose first version several people wrote, or one person, is absent: its node takes
+// no author, so its decision waits for a person's review and its reading carries no author.
 func blockAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []string, settled *askBlockSources) (map[string]model.Actor, error) {
 	authors := make(map[string]model.Actor, len(ids))
 	ledger := ledgerFrom(ctx)
@@ -101,17 +104,33 @@ func blockAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []strin
 	return authors, nil
 }
 
-// firstVersionAuthors is, of ids, blocks of document artifactID, the author of each one's first
-// version, by block id: the earliest version a block index stated the block's text at
+// firstVersionAuthors is, of ids, blocks of document artifactID, the session that wrote each one's
+// first version, by block id: the earliest version a block index stated the block's text at
 // (document_block_texts), where that version's row records exactly one author
-// (artifact_versions.authors). A block no index has stated, such as one the version being indexed
-// introduces, has no first version yet and is absent, and so is one whose first version records
-// several authors or none.
+// (artifact_versions.authors) and that author is a session (graphstore.AuthorOf). A block no index
+// has stated, such as one the version being indexed introduces, has no first version yet and is
+// absent, and so is one whose first version records several authors or none, one whose
+// version's authors are no JSON array (a row can hold the JSON null, which names nobody), and one
+// whose first version a person wrote, or a credential that names nobody.
+//
+// The one writer of that version is not always the block's author: the deferred index below can
+// state a block at a later version than the one that introduced it, and the earliest version
+// that states an id can hold an earlier block that used the same id and was deleted. A decision
+// credited that way to a session still waits for a person's review, as every decision a session
+// decided does; one credited to a person would be that person's own, which waits for nobody's
+// review (decisionread), although no write of theirs made it. So a version a person wrote names
+// nobody.
 //
 // Its limit is the deferred index: a version whose write left its blocks to the block-index
 // reconciliation (deferBlockIndexBlocks) has its texts stated at the version that reconciliation
 // indexes, which can be a later one, so a block such a version introduced can read a later
-// version's one writer as its author.
+// version's one writer as its author. That can be the wrong session, which lifts no decision's
+// review.
+//
+// The length is read inside a case, which computes jsonb_array_length only for a row whose
+// authors is an array: that function refuses a scalar or an object, and its error would fail the
+// index of the whole document. An and beside the type test would not keep it off such a row,
+// since the planner may evaluate an and's terms in any order.
 func firstVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []string) (map[string]model.Actor, error) {
 	rows, err := tx.Query(ctx, `
 		select first.block_id, v.authors
@@ -121,7 +140,7 @@ func firstVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids 
 			group by t.block_id
 		) first
 		join artifact_versions v on v.artifact_id = $1::uuid and v.number = first.version
-		where jsonb_array_length(v.authors) = 1
+		where case when jsonb_typeof(v.authors) = 'array' then jsonb_array_length(v.authors) end = 1
 	`, artifactID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the first versions of the blocks of %s: %w", artifactID, err)
@@ -134,8 +153,8 @@ func firstVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids 
 		if err := rows.Scan(&id, &written); err != nil {
 			return nil, fmt.Errorf("scan the first version of a block of %s: %w", artifactID, err)
 		}
-		if actor := written[0]; actor.Kind != "" || actor.ID != "" {
-			authors[id] = actor
+		if kind, _, proved := graphstore.AuthorOf(written[0]); proved && kind == graphstore.KindSession {
+			authors[id] = written[0]
 		}
 	}
 	if err := rows.Err(); err != nil {

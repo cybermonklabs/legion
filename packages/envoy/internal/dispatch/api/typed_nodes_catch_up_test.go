@@ -82,7 +82,9 @@ func zeroFormsMemo[M any](func(context.Context, refs.OwedQueue, refs.Owed, M) (d
 // drainDecisionsForms runs passes of this build's drain of the live queue
 // (docs.Service.ReconcileRefsForms over refs.RefsDecisionsFormsOwed), as the forms duty runs
 // them, until the queue owes artifactID nothing, and answers how many documents those passes
-// indexed.
+// indexed. A pass that leaves the document owed and counts no document at all fails the test at
+// once: the pass's index of it failed, which the document service only logs, and every later pass
+// fails the same way, so a wait would only hold the test to the binary's deadline.
 func drainDecisionsForms(t *testing.T, database *store.Store, documents *docs.Service, artifactID string) int {
 	t.Helper()
 	indexed := 0
@@ -92,7 +94,11 @@ func drainDecisionsForms(t *testing.T, database *store.Store, documents *docs.Se
 			t.Fatalf("one pass of the decisions forms drain: %v", err)
 		}
 		indexed += tick.Documents
-		return indexed, !decisionsFormsOwed(t, database, artifactID)
+		owed := decisionsFormsOwed(t, database, artifactID)
+		if owed && !tick.Full && tick.Documents+tick.Gone+tick.LiveAhead+tick.Unindexed == 0 {
+			t.Fatalf("a pass of the decisions forms drain left %s owed and counted no document indexed, gone, live ahead or unindexed: its index of the document failed, which the document service logs as a document it could not index", artifactID)
+		}
+		return indexed, !owed
 	})
 	return indexed
 }
@@ -175,6 +181,72 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec decisionD
 	}
 }
 
+// catchUpSeed is the catch-up tests' spec as a build without the typed-node pass leaves it
+// (seedTheCatchUp), and what their reads take: the server, its store and document service, the
+// issue's key, the spec, the asks of a1 (transportAsk) and a2 (storeAsk), and written, the version
+// whose write added d2 and g2.
+type catchUpSeed struct {
+	handler                http.Handler
+	database               *store.Store
+	documents              *docs.Service
+	issueKey               string
+	spec                   decisionDocument
+	transportAsk, storeAsk string
+	written                int
+}
+
+// seedTheCatchUp writes, through an agent's session, the catch-up tests' spec, then the version
+// that adds d2, g2 and a2's shaped, and rewrites by SQL what that write stated into what a build
+// without the typed-node pass leaves (withoutTheTypedNodePass), with the version's store_version
+// at its version, no mark, and the relayed row of the live queue. firstAuthors, where it is not
+// empty, is the JSON the seed then sets as that version's authors (artifact_versions.authors),
+// once it has read that the version is the first one the block index stated the texts of d2 and
+// g2 at, the one the drain reads their authors from; empty leaves the agent's session the
+// version's one author.
+func seedTheCatchUp(t *testing.T, firstAuthors string) catchUpSeed {
+	t.Helper()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	seeded := catchUpSeed{handler: handler, database: database, documents: deps.Docs.(*docs.Service)}
+
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", catchUpSpec)
+	settleIssue(t, seeded.documents, issue.Key)
+	seeded.issueKey = issue.Key
+	seeded.spec = readDecisionDocument(t, database, issue.Key, "spec")
+	seeded.transportAsk, seeded.storeAsk = blockAskID(t, handler, issue.Key, "a1"), blockAskID(t, handler, issue.Key, "a2")
+	answerDecisionBlock(t, handler, seeded.transportAsk, "bob", []string{"REST"}, "", nil)
+
+	uploadAsTheAgent(t, handler, database, issue.Key, seeded.spec.id, catchUpMarkdown(issue.Key, seeded.transportAsk, false))
+	seeded.written = uploadAsTheAgent(t, handler, database, issue.Key, seeded.spec.id, catchUpMarkdown(issue.Key, seeded.transportAsk, true))
+	event := versionEvent(t, database, seeded.spec.id, seeded.written)
+	withoutTheTypedNodePass(t, database, seeded.spec, seeded.storeAsk, seeded.transportAsk, event)
+	var stands bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select store_version = $2 and version = $2 and store_owed_at is null from document_block_versions where artifact_id = $1
+	`, seeded.spec.id, seeded.written).Scan(&stands); err != nil || !stands || !decisionsFormsOwed(t, database, seeded.spec.id) {
+		t.Fatalf("the spec's block index (%v) does not stand at version %d with no mark and its row of the live queue, as a build without the typed-node pass leaves it: this test proves nothing", err, seeded.written)
+	}
+	if firstAuthors == "" {
+		return seeded
+	}
+	var first int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from (
+			select block_id, min(version) as version from document_block_texts
+			where artifact_id = $1::uuid and block_id = any($2::text[])
+			group by block_id
+		) first
+		where first.version = $3
+	`, seeded.spec.id, []string{"d2", "g2"}, seeded.written).Scan(&first); err != nil || first != 2 {
+		t.Fatalf("the block index first stated %d of the texts of d2 and g2 at version %d (%v), want both: that version's authors are not the ones the drain reads, and this test proves nothing", first, seeded.written, err)
+	}
+	if tag, err := database.Pool.Exec(context.Background(), `update artifact_versions set authors = $3::jsonb where artifact_id = $1::uuid and number = $2`,
+		seeded.spec.id, seeded.written, firstAuthors); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set the authors of version %d to %s: %d rows (%v), want 1", seeded.written, firstAuthors, tag.RowsAffected(), err)
+	}
+	return seeded
+}
+
 // A build without the typed-node pass, during a roll or after a rollback, accepts a decision, a
 // reading or an ask's shaped in a document that already holds that element, and states none of
 // its typed facts, while its index of the version moves store_version as this build's does. It
@@ -195,28 +267,10 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec decisionD
 // agent's session, the one writer of the version that first holds the block.
 func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-	documents := deps.Docs.(*docs.Service)
+	seeded := seedTheCatchUp(t, "")
+	database, spec, transportAsk, storeAsk := seeded.database, seeded.spec, seeded.transportAsk, seeded.storeAsk
 
-	createReferenceAPIProject(t, handler, "CORE")
-	issue := createSpecIssue(t, handler, "CORE", catchUpSpec)
-	settleIssue(t, documents, issue.Key)
-	spec := readDecisionDocument(t, database, issue.Key, "spec")
-	transportAsk, storeAsk := blockAskID(t, handler, issue.Key, "a1"), blockAskID(t, handler, issue.Key, "a2")
-	answerDecisionBlock(t, handler, transportAsk, "bob", []string{"REST"}, "", nil)
-
-	uploadAsTheAgent(t, handler, database, issue.Key, spec.id, catchUpMarkdown(issue.Key, transportAsk, false))
-	written := uploadAsTheAgent(t, handler, database, issue.Key, spec.id, catchUpMarkdown(issue.Key, transportAsk, true))
-	event := versionEvent(t, database, spec.id, written)
-	withoutTheTypedNodePass(t, database, spec, storeAsk, transportAsk, event)
-	var stands bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select store_version = $2 and version = $2 and store_owed_at is null from document_block_versions where artifact_id = $1
-	`, spec.id, written).Scan(&stands); err != nil || !stands || !decisionsFormsOwed(t, database, spec.id) {
-		t.Fatalf("the spec's block index (%v) does not stand at version %d with no mark and its row of the live queue, as a build without the typed-node pass leaves it: this test proves nothing", err, written)
-	}
-
-	indexed := drainDecisionsForms(t, database, documents, spec.id)
+	indexed := drainDecisionsForms(t, database, seeded.documents, spec.id)
 	decision, reading := spec.address("d2"), spec.address("g2")
 	if node, held, err := graphstore.ReadNode(context.Background(), database.Pool, refs.BlockNodeKind, decision); err != nil || !held || node.Supertag != refs.DecisionSupertag {
 		t.Fatalf("the decision block %s that a build without the typed-node pass added is not a decision node after this build's drain: its supertag is %s (held %t, %v); the drain indexed %d document(s)",
@@ -256,5 +310,55 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 	}
 	if held := currentTies(t, database, spec.address("g3"), graphstore.TuplePartOf); len(held) != 1 || held[0].ToKind != graphstore.KindAsk || held[0].ToID != transportAsk {
 		t.Errorf("after this build's drain g3 states the part_of %s, want one, to the ask %s whose answer it reads", tuplesText(held), transportAsk)
+	}
+}
+
+// The drain names the author of a decision or a reading no write recorded by the one writer of
+// the first version that holds the block only where that writer is a session (docs.blockAuthors).
+// That writer is inferred, not recorded, and is not always the block's author, and a person named
+// so would make the decision that person's own, which waits for nobody's review.
+//
+// Each row seeds the spec as the catch-up test does (seedTheCatchUp) and then sets the authors of
+// the version that first holds d2 and g2: to the JSON null, which a row of artifact_versions can
+// hold and which is no array, and to alice alone. The drain's passes index the spec once and
+// settle its row; d2 is a decision node no decided_by names and g2 a reading node no authored_by
+// names; and the Decisions read answers d2 waiting for a person's review, decided by nobody.
+func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, authors string }{
+		{"authors that are the JSON null", `null`},
+		{"a version alice wrote alone", `[{"kind":"user","id":"alice"}]`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			seeded := seedTheCatchUp(t, row.authors)
+			database, spec := seeded.database, seeded.spec
+
+			if indexed := drainDecisionsForms(t, database, seeded.documents, spec.id); indexed != 1 {
+				t.Errorf("the drain's passes indexed %d document(s), want the spec once", indexed)
+			}
+			decision, reading := spec.address("d2"), spec.address("g2")
+			requireSupertag(t, database, decision, refs.DecisionSupertag)
+			requireSupertag(t, database, reading, refs.ReadingSupertag)
+			if held := currentTies(t, database, decision, graphstore.TupleDecidedBy); len(held) != 0 {
+				t.Errorf("after this build's drain d2 states the decided_by %s, want none: version %d, which first holds it, records the authors %s, which name no session", tuplesText(held), seeded.written, row.authors)
+			}
+			if held := currentTies(t, database, reading, graphstore.TupleAuthoredBy); len(held) != 0 {
+				t.Errorf("after this build's drain g2 states the authored_by %s, want none: version %d, which first holds it, records the authors %s, which name no session", tuplesText(held), seeded.written, row.authors)
+			}
+			var entry *decisionEntry
+			view := readIssueDecisions(t, seeded.handler, seeded.issueKey)
+			for index := range view.Entries {
+				if held := &view.Entries[index]; held.Document != nil && held.Document.BlockID == "d2" {
+					entry = held
+				}
+			}
+			if entry == nil {
+				t.Fatalf("the Decisions read of %s holds no entry of d2: %#v", seeded.issueKey, view.Entries)
+			}
+			if !entry.WaitingReview || entry.DecidedBy != nil {
+				t.Errorf("the Decisions read answers d2 waiting for review %t, decided by %+v; want it waiting for a person's review, decided by nobody", entry.WaitingReview, entry.DecidedBy)
+			}
+		})
 	}
 }
