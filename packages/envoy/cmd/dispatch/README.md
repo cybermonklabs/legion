@@ -3717,7 +3717,7 @@ The head of the call's recovery point stays in `request_keys.recovery`, and a ro
 Each step adds one row, where the step would otherwise rewrite a growing value in the key's row.
 A new table: the foreign key holds `request_keys` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so a keyed request's claim waits behind it while a read does not; otherwise nothing existing is read or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
 
-Migration `20261124122030_issue_role_holders_any_role` widens the `role` check of `issue_role_holders` from the six Legion roles to the role grammar, `^[a-z][a-z0-9-]{0,31}$` other than `controller`, the names `legionrole.IsRole` takes: a role a Legion deployment defines in its settings holds a role of an issue as the six do, and the route takes it (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
+Migration `20261124122030_issue_role_holders_any_role` widens the `role` check of `issue_role_holders` from the six Legion roles to the role grammar, `^[a-z][a-z0-9-]{0,31}$` other than `controller`, the names `legionclaim.IsRole` takes: a role a Legion deployment defines in its settings holds a role of an issue as the six do, and the route takes it (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
 The check is dropped without `cascade` and added back `not valid`, so no stored row is read: each was written under the narrower check.
 It narrows nothing, so it rolls: the release before it writes only the six, which the wider check takes, and reads a role as text.
 Both statements are catalog-only, so the census exempts it from the table size limit at any size, and its census answers `0`.
@@ -6334,13 +6334,6 @@ Each item below names a path with its method and identity, then its purpose.
   `dispatch project-update --project <KEY> --proven-sessions on|off` sends the `PUT` or the `DELETE`.
   Only the project's roll-out issue turns it on, once the project's daemon and pods write with tokens of their own: turned on before that, it stops every architect write and every role-holder publication on the shared token until a person turns it off, which costs time and loses no data.
 
-- `/api/v1/settings/repo-projects` (GET; cookie, trusted header, or bearer)
-
-  Read only, and removed in the next release: the rows of `repo_projects` as the last release that wrote them left them, each with `default`, whether it was its project's default repository, and `renamed_to`, the `owner/name` the repository is called today, null for one that was never renamed.
-  Nothing writes the rows, and `PUT` and `DELETE` under this path answer the JSON `404 NOT_FOUND` of a route the process does not serve.
-  The route stays for the Legion daemons that read it at boot.
-  A default set through `PUT /api/v1/projects/{key}/default-repository` is not in it.
-
 - `/api/v1/projects/{key}/default-repository` (PUT; cookie, trusted header, or bearer)
 
   Set or clear a project's default repository: `{"repo": "owner/name"}` sets it, and `{"repo": null}` clears it.
@@ -6886,6 +6879,17 @@ Each item below names a path with its method and identity, then its purpose.
   - `409 ISSUE_CLOSED`: `done` on an issue that is closed.
 
   - `404 NOT_FOUND`: no such issue.
+
+- `/api/v2/issues/{key}?exclude=artifacts` (GET; cookie, trusted header, or bearer)
+
+  One issue's own row, read without its documents: each field of the issue that `PATCH /api/v1/issues/{key}` answers, and no `artifacts` member.
+  The read runs two statements in one round trip, the issue's row and its external links, which that `PATCH` runs for its answer, and no statement on the issue's documents and their versions, asks, comments, events or children, so its time does not grow with them.
+  One exception, which every `/api/v2` read of an issue has: a request with `Dispatch-Trees: 1`, on an issue whose components attachment gives a reason for touching none, also reads that reason's stored display tree (`components_reason_tree`).
+  `include=` still adds the members it names, each read as on the default read.
+  The Legion daemon reads one issue this way (`IssueRow`, `packages/daemon/internal/dispatch/client.go`).
+  `404 ISSUE_NOT_FOUND` for no such issue.
+  It serves no read at a cut, as no `/api/v2` read does: a read-only token that carries a cut is `403 AS_OF_TOKEN_NOT_SERVED`.
+  A Dispatch from before the `exclude` key answers `400 QUERY_KEY_UNKNOWN` naming `exclude`, before any lookup, as every `/api/v2` route answers a query key it does not declare.
 
 - `/api/v1/issues/{key}/summary` (GET; cookie, trusted header, or bearer)
 
@@ -7517,7 +7521,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/{key}/role-holders` (PUT; cookie, trusted header, or bearer; with `DISPATCH_LEGION_STATUS_SCOPE` on, only a Legion daemon's own broker token; with it off, the actor must be a Legion daemon's session)
 
   Publish the session that holds each role of the issue: `{holders: [{role, session}], actor}`, each pair naming both its role and its session.
-  The role is one of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, or a role the Legion deployment defines in its settings: a name of `^[a-z][a-z0-9-]{0,31}$` other than `controller` (`legionrole.IsRole`).
+  The role is one of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, or a role the Legion deployment defines in its settings: a name of `^[a-z][a-z0-9-]{0,31}$` other than `controller` (`legionclaim.IsRole`).
   The session is a session id (`text.IsSessionID`) of at most 256 bytes: it holds no whitespace, no control character, no backtick and none of `/?#<>"'[]|`.
   The body is the whole set of the issue, and `[]` is an issue where no session holds a role.
   The write replaces the stored set, so a session that the body does not name holds no role of the issue.
