@@ -418,8 +418,11 @@ type cutDelimiterRun struct {
 
 // cutDelimiterRuns is the runs of `*`, `_` and `~` outside the spans of text (cutSpans), each with
 // whether CommonMark's flanking rules let it open or close emphasis (the left- and right-flanking
-// rules, with `_`'s word-internal restriction). A run that can do neither is literal text and is
-// never a candidate.
+// rules, with `_`'s word-internal restriction). A run whose first character a backslash escapes
+// (escapedAt) reads as a run of backticks does (cutBacktickRuns): that character is literal text,
+// the run is the rest of it, and a run of one escaped character is none. The flanking rules read
+// the run as it stands after the escaped character, which is then the character before it. A run
+// that can do neither is literal text and is never a candidate.
 func cutDelimiterRuns(text string, spans []cutSpan) []cutDelimiterRun {
 	var runs []cutDelimiterRun
 	// next is the first span the scan has not stepped over. A span starts with a backtick or a
@@ -436,17 +439,23 @@ func cutDelimiterRuns(text string, spans []cutSpan) []cutDelimiterRun {
 			index++
 			continue
 		}
-		end := index
+		start, end := index, index
 		for end < len(text) && text[end] == char {
 			end++
 		}
-		// GFM ends the strikethrough sequence at a third marker, so `~~~` is literal text rather
-		// than a delimiter of any length.
-		if char == '~' && end-index > 2 {
-			index = end
+		index = end
+		if escapedAt(text, start) {
+			start++
+		}
+		if start == end {
 			continue
 		}
-		before, after := classifyBefore(text, index), classifyAt(text, end)
+		// GFM ends the strikethrough sequence at a third marker, so `~~~` is literal text rather
+		// than a delimiter of any length.
+		if char == '~' && end-start > 2 {
+			continue
+		}
+		before, after := classifyBefore(text, start), classifyAt(text, end)
 		leftFlanking := after != fragmentSpace &&
 			(after != fragmentPunctuation || before == fragmentSpace || before == fragmentPunctuation)
 		rightFlanking := before != fragmentSpace &&
@@ -457,9 +466,8 @@ func cutDelimiterRuns(text string, spans []cutSpan) []cutDelimiterRun {
 			canClose = rightFlanking && (!leftFlanking || after == fragmentPunctuation)
 		}
 		if canOpen || canClose {
-			runs = append(runs, cutDelimiterRun{char: char, start: index, end: end, canOpen: canOpen, canClose: canClose})
+			runs = append(runs, cutDelimiterRun{char: char, start: start, end: end, canOpen: canOpen, canClose: canClose})
 		}
-		index = end
 	}
 	return runs
 }

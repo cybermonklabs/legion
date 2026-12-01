@@ -120,6 +120,26 @@ func TestACutReadsABackslashBeforeABacktickAsCommonMarkDoes(t *testing.T) {
 	balanced(t, "foo \\`bar", "foo \\`bar")
 }
 
+// A `*`, `_` or `~` after an odd number of backslashes is escaped, as a backtick is: it is literal
+// text, and a run that starts with one is the rest of the run after it, which the flanking rules
+// read with the escaped character before it. A run of one escaped character is none.
+func TestACutReadsABackslashBeforeADelimiterAsCommonMarkDoes(t *testing.T) {
+	t.Parallel()
+	// The escaped `*` is no leftover, so the backslash still escapes it and not the backtick
+	// after it: the code span stays a code span.
+	balanced(t, "a\\*`b` c", "a\\*`b` c")
+	// The escaped `*` stays, so the backslash after it still escapes the backtick, and no code
+	// span opens there. The last backtick then opens a span the cut took the closer of, and with
+	// no prose after it it goes, as it does where an escaped backtick comes first; with prose
+	// after it the fragment comes back as it is.
+	balanced(t, "x\\*\\`y` z", "x\\*\\`y z")
+	balanced(t, "x\\*\\`y` z w", "x\\*\\`y` z w")
+	// The run after the escaped `*` is one `*`, which opens the emphasis its closer closes.
+	balanced(t, "\\**a* b", "\\**a* b")
+	// Two backslashes are one escaped backslash, which escapes nothing, so the `*` is a leftover.
+	balanced(t, "a\\\\*b c", "a\\\\b c")
+}
+
 // The sentinels ts_headline writes around what a search matched (search.go's markStart and
 // markEnd), and CORE-1 as it marks a search for CORE-1: word by word (webMarkedCore1).
 const (
