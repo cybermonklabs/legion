@@ -1,5 +1,5 @@
 {
-  "broadcast": "0c1e4c32-4892-4df5-b582-aa1541a3ac6b",
+  "broadcast": "94a6656f-0f8a-44bb-a76c-4a07227896ee",
   "deliveryQuery": "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z",
   "issue": "CORE-1",
   "issueArtifactSlug": "requirements-md",
@@ -9,11 +9,11 @@
   "readMarks": {
     "agents": {
       "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01": [
-        "0aa6a276-ad05-48b1-a533-75e6f746aab1"
+        "03b592ba-4efa-48cc-8cab-c89dd183082d"
       ]
     },
     "documents": {
-      "9270d0d3-3f3a-41f1-ba78-e7d24dc0c8e9": 1
+      "ae9d621c-70cd-415d-b6e5-1ec5dbdc8581": 1
     }
   },
   "priority": "every-change-that-reaches-the-build-fleet-is-verified-before-a-person-reads-it",
