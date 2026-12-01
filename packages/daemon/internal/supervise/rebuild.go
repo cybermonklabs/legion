@@ -152,11 +152,12 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // launch in the window starts no process, since a launch's first step is its launching write and
 // the launch ends where that write fails (writeTry). No launch is dropped for it: one whose
 // launching write the window held is tried again at the probe interval, a request's whose admission
-// it would hold is made at the window's end (reviveAfterWindow), and a release of an uncertain
-// launch waits for that end (ReleaseUncertainLaunch), which the boot's sweep tries again. No act of
-// a decision is dropped either: one whose write the window held and left owed keeps its acts and
-// its report on the owed mark, and the window's end makes that write (TimerWindowEnd,
-// armWindowEnd).
+// it would hold is made at the window's end (reviveAfterWindow), or, for a workflow start that
+// leaves the session the claim records, answered a wait until that end, at which its outbox row
+// asks again (leaveWaits), and a release of an uncertain launch waits for that end
+// (ReleaseUncertainLaunch), which the boot's sweep tries again. No act of a decision is dropped
+// either: one whose write the window held and left owed keeps its acts and its report on the owed
+// mark, and the window's end makes that write (TimerWindowEnd, armWindowEnd).
 //
 // A read that fails, or that finds no row, builds nothing: the read is owed (Machine.rereadOwed)
 // and tried again at the probe interval (TimerReread), and the claim decides nothing until one

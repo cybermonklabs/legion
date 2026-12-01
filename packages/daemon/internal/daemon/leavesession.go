@@ -20,9 +20,13 @@ import (
 // on the row's backoff. A suspension the machine holds (supervise.ErrSuspendHeld) or refuses for
 // the state it is in is no failure: the claim's state answers. The start then brings the claim
 // back, and the decision that does leaves the session (supervise's revive). A start that leaves no
-// session, or one the claim no longer records, and a claim that already runs nothing, ask nothing.
+// session asks nothing and reads no claim, and one the claim no longer records, and a claim that
+// already runs nothing, ask nothing.
 func suspendToLeave(ctx context.Context, machine *supervise.Machine, token claim.Token, issue string,
 	role claim.Role, work supervise.StartWork) error {
+	if work.LeaveSession == "" {
+		return nil
+	}
 	if held := machine.Claim(); !recordsLeftSession(held, work) || held.RunsNothing() {
 		return nil
 	}
@@ -45,10 +49,11 @@ func suspendToLeave(ctx context.Context, machine *supervise.Machine, token claim
 // claim back, a claim that records the session and also runs a process is suspended first
 // (suspendToLeave). Once it has brought the claim back, before it gives the claim the step's task
 // (the outbox's supervise), the start asks it alone: a bring-back that leaves the session forgets
-// it, so a claim that still records it there was not brought back leaving it, whether it runs a
-// process or not, and a task given to it would reach that session: a claim that runs works it
-// there, and a suspended one the rule may resume is resumed in it for the task (supervise's
-// deliverResuming).
+// it within the request's own decision (supervise's revive, which in the window after a refused
+// claim write answers such a request a wait rather than postpone it), so a claim that still
+// records it there was not brought back leaving it, whether it runs a process or not, and a task
+// given to it would reach that session: a claim that runs works it there, and a suspended one the
+// rule may resume is resumed in it for the task (supervise's deliverResuming).
 func recordsLeftSession(held supervise.Claim, work supervise.StartWork) bool {
 	return work.LeaveSession != "" && held.Session == work.LeaveSession
 }

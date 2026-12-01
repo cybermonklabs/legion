@@ -3507,6 +3507,12 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	}
 	fresh, why := freshSession(m.claim, ev)
 	if fresh {
+		// A start that leaves the recorded session waits out the window after a refused claim
+		// write, as revive would have it wait (leaveWaits); asked here, before the clear below
+		// hides that session from revive.
+		if err := m.leaveWaits(start); err != nil {
+			return err
+		}
 		// A session the claim does not hold is left behind only once its role no longer leads
 		// to the process under it (mayForget); the retry is refused, and the claim left as it
 		// was, until then.

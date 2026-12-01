@@ -3760,10 +3760,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// task to it and finish: a claim that runs works the task in that session, and a suspended
 		// one the rule may resume is resumed in it for that task (supervise's deliverResuming; a
 		// suspension of the operator's or the controller's refuses the task there). A bring-back
-		// that leaves the session forgets it, so a claim that still records it here was not brought
-		// back leaving it, whether it runs a process or not, and no resume after a bring-back that
-		// left brings that session back: this read, after the bring-back and before the task is
-		// decided, sees every such case. While the claim records the session it leaves
+		// that leaves the session forgets it within the request's own decision, since the window
+		// after a refused claim write answers such a request a wait rather than postpone it
+		// (supervise's revive), so a claim that still records it here was not brought back leaving
+		// it, whether it runs a process or not, and no resume after a bring-back that left brings
+		// that session back: this read, after the bring-back and before the task is decided, sees
+		// every such case. While the claim records the session it leaves
 		// (recordsLeftSession), the start gives it no task and waits on the row's backoff: a
 		// suspension the operator or the controller holds keeps the row waiting until a resume
 		// lifts it (RuleHolds, above), its next try suspends a claim that runs again

@@ -2943,9 +2943,10 @@ func (m *Machine) askHeld() error {
 	return nil
 }
 
-// writesHeldUntil is the wait of an ask, or of the release of an uncertain launch, whose claim's
-// writes are held back until at after a claim write the store refused (askHeld, PublishUpdateAsk,
-// ReleaseUncertainLaunch).
+// writesHeldUntil is the wait of an ask, of the release of an uncertain launch, or of a workflow
+// start that leaves the session its claim records, whose claim's writes are held back until at
+// after a claim write the store refused (askHeld, PublishUpdateAsk, ReleaseUncertainLaunch,
+// leaveWaits).
 func writesHeldUntil(at time.Time) error {
 	return wait.Until(at, fmt.Sprintf("its claim writes are held after a claim write the store refused, until %s",
 		at.UTC().Format(time.RFC3339)))

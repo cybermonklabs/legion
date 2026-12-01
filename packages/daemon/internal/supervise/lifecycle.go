@@ -48,11 +48,35 @@ type StartWork struct {
 // leaves is whether start asks the claim to leave the session it records now (StartWork's
 // LeaveSession): the machine's one test of it, under the lock each of its callers already holds,
 // which the rule's resume and the retry ask before they refuse a session the claim does not hold
-// (resumeByRule, retry) and revive asks before it forgets that session. The outbox's start makes
-// the same test of one read of the claim (internal/daemon's recordsLeftSession) before it suspends
-// a claim that still runs that session, and again before it gives the claim the step's task.
+// (resumeByRule, retry), leaveWaits asks before the window after a refused claim write would
+// postpone the bring-back, and revive asks before it forgets that session. The outbox's start
+// makes the same test of one read of the claim (internal/daemon's recordsLeftSession) before it
+// suspends a claim that still runs that session, and again before it gives the claim the step's
+// task.
 func (m *Machine) leaves(start StartWork) bool {
 	return start.LeaveSession != "" && m.claim.Session == start.LeaveSession
+}
+
+// leaveWaits is the answer of a request whose start leaves the session the claim records (leaves)
+// in the window after a refused claim write's read (writesWait): a wait until the window's end
+// (writesHeldUntil), nothing of the request having happened, and nil outside the window and for
+// every other start. Such a request is a workflow start's alone, and its outbox row asks again at
+// the window's end. Its bring-back must leave the session within the request's own decision: one
+// the window postponed (reviveAfterWindow) would answer with the claim launching and still
+// recording that session, which the start reads as a bring-back that did not leave it, and waits
+// on (internal/daemon's recordsLeftSession); its next try would then suspend the claim's waiting
+// launch, and that suspension ends the postponed revive with nothing of its admission done
+// (relaunchAgain): a retry's fresh budgets and its clear of the failure record are lost. revive
+// asks it first, and so does a retry in a new session, before it clears the session its start
+// leaves (retry).
+func (m *Machine) leaveWaits(start StartWork) error {
+	if !m.leaves(start) {
+		return nil
+	}
+	if until, waits := m.writesWait(); waits {
+		return writesHeldUntil(until)
+	}
+	return nil
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
@@ -118,8 +142,12 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // memory before the admission lands (admitted runs after it), so memory is what the row holds.
 //
 // A revive in the window after a refused claim write's read makes no write and is made again at the
-// window's end (reviveAfterWindow).
+// window's end (reviveAfterWindow), but for one whose start leaves the session the claim records,
+// which is answered a wait until that end instead (leaveWaits).
 func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place, start StartWork, admitted func()) error {
+	if err := m.leaveWaits(start); err != nil {
+		return err
+	}
 	leave := m.leaves(start)
 	if leave {
 		if err := m.mayForget(ctx, "start"); err != nil {
@@ -195,7 +223,9 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 // who asks again: the supervisor logs a decision's error and drops the event (internal/daemon's
 // decisionFailed), which is what the boot's spawn of a released launch met. A launching write the
 // window holds back needs nothing of this: its launch is tried again at the probe interval from
-// that try (writeTry, relaunchAtProbe), which is past the window's end already.
+// that try (writeTry, relaunchAtProbe), which is past the window's end already. A workflow start
+// that leaves the session the claim records never comes here: its requester, the start's outbox
+// row, asks again, and it is answered the wait instead (leaveWaits).
 func (m *Machine) reviveAfterWindow(until time.Time, exempt bool, start StartWork, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",

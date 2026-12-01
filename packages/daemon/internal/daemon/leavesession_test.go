@@ -241,3 +241,134 @@ func TestAStartThatLeavesAKeysSessionSuspendsItsRunningClaimAndStartsAFreshAgent
 		})
 	}
 }
+
+// The tester's claim failed recording key k's session, ses-k, with its launch budgets spent, when a
+// start of the tester arrives marked with that session to leave, and the start's retry of the
+// claim meets the window after a refused claim write's read: the store refused the retry's own
+// admission (AdmitClaim) on the start's first try and read the claim's row back (supervise's
+// reread). In the window the retry makes no admission and answers a wait until the window's end
+// (supervise's leaveWaits), the claim as the retry found it: failed in ses-k, with its spent
+// budgets and no task of the start, and with no launch left for the window's end to make; a second
+// try while the window lasts waits the same way. The first try after the window's end brings the
+// claim back leaving ses-k within its own decision: the retry's admission starts its budgets over,
+// the claim records ses-k as abandoned, and a fresh agent is spawned that holds the start's task.
+// It holds for the workflow's retry and for its retry in a new session, which clears the session
+// its start leaves before revive reads it (supervise's retry).
+//
+// The negative controls are the release before (d8ab05a444ba), whose revive makes the leaving
+// start's bring-back at the window's end too: the start reads the claim launching in ses-k and
+// waits, its next try suspends that launch, the window's end then leaves the claim suspended with
+// the retry's admission never made, and the try after it resumes the claim by rule in a fresh agent
+// with the failed run's budgets; and retry's own leaveWaits deleted, under which the retry in a
+// new session does the same.
+func TestAStartThatLeavesTheSessionOfAFailedClaimWaitsOutTheWriteWindowBeforeItsRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		fresh bool
+	}{
+		{"the workflow's retry", false},
+		{"the workflow's retry in a new session", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+				Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
+			putOutboxIssue(t, pool, records, issue)
+			tester := mustClaimToken(t, issue.Key, claim.RoleTester)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: tester, Entry: 2})
+			}); err != nil {
+				t.Fatalf("write the tester's phases row: %v", err)
+			}
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			// The clock is held, so the window, Timeouts.Probe long, opens and ends where the case
+			// moves it, and every timer waits for the case to fire it.
+			clock := &heldClock{}
+			clock.advance(0)
+			sup.deps.Clock = clock
+			probe := sup.deps.Timeouts.Probe
+			claims := sup.deps.Store.(*outboxClaimStore)
+			spent := supervise.Budgets{LaunchFailures: 2, Deaths: 1}
+			machine, _, err := sup.Create(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				Role: claim.RoleTester, State: supervise.StateFailed, Generation: 1, Session: "ses-k", SessionFile: "/tmp/k.jsonl",
+				Budgets: spent, Failure: "launch failures ran out", FailureCause: supervise.CauseNeverRegistered, FailedAt: clock.Now()}, "")
+			if err != nil {
+				t.Fatalf("create the tester's failed claim: %v", err)
+			}
+			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
+				trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				},
+			}
+			start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Phase: phase.Testing,
+				Entry: 2, Task: "Test the change.", Generation: 1, LeaveSession: "ses-k", FreshSession: tc.fresh}, time.Now())
+			start.ID = 81
+			task := fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.ID)
+			suspends, spawns, resumes := len(rt.CallsOf("Suspend")), len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume"))
+
+			// The store refuses the claim writes from the start's first bring-back on, which is the
+			// retry's admission, and takes them again once that try has answered.
+			refusal := &supervise.RowRefusedError{Rule: supervise.RuleJSONEncode, Err: errors.New("the test refuses the row")}
+			refused := false
+			runner.beforeBringBack = func(record.OutboxRow) {
+				if !refused {
+					refused = true
+					claims.refuse(refusal)
+				}
+			}
+			if err := runner.execute(ctx, start); err == nil || errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the try whose admission the store refused = %v, want the refusal", err)
+			}
+			claims.refuse(nil)
+			if got := machine.Claim(); got.State != supervise.StateFailed || got.Session != "ses-k" || got.Budgets != spent {
+				t.Fatalf("after the refused admission the claim is %s in %q with budgets %+v, want it failed in ses-k with %+v, as its row holds it",
+					got.State, got.Session, got.Budgets, spent)
+			}
+
+			clock.advance(probe / 2)
+			for _, try := range []string{"the try inside the window", "a second try inside the window"} {
+				err := runner.execute(ctx, start)
+				if !errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("%s = %v, want a wait", try, err)
+				}
+				if got := machine.Claim(); got.Session != "ses-k" || (got.Pending != nil && got.Pending.ID == task) {
+					t.Fatalf("after %s the claim is %s in %q holding task %+v, want it in ses-k given no task of the start",
+						try, got.State, got.Session, got.Pending)
+				}
+				if got := machine.Claim(); got.State != supervise.StateFailed || got.Budgets != spent {
+					t.Errorf("after %s the claim is %s with budgets %+v, want it failed with %+v, as the retry found it",
+						try, got.State, got.Budgets, spent)
+				}
+			}
+
+			// The window's end runs every launch the window held over the claim: one held at a try
+			// inside it waits half a probe, to that end.
+			clock.advance(probe)
+			if fired := clock.fire(probe / 2); fired != 0 {
+				t.Errorf("the window's end ran %d launches it held over the claim, want none: the retry left none in the window", fired)
+			}
+			if err := runner.execute(ctx, start); err != nil {
+				t.Fatalf("the try after the window's end: %v", err)
+			}
+
+			suspended, spawned, resumed := len(rt.CallsOf("Suspend"))-suspends, len(rt.CallsOf("Spawn"))-spawns, len(rt.CallsOf("Resume"))-resumes
+			got := machine.Claim()
+			if suspended != 0 || spawned != 1 || resumed != 0 {
+				t.Fatalf("the start stopped the claim %d times, spawned %d and resumed %d; want no stop, one fresh agent and no resume of ses-k",
+					suspended, spawned, resumed)
+			}
+			if got.State != supervise.StateLaunching || got.Session != "" || got.Abandoned.Session != "ses-k" || got.Budgets != (supervise.Budgets{}) {
+				t.Fatalf("the claim is %s, records %q and abandoned %q with budgets %+v; want it launching with no session and ses-k abandoned, its budgets started over by the retry",
+					got.State, got.Session, got.Abandoned.Session, got.Budgets)
+			}
+			if got.Pending == nil || got.Pending.ID != task {
+				t.Fatalf("the claim holds task %+v, want the start's task %s, for its fresh agent", got.Pending, task)
+			}
+		})
+	}
+}
