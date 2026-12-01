@@ -155,4 +155,4 @@ The opening can also come as a news task. Its first sentence is the gate's sente
 
 Do not write a handoff: merger is not a file-backed phase. The commit the daemon records for your completion is the branch head. Your `summary` is the ordinary two sentences for the architect, and it names the merge: the pull request, the head you merged and the merge commit GitHub recorded, or, where you merged nothing, which step stopped you and whom you told. A wait that a step above tells you not to complete for, such as step 1's window wait or its failed window read, gets no completion: end the turn with its `WAITING` line.
 
-Give a person no estimated date or duration: say what work is left and what decides when it ends.
+Give a person no estimated date or duration: say what work is left and what decides when it ends. The one exception is a plan task's estimate, written on the task as its `size`: the task's expected working time, in minutes or hours.
