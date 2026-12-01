@@ -85,7 +85,7 @@ export function VersionView({
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
   const definable = definePlace !== undefined;
-  const { define, popover: definition } = useDocumentDefine(root, definePlace, asks);
+  const { define, popover: definition } = useDocumentDefine(root, definePlace, asks, "d");
   // `d` defines words selected in this version, in the scope of the page it is drawn on.
   useKeymap(keyScope, definable ? [defineKey(root, () => editorHandle)] : []);
   // The signed-in person reaches the editor as their login alone, and the effect below depends

@@ -1,7 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
 import type { Ask, AskRead, Comment, CommentWithTrees, CreateCommentInput } from "../../api/types";
@@ -33,11 +33,10 @@ import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import {
-  onQuote,
   ownWords,
   type QuoteRef,
-  takeQuote,
   useFieldTextarea,
+  useQuoteIntake,
   useQuotePlacement,
   withQuote,
 } from "../threads/quote-reply";
@@ -231,25 +230,14 @@ export function AskReplyComposer({
   const fieldHandle = useRef<MentionFieldHandle | null>(null);
   const placeQuote = useQuotePlacement(useFieldTextarea(fieldHandle), body);
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
-  const [quoteWake, setQuoteWake] = useState(0);
-  useEffect(
-    () =>
-      quoteName === undefined
-        ? undefined
-        : onQuote(quoteName, () => setQuoteWake((wake) => wake + 1)),
-    [quoteName]
-  );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `quoteWake` is the trigger
-  useEffect(() => {
-    const blocks = takeQuote(quoteName);
-    if (blocks === undefined) return;
+  useQuoteIntake(quoteName, (blocks) => {
     setBody((current) => {
       const quoted = withQuote(current, blocks);
       if (quoted === null) return current;
       placeQuote(quoted);
       return quoted.text;
     });
-  }, [placeQuote, quoteName, quoteWake, setBody]);
+  });
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a

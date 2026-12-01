@@ -5,7 +5,15 @@
 // (`selection-markdown.ts`), at the end of what it holds, with the cursor on the empty line under
 // it.
 import { hashKey, type MutationKey } from "@tanstack/react-query";
-import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { type KeyBinding, type KeymapScope, takesTypedText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";
@@ -333,4 +341,28 @@ export function onQuote(name: string, wake: () => void): () => void {
     set.delete(wake);
     if (set.size === 0 && wakers.get(name) === set) wakers.delete(name);
   };
+}
+
+/**
+ * Takes every Quote reply handed to the composer named `name` (`quoteInto`): one waiting when
+ * the composer mounts, and every later one while it stays mounted. Calls `receive` through a ref
+ * after commit, so a composer whose own effect prefills a new reply runs that prefill before the
+ * quote lands at its end.
+ */
+export function useQuoteIntake(
+  name: string | undefined,
+  receive: (blocks: readonly string[]) => void
+): void {
+  const intake = useRef(receive);
+  intake.current = receive;
+  const [, setWake] = useState(0);
+  useEffect(() => {
+    if (name === undefined) return undefined;
+    return onQuote(name, () => setWake((count) => count + 1));
+  }, [name]);
+  useEffect(() => {
+    if (name === undefined) return;
+    const blocks = takeQuote(name);
+    if (blocks !== undefined) intake.current(blocks);
+  });
 }

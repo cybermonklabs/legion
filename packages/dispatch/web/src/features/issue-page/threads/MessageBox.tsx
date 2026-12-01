@@ -1,6 +1,6 @@
 import type { CreateMessageInput } from "@legion/contracts";
 import type { MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
@@ -23,13 +23,7 @@ import { composerNameOf } from "../../conversation/useKeptDrafts";
 import { registeredAgent } from "../../refs/agent-registry";
 import { roleHolders } from "../../refs/role-holders";
 import { partyOfAddress } from "../../refs/routes";
-import {
-  onQuote,
-  ownWords,
-  takeQuote,
-  useQuotePlacement,
-  withQuote,
-} from "../../threads/quote-reply";
+import { ownWords, useQuoteIntake, useQuotePlacement, withQuote } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { authorText, pageChrome } from "../page-structure";
@@ -156,17 +150,12 @@ export function MessageBox({
   // (`useQuotePlacement`). One handed over while the box is mounted wakes it, and one handed
   // before it mounted is taken as it mounts.
   const placeQuote = useQuotePlacement(field, body);
-  const [quoteWake, setQuoteWake] = useState(0);
-  useEffect(() => onQuote(name, () => setQuoteWake((wake) => wake + 1)), [name]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `quoteWake` is the trigger
-  useEffect(() => {
-    const blocks = takeQuote(name);
-    if (blocks === undefined) return;
+  useQuoteIntake(name, (blocks) => {
     const quoted = withQuote(unsent.read(name)?.body ?? "", blocks);
     if (quoted === null) return;
     unsent.write(name, { body: quoted.text, replacement: "" });
     placeQuote(quoted);
-  }, [name, placeQuote, quoteWake, unsent]);
+  });
   const words = body.trim();
   // A quote alone (`> ` lines) is the words a reply answers, not the reader's own.
   const empty = ownWords(body).trim() === "";

@@ -87,11 +87,10 @@ import type { RefPickerWords } from "../refs/ref-picker";
 import { partyOfAddress } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import {
-  onQuote,
   ownWords,
   quoteWaiting,
-  takeQuote,
   useFieldTextarea,
+  useQuoteIntake,
   useQuotePlacement,
   withQuote,
 } from "../threads/quote-reply";
@@ -965,16 +964,6 @@ export function MentionComposer({
     },
     [placeQuote]
   );
-  // A quote handed to this composer while it is mounted wakes it (`quoteInto`); the effect after
-  // the reply prefill below takes it.
-  const [quoteWake, setQuoteWake] = useState(0);
-  useEffect(
-    () =>
-      composerName === undefined
-        ? undefined
-        : onQuote(composerName, () => setQuoteWake((wake) => wake + 1)),
-    [composerName]
-  );
   const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initial.ask));
   const [multiple, setMultiple] = useState(initial.ask?.multiple ?? false);
   const [urgency, setUrgency] = useState<AskUrgency>(initial.ask?.urgency ?? "med");
@@ -1144,11 +1133,7 @@ export function MentionComposer({
   }, [composerName, holdsSend, outlined, replaceDraft, replyTo, standing]);
   // After the reply prefill above, which a Quote reply that names a new reply runs in the same
   // commit: the quote goes at the end of what the prefill wrote.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `quoteWake` is the trigger
-  useEffect(() => {
-    const selected = takeQuote(composerName);
-    if (selected !== undefined) insertQuote(selected);
-  }, [composerName, insertQuote, quoteWake]);
+  useQuoteIntake(composerName, insertQuote);
 
   /** A send the server took, while this composer is mounted: the store has refreshed what it
    *  wrote. The draft is the composer's own, so it clears to what the channel it addresses now

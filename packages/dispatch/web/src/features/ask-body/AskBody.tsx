@@ -88,10 +88,9 @@ import { textSourceOf } from "../refs/text-references";
 import { appKeymap } from "../shell/keymap";
 import type { DwellRef } from "../shell/useDwell";
 import {
-  onQuote,
   type QuoteRef,
-  takeQuote,
   useFieldTextarea,
+  useQuoteIntake,
   useQuotePlacement,
   useQuoteTarget,
   withQuote,
@@ -528,20 +527,21 @@ export function AskBody({
   // one card for one ask after another, and a rewrite of the ask drawn before is that ask's.
   const rewriteOfShown = rewriting.variables?.ask.id === displayedAsk.id;
   const rewritePending = rewriteOfShown && rewriting.isPending;
-  // The rewrite the body shows: a press Dispatch refused stands as a failed rewrite, with
-  // Dispatch's reason; else the newer of what the press was answered with and what the ask's
-  // read carries, since the read is refreshed behind the answer.
-  const shownRewrite: Pick<TextRewrite, "original" | "reason" | "state"> | undefined =
-    rewriteOfShown && rewriting.isError
+  // The rewrite the body shows: the newer of what the press landed with - Dispatch's answer, or a
+  // failed press at the instant it was sent - and what the ask's read carries, since the read is
+  // refreshed behind the answer or by a live event.
+  const pressRewrite: TextRewrite | undefined = !rewriteOfShown
+    ? undefined
+    : rewriting.isError
       ? {
+          at: new Date(rewriting.submittedAt).toISOString(),
+          by: "person",
           original: { body: displayedAsk.question },
           reason: rewriting.error.message,
           state: "failed",
         }
-      : newerRewrite(
-          rewriteOfShown ? (rewriting.data?.rewrite ?? undefined) : undefined,
-          displayedAsk.rewrite
-        );
+      : (rewriting.data?.rewrite ?? undefined);
+  const shownRewrite = newerRewrite(pressRewrite, displayedAsk.rewrite);
   const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
   const original = originalWording(shownRewrite, showingOriginal);
   // A decision block's question as its document holds it, with the marks the ask's own plain
@@ -560,7 +560,7 @@ export function AskBody({
   const isOpen = displayedAsk.state === "open";
   const declinable = isOpen && displayedAsk.kind === "question";
   const startRewrite = () => {
-    if (isApproval || rewriteRunning) return;
+    if (!isOpen || isApproval || rewriteRunning) return;
     setShowingOriginal(false);
     rewriting.mutate({ ask: displayedAsk, questionWords: questionLabel() });
   };
@@ -631,18 +631,10 @@ export function AskBody({
   );
   // A quote of a text the caller draws around the body - a reply in its thread - is handed to the
   // answer box by name: at once where it is mounted, or as it mounts.
-  const intake = useRef(quoteIntoAnswer);
-  intake.current = takesAnswer ? quoteIntoAnswer : () => {};
   const answerQuoteName = quote === undefined ? undefined : hashKey(quote.answer);
-  useEffect(() => {
-    if (answerQuoteName === undefined) return undefined;
-    const take = () => {
-      const blocks = takeQuote(answerQuoteName);
-      if (blocks !== undefined) intake.current(blocks);
-    };
-    take();
-    return onQuote(answerQuoteName, take);
-  }, [answerQuoteName]);
+  useQuoteIntake(answerQuoteName, (blocks) => {
+    if (takesAnswer) quoteIntoAnswer(blocks);
+  });
   const changeMenuOpen = (open: boolean) => {
     if (open) setMenuSelection(selectionInCard());
     setMenuOpen(open);
@@ -1119,7 +1111,7 @@ export function AskBody({
   );
   const badge = isApproval ? null : (
     <RewriteBadge
-      onRetry={startRewrite}
+      onRetry={isOpen ? startRewrite : undefined}
       onToggle={() => setShowingOriginal((shown) => !shown)}
       rewrite={shownRewrite}
       running={rewritePending}
@@ -1409,6 +1401,7 @@ export function AskBody({
           onClose={() => setDefinition(null)}
           place={{ ask_id: displayedAsk.id }}
           rect={definition.rect}
+          retryKey="d"
           words={definition.words}
         />
       )}

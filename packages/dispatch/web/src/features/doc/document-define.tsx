@@ -22,16 +22,23 @@ export function documentPlace(
   return { document: artifact.id };
 }
 
-/** The decision block the selection starts in, by its block id, where it starts in one. */
+/** The decision block enclosing `node` inside `root`, if any. */
+function enclosingAskFrame(node: Node, root: HTMLElement): HTMLElement | undefined {
+  const element = node instanceof Element ? node : node.parentElement;
+  const frame = element?.closest<HTMLElement>('[data-proof-block-type="ask"][data-block-id]');
+  return frame != null && root.contains(frame) ? frame : undefined;
+}
+
+/** The decision block the whole selection lies inside, by its block id, or undefined when the
+ *  selection starts outside a block or runs past it into the document. */
 function selectedBlock(root: HTMLElement | null): string | undefined {
   const selection = window.getSelection();
   if (root === null || selection === null || selection.rangeCount === 0) return undefined;
-  const start = selection.getRangeAt(0).startContainer;
-  const element = start instanceof Element ? start : start.parentElement;
-  const frame = element?.closest<HTMLElement>('[data-proof-block-type="ask"][data-block-id]');
-  return frame != null && root.contains(frame)
-    ? (frame.getAttribute("data-block-id") ?? undefined)
-    : undefined;
+  const range = selection.getRangeAt(0);
+  const start = enclosingAskFrame(range.startContainer, root);
+  if (start === undefined) return undefined;
+  if (enclosingAskFrame(range.endContainer, root) !== start) return undefined;
+  return start.getAttribute("data-block-id") ?? undefined;
 }
 
 /**
@@ -44,7 +51,8 @@ function selectedBlock(root: HTMLElement | null): string | undefined {
 export function useDocumentDefine(
   root: RefObject<HTMLElement | null>,
   place: DefinitionPlace | undefined,
-  asks: readonly Pick<Ask, "block_id" | "id">[] = []
+  asks: readonly Pick<Ask, "block_id" | "id">[] = [],
+  retryKey?: string
 ): { define: () => void; popover: ReactNode } {
   const [shown, setShown] = useState<
     { readonly place: DefinitionPlace; readonly words: SelectedWords } | undefined
@@ -68,6 +76,7 @@ export function useDocumentDefine(
           onClose={() => setShown(undefined)}
           place={shown.place}
           rect={shown.words.rect}
+          retryKey={retryKey}
           words={shown.words.words}
         />
       ),

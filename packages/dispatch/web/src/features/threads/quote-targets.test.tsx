@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
@@ -21,7 +21,10 @@ import { useKeymapScope } from "../shell/keymap";
 import {
   type QuoteTarget,
   quotableSelection,
+  quoteInto,
   quoteSelection,
+  quoteWaiting,
+  useQuoteIntake,
   useQuoteTarget,
   useSelectionBarKeys,
 } from "./quote-reply";
@@ -320,4 +323,42 @@ test("a session's live view offers no Quote reply", async () => {
     sockets.restore();
     window.__dispatchLiveViews = undefined;
   }
+});
+
+test("useQuoteIntake takes a waiting quote on mount, takes later quotes through its ref, and runs after earlier effects", () => {
+  const key = ["intake-test", "one"];
+  const name = hashKey(key);
+  const log: string[] = [];
+
+  function Box({ label }: { label: string }): ReactNode {
+    const [turn, setTurn] = useState(0);
+    useEffect(() => {
+      if (turn > 0) log.push(`before:${quoteWaiting(name)}`);
+    }, [turn]);
+    useQuoteIntake(name, (blocks) => {
+      log.push(`${label}:${blocks.join("/")}`);
+    });
+    return (
+      <button
+        onClick={() => {
+          setTurn((n) => n + 1);
+          quoteInto(key, ["second quote"]);
+        }}
+        type="button"
+      >
+        Quote
+      </button>
+    );
+  }
+
+  quoteInto(key, ["first quote"]);
+  const view = render(<Box label="v1" />);
+  expect(log).toEqual(["v1:first quote"]);
+
+  // Re-render with a new callback closure; a later quote runs the newest callback after earlier effects.
+  view.rerender(<Box label="v2" />);
+  act(() => {
+    screen.getByRole("button", { name: "Quote" }).click();
+  });
+  expect(log).toEqual(["v1:first quote", "before:true", "v2:second quote"]);
 });

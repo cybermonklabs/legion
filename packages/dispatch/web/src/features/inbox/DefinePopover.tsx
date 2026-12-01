@@ -85,7 +85,8 @@ export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null 
   const box = root.getBoundingClientRect();
   const style = getComputedStyle(root);
   const inset = (side: "Left" | "Right") =>
-    Number.parseFloat(style[`padding${side}`]) + Number.parseFloat(style[`border${side}Width`]);
+    (Number.parseFloat(style[`padding${side}`]) || 0) +
+    (Number.parseFloat(style[`border${side}Width`]) || 0);
   return {
     words,
     rect: range.getBoundingClientRect(),
@@ -198,6 +199,7 @@ export function DefinePopover({
   onClose,
   place,
   rect,
+  retryKey,
   words,
 }: {
   /** The text column the words are in: the popover keeps inside it where it can. */
@@ -206,6 +208,9 @@ export function DefinePopover({
   place: DefinitionPlace;
   /** The selection's box when Define was pressed, in viewport coordinates. */
   rect: DOMRect;
+  /** The key that opens Define where this popover was opened (`d`, or `Ctrl+Alt+Y` in an
+   *  editable document). When omitted, a failed definition offers a Try again button instead. */
+  retryKey?: string;
   words: string;
 }): ReactNode {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -321,9 +326,24 @@ export function DefinePopover({
         define.isError ? (
           <>
             <p className={prose} title={tooltips ? define.error.message : undefined}>
-              Dispatch could not define these words. Press d to try again.
+              {retryKey === undefined
+                ? "Dispatch could not define these words."
+                : `Dispatch could not define these words. Press ${retryKey} to try again.`}
             </p>
             {why(define.error.message)}
+            {retryKey === undefined ? (
+              <button
+                className={`mt-1.5 text-xs font-medium ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
+                onClick={() => {
+                  setOpenedAt(Date.now());
+                  reset();
+                  mutate();
+                }}
+                type="button"
+              >
+                Try again
+              </button>
+            ) : null}
           </>
         ) : (
           <div aria-label="Defining" className="space-y-1.5 py-0.5" role="status">

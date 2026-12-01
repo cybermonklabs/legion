@@ -146,3 +146,45 @@ test("inside NoTooltips a refused item is described by its reason and has no tit
     }
   }
 });
+
+test("Escape, Tab and an item that moves no focus each leave the focus on the chevron", async () => {
+  const user = userEvent.setup();
+  const rewrite = mock(() => {});
+  const view = render(
+    <div>
+      <SplitButton
+        groups={[[item("rewrite", "Rewrite", "r", rewrite), item("ask-back", "Ask back", "b")]]}
+      />
+      <button type="button">After</button>
+    </div>
+  );
+  try {
+    const chevron = screen.getByRole("button", { name: "More actions" });
+
+    await user.click(chevron);
+    expect(screen.getByRole("menu", { name: "More actions" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(chevron);
+
+    await user.click(chevron);
+    expect(screen.getByRole("menu", { name: "More actions" })).toBeTruthy();
+    await user.keyboard("{Tab}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(chevron);
+
+    await user.click(chevron);
+    await user.click(screen.getByRole("menuitem", { name: "Rewrite" }));
+    expect(rewrite).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(chevron);
+
+    await user.click(chevron);
+    await user.keyboard("r");
+    expect(rewrite).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(chevron);
+  } finally {
+    view.unmount();
+  }
+});

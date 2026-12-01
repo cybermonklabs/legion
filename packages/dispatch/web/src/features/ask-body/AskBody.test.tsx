@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -69,12 +69,14 @@ function Body({
   frame = "card",
   kindWords = false,
   renderText = markdownText,
+  rewrite = refuse,
 }: {
   agentNames?: AgentNames;
   ask: Ask;
   frame?: "block" | "card";
   kindWords?: boolean;
   renderText?: AskTextRenderer;
+  rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
 }): ReactNode {
   const form = useAskAnswerForm({
     answer: refuse,
@@ -93,7 +95,7 @@ function Body({
       frame={frame}
       kindWords={kindWords}
       renderText={renderText}
-      rewrite={refuse}
+      rewrite={rewrite}
     />
   );
 }
@@ -697,5 +699,73 @@ test("AskBody draws the split button on every host", async () => {
     }
   } finally {
     getAsk.mockRestore();
+  }
+});
+
+test("a Rewrite failed badge on an answered ask offers no retry and no Try again (r)", async () => {
+  const user = userEvent.setup();
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockImplementation(refuse);
+  const answered = answeredAsk({
+    author: ASKER,
+    rewrite: {
+      at: "2026-10-05T14:30:00Z",
+      by: "person",
+      original: { body: "Which service moves first?" },
+      reason: "Model timed out.",
+      state: "failed",
+    },
+  });
+  const view = draw(<AskCard ask={answered} initialThread={thread(answered)} mode="change" />);
+  try {
+    const badge = await within(view.container).findByRole("button", { name: "Rewrite failed" });
+    expect(badge).toHaveAttribute("title", "Model timed out.");
+    expect(badge.getAttribute("title")).not.toContain("Try again (r)");
+    await user.click(badge);
+    expect(rewriteAsk).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    rewriteAsk.mockRestore();
+  }
+});
+
+test("after a failed rewrite press, an ask read with a later rewrite shows that rewrite", async () => {
+  const user = userEvent.setup();
+  const rewrite = mock(() => Promise.reject(new Error("Quota exceeded")));
+  const initial = openAsk();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const { rerender, view } = renderCard(<Body ask={initial} rewrite={rewrite} />, queryClient);
+  try {
+    const body = bodyOf(view.container);
+    await user.click(within(body).getByRole("button", { name: "More actions" }));
+    await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
+
+    const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
+    expect(failed.getAttribute("title")).toContain("Quota exceeded");
+    expect(rewrite).toHaveBeenCalledTimes(1);
+
+    const updated = openAsk({
+      question: "Clearer wording of the question.",
+      rewrite: {
+        at: new Date(Date.now() + 60_000).toISOString(),
+        by: "person",
+        original: { body: initial.question },
+        state: "rewritten",
+      },
+    });
+    rerender(<Body ask={updated} rewrite={rewrite} />);
+    expect(await within(body).findByRole("button", { name: "Rewritten" })).toBeTruthy();
+    expect(within(body).queryByRole("button", { name: "Rewrite failed" })).toBeNull();
+  } finally {
+    view.unmount();
   }
 });

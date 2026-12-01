@@ -506,6 +506,7 @@ export function definePopover(words: string): ReactNode {
       onClose={() => undefined}
       place={{ ask_id: "ask-1" }}
       rect={new DOMRect(16, 16, 80, 20)}
+      retryKey="d"
       words={words}
     />
   );

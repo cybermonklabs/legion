@@ -635,44 +635,62 @@ function AgentThreadBody({
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   return (
     <>
-      <ThreadTurns
-        composer={
-          agent === undefined || read === undefined || newest === undefined ? null : (
-            <div data-inbox-agent-composer="">
-              {noDelivery !== undefined ? (
-                <>
-                  <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
-                  <p className={`mt-1 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
-                    {noDelivery}
-                  </p>
-                </>
-              ) : null}
-              {/* Keyed by the thread, as a comment thread's composer is (`CommentThreadBody`), and
+      <QuotableText
+        onQuote={
+          agent === undefined ||
+          read === undefined ||
+          newest === undefined ||
+          noDelivery !== undefined ||
+          hold.sending
+            ? undefined
+            : (blocks) => {
+                if (hold.sendingNow()) return;
+                quoteInto(sendKey, blocks);
+              }
+        }
+      >
+        <ThreadTurns
+          composer={
+            agent === undefined || read === undefined || newest === undefined ? null : (
+              <div data-inbox-agent-composer="">
+                {noDelivery !== undefined ? (
+                  <>
+                    <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
+                    <p
+                      className={`mt-1 text-sm ${dangerText}`}
+                      data-testid="agent-takes-no-messages"
+                    >
+                      {noDelivery}
+                    </p>
+                  </>
+                ) : null}
+                {/* Keyed by the thread, as a comment thread's composer is (`CommentThreadBody`), and
                   its send named by it (`threadSendKey`): the draft, its uploads and its reply out
                   or refused are this thread's, and the session's other sends it shows are the
                   ones answering this thread. */}
-              <AgentMessageComposer
-                agent={agent}
-                hold={hold}
-                key={`composer:${thread.thread_id}`}
-                onCancelReply={noReturn}
-                onClose={noReturn}
-                replyParent={newest}
-                replyTo={agentReplyTo(agent, read, newest)}
-                sendKey={sendKey}
-                standing
-                thread={new Set(turns.map((shown) => shown.id))}
-              />
-            </div>
-          )
-        }
-        markNewest={markNewest}
-        openAtFirstUnread={openAtFirstUnread}
-        replies={turns.slice(1)}
-        root={turns[0]}
-        threadId={thread.thread_id}
-        unread={unreadWrites(thread, turns)}
-      />
+                <AgentMessageComposer
+                  agent={agent}
+                  hold={hold}
+                  key={`composer:${thread.thread_id}`}
+                  onCancelReply={noReturn}
+                  onClose={noReturn}
+                  replyParent={newest}
+                  replyTo={agentReplyTo(agent, read, newest)}
+                  sendKey={sendKey}
+                  standing
+                  thread={new Set(turns.map((shown) => shown.id))}
+                />
+              </div>
+            )
+          }
+          markNewest={markNewest}
+          openAtFirstUnread={openAtFirstUnread}
+          replies={turns.slice(1)}
+          root={turns[0]}
+          threadId={thread.thread_id}
+          unread={unreadWrites(thread, turns)}
+        />
+      </QuotableText>
       {/* A session the live list no longer holds takes no message at all, so the thread shows
           what the live view shows and offers no composer, as the Agents page's "Replied, no
           longer connected" rows do. */}

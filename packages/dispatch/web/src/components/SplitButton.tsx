@@ -114,11 +114,12 @@ export function SplitButton({
 }): ReactNode {
   const tooltips = useTooltips();
   const reasonId = useId();
-  const groupRef = useRef<HTMLDivElement>(null);
+  const chevronRef = useRef<HTMLButtonElement>(null);
   const shown = groups.filter((group) => group.length > 0);
   const close = () => onMenuOpenChange(false);
   const run = (item: SplitButtonItem) => {
     if (item.refused !== undefined) return;
+    chevronRef.current?.focus();
     close();
     item.run();
   };
@@ -165,7 +166,6 @@ export function SplitButton({
     <div
       className={`relative inline-flex shrink-0 rounded-lg border shadow-xs ${frameLook}`}
       data-control={CONTROL.splitButton}
-      ref={groupRef}
     >
       <button
         // While nothing can be sent it is `disabled` alone, on both sides of `NoTooltips`.
@@ -195,6 +195,7 @@ export function SplitButton({
         }}
         // A press here must not take the reader's selection of words, which Define reads.
         onMouseDown={(event) => event.preventDefault()}
+        ref={chevronRef}
         title={tooltips ? "More actions" : undefined}
         type="button"
       >
@@ -202,7 +203,7 @@ export function SplitButton({
       </button>
       {menuOpen ? (
         <AnchoredPanel
-          anchorRef={groupRef}
+          anchorRef={chevronRef}
           className={`z-50 w-60 rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.menu}`}
           label="More actions"
           onDismiss={close}
@@ -226,6 +227,8 @@ export function SplitButton({
                 return;
               }
               if (event.key === "Tab") {
+                event.preventDefault();
+                chevronRef.current?.focus();
                 close();
                 return;
               }

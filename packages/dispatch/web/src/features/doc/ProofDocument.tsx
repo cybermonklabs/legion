@@ -60,7 +60,7 @@ import {
 } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { ALT_KEY_LABEL, MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -448,7 +448,16 @@ export function ProofDocument({
   // (`VersionView`).
   const definePlace = documentPlace(artifact);
   const definable = definePlace !== undefined;
-  const { define, popover: definition } = useDocumentDefine(root, definePlace, blockAsks);
+  const defineRetryKey =
+    editorAccess(page, isClosed, schemaReadOnly) === "edit"
+      ? `${MOD_KEY_LABEL}+${ALT_KEY_LABEL}+Y`
+      : "d";
+  const { define, popover: definition } = useDocumentDefine(
+    root,
+    definePlace,
+    blockAsks,
+    defineRetryKey
+  );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   // The server's read of the ask the block `blockId` shows (`servedAskOfBlock`).

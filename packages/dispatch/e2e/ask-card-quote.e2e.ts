@@ -31,6 +31,7 @@ import { itemOf, waitingOf } from "./dashboard-support";
 import { setModelRules } from "./fake-model-helpers";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
+  agentRowId,
   asSession,
   replyRowId,
   seedAgentThread,
@@ -664,6 +665,30 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
   await expectQuoted(thread.locator("textarea"), "> It moved to the `north` runner.\n\n");
+});
+
+// SLOW(>=2s): an agent thread opened in the Inbox's column, and a quote into its composer.
+test("an agent thread read in the Inbox quotes into its composer", async ({ page }) => {
+  await page.setViewportSize(WIDE);
+  await setLiveSessions([THREAD_SESSION]);
+  const agentThread = await seedAgentThread({
+    body: "Which checks have you read?",
+    replies: ["Both hold: the mirror keeps **one lease per shard**."],
+  });
+  await page.goto("/");
+  await selectRow(page, agentRowId(agentThread));
+  const thread = inboxPane(page).locator('[data-inbox-thread-body="agent"]');
+  const reply = thread
+    .locator("[data-inbox-thread-turn] .dispatch-markdown")
+    .filter({ hasText: "Both hold" });
+  await expect(reply).toBeVisible();
+  await selectAcross(reply, "Both hold", reply, ".");
+  expect(await barActions(page)).toEqual(["Quote replyq"]);
+  await page.keyboard.press("q");
+  await expectQuoted(
+    thread.locator("[data-inbox-agent-composer] textarea"),
+    "> Both hold: the mirror keeps **one lease per shard**.\n\n"
+  );
 });
 
 /** One issue alice holds with the three threads the issue page's two views quote from: a comment
