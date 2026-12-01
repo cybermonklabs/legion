@@ -63,6 +63,9 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 // would reach the rules. The files of a commit of one parent are read as blobs, which no
 // attribute touches. A file that holds a zero byte in its first 8000 bytes adds no line, and a
 // commit that adds a line to such a file adds none, although the zero byte is in no line it adds.
+// A diff attribute set on a file's path makes a file with a zero byte text, as git's own diff
+// reads it (gitattributes(5)). A diff attribute that names a driver, -diff and binary leave such a
+// file binary.
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	refused := []string{"notes.lock: " + leakguardtest.RulesHostClass}
@@ -118,6 +121,15 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			added: map[string]string{"notes.lock": named + strings.Repeat("a", 8000-len(named)) + "\x00\n"},
 			want:  refused,
 		},
+		{
+			name:  "a file whose first zero byte is at 300, whose path .gitattributes sets diff on",
+			added: map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			want:  refused,
+		},
+		{
+			name:  "a file whose first zero byte is at 300, whose path .gitattributes names a diff driver on",
+			added: map[string]string{".gitattributes": "notes.lock diff=foo\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, base, head, destination := pushOf(t, tc.held, tc.added, nil)
@@ -168,17 +180,24 @@ func asked(t *testing.T, record string) []string {
 // parent has it adds no line, and nothing of the file is read: no change of the commit has a blob
 // to read, so no batch starts and cat-file is asked for no object. A text file at the bound is
 // read, a text file that replaces a binary one adds every line it has, and of a commit that
-// changes a binary file and a text file, the text file alone adds a line. The bound here is 64
-// bytes, and the objects the guard asks for are kept (blobRecord).
+// changes a binary file and a text file, the text file alone adds a line. A file with a zero byte
+// that a diff attribute makes text is bounded as any text file is. The bound here is 64 bytes, and
+// the objects the guard asks for are kept (blobRecord).
 func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 	big := strings.Repeat("a line of ordinary prose\n", 4)
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	const line = "at " + leakguardtest.RulesHost
 	atBound := line + strings.Repeat(" ", 63-len(line)) + "\n"
 	const failed = "LEAK CHECK SETUP ERROR: the push to origin: the push's commits could not be read: "
-	const over = "'s file big.md is 100 bytes, more than the 64 bytes a commit's file is read up to"
-	ofTheCommit := func(commit string) string { return failed + "commit " + short(commit) + over }
-	ofItsParent := func(commit string) string { return failed + "the parent of commit " + short(commit) + over }
+	over := func(path string, size int) string {
+		return fmt.Sprintf("'s file %s is %d bytes, more than the 64 bytes a commit's file is read up to", path, size)
+	}
+	ofTheCommit := func(path string, size int) func(commit string) string {
+		return func(commit string) string { return failed + "commit " + short(commit) + over(path, size) }
+	}
+	ofItsParent := func(commit string) string {
+		return failed + "the parent of commit " + short(commit) + over("big.md", 100)
+	}
 	for _, tc := range []struct {
 		name        string
 		held, added map[string]string
@@ -219,7 +238,7 @@ func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 		{
 			name:    "a text file above the bound",
 			added:   map[string]string{"big.md": big},
-			failure: ofTheCommit,
+			failure: ofTheCommit("big.md", 100),
 		},
 		{
 			name:    "the parent's text file above the bound, which the commit's is compared with",
@@ -231,7 +250,12 @@ func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 			name:    "the commit's text file above the bound, which the parent's file it is compared with is not",
 			held:    map[string]string{"big.md": "a line of the parent\n"},
 			added:   map[string]string{"big.md": big},
-			failure: ofTheCommit,
+			failure: ofTheCommit("big.md", 100),
+		},
+		{
+			name:    "a file with a zero byte above the bound, whose path .gitattributes sets diff on",
+			added:   map[string]string{".gitattributes": "big.lock diff\n", "big.lock": "\x00" + big},
+			failure: ofTheCommit("big.lock", 101),
 		},
 		{
 			name:  "a text file at the bound",
