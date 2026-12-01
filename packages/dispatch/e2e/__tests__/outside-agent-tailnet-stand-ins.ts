@@ -102,8 +102,14 @@ export function fullGrantsList(kind: FullGrants): string {
       grant("2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a", "automatic", fullLogin, null),
     ],
   }[kind];
-  return JSON.stringify({ grants });
+  return JSON.stringify({ items: grants });
 }
+
+/** The proxy read of the app-installation route, as the fills of the sweep name it in each version. */
+export const appInstallationReads = {
+  v1: "GET /api/v1/github/app-installation/{owner}/{repo}",
+  v2: "GET /api/v2/repositories/{owner}/{repo}/app-installation",
+} as const;
 
 export interface StandIns {
   /** Whether the stand-in Dispatch approves the full member's machine login and serves the GitHub
@@ -117,6 +123,9 @@ export interface StandIns {
   /** Whether OUTSIDE_FULL_COOKIE_FILE is given, and the proxy read the fills leave out, if any. */
   readonly cookie?: "given" | "absent";
   readonly fillsLeaveOut?: string;
+  /** The version whose spelling of the app-installation proxy read the fills name (the runner's
+   *  routes.txt is the deployment's own and names the version it was made at): `v2` unless given. */
+  readonly fillsAt?: "v1" | "v2";
   /** The stand-in Dispatch's GitHub proxy refuses the full member's token, 403
    *  OAUTH_SCOPE_REQUIRED, as a build whose proxy reads a browser's person alone does; fills mode
    *  with no cookie then writes no `can_fail` line. */
@@ -720,7 +729,7 @@ export async function prepareStandIn(
     "GET /api/github/rest/repos/{owner}/{repo}/issues/{number}",
     "GET /api/github/rest/repos/{owner}/{repo}/commits/{sha}/check-runs",
     "GET /api/github/rest/repos/{owner}/{repo}/actions/runs?head_sha={sha}",
-    "GET /api/v1/github/app-installation/{owner}/{repo}",
+    appInstallationReads[standIns.fillsAt ?? "v2"],
   ].filter((read) => read !== standIns.fillsLeaveOut);
   writeFileSync(
     join(state, "fills"),

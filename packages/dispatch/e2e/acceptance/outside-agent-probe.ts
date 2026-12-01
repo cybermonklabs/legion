@@ -18,7 +18,7 @@
  *  never opened. It prints no token, no proof and no secret value.
  *
  *  Commands:
- *    whoami                  GET /api/v1/whoami at Dispatch, with its kind, owner, project and
+ *    whoami                  GET /api/v2/me at Dispatch, with its kind, person, project and
  *                            scopes.
  *    interest <topic>        POST /v1/interests/subscribe for the session's own agent subject and
  *                            <topic>; an admitted topic is unsubscribed again.
@@ -40,9 +40,9 @@
  *                            token's expiry, or when the token lasts past <longest> seconds, which
  *                            it reports without waiting.
  *    send <session> <text>   POST /v1/messages/send to <session>.
- *    agent-token             POST /api/v1/me/agent-tokens; a token it was given is revoked again
+ *    agent-token             POST /api/v2/me/agent-tokens; a token it was given is revoked again
  *                            at once, and its plaintext is never printed.
- *    approve                 POST /api/v1/credential-requests/<a fresh id>/approve.
+ *    approve                 PUT /api/v2/credential-requests/<a fresh id>/state with `approved`.
  *    trade                   one fresh trade: {traded: true, expires_at}, or {traded: false,
  *                            status, detail} when the broker refused it (row T5).
  *    hold <seconds>          opens the session's relay socket and prints {opened_at}, then
@@ -60,10 +60,12 @@
  *                            a token that names OUTSIDE_FOREIGN_PROJECT alone, prints whether
  *                            that listener lists it, and keeps it registered until it is stopped:
  *                            the session outside the project that row P6 must not find.
- *    issue <project> <title> GET /api/v1/issues of <project>: `key`, the key of its issue titled
+ *    issue <project> <title> GET /api/v2/issues of <project>, every page of it (by key, as the
+ *                            issue list is read whole): `key`, the key of its issue titled
  *                            <title>, or null (the Codex leg's scratch issue, row C3).
  *    comment-find <issue> <text>
- *                            GET /api/v1/issues/<issue>/comments: `found`, whether a comment
+ *                            GET /api/v2/issues/<issue>/comments, every page of it (at one
+ *                            instant, as the comments are read whole): `found`, whether a comment
  *                            holds <text>, its `id`, and its author as Dispatch records it:
  *                            `author_kind`, `author_id` (the session, for a broker token's
  *                            write), `proven`, `owner` and `project`, each null where absent
@@ -75,8 +77,24 @@
  *                            the time it read it in Unix ms, or {read: null} (row C5).
  */
 import { randomUUID } from "node:crypto";
-import { type Envelope, EnvelopeSchema } from "@legion/contracts";
+import {
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_HEADER,
+  type Envelope,
+  EnvelopeSchema,
+  parseAsOfAbsent,
+} from "@legion/contracts";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
+
+import {
+  ListChangedError,
+  type PageAt,
+  type PageRead,
+  readWhole,
+  refusesAsOf,
+  type WholeListHow,
+  type WholePage,
+} from "../../web/src/api/whole-list";
 
 // Bun's WebSocket client accepts request headers and a subprotocol; the repository's DOM
 // WebSocket type does not.
@@ -200,6 +218,76 @@ const listener = (path: string): string =>
   `${required("OUTSIDE_LISTENER_URL").replace(/\/+$/, "")}${path}`;
 const dispatch = (path: string): string =>
   `${required("OUTSIDE_DISPATCH_URL").replace(/\/+$/, "")}${path}`;
+
+/** A page of a list route of `/api/v2` that Dispatch refused, with its answer. */
+class Refused extends Error {
+  constructor(readonly answer: Answer) {
+    super(`a page of a list answered ${answer.status}`);
+  }
+}
+
+/** The function that reads one page of the list route `path` with `query` for `readWhole`
+ *  (web/src/api/whole-list.ts, which the dashboard and the browser-test driver read whole lists
+ *  through): the page's rows, the instant its answer names in `Dispatch-As-Of` and the members it
+ *  leaves out. A page that is refused for its `as_of` is said so; any other refusal is `Refused`. */
+function pageReader(path: string, query: Record<string, string>) {
+  return async (at: PageAt): Promise<PageRead<WholePage<unknown>>> => {
+    const params = new URLSearchParams(query);
+    if (at.offset !== undefined) params.set("offset", String(at.offset));
+    if (at.as_of !== undefined) params.set("as_of", at.as_of);
+    if (at.after !== undefined) params.set("after", at.after);
+    const url = dispatch(`${path}?${params}`);
+    const headers = await headersFor("GET", url);
+    let response: Response;
+    try {
+      response = await fetch(url, { method: "GET", headers, signal: AbortSignal.timeout(callMs) });
+    } catch (error) {
+      throw new Unreadable(
+        `GET ${url} got no answer: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    const text = await response.text();
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // A body that is not JSON is reported as its text.
+    }
+    if (!response.ok) {
+      const code =
+        typeof body === "object" && body !== null ? Reflect.get(body, "code") : undefined;
+      if (
+        at.as_of !== undefined &&
+        refusesAsOf(response.status, typeof code === "string" ? code : undefined)
+      ) {
+        return { refusedAtACut: true };
+      }
+      throw new Refused({ status: response.status, body });
+    }
+    return {
+      absent: parseAsOfAbsent(response.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)),
+      asOf: response.headers.get(DISPATCH_AS_OF_HEADER),
+      page: body as WholePage<unknown>,
+    };
+  };
+}
+
+/** Every row of the list route `path` with `query`, read as `how` says (`readWhole`), or the
+ *  answer of the page Dispatch refused. A list that changes under three reads in a row is
+ *  unreadable. */
+async function readList(
+  path: string,
+  query: Record<string, string>,
+  how: WholeListHow<unknown>
+): Promise<{ items: readonly unknown[] } | { refused: Answer }> {
+  try {
+    return { items: (await readWhole(pageReader(path, query), how)).items };
+  } catch (error) {
+    if (error instanceof Refused) return { refused: error.answer };
+    if (error instanceof ListChangedError) throw new Unreadable(error.message);
+    throw error;
+  }
+}
 
 /** The registration's request for the session's own consumer, which a listener requires of every
  *  registration (`409 not_requested` otherwise): one epoch per process, as one plugin connection. */
@@ -615,7 +703,7 @@ async function main(): Promise<void> {
   const [command, ...args] = Bun.argv.slice(2);
   switch (command) {
     case "whoami": {
-      const answer = await call("GET", dispatch("/api/v1/whoami"));
+      const answer = await call("GET", dispatch("/api/v2/me"));
       const read = (name: string): unknown =>
         typeof answer.body === "object" && answer.body !== null
           ? Reflect.get(answer.body, name)
@@ -623,7 +711,7 @@ async function main(): Promise<void> {
       print({
         ...flat(answer),
         kind: read("kind") ?? null,
-        owner: read("owner") ?? null,
+        person: read("person") ?? null,
         project: read("project") ?? null,
         scopes: read("scopes") ?? null,
       });
@@ -792,7 +880,7 @@ async function main(): Promise<void> {
       return;
     }
     case "agent-token": {
-      const answer = await call("POST", dispatch("/api/v1/me/agent-tokens"), {
+      const answer = await call("POST", dispatch("/api/v2/me/agent-tokens"), {
         name: `outside-e2e-probe-${randomUUID().slice(0, 8)}`,
       });
       const made: unknown = answer.body;
@@ -801,7 +889,7 @@ async function main(): Promise<void> {
       if (answer.status < 300) {
         // A token the agent should never have been given is ended at once, and never printed.
         if (typeof id === "string") {
-          await call("DELETE", dispatch(`/api/v1/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
+          await call("DELETE", dispatch(`/api/v2/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
             () => undefined
           );
         }
@@ -853,7 +941,8 @@ async function main(): Promise<void> {
       print(
         flat(
           // A record id is a lowercase hex sha256; this one names no record.
-          await call("POST", dispatch(`/api/v1/credential-requests/${"0".repeat(64)}/approve`), {
+          await call("PUT", dispatch(`/api/v2/credential-requests/${"0".repeat(64)}/state`), {
+            state: "approved",
             code: "ABCD-EFGH",
           })
         )
@@ -881,19 +970,22 @@ async function main(): Promise<void> {
       const [project = "", ...words] = args;
       const title = words.join(" ");
       if (project === "" || title === "") throw new Unreadable("issue needs a project and a title");
-      const query = new URLSearchParams({ project, limit: "250", offset: "0" });
-      const answer = await call("GET", dispatch(`/api/v1/issues?${query}`));
-      const issues: unknown =
-        typeof answer.body === "object" && answer.body !== null
-          ? Reflect.get(answer.body, "issues")
-          : undefined;
+      const read = await readList(
+        "/api/v2/issues",
+        { project, limit: "250" },
+        { how: "by key", key: (row) => String(Reflect.get(Object(row), "key")) }
+      );
+      if ("refused" in read) {
+        print({ ...flat(read.refused), key: null });
+        return;
+      }
       let key: string | null = null;
-      for (const issue of Array.isArray(issues) ? issues : []) {
+      for (const issue of read.items) {
         if (typeof issue !== "object" || issue === null) continue;
         const named: unknown = Reflect.get(issue, "key");
         if (Reflect.get(issue, "title") === title && typeof named === "string") key = named;
       }
-      print({ ...flat(answer), key });
+      print({ status: 200, code: null, detail: null, key });
       return;
     }
     case "comment-find": {
@@ -901,11 +993,16 @@ async function main(): Promise<void> {
       const wanted = words.join(" ");
       if (issue === "" || wanted === "")
         throw new Unreadable("comment-find needs an issue and a text");
-      const answer = await call(
-        "GET",
-        dispatch(`/api/v1/issues/${encodeURIComponent(issue)}/comments`)
+      const read = await readList(
+        `/api/v2/issues/${encodeURIComponent(issue)}/comments`,
+        { limit: "200" },
+        { how: "instant", key: (row) => String(Reflect.get(Object(row), "id")), drawn: ["body"] }
       );
-      print({ ...flat(answer), ...commentAuthor(answer.body, wanted) });
+      if ("refused" in read) {
+        print({ ...flat(read.refused), ...commentAuthor(undefined, wanted) });
+        return;
+      }
+      print({ status: 200, code: null, detail: null, ...commentAuthor(read.items, wanted) });
       return;
     }
     case "receive": {

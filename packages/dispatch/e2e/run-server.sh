@@ -404,6 +404,16 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
+# A stack started to prove the end of /api/v1 (INFRA-4771, plan t6 and t11: `DISPATCH_API_V1_END=<a
+# past time> bun run dispatch:local`, or a browser run that names one) names the instant in
+# DISPATCH_API_V1_END, which the sweep below would drop with every other DISPATCH_* variable and so
+# start a server that answers /api/v1 as before. It is read here, ahead of the sweep, and handed on
+# only where it is set: a run that names none starts the server exactly as it always has, with no end.
+api_v1_end_env=()
+if [ -n "${DISPATCH_API_V1_END:-}" ]; then
+  api_v1_end_env=(DISPATCH_API_V1_END="$DISPATCH_API_V1_END")
+fi
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -464,6 +474,7 @@ exec "${listen[@]}" env \
   DISPATCH_INSECURE_COOKIE=1 \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
   "${nats_env[@]}" \
+  "${api_v1_end_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
   "${parent_status_rule_env[@]}" \

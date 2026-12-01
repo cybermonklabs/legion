@@ -185,7 +185,7 @@ run() {
 
 # hold_roles SECTION ISSUE ROLE=SESSION...: publishes the session that holds each named Legion role
 # of ISSUE, the issue's whole set, as the Legion daemon of ISSUE's project publishes it: PUT
-# /api/v1/issues/ISSUE/role-holders through the caller's own `send` (METHOD PATH JSON, over the
+# /api/v2/issues/ISSUE/role-holder-set through the caller's own `send` (METHOD PATH JSON, over the
 # agent bearer), naming the session legion-daemon:<PROJECT>, <PROJECT> the key up to its first `-`.
 # Dispatch stores, as a result's role, the role its recording session holds on the issue it is
 # recorded on, so a driver that reads a role back gives its session that role before its first
@@ -196,7 +196,7 @@ run() {
 hold_roles() {
   local section="$1" issue="$2"
   shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
+  send PUT "/api/v2/issues/$issue/role-holder-set" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
     '{actor: {kind: "session", id: $d},
       holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
     --args "$@")"

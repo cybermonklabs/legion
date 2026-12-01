@@ -275,7 +275,7 @@ cleanup() {
   # login is revoked: its key goes with the directory, and the credential would stay live at the
   # broker until it expires. The normal path revokes it first and clears control_credential.
   [ -z "${control_credential:-}" ] ||
-    browser POST "/api/v1/machine-logins/$control_credential/revoke" "$work/control-revoke.json" >/dev/null 2>&1
+    browser DELETE "/api/v2/machine-logins/$control_credential" "$work/control-revoke.json" >/dev/null 2>&1
   reap
   peer_stop
   [ -z "$work" ] || rm -rf "$work"
@@ -620,11 +620,11 @@ browser() {
   printf '%s' "$status"
 }
 if [ -z "$browser_problem" ]; then
-  status=$(browser GET /api/v1/whoami "$work/full-whoami.json")
+  status=$(browser GET /api/v2/me "$work/full-whoami.json")
   answer=$(tr -d ' \n' <"$work/full-whoami.json" 2>/dev/null)
-  full_login=$(json_field login "$answer")
+  full_login=$(json_field person "$answer")
   case $status:$answer in
-    200:*'"kind":"user"'*) [ -n "$full_login" ] || browser_problem="whoami with the full member's cookie names no login: ${answer:0:200}" ;;
+    200:*'"kind":"user"'*) [ -n "$full_login" ] || browser_problem="whoami with the full member's cookie names no person: ${answer:0:200}" ;;
     *) browser_problem="whoami with the full member's cookie answered $status: ${answer:0:200} $(text_of "$work/browser.err")" ;;
   esac
 fi
@@ -1096,11 +1096,11 @@ approved=''
 if [ -z "$control_helper_problem" ]; then
   say "the full member's helper: the browser mints an agent token and approves a machine login"
   printf '{"name":"outside-e2e-control-%s"}\n' "$nonce" >"$work/mint-body.json"
-  minted=$(browser POST /api/v1/me/agent-tokens "$work/mint.json" "$work/mint-body.json")
+  minted=$(browser POST /api/v2/me/agent-tokens "$work/mint.json" "$work/mint-body.json")
   token_id=$(json_field id "$(tr -d ' \n' <"$work/mint.json" 2>/dev/null)")
   rm -f "$work/mint.json"
   dropped=none
-  [ -z "$token_id" ] || dropped=$(browser DELETE "/api/v1/me/agent-tokens/$token_id" "$work/mint-revoke.json")
+  [ -z "$token_id" ] || dropped=$(browser DELETE "/api/v2/me/agent-tokens/$token_id" "$work/mint-revoke.json")
   control="$work/control"
   helper_env "$control" "$full_login"
   control_env=("${helper_vars[@]}")
@@ -1112,12 +1112,13 @@ if [ -z "$control_helper_problem" ]; then
     approved="no code: $login_problem"
   else
     printf '{"code":"%s"}\n' "$login_code" >"$work/code-body.json"
-    looked=$(browser POST /api/v1/credential-requests/machine-lookup "$work/lookup.json" "$work/code-body.json")
+    printf '{"state":"approved","code":"%s"}\n' "$login_code" >"$work/approve-body.json"
+    looked=$(browser POST /api/v2/machine-login-lookups "$work/lookup.json" "$work/code-body.json")
     record=$(json_field record_id "$(tr -d ' \n' <"$work/lookup.json" 2>/dev/null)")
     if [ "$looked" != 200 ] || [ -z "$record" ]; then
       approved="the lookup of its code answered $looked: $(text_of "$work/lookup.json")"
     else
-      approved=$(browser POST "/api/v1/credential-requests/$record/approve" "$work/approve.json" "$work/code-body.json")
+      approved=$(browser PUT "/api/v2/credential-requests/$record/state" "$work/approve.json" "$work/approve-body.json")
       control_credential=$(json_field credential_id "$(tr -d ' \n' <"$work/approve.json" 2>/dev/null)")
       [ -n "$control_credential" ] || approved="$approved, with no credential_id: $(text_of "$work/approve.json")"
     fi
@@ -1167,7 +1168,7 @@ fi
 if [ -n "${control_helper_pid:-}" ]; then
   revoked=none
   [ -z "${control_credential:-}" ] ||
-    revoked=$(browser POST "/api/v1/machine-logins/$control_credential/revoke" "$work/control-revoke.json")
+    revoked=$(browser DELETE "/api/v2/machine-logins/$control_credential" "$work/control-revoke.json")
   [ -z "${control_login_pid:-}" ] || stop_child "$control_login_pid"
   stop_child "$control_helper_pid"
   case $revoked in
@@ -1710,7 +1711,7 @@ if [ "$outside_gate" = browser ]; then
   check_row refusals outside-edge-refusals "the workflow's HTTPS refusal check (outside-edge-refusals.sh), with dispatch-healthz its one routed control, exits 0: that control shows its marker, and every refusal line is answered the edge's own 404"
   check_row reach outside-path-reach "the workflow's TCP reach check (outside-path-reach.sh) exits 0: no internal address, and no port of the edge address but 443, answers the runner"
   driver_row sign-in "the driver's row sign-in PASS: the owner's link enrolls one passkey and signs ${person:-<OUTSIDE_PERSON>} in at the edge's Dispatch origin, and GET /auth/whoami names them"
-  driver_row projects "the driver's row projects PASS: GET /api/v1/projects lists exactly [$project]"
+  driver_row projects "the driver's row projects PASS: GET /api/v2/projects lists exactly [$project]"
   limits_row "every limit row of the driver PASS, at least one: the run's peak stays under half of each rule of the edge's Dispatch origin"
   grants_row
 fi

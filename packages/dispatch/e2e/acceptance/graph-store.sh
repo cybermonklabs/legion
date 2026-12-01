@@ -24,9 +24,11 @@
 # Which clause is read which way, and why:
 #
 #   - What a person authored, and which person a spelling resolves to, are read through the
-#     server's own read of the store, `GET /api/v1/people/{login}/nodes`, which answers the
-#     authored_by and delivered_to tuples into that person and nothing else.
-#   - Whether the store holds a session at all is read through `GET /api/v1/references`, whose
+#     server's own read of the store, `GET /api/v2/nodes?person=<login>`, which answers the
+#     authored_by and delivered_to tuples into that person and nothing else. It names no person
+#     of its own, so a spelling resolves to a person where its page is the page of that person's
+#     own login, read beside it, and lists what that person wrote (`resolves`).
+#   - Whether the store holds a session at all is read through `GET /api/v2/references`, whose
 #     node loader reads `graph_nodes` for a session (refs.loadStoreNodes): a session the store
 #     never recorded is absent from the answer, and no read writes one.
 #   - A page's `part_of` is served by no route at all - the tuple arm of `graph_edges` carries
@@ -165,7 +167,7 @@ cleanup() {
   fi
   for issue in "$key" "$message_key"; do
     [[ -n "$issue" ]] || continue
-    send PATCH "/api/v1/issues/$issue" \
+    send PATCH "/api/v2/issues/$issue" \
       "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
     [[ "$status" == 200 ]] ||
       printf 'graph-store.sh: could not close %s: HTTP %s\n' "$issue" "$status" >&2
@@ -281,7 +283,7 @@ comment() {
     payload="$(jq -cn --arg b "$text" --arg m "$mention" \
       '{body: $b} + (if $m == "" then {} else {mentions: [{target: $m}]} end)')"
   fi
-  request "$as" POST "/api/v1/issues/$key/comments" "$payload"
+  request "$as" POST "/api/v2/issues/$key/comments" "$payload"
   want_status 201 "$section" "$what"
   comment="$(jq -er '.id' "$work/body")" || fail "$section" "$what" "no comment id: $(body)"
   comment_at="$(jq -er '.created_at' "$work/body")" || fail "$section" "$what" "no created_at: $(body)"
@@ -291,11 +293,26 @@ comment() {
 # token_comment SECTION WHAT TOKEN SESSION BODY: writes a comment with a personal token, which
 # names the session it acts for in the body - a session that credential merely claims.
 token_comment() {
-  request "token:$3" POST "/api/v1/issues/$key/comments" \
+  request "token:$3" POST "/api/v2/issues/$key/comments" \
     "$(jq -cn --arg b "$5" --arg s "$4" '{body: $b, actor: {kind: "session", id: $s}}')"
   want_status 201 "$1" "$2"
   comment="$(jq -er '.id' "$work/body")" || fail "$1" "$2" "no comment id: $(body)"
   pass "$1" "$2 ($comment)"
+}
+
+# resolves SECTION SPELLING EXPECTED OWN: the page of SPELLING, `GET /api/v2/nodes?person=`, is
+# the page of EXPECTED, read beside it, and lists the comment OWN, which EXPECTED wrote. The
+# answer names no person, so the login a spelling resolves to shows only as the rows it lists:
+# a spelling that resolved to another person would list that person's rows, or none.
+resolves() {
+  request "person:$person" GET "/api/v2/nodes?person=$(q "$3")&limit=200"
+  want_status 200 "$1" "read the page of '$3'"
+  cp "$work/body" "$work/expected-page"
+  request "person:$person" GET "/api/v2/nodes?person=$(q "$2")&limit=200"
+  want_status 200 "$1" "read the page of '$2'"
+  expect "$1" "'$2' resolves to $3: its page is $3's, and lists the comment $3 wrote" true \
+    --slurpfile expected "$work/expected-page" --arg id "$4" \
+    '([.items[].id] == [$expected[0].items[].id]) and ([.items[] | select(.id == $id)] | length == 1)'
 }
 
 # claim_role SECTION HOLDER PREVIOUS: has the fake Envoy claim $role on the bus for the live
@@ -390,7 +407,7 @@ jq -e '.send_status == 503 and .live == true' "$work/answering.json" >/dev/null 
   fail setup "refuse every send to $answering_session" "$(head -c 300 "$work/answering.json")"
 pass setup "the listener holds $loose_session and $mentioned_session (no role), $stopped_session (no role, stopped), $answering_session (no role, every send refused), and $holder_session and $second_holder_session (role $role)"
 
-send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Person and agent graph check", spec: "What the store holds of people and agents.", actor: {kind: "session", id: $s}}')"
 want_status 201 setup "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(body)"
@@ -401,16 +418,15 @@ pass setup "created $key in $project"
 comment G1 "$person writes a comment" "person:$person" "A note $person wrote in $key."
 readonly person_comment="$comment"
 readonly person_comment_at="$comment_at"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")&limit=200"
 want_status 200 G1 "read $person's page"
 expect G1 "the page holds the comment $person wrote" \
   "[{\"id\":\"$person_comment\",\"kind\":\"comment\",\"relations\":[\"authored_by\"]}]" \
-  --arg id "$person_comment" '[.rows[] | select(.id == $id) | {id, kind, relations}]'
-expect G1 "the page is $person's own" "\"$person\"" '.person'
+  --arg id "$person_comment" '[.items[] | select(.id == $id) | {id, kind, relations}]'
 expect G1 "the row carries the time the record holds" "\"$person_comment_at\"" \
-  --arg id "$person_comment" '.rows[] | select(.id == $id) | .created_at'
+  --arg id "$person_comment" '.items[] | select(.id == $id) | .created_at'
 expect G1 "the row opens the comment in its thread" "\"/issues/$key/comments/$person_comment\"" \
-  --arg id "$person_comment" '.rows[] | select(.id == $id) | .href'
+  --arg id "$person_comment" '.items[] | select(.id == $id) | .href'
 
 # The tuple itself: its time, its writer and the write that caused it are the record's own.
 want_value G1 "the authored_by tuple carries the record's time, actor and causing write" "true|true|true" \
@@ -430,10 +446,10 @@ readonly session_comment="$comment"
 want_value G2 "the session's comment is authored by its session node" "session|$session" \
   "select to_kind || '|' || to_id from graph_tuples
    where from_kind = 'comment' and from_id = '$session_comment' and kind = 'authored_by'"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")&limit=200"
 want_status 200 G2 "read $person's page again"
 expect G2 "the session's comment is on no person's page" "0" \
-  --arg id "$session_comment" '[.rows[] | select(.id == $id)] | length'
+  --arg id "$session_comment" '[.items[] | select(.id == $id)] | length'
 
 # G3: the identity table, each row read back through the server and held against the person it
 # must resolve to. The second person writes first, so the store holds a node for each of the two
@@ -443,27 +459,27 @@ readonly twin_comment_own="$comment"
 for row in "${identities[@]}"; do
   spelling="${row%%|*}"
   expected="${row##*|}"
-  request "person:$person" GET "/api/v1/people/$(q "$spelling")/nodes"
-  want_status 200 G3 "read the page of '$spelling'"
-  expect G3 "'$spelling' resolves to $expected" "\"$expected\"" '.person'
+  own="$person_comment"
+  [[ "$expected" != "$twin" ]] || own="$twin_comment_own"
+  resolves G3 "$spelling" "$expected" "$own"
 done
 want_value G3 "one person node answers every spelling of $person" 1 \
   "select count(*) from graph_nodes where kind = 'person' and id = '$person'"
 want_value G3 "two logins differing by one character are two person nodes" 2 \
   "select count(*) from graph_nodes where kind = 'person' and id in ('$person', '$twin')"
-request "person:$person" GET "/api/v1/people/$(q "$twin")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$twin")&limit=200"
 want_status 200 G3 "read $twin's page"
 expect G3 "what $person wrote is on no page of $twin's" "0" \
-  --arg id "$person_comment" '[.rows[] | select(.id == $id)] | length'
+  --arg id "$person_comment" '[.items[] | select(.id == $id)] | length'
 expect G3 "$twin's page holds what $twin wrote" "1" \
-  --arg id "$twin_comment_own" '[.rows[] | select(.id == $id)] | length'
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+  --arg id "$twin_comment_own" '[.items[] | select(.id == $id)] | length'
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")&limit=200"
 want_status 200 G3 "read $person's page beside it"
 expect G3 "what $twin wrote is on no page of $person's" "0" \
-  --arg id "$twin_comment_own" '[.rows[] | select(.id == $id)] | length'
-request "person:$person" GET "/api/v1/people/$(q "nobody-$stamp")/nodes"
-want_status 404 G3 "a login the store holds no person node for"
-pass G3 "a login the store holds no person node for answers 404"
+  --arg id "$twin_comment_own" '[.items[] | select(.id == $id)] | length'
+request "person:$person" GET "/api/v2/nodes?person=$(q "nobody-$stamp")&limit=200"
+want_status 200 G3 "a login the store holds no person node for"
+expect G3 "a login the store holds no person node for lists no row" "[0,0]" '[.total, (.items | length)]'
 
 # G4: the raw actor id a record stored is the fourth row of the table, read out of the record and
 # held against the same person.
@@ -471,9 +487,7 @@ query G4 "read the actor id the record stored" \
   "select author->>'id' from comments where id = '$person_comment'"
 readonly raw_actor="$answer"
 [[ -n "$raw_actor" ]] || fail G4 "read the actor id the record stored" "the record names no actor"
-request "person:$person" GET "/api/v1/people/$(q "$raw_actor")/nodes"
-want_status 200 G4 "read the page of the raw actor id '$raw_actor'"
-expect G4 "the raw actor id '$raw_actor' resolves to $person" "\"$person\"" '.person'
+resolves G4 "$raw_actor" "$person" "$person_comment"
 
 # G5: a comment that reaches nobody earns no tuple. It is written before any route is set on
 # the issue, and read after G5b below, where a later comment is proven delivered: the count is
@@ -488,7 +502,7 @@ readonly quiet_comment="$comment"
 # a foreign key (R1), and a destination reached over the bus leaves no row in any table this
 # child projects, so the session's own node is no part of what this delivery writes (R19): the
 # node of a session comes from a comment it wrote or an attempt that settled sent against it.
-request "person:$person" PATCH "/api/v1/issues/$key" \
+request "person:$person" PATCH "/api/v2/issues/$key" \
   "$(jq -cn --arg r "session:$loose_session" '{route: $r}')"
 want_status 200 G5 "route the issue to the session that claims no role"
 comment G5 "a comment on the routed issue" "person:$person" \
@@ -573,10 +587,10 @@ settles G5 "the comment states one delivered_to tuple into the stopped session" 
      and kind = 'delivered_to' and to_kind = 'session' and to_id = '$stopped_session' and asserted"
 want_value G5 "the stopped session is a node" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$stopped_session' and state = 'live'"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")&limit=200"
 want_status 200 G5 "read $person's page after the queued delivery"
 expect G5 "a delivery to a session no credential proved is on no person's page as received" \
-  '["authored_by"]' --arg id "$queued_comment" '.rows[] | select(.id == $id) | .relations'
+  '["authored_by"]' --arg id "$queued_comment" '.items[] | select(.id == $id) | .relations'
 
 # Every session an attempt the listener took reached is a node: a sent attempt's, and a queued
 # one's (model.DeliveryTaken, the test graphcensus's recordedSessions binds its session rows by).
@@ -606,7 +620,7 @@ want_value G5 "a session no projected row names is no node of this writer's" 0 \
 
 # G6: a session a credential merely claims earns no alias. The personal token proves its person
 # and no session; the session is the one its body named.
-request "person:$person" POST "/api/v1/me/agent-tokens" \
+request "person:$person" POST "/api/v2/me/agent-tokens" \
   "$(jq -cn --arg n "graph-store $stamp" '{name: $n}')"
 want_status 201 G6 "mint a personal token for $person"
 person_token="$(jq -er '.token' "$work/body")" || fail G6 "mint a personal token" "no token: $(body)"
@@ -621,13 +635,13 @@ want_value G6 "the claimed session is the author" "session|$claimed_session" \
 want_value G6 "a session an actor merely claims is nobody's" 0 \
   "select count(*) from graph_tuples where from_kind = 'session' and from_id = '$claimed_session'
      and kind = 'alias_of'"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")&limit=200"
 want_status 200 G6 "read $person's page after the token's write"
 expect G6 "what that token wrote is on no person's page" "0" \
-  --arg id "$claimed_comment" '[.rows[] | select(.id == $id)] | length'
+  --arg id "$claimed_comment" '[.items[] | select(.id == $id)] | length'
 
 # G7: two personal tokens of one deployment, held by two people, stay apart.
-request "person:$twin" POST "/api/v1/me/agent-tokens" \
+request "person:$twin" POST "/api/v2/me/agent-tokens" \
   "$(jq -cn --arg n "graph-store twin $stamp" '{name: $n}')"
 want_status 201 G7 "mint a personal token for $twin"
 twin_token="$(jq -er '.token' "$work/body")" || fail G7 "mint a personal token" "no token: $(body)"
@@ -643,24 +657,24 @@ want_value G7 "the two tokens' writes are two sessions, not one" 2 \
 want_value G7 "the owner of each token is on neither write's authored_by tuple" 0 \
   "select count(*) from graph_tuples where kind = 'authored_by' and to_kind = 'person'
      and from_id in ('$claimed_comment', '$twin_comment')"
-request "person:$twin" GET "/api/v1/people/$(q "$twin")/nodes"
+request "person:$twin" GET "/api/v2/nodes?person=$(q "$twin")&limit=200"
 want_status 200 G7 "read $twin's page"
 expect G7 "what $person's token wrote reaches no page of $twin's" "0" \
-  --arg id "$claimed_comment" '[.rows[] | select(.id == $id)] | length'
+  --arg id "$claimed_comment" '[.items[] | select(.id == $id)] | length'
 # Each token's person, read back through the server and held against the person this driver
 # minted it as. A personal token alone writes no comment: a bearer caller names the session it
 # acts for, and a write naming none is 400 ACTOR_KIND (api's bearerSessionActor), so each write
 # above is authored by the session its body claims. The person the token proved is what the
-# server answers that credential at `GET /api/v1/whoami`, and what the write's own record keeps
+# server answers that credential at `GET /api/v2/me`, and what the write's own record keeps
 # as its actor's owner, in the comment's author and on its authored_by tuple alike.
 for row in "$person_token|$person|$claimed_comment" "$twin_token|$twin|$twin_comment"; do
   held_token="${row%%|*}"
   written="${row##*|}"
   expected="${row#*|}"
   expected="${expected%|*}"
-  request "token:$held_token" GET "/api/v1/whoami"
+  request "token:$held_token" GET "/api/v2/me"
   want_status 200 G7 "read who the server takes $expected's token for"
-  expect G7 "$expected's token resolves to $expected" "\"$expected\"" '.owner'
+  expect G7 "$expected's token resolves to $expected" "\"$expected\"" '.person'
   want_value G7 "the write $expected's token made records $expected as its owner" "$expected|$expected" \
     "select (t.who->>'owner') || '|' || (c.author->>'owner') from graph_tuples t
      join comments c on c.id::text = t.from_id
@@ -705,7 +719,7 @@ want_value G8 "a failed attempt earns no node" 0 \
 # a role route's holder from the bus (roles.Buckets), so the fake Envoy claims the role there
 # first, for the live holder its own lookup names.
 claim_role G9 "$holder_session" ""
-request "person:$person" PATCH "/api/v1/issues/$key" \
+request "person:$person" PATCH "/api/v2/issues/$key" \
   "$(jq -cn --arg r "role:$role" '{route: $r}')"
 want_status 200 G9 "route the issue to the role"
 query G9 "read the event that routed $key to the role" \
@@ -748,12 +762,12 @@ want_value G9 "the role's page hangs under the role" 1 \
 want_value G9 "the role and its page are nodes" 2 \
   "select count(*) from graph_nodes
    where (kind = 'role' and id = '$role') or (kind = 'page' and id = 'role/$role')"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")&limit=200"
 want_status 200 G9 "read $person's page after the role delivery"
 # The person wrote this comment, so it is on their page as theirs; what must not be there is a
 # received row, because the delivery ended at the role and reached no person.
 expect G9 "a delivery to a role is on no person's page as received" '["authored_by"]' \
-  --arg id "$role_comment" '.rows[] | select(.id == $id) | .relations'
+  --arg id "$role_comment" '.items[] | select(.id == $id) | .relations'
 
 # The retraction. The first holder stops answering the fake Envoy's lookup, which then names the
 # second, and the claim on the bus moves with it, as a listener moves a role whose holder another
@@ -809,11 +823,11 @@ want_value G9 "the first holder's part_of stands after its claim ended" "true|$r
 # The message is on an issue of its own, routed to a role of this run's own, so the role it
 # reaches is named by that route and that message alone. It names no target: a targeted message
 # reaches its target through an attempt of its own and not through the route.
-send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "A message on a role-routed issue", spec: "What a message earns in the store.", actor: {kind: "session", id: $s}}')"
 want_status 201 G10 "create the issue the message is posted on"
 message_key="$(jq -er '.key' "$work/body")" || fail G10 "create the issue the message is posted on" "no key: $(body)"
-send PATCH "/api/v1/issues/$message_key" \
+send PATCH "/api/v2/issues/$message_key" \
   "$(jq -cn --arg r "role:$message_role" --arg s "$session" '{route: $r, actor: {kind: "session", id: $s}}')"
 want_status 200 G10 "route $message_key to a role only the message reaches"
 query G10 "read the event that routed $message_key" \
@@ -821,7 +835,7 @@ query G10 "read the event that routed $message_key" \
      and payload->>'route' = 'role:$message_role'"
 readonly route_event="$answer"
 [[ "$route_event" != 0 ]] || fail G10 "read the event that routed $message_key" "no issue.updated event routes it to role:$message_role"
-request "person:$person" POST "/api/v1/issues/$message_key/messages" \
+request "person:$person" POST "/api/v2/issues/$message_key/messages" \
   "$(jq -cn --arg b "A message for whoever holds $message_role." '{body: $b}')"
 want_status 201 G10 "post a message on $message_key"
 message="$(jq -er '.id' "$work/body")" || fail G10 "post a message on $message_key" "no message id: $(body)"
@@ -880,7 +894,7 @@ want_value G10 "no delivered_to, authored_by or other tuple but its base attribu
 # node from that follow on (R14: "an ask a session opened or follows"), the one that never wrote
 # anything among them; a follower row written as the release before the store writes one, with no
 # node, is the session the store never saw, and the read leaves it out and writes no node for it.
-send POST "/api/v1/issues/$key/asks" "$(jq -cn --arg s "$session" \
+send POST "/api/v2/issues/$key/asks" "$(jq -cn --arg s "$session" \
   '{question: "Which sessions does the store hold?", actor: {kind: "session", id: $s}}')"
 want_status 201 G11 "open an ask"
 ask="$(jq -er '.id' "$work/body")" || fail G11 "open an ask" "no ask id: $(body)"
@@ -888,7 +902,7 @@ followed_session="019a1c09-8888-7000-8000-$(printf '%012d' "$$")"
 unseen_session="019a1c09-5555-7000-8000-$(printf '%012d' "$$")"
 readonly followed_session unseen_session
 for follower in "$session" "$followed_session"; do
-  request "person:$person" PUT "/api/v1/asks/$ask/followers/$follower"
+  request "person:$person" PUT "/api/v2/asks/$ask/followers/$follower"
   [[ "$status" == 200 || "$status" == 201 || "$status" == 204 ]] ||
     fail G11 "follow the ask as $follower" "HTTP $status: $(body)"
 done
@@ -901,14 +915,14 @@ query G11 "write a follower row as the release before the store writes one" \
   "insert into ask_followers (ask_id, session_id) values ('$ask', '$unseen_session')"
 want_value G11 "the store holds no node of the session it never recorded" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$unseen_session'"
-get "/api/v1/references?from=$(q "dispatch://$key/ask/$ask")&kind=followed_by"
+get "/api/v2/references?from=$(q "dispatch://$key/ask/$ask")&kind=followed_by&limit=200"
 want_status 200 G11 "read the ask's followers through the graph"
 for recorded in "$session" "$followed_session"; do
   expect G11 "the recorded session $recorded answers a node" "[\"$recorded\"]" \
-    --arg id "$recorded" '[.edges[] | select(.node.id == $id) | .node.id]'
+    --arg id "$recorded" '[.items[] | select(.node.id == $id) | .node.id]'
 done
 expect G11 "a session the store never recorded answers no node at all" "[]" \
-  --arg id "$unseen_session" '[.edges[] | select(.node.id == $id) | .node.id]'
+  --arg id "$unseen_session" '[.items[] | select(.node.id == $id) | .node.id]'
 want_value G11 "the read wrote no node" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$unseen_session'"
 # The row stood in for one the release before the store wrote, which only the backfill gives a
@@ -945,7 +959,7 @@ readonly answered_attempt="$answer"
 want_value G12 "the failed attempt earns no tuple" 0 \
   "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$unanswered_comment'
      and kind = 'delivered_to'"
-send POST "/api/v1/comments/$unanswered_comment/reply" \
+send POST "/api/v2/comments/$unanswered_comment/replies" \
   "$(jq -cn --arg s "$answering_session" --argjson a "$answered_attempt" \
     '{body: "The answer to a mention the listener never carried.", attempt: $a, actor: {kind: "session", id: $s}}')"
 want_status 201 G12 "the session answers the attempt the listener had not taken"
@@ -982,10 +996,10 @@ bun "$broker_session" mint "$work/broker.key" "$proved_session" "$person" "$proj
 pass G13 "minted a token of the fake broker naming $proved_session, acting for $person"
 proved_spelling="${proved_identity%%|*}"
 proved_person="${proved_identity##*|}"
-request broker GET "/api/v1/whoami"
+request broker GET "/api/v2/me"
 want_status 200 G13 "read who the server takes the proved session's credential for"
 expect G13 "the credential is the session '$proved_spelling', acting for $proved_person" \
-  "{\"owner\":\"$proved_person\",\"session\":\"$proved_spelling\"}" '{owner, session}'
+  "{\"person\":\"$proved_person\",\"session\":\"$proved_spelling\"}" '{person, session}'
 comment G13 "the proved session writes a comment" broker "A note the session the broker proved wrote."
 readonly proved_comment="$comment"
 want_value G13 "the comment is authored by the proved session, not by its person" "session|$proved_spelling" \
@@ -996,10 +1010,10 @@ want_value G13 "'$proved_spelling' is an alias of $proved_person" "person|$prove
    where from_kind = 'session' and from_id = '$proved_spelling' and kind = 'alias_of' and asserted"
 want_value G13 "one person node answers the person the alias names" 1 \
   "select count(*) from graph_nodes where kind = 'person' and id = '$proved_person'"
-request "person:$person" GET "/api/v1/people/$(q "$person")/nodes"
+request "person:$person" GET "/api/v2/nodes?person=$(q "$person")&limit=200"
 want_status 200 G13 "read $person's page after the proved session's write"
 expect G13 "what the proved session wrote stays that session's and is on no person's page" "0" \
-  --arg id "$proved_comment" '[.rows[] | select(.id == $id)] | length'
+  --arg id "$proved_comment" '[.items[] | select(.id == $id)] | length'
 
 # G14: every tuple standing on this run's nodes, of every kind, carries the actor and the event of
 # the write that appended it and a time its record allows. Each kind is held to the write that

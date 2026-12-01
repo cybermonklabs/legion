@@ -51,6 +51,7 @@ import {
   mergeSha,
   type Printed,
   printed,
+  realV2Lines,
   recorded,
   requestLine,
   requiredInputs,
@@ -59,6 +60,7 @@ import {
   stamp,
   standInFunctions,
   times,
+  withElapsed,
 } from "./production-look-fixture";
 
 type Form = "page" | "open" | "whole";
@@ -73,10 +75,10 @@ const required: Readonly<Record<string, string>> = {
   DISPATCH_TOKEN: "not-a-real-bearer",
 };
 
-/** GET /api/v1/priorities as the stand-in answers it: the second priority holds the most open
- *  issues, 609, counted over every status of `work.by_status`. */
+/** GET /api/v2/priorities as the stand-in answers it, one page of the three: the second priority
+ *  holds the most open issues, 609, counted over every status of `work.by_status`. */
 const priorities = JSON.stringify({
-  priorities: [
+  items: [
     { id: "small-priority", work: { by_status: { todo: 3, in_progress: 1, backlog: 0 } } },
     {
       id: "largest-priority",
@@ -84,6 +86,9 @@ const priorities = JSON.stringify({
     },
     { id: "middle-priority", work: { by_status: { todo: 16, triage: 2 } } },
   ],
+  total: 3,
+  limit: 200,
+  offset: 0,
   work_under_no_priority: { count: 0, by_project: {}, issues: [] },
   priority_work_parked: { count: 0, by_priority: {}, issues: [] },
 });
@@ -121,8 +126,8 @@ function standIns(dir: string, production: Production): Record<string, string> {
   const time = (form: Form) => (production.slowForm === form ? "1.500000" : "0.040000");
   const status = production.issueStatus ?? 200;
   const issues = production.noIssue ? [] : [{ key: "ACME-1", title: "One issue" }];
-  const page = JSON.stringify({ issues, total: issues.length, limit: 50, offset: 0 });
-  const list = JSON.stringify(issues);
+  const page = JSON.stringify({ items: issues, total: issues.length, limit: 50, offset: 0 });
+  const list = JSON.stringify({ items: issues, total: issues.length, limit: 250, offset: 0 });
   const shells = join(dir, "shells");
   const curl = [
     ...curlArguments,
@@ -133,10 +138,10 @@ function standIns(dir: string, production: Production): Record<string, string> {
       : []),
     "case $url in",
     `  */healthz) printf '%s' '${healthz(production.fleetCommit)}' >"$out"; echo '200 0.012000' ;;`,
-    `  */api/v1/priorities) printf '%s' '${priorities}' >"$out"; echo '200 0.031000' ;;`,
-    `  *'/api/v1/issues?'*'&limit=50') printf '%s' '${page}' >"$out"; echo '${status} ${time("page")}' ;;`,
-    `  *'/api/v1/issues?'*'&open=true') printf '%s' '${list}' >"$out"; echo '${status} ${time("open")}' ;;`,
-    `  *'/api/v1/issues?advances='*) printf '%s' '${list}' >"$out"; echo '${status} ${time("whole")}' ;;`,
+    `  *'/api/v2/priorities?limit=200&offset=0') printf '%s' '${priorities}' >"$out"; echo '200 0.031000' ;;`,
+    `  *'/api/v2/issues?'*'&limit=50') printf '%s' '${page}' >"$out"; echo '${status} ${time("page")}' ;;`,
+    `  *'/api/v2/issues?'*'&open=true&limit=250') printf '%s' '${list}' >"$out"; echo '${status} ${time("open")}' ;;`,
+    `  *'/api/v2/issues?advances='*'&limit=250') printf '%s' '${list}' >"$out"; echo '${status} ${time("whole")}' ;;`,
     `  *) echo "curl: no answer for $url" >&2; return 6 ;;`,
     "esac",
   ];
@@ -243,7 +248,7 @@ function accessLine(
   return requestLine({
     method,
     route,
-    path: "/api/v1/issues",
+    path: route.startsWith("/api/v2/") ? "/api/v2/issues" : "/api/v1/issues",
     callerKind: "shared-token",
     caller: '""',
     agent: `priority-list-production/${probe}/${form}`,
@@ -265,6 +270,7 @@ const fastLog = distinct.flatMap((ms) => forms.map((form) => accessLine(form, ms
  *  200 ms and answered 500, so counting any of them changes a verdict. */
 const otherLines = [
   accessLine("page", 9000, { status: 500, route: "/api/v1/issues/{key}" }),
+  accessLine("page", 9000, { status: 500, route: "/api/v2/issues/{key}" }),
   accessLine("open", 9000, { status: 500, method: "POST" }),
   accessLine("whole", 9000, { status: 500, probe: `${fleetSha}/fedcba9876543210` }),
   'time=2026-11-25T09:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" user_agent=priority-list-production/@PROBE@/page',
@@ -293,15 +299,15 @@ function verdict(run: Look): string[] {
 
 /** The URL of each form's read of `largest-priority`. */
 const urls: Readonly<Record<Form, string>> = {
-  page: `${dispatchUrl}/api/v1/issues?advances=largest-priority&limit=50`,
-  open: `${dispatchUrl}/api/v1/issues?advances=largest-priority&open=true`,
-  whole: `${dispatchUrl}/api/v1/issues?advances=largest-priority`,
+  page: `${dispatchUrl}/api/v2/issues?advances=largest-priority&limit=50`,
+  open: `${dispatchUrl}/api/v2/issues?advances=largest-priority&open=true&limit=250`,
+  whole: `${dispatchUrl}/api/v2/issues?advances=largest-priority&limit=250`,
 };
 
 /** The reads of the issue list a look sent, by form, in order; a read of no form's URL by its URL. */
 function readsOf(run: Look): string[] {
   return run.requests
-    .filter(({ url }) => url.includes("/api/v1/issues?"))
+    .filter(({ url }) => url.includes("/api/v2/issues?"))
     .map(({ url }) => forms.find((form) => urls[form] === url) ?? url);
 }
 
@@ -526,8 +532,8 @@ const silentAnnouncements: readonly (readonly [string, (at: number) => string[]]
     (at) => [
       `${entryTime(at)}\t${requestLine({
         method: "GET",
-        route: "/api/v1/issues",
-        path: "/api/v1/issues",
+        route: "/api/v2/issues",
+        path: "/api/v2/issues",
         callerKind: "shared-token",
         caller: '""',
         agent: `"probe ${announcedMsgEscaped} commit=${fleetSha} seq=31"`,
@@ -667,7 +673,7 @@ test(
       probeAtIsAMinuteBefore: true,
       requests: [
         { agent: "", url: `${dispatchUrl}/healthz` },
-        { agent: "", url: `${dispatchUrl}/api/v1/priorities` },
+        { agent: "", url: `${dispatchUrl}/api/v2/priorities?limit=200&offset=0` },
         ...forms.flatMap((form) =>
           times(200, { agent: `priority-list-production/${probe.id}/${form}`, url: urls[form] })
         ),
@@ -762,6 +768,35 @@ test(
         "the page of 50: p90 120 ms over 200 reads, at most 200 ms",
         "the open list: p90 450 ms over 200 reads, over 200 ms",
         "the whole list: p90 100 ms over 200 reads, at most 200 ms",
+      ],
+      requests: [],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "a replayed probe whose lines are all /api/v2/issues lines, as a real stack writes them, is read as the /api/v1 lines are: each line names the call by its route",
+  async () => {
+    const run = await look(
+      directories(),
+      "v2-only",
+      {
+        sendsNothing: true,
+        log: [
+          ...distinct.map((ms) => withElapsed(realV2Lines.page, ms)),
+          ...distinct.map((ms) => withElapsed(realV2Lines.open, ms)),
+          ...distinct.map((ms) => withElapsed(realV2Lines.whole, ms)),
+        ],
+      },
+      replaying(900)
+    );
+    expect({ code: run.code, verdict: verdict(run), requests: run.requests }, said(run)).toEqual({
+      code: 0,
+      verdict: [
+        "the page of 50: p90 180 ms over 200 reads, at most 200 ms",
+        "the open list: p90 180 ms over 200 reads, at most 200 ms",
+        "the whole list: p90 180 ms over 200 reads, at most 200 ms",
       ],
       requests: [],
     });
@@ -1000,7 +1035,7 @@ test(
       said(run)
     ).toEqual({
       code: 1,
-      last: "the page of 50: the first answer of GET /api/v1/issues?advances=largest-priority&limit=50 holds no issue, so its time shows nothing",
+      last: "the page of 50: the first answer of GET /api/v2/issues?advances=largest-priority&limit=50 holds no issue, so its time shows nothing",
       reads: ["page"],
       logReads: [announcementRead],
     });

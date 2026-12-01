@@ -256,7 +256,7 @@ cleanup() {
   local code=$?
   release_block_index
   if [[ -n "$key" ]]; then
-    send PATCH "/api/v1/issues/$key" \
+    send PATCH "/api/v2/issues/$key" \
       "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
     [[ "$status" == 200 ]] ||
       printf 'graph-sizing.sh: could not close %s: HTTP %s\n' "$key" "$status" >&2
@@ -526,12 +526,12 @@ pass C1 "pgmigrate.CensusTableLimit is $limit bytes"
 
 # C2: one write through the API, so the window holds a write of this run and the DSN is proved to
 # be the server's own database.
-send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Store sizing check", spec: "The growth pass of the store census.", actor: {kind: "session", id: $s}}')"
 want_status 201 C2 "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail C2 "create the issue" "no key: $(body)"
 pass C2 "created $key in $project"
-send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg s "$session" \
+send POST "/api/v2/issues/$key/comments" "$(jq -cn --arg s "$session" \
   '{body: "A write of this run, so the sizing window holds one.", actor: {kind: "session", id: $s}}')"
 want_status 201 C2 "write a comment"
 comment="$(jq -er '.id' "$work/body")" || fail C2 "write a comment" "no id: $(body)"
@@ -551,10 +551,10 @@ pass C2 "DATABASE_URL is the database the server serves"
 # corpus at the end; the route and the person's comment stay on the closed issue, with the role's
 # node and page.
 readonly census_role="graph-sizing-reader"
-send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg s "$session" --arg key "$key" \
+send POST "/api/v2/issues/$key/artifacts" "$(jq -cn --arg s "$session" --arg key "$key" \
   '{name: "sizing-cites.md", content: ("# Cites\n\nThe block reference of this run, to " + $key + ".\n"), actor: {kind: "session", id: $s}}')"
 want_status 201 C2 "write a document of $key that cites it"
-send PATCH "/api/v1/issues/$key" "$(jq -cn --arg r "role:$census_role" --arg s "$session" \
+send PATCH "/api/v2/issues/$key" "$(jq -cn --arg r "role:$census_role" --arg s "$session" \
   '{route: $r, actor: {kind: "session", id: $s}}')"
 want_status 200 C2 "route $key to role $census_role"
 curl -sS -o /dev/null -c "$work/jar" -G --data-urlencode "login=$login" "$base/auth/_dev/signin" 2>"$work/curl" ||
@@ -563,7 +563,7 @@ curl -sS -o /dev/null -c "$work/jar" -G --data-urlencode "login=$login" "$base/a
   fail C2 "sign $login in" "the dev sign-in route left no cookie; this driver needs a person to write a comment"
 status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -b "$work/jar" -H "Origin: $origin" \
   -H 'Content-Type: application/json' --data-binary '{"body":"A remark the person wrote, for the census of persons."}' \
-  "$base/api/v1/issues/$key/comments" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  "$base/api/v2/issues/$key/comments" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 want_status 201 C2 "$login comments on $key"
 populated_polls=0
 while :; do
@@ -712,7 +712,7 @@ for index in $(seq 1 "$drain_documents"); do
 done
 write_started="$(date +%s.%N)"
 for index in $(seq 1 "$drain_documents"); do
-  send POST "/api/v1/issues/$key/artifacts" "@$work/drain-$index.json"
+  send POST "/api/v2/issues/$key/artifacts" "@$work/drain-$index.json"
   want_status 201 C10 "write document $index of the corpus"
 done
 write_seconds="$(since "$write_started")"
@@ -836,7 +836,7 @@ pass C12 "the loop drains no slower than deferred work arrives: $drain_rate docu
 # because each would make the reading one of something else.
 inline_started="$(date +%s.%N)"
 for index in $(seq 1 "$drain_documents"); do
-  send POST "/api/v1/issues/$key/artifacts" "@$work/inline-$index.json"
+  send POST "/api/v2/issues/$key/artifacts" "@$work/inline-$index.json"
   want_status 201 C13 "write document $index of the in-request corpus"
 done
 inline_seconds="$(since "$inline_started")"

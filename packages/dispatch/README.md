@@ -113,18 +113,22 @@ harness as `127.0.0.1:<port>`, never `localhost`: under that flag the router
 refuses any other `Host`. The server process has no caller Home or XDG
 directory and receives no inherited `DISPATCH_*`, `ENVOY_*` or `NATS_*`
 variable, so neither a shell setting nor `~/.config/legion/envoy.json` /
-`~/.local/share/dispatch` can redirect it. There are two ways in from outside.
+`~/.local/share/dispatch` can redirect it. There are three ways in from outside.
 One is the broker switch below: a URL in `DISPATCH_E2E_AGENT_SECRETS_URL`, with the token
 of a ServiceAccount that broker lists in
 `DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, points the server's credential
 requests at a broker the caller runs, as the secrets broker's docs rig
 (`docs/site/media/broker/rig.sh`) does with the token its local issuer
-(`packages/envoy/cmd/dev-oidc-issuer`) keeps. The other is
+(`packages/envoy/cmd/dev-oidc-issuer`) keeps. The second is
 `DISPATCH_E2E_NATS_URLS`: a NATS address there reaches the server as its
 `NATS_URLS` in place of `DISPATCH_NATS_DISABLED=1`, which turns the events
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+The third is `DISPATCH_API_V1_END`, which reaches the server under its own name where it is set, so
+a stack started to prove the end of `/api/v1` (`DISPATCH_API_V1_END=<a past time> bun run
+dispatch:local`) answers every `/api/v1` path `410 API_V1_ENDED`; a run that names none starts a
+server with no end.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
@@ -686,7 +690,7 @@ It asks the issue's own repository first, and reads the links only where GitHub 
 Where a read of a linked pull request or of a linked repository does not answer and no repository is shown to hold the commit, it refuses the result `502 GITHUB_UNREADABLE`, and where its own read of the issue's links fails, it answers a server error, `500 INTERNAL`; either way it stores nothing, and the caller records the result again.
 One record reads at most 10 linked pull requests, each distinct repository once, and a refusal says how many links the bound left unread.
 The script links no pull request to any issue it writes, so no linked repository is asked about any result it records.
-Only GitHub's `422 No commit found for SHA` refuses, and the script reads `PROJECT`'s default repository once, in its setup (`default_repo` on `GET /api/v1/projects`), to know which of two runs it is.
+Only GitHub's `422 No commit found for SHA` refuses, and the script reads `PROJECT`'s default repository once, in its setup (`default_repository` on `GET /api/v2/projects`), to know which of two runs it is.
 Where `PROJECT` has no default repository, every result recorded outside the reading section is stored because the check's issue resolves to no repository, which is never asked about; inside the section, each stored result names a commit it seeded its fake GitHub with, and the one commit it seeds nothing with is the refusal it drives.
 Where `PROJECT` already has one, every issue the script writes resolves to that repository, so the setup reads that repository's default-branch head from GitHub with `gh` and every result is recorded at that head: no check stands down, and the run prints no `SKIP` for a recorded result.
 A repository `gh` cannot read fails the run, naming it.
@@ -695,7 +699,7 @@ Every other check runs either way, the `result` section's two refusals among the
 
 Dispatch stores, as a result's role, the role its recording session holds on the issue, so the
 script gives its own session the tester role of each issue it records a result on, through
-`PUT /api/v1/issues/{key}/role-holders` as the Legion daemon of `PROJECT` (`hold_roles` in
+`PUT /api/v2/issues/{key}/role-holder-set` as the Legion daemon of `PROJECT` (`hold_roles` in
 `e2e/acceptance/lib.sh`). The shared bearer may write that only on a server with
 `DISPATCH_LEGION_STATUS_SCOPE` off and a `PROJECT` with proven sessions off, as on the local
 harness; elsewhere the write is refused `403` and the run fails there.
@@ -836,12 +840,13 @@ DATABASE_URL=postgres://dispatch@127.0.0.1:5433/dispatch_e2e DISPATCH_URL=http:/
 `e2e/acceptance/priority-list-production.sh` is the driver of the check `c-both-plans-production`:
 it measures how long production's server takes to answer the issue list filtered by a priority, as
 the p90 of the access log's `elapsed_ms` over 200 reads of each of three requests.
-The three are the page of 50 (`page`), `&open=true` (`open`) and the whole list (`whole`) of the
-priority with the most open issues.
+The three are the page of 50 (`page`, `limit=50`), `&open=true` (`open`) and the whole list (`whole`) of the
+priority with the most open issues; `/api/v2` pages every list, so `open` and `whole` are each the biggest page `/api/v2/issues` serves, `limit=250`, its maximum.
+The script picks the priority from every live priority of `GET /api/v2/priorities`, read page by page as the dashboard reads such a list (by key).
 The script sends them itself, one at a time, 200 of each form in turn, each with the User-Agent
 `priority-list-production/<probe id>/<form>`, and stops after 21 reads of one form took over
 1,000 ms by curl's clock.
-It then reads their lines back from the deployment's container logs with `gcloud logging read`,
+It then reads their lines back from the deployment's container logs with `gcloud logging read` (those of route `/api/v2/issues`, and of `/api/v1/issues` too, where a probe an earlier look sent while that was the route it read is replayed),
 again every 30 s for at most 10 minutes until the log holds every line the probe sent.
 A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
 the form passes at 200 ms or under.
@@ -901,12 +906,12 @@ stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
 forms, as the p90 of the access log's `elapsed_ms` over three hours of production's own reads of
-`GET /api/v1/priorities`.
-It sends no read of the priorities itself: it reads the lines of that route back from the
+`GET /api/v2/priorities`, and of `GET /api/v1/priorities` while both are served.
+It sends no read of the priorities itself: it reads the lines of those routes back from the
 deployment's container logs with `gcloud logging read`, and keeps those of `method=GET` and
 `status=200`.
 A line carries no query string, so its `bytes`, the bytes sent after compression, tell the two
-forms apart: a line below 2,048 bytes is the summary (`?summary=true`, two counts and no row), and
+forms apart: a line below 2,048 bytes is the summary (`?summary=true` of `/api/v1`, `?limit=0` of `/api/v2`: the counts and no row), and
 one at or above it is the full read.
 A form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending order, and
 the form passes at 200 ms or under.

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154,SC2034 # the leg that sources this file sets what it reads, and reads what it sets
 # The browser gate's grants control (row grants of outside-agent-tailnet.sh): a full member's own
-# list of credential grants, GET /api/v1/credential-grants?approver=me, read with the full member's
+# list of credential grants, GET /api/v2/credential-grants, read with the full member's
 # personal token (OUTSIDE_SWEEP_FULL_TOKEN_FILE, the person scope). outside-agent-tailnet.sh sources
 # this file from beside it, after outside-agent-lib.sh, and the functions read its `work`, `tab`,
 # `person` and `token_header` and set `grants_before`, `grants_probe` and `grants_problem`.
@@ -49,14 +49,14 @@ token_setup() {
 
 # grant_rows FILE: each grant of the credential-grants answer in FILE, one a line,
 # `<grant_id><TAB><granted><TAB><approver><TAB><operator>`, the approver `null` where the grant
-# names none; nothing for an answer that holds no `grants` list. Dispatch relays the broker's
+# names none; nothing for an answer that holds no `items` list. Dispatch relays the broker's
 # compact JSON, in which each grant is an object that opens with "grant_id" and holds one
 # "operator", its enrollment's.
 grant_rows() {
   local rest chunk
   rest=$(tr -d ' \n' <"$1" 2>/dev/null)
-  case $rest in *'"grants":['*) ;; *) return 0 ;; esac
-  rest=${rest#*\"grants\":[}
+  case $rest in *'"items":['*) ;; *) return 0 ;; esac
+  rest=${rest#*\"items\":[}
   while :; do
     case $rest in *'{"grant_id":'*) ;; *) break ;; esac
     rest=${rest#*\{\"grant_id\":}
@@ -77,16 +77,67 @@ everyone_grants() {
   done <"$1"
 }
 
-# grants_read LABEL: the full member's list into $work/grants-LABEL.json, its rows into
-# $work/grants-LABEL.rows; prints why it was not read, or nothing.
+# grants_total FILE: the `total` of the credential-grants answer in FILE, the grants the route
+# holds in all, read from the last `"total":` of the compact answer; nothing where it names none.
+grants_total() {
+  local rest
+  rest=$(tr -d ' \n' <"$1" 2>/dev/null)
+  case $rest in *'"total":'*) ;; *) return 0 ;; esac
+  rest=${rest##*\"total\":}
+  printf '%s' "${rest%%[,\}]*}"
+}
+
+# grants_read LABEL: the full member's whole list into $work/grants-LABEL.rows, one grant a line
+# (grant_rows), the last page's answer in $work/grants-LABEL.json; prints why it was not read, or
+# nothing. The route pages (limit 1 to 200, offset) and its list changes while it is read: a grant
+# is approved or revoked at any time, and a new one lands at the front. So it is read as the
+# dashboard reads such a list (`by key`, web/src/api/whole-list.ts): every page at the present, each
+# grant kept once by its id, and the read begins again, at most three more times, when a page holds
+# an id an earlier page held, a later page's `total` differs from the first page's, or the grants
+# kept differ in number from `total`.
 grants_read() {
-  local status
-  status=$(full_token_get '/api/v1/credential-grants?approver=me' "$work/grants-$1.json")
-  if [ "$status" != 200 ]; then
-    printf 'the full member'"'"'s credential-grants list answered %s %s the run: %s' "$status" "$1" "$(text_of "$work/grants-$1.json")"
-    return
-  fi
-  grant_rows "$work/grants-$1.json" >"$work/grants-$1.rows"
+  local status attempt=0 offset kept first_total page_total page_count changed line id seen
+  local nl='
+'
+  while [ "$attempt" -le 3 ]; do
+    : >"$work/grants-$1.rows"
+    offset=0
+    kept=0
+    first_total=''
+    changed=''
+    seen=$nl
+    while :; do
+      status=$(full_token_get "/api/v2/credential-grants?limit=200&offset=$offset" "$work/grants-$1.json")
+      if [ "$status" != 200 ]; then
+        printf 'the full member'"'"'s credential-grants list answered %s %s the run: %s' "$status" "$1" "$(text_of "$work/grants-$1.json")"
+        return
+      fi
+      page_total=$(grants_total "$work/grants-$1.json")
+      [ -n "$first_total" ] || first_total=$page_total
+      [ "$page_total" = "$first_total" ] || changed=1
+      page_count=0
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        page_count=$((page_count + 1))
+        id=${line%%"$tab"*}
+        case $seen in
+          *"$nl$id$nl"*) changed=1 ;;
+          *)
+            seen="$seen$id$nl"
+            printf '%s\n' "$line" >>"$work/grants-$1.rows"
+            kept=$((kept + 1))
+            ;;
+        esac
+      done <<EOF
+$(grant_rows "$work/grants-$1.json")
+EOF
+      offset=$((offset + page_count))
+      [ "$page_count" -gt 0 ] && [ "$offset" -lt "${first_total:-0}" ] || break
+    done
+    [ -z "$changed" ] && [ -n "$first_total" ] && [ "$kept" = "$first_total" ] && return
+    attempt=$((attempt + 1))
+  done
+  printf 'the full member'"'"'s credential-grants list did not settle %s the run: it changed, or its pages did not add up to its total, in each of 4 reads' "$1"
 }
 
 # grants_read_before: the full member's login and list, and the probe grant: sets grants_before
@@ -96,8 +147,8 @@ grants_read() {
 grants_read_before() {
   local status self who id granted approver operator
   [ -z "$grants_problem" ] || return 0
-  status=$(full_token_get /api/v1/whoami "$work/token-whoami.json")
-  self=$(json_field login "$(tr -d ' \n' <"$work/token-whoami.json" 2>/dev/null)" | tr '[:upper:]' '[:lower:]')
+  status=$(full_token_get /api/v2/me "$work/token-whoami.json")
+  self=$(json_field person "$(tr -d ' \n' <"$work/token-whoami.json" 2>/dev/null)" | tr '[:upper:]' '[:lower:]')
   if [ "$status" != 200 ] || [ -z "$self" ]; then
     grants_problem="whoami with the full member's token answered $status: $(text_of "$work/token-whoami.json")"
     return 0

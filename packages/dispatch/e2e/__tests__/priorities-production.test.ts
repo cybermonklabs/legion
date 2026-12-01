@@ -1,7 +1,7 @@
 /** What `e2e/acceptance/priorities-production.sh` decides, the look at production's priorities
  *  read that the check c-both-forms-production runs: each look that waits (exit 3) and the line it
  *  ends on, each look that cannot measure (exit 2), and the verdict a look reads from the access
- *  log lines of GET /api/v1/priorities (exit 0 or 1), the full read and the summary told apart by
+ *  log lines of GET /api/v2/priorities and GET /api/v1/priorities (exit 0 or 1), the full read and the summary told apart by
  *  each line's `bytes`.
  *
  *  Every row runs the script with stand-ins for each program that reaches past this host or reads
@@ -48,6 +48,7 @@ import {
   mergeSha,
   type Printed,
   printed,
+  realV2Lines,
   recorded,
   requestLine,
   requiredInputs,
@@ -55,6 +56,7 @@ import {
   secondsOf,
   standInFunctions,
   times,
+  withElapsed,
 } from "./production-look-fixture";
 
 /** The host's clock in every row that names none of its own. */
@@ -178,7 +180,7 @@ function accessLine(
   return requestLine({
     method,
     route,
-    path: "/api/v1/priorities",
+    path: route.startsWith("/api/v2/") ? "/api/v2/priorities" : "/api/v1/priorities",
     callerKind: "user",
     caller: "someone@example.com",
     agent,
@@ -213,6 +215,8 @@ const otherLines = [
   }),
   accessLine(9000, fullBytes, { route: "/api/v1/priorities/{id}" }),
   accessLine(9000, fullBytes, { route: "/api/v1/priorities/{id}/relations" }),
+  accessLine(9000, fullBytes, { route: "/api/v2/priorities/{id}" }),
+  accessLine(9000, fullBytes, { route: "/api/v2/priorities/{id}/acts" }),
   'time=2026-11-25T09:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" route=/api/v1/priorities',
   "",
 ];
@@ -231,7 +235,7 @@ function verdict(run: Look): string[] {
 /** The `gcloud` arguments of a look at the three hours from `start` to `end`. */
 function logRead(start: string, end: string): string[] {
   return accessLogRead(
-    'textPayload:"route=/api/v1/priorities "',
+    '(textPayload:"route=/api/v1/priorities " OR textPayload:"route=/api/v2/priorities ")',
     `timestamp>="${start}"`,
     `timestamp<"${end}"`
   );
@@ -415,7 +419,7 @@ test(
       code: 0,
       lines: [
         carriesLine,
-        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 400 lines of route /api/v1/priorities, 400 of them GET answered 200",
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 400 lines of route /api/v1/priorities or /api/v2/priorities, 400 of them GET answered 200",
         "the full read: p90 180 ms over 200 reads, at most 200 ms",
         "the full read: smallest 25550 bytes, largest 25550 bytes",
         "the summary: p90 180 ms over 200 reads, at most 200 ms",
@@ -445,7 +449,7 @@ test(
       code: 0,
       lines: [
         carriesLine,
-        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 400 lines of route /api/v1/priorities, 400 of them GET answered 200",
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 400 lines of route /api/v1/priorities or /api/v2/priorities, 400 of them GET answered 200",
       ],
       logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
@@ -563,7 +567,7 @@ test(
       grepped: [1, 1],
       lines: [
         carriesLine,
-        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 404 lines of route /api/v1/priorities, 400 of them GET answered 200",
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 404 lines of route /api/v1/priorities or /api/v2/priorities, 400 of them GET answered 200",
         "the full read: p90 180 ms over 200 reads, at most 200 ms",
         "the full read: smallest 2048 bytes, largest 90614 bytes",
         "the summary: p90 180 ms over 200 reads, at most 200 ms",
@@ -571,6 +575,30 @@ test(
       ],
       urls: [`${dispatchUrl}/healthz`],
       compares: [fleetCompare],
+      logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "a log whose lines all name /api/v2/priorities, as a real stack writes them, is read as the /api/v1 lines are: the full read and the summary told apart by bytes",
+  async () => {
+    const log = [
+      ...distinct.map((ms) => withElapsed(realV2Lines.full, ms)),
+      ...distinct.map((ms) => withElapsed(realV2Lines.summary, ms)),
+    ];
+    const run = await look("v2-only", { log }, settled);
+    expect({ code: run.code, lines: run.lines, logReads: run.gcloud }, said(run)).toEqual({
+      code: 0,
+      lines: [
+        carriesLine,
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 400 lines of route /api/v1/priorities or /api/v2/priorities, 400 of them GET answered 200",
+        "the full read: p90 180 ms over 200 reads, at most 200 ms",
+        "the full read: smallest 5360 bytes, largest 5360 bytes",
+        "the summary: p90 180 ms over 200 reads, at most 200 ms",
+        "the summary: smallest 116 bytes, largest 116 bytes",
+      ],
       logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
     });
   },
@@ -666,7 +694,7 @@ test(
       overBound: true,
       lines: [
         "WINDOW_START=2026-11-23T20:00:00Z: this look reads the three hours from that time and skips the test of the fleet's commit",
-        "the log from 2026-11-23T20:00:00Z to 2026-11-23T23:00:00Z holds 5747 lines of route /api/v1/priorities, 5743 of them GET answered 200",
+        "the log from 2026-11-23T20:00:00Z to 2026-11-23T23:00:00Z holds 5747 lines of route /api/v1/priorities or /api/v2/priorities, 5743 of them GET answered 200",
         "the full read: p90 2868 ms over 2292 reads, over 200 ms",
         "the full read: smallest 25550 bytes, largest 25550 bytes",
         "the summary: p90 522 ms over 3451 reads, over 200 ms",

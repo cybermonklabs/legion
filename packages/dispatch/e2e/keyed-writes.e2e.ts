@@ -461,7 +461,7 @@ test("a repeat while the first is still running is answered 409 KEY_IN_FLIGHT, a
 // A run that the leaving cancelled would never finish, since every run is held as long. The two
 // waits are kept apart: the hold is 4 s of the server's own time, which no page clock can move,
 // and the 15 s the page waits on one silent attempt is its own clock's, driven here.
-// SLOW(>=2s): Dispatch's own delay is real time on the server (`writes/_test/slow`); only the
+// SLOW(>=2s): Dispatch's own delay is real time on the server (`/api/v2/_test/writes/slow`); only the
 // page's 15 s give-up is driven by `page.clock`. 4 s is the shortest hold that still has the key
 // claimed when the repeat arrives.
 // @webkit @firefox: the keyed write path's abort of an attempt gone silent, which the engine must

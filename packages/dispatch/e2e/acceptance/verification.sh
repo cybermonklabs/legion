@@ -37,12 +37,12 @@
 # a server with DISPATCH_LEGION_STATUS_SCOPE off and a PROJECT with proven sessions off, as on the
 # local harness; elsewhere the write is refused 403 and the run fails there.
 #
-# The server must be a Dispatch release that lists `default_repo` on GET /api/v1/projects and
-# serves PUT /api/v1/projects/{key}/default-repository (dispatch://INFRA-4402). An earlier release
+# The server must be a Dispatch release that lists `default_repository` on GET /api/v2/projects and
+# serves PATCH /api/v2/projects/{key} with `default_repository` (dispatch://INFRA-4402). An earlier release
 # lists no default repository and refuses that write, so the run fails against it.
 #
-# The run reads PROJECT's default repository once, in its setup (`default_repo` on GET
-# /api/v1/projects), since every result it records names a commit the repository of its issue
+# The run reads PROJECT's default repository once, in its setup (`default_repository` on GET
+# /api/v2/projects), since every result it records names a commit the repository of its issue
 # must hold. Dispatch stores a default repository under the name the repository is called today,
 # which is the name Dispatch asks GitHub about and the name this run must drive. Where PROJECT has
 # no default repository, its issues resolve to none, nothing is ever asked about them, and the
@@ -144,8 +144,8 @@ cleanup() {
     [[ "${closed[$index]}" == 1 ]] || close_written "$issue"
   done
   if [[ "$set_default" == 1 ]]; then
-    send PUT "/api/v1/projects/$project/default-repository" \
-      "$(jq -cn --arg s "$session" '{actor: {kind: "session", id: $s}, repo: null}')"
+    send PATCH "/api/v2/projects/$project" \
+      "$(jq -cn --arg s "$session" '{actor: {kind: "session", id: $s}, default_repository: null}')"
     [[ "$status" == 2?? ]] ||
       printf 'verification.sh: could not clear the default repository of %s: HTTP %s: %s\n' \
         "$project" "$status" "$(body)" >&2
@@ -843,9 +843,9 @@ else
     # that repository, the head, the look-alike and pull request 7 — as PROJECT's default, and
     # every issue this run wrote resolves to it from here on. Where PROJECT has one, it is already
     # this section's, so nothing is set here.
-    send PUT "/api/v1/projects/$project/default-repository" \
+    send PATCH "/api/v2/projects/$project" \
       "$(jq -cn --arg s "$session" --arg r "$driven_repo" \
-        '{actor: {kind: "session", id: $s}, repo: $r}')"
+        '{actor: {kind: "session", id: $s}, default_repository: $r}')"
     want_status 200 reading "set $driven_repo as $project's default repository"
     set_default=1
     pass reading "set $driven_repo as $project's default repository"
