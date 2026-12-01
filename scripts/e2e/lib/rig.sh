@@ -51,12 +51,19 @@
 # then finds that HOME's mise config as a parent directory's config with no trust record and exits
 # with status 1. The daemon's boot reads that as a failed scrub of its private server's environment,
 # so boot refuses.
+# Where `mise which NAME` fails, as on a host whose mise pins none of these tools, such as a Legion
+# issue pod, DEST/NAME links to the first NAME on PATH that is the program itself (first_native,
+# lib/process-tree.sh). Such a host's real binaries are on PATH behind wrapper scripts of the same
+# name (a pod's /opt/legion/bin/gh and jj), and a script first on the daemon's PATH is what this
+# directory keeps from it: boot refuses a gh that is a script (RefuseScriptGH,
+# packages/daemon/internal/daemon/tools.go). It fails, naming both reasons, when neither names one.
 real_bin_path() {
   local dest=$1 name target
   shift
   mkdir -p "$dest"
   for name in "$@"; do
-    target=$(mise which "$name" 2>/dev/null) || fail "real_bin_path: mise which $name failed; is $name pinned in mise.toml?"
+    target=$(mise which "$name" 2>/dev/null) || target=$(first_native "$name") ||
+      fail "real_bin_path: mise which $name failed (is $name pinned in mise.toml?), and $target"
     ln -sfn "$target" "$dest/$name"
   done
   printf '%s\n' "$dest"

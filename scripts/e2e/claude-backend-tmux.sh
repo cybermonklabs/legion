@@ -61,7 +61,11 @@
 # teardown stops each of them (stop_rig_services). A host with neither docker nor legion-testpg is
 # refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
 # pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
-# own Claude launch installs it, and runs that binary (resolve_claude_code).
+# own Claude launch installs it, and runs that binary (resolve_claude_code). Where mise pins no gh,
+# jj, tmux or bun, as in such a pod, the daemon's PATH starts with the first of each on PATH that
+# is the program itself, past the pod's wrapper scripts (lib/rig.sh, real_bin_path). With
+# LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane runs that binary
+# and the run installs no build of .omp-pin (resolve_omp).
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -229,7 +233,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# ---- the rig's Postgres and NATS, and the Claude Code it runs ------------------------------------
+# ---- the rig's Postgres and NATS, and the Claude Code and Oh My Pi it runs -----------------------
 # start_postgres and start_nats start the rig's Postgres and NATS, and stop_rig_services stops them;
 # each picks its way once, by whether docker is on PATH. With docker they are the containers this
 # run has always started. With none, as in a Legion issue pod, Postgres is a private cluster of the
@@ -342,6 +346,23 @@ resolve_claude_code() {
   read -r got _ <<<"$printed"
   [ "$got" = "$want" ] ||
     fail "the installed Claude Code $claude_bin --version printed '$printed', and $claude_code_pin/package.json pins $want"
+}
+
+# resolve_omp readies the Oh My Pi every Oh My Pi pane runs. The daemon starts from this shell's
+# environment, where a set LEGION_OMP_PATH outranks legion.yaml's `mise x $pin -- omp`
+# (ResolveInvocation, packages/daemon/internal/omplaunch), so with it set the run installs nothing
+# and notes that binary and the first line of its --version: a Legion issue pod sets it to the
+# pod's own Oh My Pi and has no build of $pin installed, so an install there downloads a second
+# copy no pane runs, or fails the run where the download does. With it unset or empty, mise
+# installs $pin's build when it has none.
+resolve_omp() {
+  local version
+  if [ -n "${LEGION_OMP_PATH:-}" ]; then
+    version=$("$LEGION_OMP_PATH" --version) || fail "LEGION_OMP_PATH=$LEGION_OMP_PATH: its --version failed"
+    note "Oh My Pi: LEGION_OMP_PATH=$LEGION_OMP_PATH (${version%%$'\n'*}), in place of $pin, which the run does not install"
+    return 0
+  fi
+  mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
 }
 
 # ---- the scratch services ------------------------------------------------------------------------
@@ -810,9 +831,11 @@ claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) 
 # The daemon and every pane run with HOME moved to the run's own (make_omp_home), which hides mise's
 # global config from the box's own gh, jj, tmux and bun shims: a pane's jj shim hands the call back
 # to itself (exit 127), and the pane's MCP server finds no bun. So the real binaries mise resolves
-# here come first on the daemon's PATH, which every pane inherits (lib/rig.sh, real_bin_path), and
-# LEGION_BUN_PATH names the real bun. The real tmux is among them because the tmux runtime runs tmux
-# with the pane allow-list alone, where a shimmed tmux finds the operator's mise config untrusted.
+# here, or where it pins none, as in a Legion issue pod, the first of each on PATH that is the
+# program itself, past the pod's wrapper scripts, come first on the daemon's PATH, which every pane
+# inherits (lib/rig.sh, real_bin_path), and LEGION_BUN_PATH names the real bun. The real tmux is
+# among them because the tmux runtime runs tmux with the pane allow-list alone, where a shimmed
+# tmux finds the operator's mise config untrusted.
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $(readlink "$realbin/bun")"
 require_proof_human
@@ -863,7 +886,7 @@ bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/
 envoy_manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy")
 manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion")
 pin=$(<"$root/.omp-pin")
-mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
+resolve_omp
 # The program every Oh My Pi pane runs: the daemon starts from this environment, so LEGION_OMP_PATH
 # outranks the invocation when it is set (omp_program, lib/process-tree.sh). agent_descendant knows
 # a pane's Oh My Pi by it.

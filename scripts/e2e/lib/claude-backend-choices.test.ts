@@ -24,12 +24,17 @@ import {
 // docker containers where docker is on PATH, and with none a private cluster of legion-testpg and a
 // `go run` of the nats-server packages/envoy/go.mod pins, which its teardown stops; its Claude Code
 // is the claude on PATH, and with none the release a pin directory's lockfile names, installed with
-// `npm ci`. Each row runs the script's own functions, taken by name (start_postgres, start_nats,
-// stop_rig_services and resolve_claude_code, with write_legion_config and start_dispatch, which
-// write the run's two DSNs), under its `set -Eeuo pipefail` with lib/rig.sh sourced first, as the
-// script sources it. The PATH holds the host's real programs and this file's stand-ins for docker,
-// legion-testpg, psql, go, npm and claude, each of which records how it was called; a row leaves a
-// stand-in off PATH to take the script down the way a host without that program takes it.
+// `npm ci`; the real gh, jj, tmux and bun its daemon's PATH starts with are the ones mise names, and
+// where mise names none, as in a Legion issue pod, the first of each on PATH that is the program
+// itself (lib/rig.sh's real_bin_path); and its Oh My Pi panes run LEGION_OMP_PATH where it is set,
+// with nothing installed, and the build mise installs for the pin otherwise. Each row runs the
+// script's own functions, taken by name (start_postgres, start_nats, stop_rig_services,
+// resolve_claude_code and resolve_omp, with write_legion_config and start_dispatch, which write the
+// run's two DSNs), or lib/rig.sh's real_bin_path, under its `set -Eeuo pipefail` with lib/rig.sh
+// sourced first, as the script sources it. The PATH holds the host's real programs and this file's
+// stand-ins for docker, legion-testpg, psql, go, npm, claude and mise, each of which records how it
+// was called; a row leaves a stand-in off PATH to take the script down the way a host without that
+// program takes it.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const root = join(import.meta.dir, "..", "..", "..");
@@ -40,6 +45,7 @@ const functions = [
   "start_nats",
   "stop_rig_services",
   "resolve_claude_code",
+  "resolve_omp",
   "write_legion_config",
   "start_dispatch",
 ]
@@ -104,6 +110,7 @@ const tools = [
   "cp",
   "mkdir",
   "chmod",
+  "ln",
   "sleep",
   "readlink",
   "realpath",
@@ -120,17 +127,28 @@ function tool(name: string): string {
 
 const dir = temporaryDirectory("claude-backend-choices-test");
 // Each PATH directory a row puts together: the host's programs, the stand-ins every row has, and
-// docker and claude, each in a directory of its own so a row can leave it out.
+// docker, claude, a gh that is a wrapper script, as a Legion issue pod's /opt/legion/bin/gh is, and
+// a gh that is the program itself (a copy of sleep), each in a directory of its own so a row can
+// leave it out.
 const hostBin = join(dir, "host");
 const standIns = join(dir, "stand-ins");
 const dockerBin = join(dir, "docker-bin");
 const claudeBin = join(dir, "claude-bin");
+const wrapperBin = join(dir, "wrapper-bin");
+const realBin = join(dir, "real-bin");
 // Every long-lived stand-in process (legion-testpg's server, the nats-server go runs) runs this
 // copy of sleep, so a row's cleanup knows them by the kernel's record of what they run.
 const server = join(dir, "stand-in-server");
 // The program the stand-in go runs for `go run`: a nats-server that logs the two lines the script
 // waits for and then runs on.
 const natsServer = join(dir, "nats-server");
+// The gh the stand-in mise names as its own where a row has it pin one (STAND_IN_MISE_WHICH),
+// another copy of sleep.
+const miseGh = join(dir, "mise-gh");
+// The Oh My Pi a row names as LEGION_OMP_PATH, whose --version prints two lines, and the pin the
+// Oh My Pi rows name.
+const omp = join(dir, "omp");
+const ompPin = "github:stand-in/oh-my-pi@1.0.0";
 // The pin directory a no-claude row names as claude_code_pin.
 const pin = join(dir, "pin");
 const pinFiles = {
@@ -161,11 +179,15 @@ function standIn(path: string, body: string) {
 // this file builds none of it either.
 beforeAll(() => {
   if (host.missing) return;
-  for (const made of [hostBin, standIns, dockerBin, claudeBin, pin]) mkdirSync(made);
+  for (const made of [hostBin, standIns, dockerBin, claudeBin, wrapperBin, realBin, pin]) {
+    mkdirSync(made);
+  }
   for (const [name, path] of found) {
     if (path !== null) symlinkSync(path, join(hostBin, name));
   }
   copyFileSync(tool("sleep"), server);
+  copyFileSync(tool("sleep"), join(realBin, "gh"));
+  copyFileSync(tool("sleep"), miseGh);
   for (const [name, text] of Object.entries(pinFiles)) writeFileSync(join(pin, name), text);
   // Its pid is its first record, as docs/testing.md asks of a stand-in the code under test starts.
   standIn(
@@ -240,6 +262,30 @@ esac
 exit 0`
   );
   standIn(join(claudeBin, "claude"), 'echo "the claude on PATH"');
+  // The pod's wrapper hands each call to `legion gh`; this one records it.
+  standIn(join(wrapperBin, "gh"), `printf '%s\\n' "$*" >>"$RECORDS/gh-wrapper"`);
+  // mise which names STAND_IN_MISE_WHICH where a row sets it, and otherwise fails as a mise with no
+  // pin for the tool does; mise where finds no build installed, and mise install succeeds.
+  standIn(
+    join(standIns, "mise"),
+    `printf '%s\\n' "$*" >>"$RECORDS/mise"
+case $1 in
+which)
+  if [ -n "\${STAND_IN_MISE_WHICH-}" ]; then echo "$STAND_IN_MISE_WHICH"; exit 0; fi
+  echo "mise ERROR $2 is not a mise bin. Perhaps you need to install it first." >&2
+  exit 1
+  ;;
+where) echo "not installed" >&2; exit 1 ;;
+install) exit 0 ;;
+esac
+exit 2`
+  );
+  standIn(
+    omp,
+    `printf '%s\\n' "$*" >>"$RECORDS/omp"
+echo "omp/9.9.9"
+echo "a second line"`
+  );
 });
 
 interface Run {
@@ -525,6 +571,90 @@ fact claude_bin "$claude_bin"`;
       expect(r.facts.get("claude_bin")).toBe(join(claudeBin, "claude"));
       expect(records(r, "npm")).toEqual([]);
       expect(existsSync(join(r.run, "work", "claude-code"))).toBe(false);
+    },
+    slow
+  );
+});
+
+host.describe("the real gh the daemon's PATH starts with (lib/rig.sh's real_bin_path)", () => {
+  const link = `realbin=$(real_bin_path "$work/realbin" gh)
+fact realbin "$realbin"
+fact gh "$(readlink "$realbin/gh")"`;
+
+  test(
+    "with a mise that pins no gh, as in a Legion issue pod: the first gh on PATH that is the program itself, past a wrapper script",
+    () => {
+      const r = run(link, [wrapperBin, realBin, standIns, hostBin]);
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      expect(records(r, "mise")).toEqual(["which gh"]);
+      expect(r.facts.get("realbin")).toBe(join(r.run, "work", "realbin"));
+      expect(r.facts.get("gh")).toBe(realpathSync(join(realBin, "gh")));
+      expect(records(r, "gh-wrapper")).toEqual([]);
+    },
+    slow
+  );
+
+  test(
+    "with a mise that pins gh: the gh mise names, as before, ahead of every gh on PATH",
+    () => {
+      const r = run(link, [wrapperBin, realBin, standIns, hostBin], {
+        STAND_IN_MISE_WHICH: miseGh,
+      });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      expect(records(r, "mise")).toEqual(["which gh"]);
+      expect(r.facts.get("gh")).toBe(miseGh);
+    },
+    slow
+  );
+
+  test(
+    "with a mise that pins no gh and no gh on PATH that is the program itself: refused, naming both",
+    () => {
+      const r = run(link, [wrapperBin, standIns, hostBin]);
+      expect(r.code).toBe(1);
+      const refusal = r.err.split("\n").find((line) => line.startsWith("fail: ")) ?? "";
+      expect(refusal).toContain("real_bin_path: mise which gh failed");
+      expect(refusal).toContain(
+        `no gh on PATH is the program itself: ${join(wrapperBin, "gh")} is a script`
+      );
+      expect(r.facts.has("gh")).toBe(false);
+    },
+    slow
+  );
+});
+
+host.describe("the Oh My Pi the run's panes run (resolve_omp)", () => {
+  const resolve = `pin=${ompPin}
+resolve_omp`;
+
+  test(
+    "with LEGION_OMP_PATH set, as in a Legion issue pod: no install of the pin, and a note naming that Oh My Pi and its version",
+    () => {
+      const r = run(resolve, [standIns, hostBin], { LEGION_OMP_PATH: omp });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      expect(records(r, "mise")).toEqual([]);
+      expect(records(r, "omp")).toEqual(["--version"]);
+      expect(r.out.split("\n").filter((line) => line.startsWith("note: "))).toEqual([
+        `note: Oh My Pi: LEGION_OMP_PATH=${omp} (omp/9.9.9), in place of ${ompPin}, which the run does not install`,
+      ]);
+    },
+    slow
+  );
+
+  test(
+    "with LEGION_OMP_PATH unset or empty: mise installs the pin it has no build of",
+    () => {
+      const unsetOrEmpty: Record<string, string>[] = [{}, { LEGION_OMP_PATH: "" }];
+      for (const vars of unsetOrEmpty) {
+        const r = run(resolve, [standIns, hostBin], vars);
+        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+        expect(r.code).toBe(0);
+        expect(records(r, "mise")).toEqual([`where ${ompPin}`, `install ${ompPin}`]);
+        expect(records(r, "omp")).toEqual([]);
+      }
     },
     slow
   );
