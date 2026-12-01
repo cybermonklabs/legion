@@ -697,11 +697,11 @@ func acrossProjectsBasis() record.GateBasis {
 
 // On the database every project's daemon shares, a root of another project that rests on an
 // issue's approval holds that issue's sign-off and close while it is in the workflow, as a root of
-// the issue's own project does (dispatch://INFRA-3320 R8), whether or not it is a Dispatch child
-// of the issue: Dispatch's own refusal of an acceptance over an open child sees only the issue's
-// direct children, and OTHR-2 stands under OTHR-1, which is done. LEGION's daemon reads OTHR-2's
-// record whatever project it is in (workflow's RestingRoots), so the sign-off of LEGION-1 is
-// refused naming it, and taken once OTHR-2 is done.
+// the issue's own project does (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), whether or not it is a
+// Dispatch child of the issue: Dispatch's own refusal of an acceptance over an open child sees
+// only the issue's direct children, and OTHR-2 stands under OTHR-1, which is done. LEGION's daemon
+// reads OTHR-2's record whatever project it is in (workflow's RestingRoots), so the sign-off of
+// LEGION-1 is refused naming it, and taken once OTHR-2 is done.
 func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
