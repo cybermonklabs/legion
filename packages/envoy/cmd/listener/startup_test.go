@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -314,15 +315,7 @@ func receiveAsSession(t *testing.T, client *bus.Client, sessionID string) <-chan
 // and body.
 func callListener(t *testing.T, port int, method, path, body string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
-	if body != "" {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	return do(t, request)
+	return do(t, listenerRequest(t, context.Background(), port, method, path, body))
 }
 
 // countRecords counts the JSON records in the listener's output whose msg is name and that match
