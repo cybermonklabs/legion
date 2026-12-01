@@ -202,7 +202,10 @@ Ctrl-C stops all running checkers.
 
 ### Results
 
-`run` prints each result with its backend, bounds, seed, completion and checker time.
+`run` prints each result with its backend, bounds, seed, completion, explored count and checker time.
+TLC rows retain the last reported distinct-state count, including comma-grouped counts and progress before a timeout.
+Simulation rows retain the reported explored samples. A complete non-stopping run without a count uses its configured sample bound.
+An unreported count stays `states=unknown` or `samples=unknown`, not zero.
 A check that did not start a checker omits `time=`.
 A check that uses several checker commands adds their wall times.
 The runner recognizes LF, CRLF and lone CR as line endings when it splits checker output.
@@ -219,7 +222,7 @@ The model's `FAIL` output is a frame. Its `ok` output is plain. Output events ha
 `--summary <file>` also writes that summary to a file.
 The summary lists each check's time and each model's total, counting a check shared by several properties once.
 When the model has a limit, the summary also lists its elapsed wall time and limit.
-It lists `FAIL`, `NORESULT` and `NOTRUN` rows, all family rows (including `PASS`), and properties not decided by this run.
+It lists each search row's explored count and time, `FAIL`, `NORESULT` and `NOTRUN` rows, all family rows (including `PASS`), and properties not decided by this run.
 A selected deciding stage that produces no result records `NORESULT`.
 If no selected check ran for a model, the model also records `NORESULT`.
 A model with no settings for the selected depth gets one model-level `NORESULT` row.

@@ -24,6 +24,7 @@ const (
 type Verdict struct {
 	Status, Detail, Trace    string
 	Counterexample, Searched bool
+	Exploration
 }
 
 func Unavailable(out checker.Output, detail string) Verdict {

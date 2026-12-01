@@ -44,10 +44,7 @@ func (r Row) Line() string {
 	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Status == verdict.Deferred || r.Verdict.Searched {
 		completed = "yes"
 	}
-	timing := ""
-	if r.Elapsed != nil {
-		timing = fmt.Sprintf("; time=%.1fs", r.Elapsed.Seconds())
-	}
+	timing := r.measurements()
 	bounds, seed := r.Bounds, r.Seed
 	if bounds == "" {
 		bounds = "none"
@@ -56,6 +53,17 @@ func (r Row) Line() string {
 		seed = "none"
 	}
 	return fmt.Sprintf("%s %s %s: %s [backend=%s; bounds=%s; seed=%s; completed=%s%s]", r.Verdict.Status, subject, r.Stage, r.Verdict.Detail, r.Backend, bounds, seed, completed, timing)
+}
+
+func (r Row) measurements() string {
+	text := ""
+	if explored := r.Verdict.Exploration.Label(); explored != "" {
+		text = "; " + explored
+	}
+	if r.Elapsed != nil {
+		text += fmt.Sprintf("; time=%.1fs", r.Elapsed.Seconds())
+	}
+	return text
 }
 
 type Timing struct {
@@ -312,10 +320,10 @@ func (r Run) Summary() string {
 	}
 	allPass := true
 	for _, row := range r.Rows {
-		if row.Verdict.Status == verdict.Deferred || (row.Verdict.Status == verdict.Pass && row.Family == "") {
+		if row.Verdict.Unit == "" && (row.Verdict.Status == verdict.Deferred || row.Verdict.Status == verdict.Pass && row.Family == "") {
 			continue
 		}
-		allPass = allPass && row.Verdict.Status == verdict.Pass
+		allPass = allPass && (row.Verdict.Status == verdict.Pass || row.Verdict.Status == verdict.Deferred)
 		name := "`" + row.Model + "`"
 		if row.Property != "" {
 			name += " / " + props[subject{row.Model, row.Property}]
@@ -326,7 +334,7 @@ func (r Run) Summary() string {
 		if row.Family != "" {
 			name += fmt.Sprintf(" / family `%s` shard %d/%d", row.Family, row.Shard, row.Shards)
 		}
-		fmt.Fprintf(&out, "- %s (%s): **%s** — %s\n", name, row.Stage, row.Verdict.Status, row.Verdict.Detail)
+		fmt.Fprintf(&out, "- %s (%s): **%s** — %s%s\n", name, row.Stage, row.Verdict.Status, row.Verdict.Detail, row.measurements())
 	}
 	grouped := r.group()
 	for _, model := range r.Models {

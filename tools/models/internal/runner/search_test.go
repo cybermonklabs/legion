@@ -282,7 +282,7 @@ func TestCompletedSampleUsesItsTimeInEveryOutput(t *testing.T) {
 		return checker.Output{Text: simOK, Elapsed: new(200 * time.Millisecond)}
 	}
 	s.runSearchForTest(t, *m, []string{"simulate"})
-	for i, want := range []string{"completed=yes; time=0.2s]", "completed=yes; time=0.0s]"} {
+	for i, want := range []string{"completed=yes; samples=100; time=0.2s]", "completed=yes; samples=100; time=0.0s]"} {
 		if r := s.results.Rows[i]; !strings.Contains(r.Line(), want) || !r.Verdict.Searched {
 			t.Fatal(r)
 		}
@@ -295,7 +295,7 @@ func TestCompletedSampleUsesItsTimeInEveryOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"completed=yes; time=0.2s]", "completed=yes; time=0.0s]", `"Elapsed":0.23`} {
+	for _, text := range []string{"completed=yes; samples=100; time=0.2s]", "completed=yes; samples=100; time=0.0s]", `"Elapsed":0.23`} {
 		if !strings.Contains(string(data), text) {
 			t.Fatal(string(data))
 		}

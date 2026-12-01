@@ -200,9 +200,11 @@ func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind
 		return row
 	}
 	out, seed := q.run(ctx, tree, flagsFor(p), kind, fault != "")
-	v := verdict.QuintSearch(out, p, q.tlc(), deferAbsence)
+	v := verdict.QuintSearch(out, p, q.tlc(), deferAbsence, q.bounds.Samples)
 	if v.Status == "" {
+		explored := v.Exploration
 		v = sampledMiss("sampling found no deciding trace")
+		v.Exploration = explored
 	}
 	if fault != "" {
 		v = verdict.Fault(v)
@@ -231,7 +233,11 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	rows := make(map[string]report.Row, len(props))
 	if len(holds) != 0 && !q.unavailable() && limitDetail(ctx, "") == "" {
 		out, seed := q.run(ctx, tree, groupedFlags([]string{"--invariants"}, holds), "hold", false)
-		verdicts := verdict.QuintHolds(out, holds, q.tlc())
+		verdicts := verdict.QuintHolds(out, holds, q.tlc(), q.bounds.Samples)
+		var unresolved verdict.Exploration
+		if len(verdicts) < len(holds) {
+			unresolved = verdict.QuintExplored(out, q.tlc(), q.bounds.Samples)
+		}
 		for _, p := range holds {
 			v, ok := verdicts[p.Name]
 			if !ok {
@@ -239,6 +245,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 					continue
 				}
 				v = sampledMiss("simulation stopped at a violation")
+				v.Exploration = unresolved
 			}
 			row := q.row(p.Name, "hold", v)
 			row.Seed, row.Elapsed = seed, out.Elapsed
@@ -248,11 +255,16 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	if len(witnesses) != 0 && !q.tlc() && limitDetail(ctx, "") == "" {
 		searched := q.forProperty(witnesses[0])
 		out, seed := searched.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, witnesses), "witness", false)
-		verdicts := verdict.QuintWitnesses(out, witnesses)
+		verdicts := verdict.QuintWitnesses(out, witnesses, q.bounds.Samples)
+		var unresolved verdict.Exploration
+		if len(verdicts) < len(witnesses) {
+			unresolved = verdict.QuintExplored(out, false, q.bounds.Samples)
+		}
 		for _, p := range witnesses {
 			v, ok := verdicts[p.Name]
 			if !ok {
 				v = sampledMiss("sampling found no deciding trace")
+				v.Exploration = unresolved
 			}
 			row := searched.row(p.Name, "witness", v)
 			row.Seed, row.Elapsed = seed, out.Elapsed
