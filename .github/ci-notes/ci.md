@@ -1793,10 +1793,10 @@ Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` fi
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
 The step log lists every finding, including findings past GitHub's annotation limit.
-`private-names` runs on a merge group's first attempt, for the check of that name, and on the
-daily run, as `private-names (schedule)`: its result is the group's `private-names` check run, so
-it carries no report step, and the verdict waits for nothing of it (the next section says why the
-job exists).
+`private-names` runs on a merge group's first attempt, for the check of that name: its result is
+the group's `private-names` check run, so it carries no report step, and the verdict waits for
+nothing of it (the next section says why the job exists). On the daily run it runs as
+`private-names (schedule)`, and a failure of it shows in the run's conclusion.
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job CI_OK_SELECTED_BY
 cannot map. The list is a JSON array written over lines rather than one long one, as ci.yaml's
@@ -1886,7 +1886,8 @@ the two named for a required check — `ci-ok` and `pr-title`, each of which ref
 attempt in a step instead — carries:
 `(github.event_name != 'merge_group' || github.run_attempt == '1')` in
 a job that runs on more than one event, and `github.run_attempt == '1'` in
-`cancel-started`, which runs on merge_group alone. No job may lean on this one's skip
+`cancel-started`, which runs on merge_group alone, and in `private-names`, beside its
+`github.event_name == 'merge_group'`. No job may lean on this one's skip
 instead: `gh run rerun --failed` leaves out a `changes` that succeeded and hands the attempt
 that job's outputs again, so an `if:` testing only `needs.changes.outputs.<x> == 'true'`
 would run the job again in full, and its own report step would post a failing ci-ok on the

@@ -251,8 +251,8 @@
 #      hold neither: a skipped job's check run is a passing required check, so a term that held one
 #      of them back on such an attempt would hand the group that check concluded by nothing. Each
 #      of the two runs on every attempt and refuses one above the first in a step. `private-names`,
-#      named for a required check only on a merge group's first attempt (its name's condition is
-#      its `if:`), holds the attempt term, as a merge-group-only job does.
+#      named for a required check only on a merge group's first attempt, holds the attempt term,
+#      as a merge-group-only job does.
 #  13. a workspace of the root package.json that ci_job_reads.py's WORKSPACES does not name, or a
 #      WORKSPACES entry the root manifest does not list, naming the workspace. A frozen
 #      `bun install` reads every workspace manifest, so the table declares each of them a read of
