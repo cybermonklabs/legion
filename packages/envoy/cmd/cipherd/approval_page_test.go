@@ -530,12 +530,13 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		// The decision form is read inside a live session, which on this broker lasts one
 		// second, and the session cookie leaves the browser's jar with it. So the row waits for
 		// an attempt whose sign-in set its cookie and whose page, read with it, offered the form,
-		// rather than holding the sign-in and the read to that second. Two answers read as not
-		// yet: a 302 to sign in, which says the second passed before the read, so the next
-		// attempt signs in again on a browser of its own; and a 429 of the address's bucket
-		// (DefaultAccountLimit), since a refused request spends nothing. Every other answer fails
-		// the row at once, as a page read in a live session does: a status other than 200, and a
-		// 200 served with no session cookie or with no decision form.
+		// rather than holding the sign-in and the read to that second. A callback whose answer
+		// sets no session cookie fails the row at once, so a 302 to sign in on the page read can
+		// only say the second passed before the read, and reads as not yet: the next attempt
+		// signs in again on a browser of its own. A 429 of the address's bucket
+		// (DefaultAccountLimit) reads as not yet too, since a refused request spends nothing.
+		// Every other answer fails the row at once, as a page read in a live session does: a
+		// status other than 200, and a 200 served with no session cookie or no decision form.
 		var cookie string
 		reading := approvalWaitRateLimited
 		var form url.Values
@@ -555,6 +556,9 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 			}
 			if callback.Status != http.StatusSeeOther || callback.Header.Get("Location") != path {
 				t.Fatalf("callback = %d to %q, want 303 to %s:\n%s", callback.Status, callback.Header.Get("Location"), path, callback.Body)
+			}
+			if callback.Cookie(sessionCookieName) == nil {
+				t.Fatalf("callback = %d, but it set no session cookie %s:\n%s", callback.Status, sessionCookieName, callback.Body)
 			}
 			cookie = b.Cookie(t, sessionCookieName)
 			page := b.Get(t, path)
