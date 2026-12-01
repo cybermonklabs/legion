@@ -92,9 +92,9 @@ func Event(in EventInputs) (run.CISelection, error) {
 			"base":          map[string]any{"sha": c.Target, "ref": c.TargetRef, "repo": repo},
 		},
 		"repository": repository,
-		// A local run before the push, which GitHub never writes: check-pr-text.sh reads the title
-		// alone from it.
-		"quality_prepush": map[string]any{"title_only": true},
+		// A local run before the push, which GitHub never writes: check-pr-text.sh reads what exists
+		// before the push (its title, branch and commits) from it and from git.
+		"quality_prepush": map[string]any{"local": true},
 	}
 	pull := payload["pull_request"].(map[string]any)
 	pull["title"] = in.Title

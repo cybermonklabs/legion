@@ -87,12 +87,7 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 		if !ok {
 			return CIStep{}, false
 		}
-		for _, s := range job.Steps {
-			if s.Number == ciNumber(job, r.Index) {
-				return s, true
-			}
-		}
-		return CIStep{}, false
+		return ciStepAt(job, r.Index)
 	}
 	for _, r := range local.Steps {
 		if r.Index < 0 || (r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion)) || isLive(r) {
@@ -161,9 +156,10 @@ func stoppedBefore(job CIJob, s CIStep) bool {
 	return false
 }
 
-// StoppedBefore names each check of local that CompareParity did not compare because CI's job
-// stopped at an earlier failure before it.
-func StoppedBefore(local run.CIResult, pr []CIJob) []string {
+// NotCompared names each check of local that CompareParity did not hold to the record pr, and
+// why: it reads GitHub's state as it is now (isLive), so it is compared on today's pull requests;
+// or CI never judged it, its run cancelled or its job stopped at an earlier failure.
+func NotCompared(local run.CIResult, pr []CIJob) []string {
 	jobs := latest(pr)
 	var out []string
 	for _, r := range local.Steps {
@@ -178,10 +174,8 @@ func StoppedBefore(local run.CIResult, pr []CIJob) []string {
 		if !ok {
 			continue
 		}
-		for _, s := range job.Steps {
-			if s.Number == ciNumber(job, r.Index) && stoppedBefore(job, s) {
-				out = append(out, fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, s.Number))
-			}
+		if s, ok := ciStepAt(job, r.Index); ok && stoppedBefore(job, s) {
+			out = append(out, fmt.Sprintf("%s: %s (step %d): CI never judged it", r.Job, r.Name, s.Number))
 		}
 	}
 	return out
@@ -491,6 +485,16 @@ func planJob(p run.CIPlan, file, id string) *run.Job {
 	return nil
 }
 
+// ciStepAt is CI's record of the step of job at index, by the number ciNumber gives it.
+func ciStepAt(job CIJob, index int) (CIStep, bool) {
+	for _, s := range job.Steps {
+		if s.Number == ciNumber(job, index) {
+			return s, true
+		}
+	}
+	return CIStep{}, false
+}
+
 // ciNumber is the number CI's record gives the step of job at index: "Set up job" is 1, and a
 // job with service containers or a container has "Initialize containers" next.
 func ciNumber(job CIJob, index int) int {
@@ -534,13 +538,7 @@ func CompareWithMergeGroup(local run.CIResult, group []CIJob) (findings, lane []
 			findings = append(findings, fmt.Sprintf("%s: UNKNOWN: the local run could not complete it (%s)", name, r.Reason))
 			continue
 		}
-		var ci CIStep
-		found := false
-		for _, s := range job.Steps {
-			if s.Number == ciNumber(job, r.Index) {
-				ci, found = s, true
-			}
-		}
+		ci, found := ciStepAt(job, r.Index)
 		switch {
 		case !found:
 			findings = append(findings, fmt.Sprintf("%s: the merge group's run holds no such step", name))
@@ -579,13 +577,7 @@ func CompareLive(local run.CIResult, pr []CIJob) []string {
 		}
 		job := jobs[r.Job]
 		name := fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, ciNumber(job, r.Index))
-		var ci CIStep
-		found := false
-		for _, s := range job.Steps {
-			if s.Number == ciNumber(job, r.Index) {
-				ci, found = s, true
-			}
-		}
+		ci, found := ciStepAt(job, r.Index)
 		switch {
 		case r.Status == run.StepIncomplete:
 			findings = append(findings, fmt.Sprintf("%s: UNKNOWN: the local run could not complete it (%s)", name, r.Reason))

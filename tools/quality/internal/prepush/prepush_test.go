@@ -112,7 +112,7 @@ func TestThereIsNoCIOnlyClass(t *testing.T) {
 // commit's subject while no pull request is open) and marks a local run, and a step reads GitHub
 // through the run's gh, the caller's own, read-only.
 func TestGitHubStateChecksRunLocally(t *testing.T) {
-	jobs := "  pr-title:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Check the title\n        run: |\n          jq -e '.quality_prepush.title_only and (.pull_request.title | test(\"^[a-z]+(\\\\(.+\\\\))?: \"))' \"$GITHUB_EVENT_PATH\"\n" +
+	jobs := "  pr-title:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Check the title\n        run: |\n          jq -e '.quality_prepush.local and (.pull_request.title | test(\"^[a-z]+(\\\\(.+\\\\))?: \"))' \"$GITHUB_EVENT_PATH\"\n" +
 		"  priority:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Read the queue\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: test \"$(gh api repos/acme/repo/releases/tags/legion-v1.0.0)\" = '{\"name\":\"legion-v1.0.0\"}'\n" +
 		"      # prepush: check\n      - name: Write a label\n        run: gh api -X POST repos/acme/repo/labels -f name=x\n"
 	for _, tc := range []struct {

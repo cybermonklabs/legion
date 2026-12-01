@@ -69,13 +69,13 @@ func TestCompareParityAgreesAndDisagrees(t *testing.T) {
 
 // A step CI skipped because a step before it in its job failed is not compared: CI stops a job
 // at its first failure, and the local run runs every check.
-func TestCompareParitySkipsWhatCIStoppedBefore(t *testing.T) {
+func TestCompareParitySkipsWhatCINotCompared(t *testing.T) {
 	local := local(localCheck("lint / lint", "First", 0, run.StepFailed, "ci"), localCheck("lint / lint", "Second", 1, run.StepPassed, "ci"))
 	ci := []CIJob{ciJob("lint / lint", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 2, Name: "First", Conclusion: "failure"}, CIStep{Number: 3, Name: "Second", Conclusion: "skipped"})}
 	if got := CompareParity(local, ci, nil); len(got) != 0 {
 		t.Fatalf("findings %v, want none: CI never reached Second", got)
 	}
-	notCompared := StoppedBefore(local, ci)
+	notCompared := NotCompared(local, ci)
 	if len(notCompared) != 1 || !strings.Contains(notCompared[0], "Second") {
 		t.Fatalf("not compared %v, want Second", notCompared)
 	}
@@ -93,7 +93,7 @@ func TestCompareParityCountsInitializeContainers(t *testing.T) {
 	if got := CompareParity(local, ci, nil); len(got) != 0 {
 		t.Fatalf("a job with services: %v", got)
 	}
-	if got := StoppedBefore(local, ci); len(got) != 0 {
+	if got := NotCompared(local, ci); len(got) != 0 {
 		t.Fatalf("StoppedBefore with services: %v", got)
 	}
 }
@@ -149,7 +149,7 @@ func TestCompareParitySkipsWhatACancelledRunNeverJudged(t *testing.T) {
 	if got := CompareParity(local, []CIJob{job}, nil); len(got) != 1 || !strings.HasPrefix(got[0], "UNKNOWN: no step") {
 		t.Fatalf("a cancelled run: %v, want only that nothing was compared", got)
 	}
-	if got := StoppedBefore(local, []CIJob{job}); len(got) != 2 {
+	if got := NotCompared(local, []CIJob{job}); len(got) != 2 {
 		t.Fatalf("the steps the cancelled run never judged are %v, want both", got)
 	}
 }
@@ -173,7 +173,7 @@ func TestLiveChecksAndPullRequestOnlyJobsAreNotComparedWithRecords(t *testing.T)
 	if got := CompareParity(l, group, nil); slices.ContainsFunc(got, func(f string) bool { return strings.Contains(f, "priority") }) {
 		t.Fatalf("a recorded pull request run's comparison holds the live check: %v", got)
 	}
-	not := StoppedBefore(l, group)
+	not := NotCompared(l, group)
 	if !slices.ContainsFunc(not, func(f string) bool {
 		return strings.Contains(f, "priority-conflicts") && strings.Contains(f, "GitHub's state now")
 	}) {
@@ -351,7 +351,7 @@ func TestALiveStepIsComparedLive(t *testing.T) {
 	if got := CompareLive(l, pr); len(got) != 1 || !strings.Contains(got[0], "daemon API contract") {
 		t.Fatalf("the live comparison: %v", got)
 	}
-	if not := StoppedBefore(l, pr); !slices.ContainsFunc(not, func(f string) bool {
+	if not := NotCompared(l, pr); !slices.ContainsFunc(not, func(f string) bool {
 		return strings.Contains(f, "daemon API contract") && strings.Contains(f, "GitHub's state now")
 	}) {
 		t.Fatalf("the not-compared list %v does not name the live step", not)

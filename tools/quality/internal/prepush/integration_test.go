@@ -213,25 +213,27 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 			timing["bootstrap"] = true
 		}
 	}
+	// With replayed records, each read of GitHub the records cannot answer is a finding of this
+	// run, whatever the step that made it did with the refusal.
+	missesFile := ""
+	if os.Getenv(recordsEnv) != "" {
+		missesFile = filepath.Join(t.TempDir(), "misses")
+		t.Setenv(recordsMissesEnv, missesFile)
+	}
 	start := time.Now()
 	res := runAt(false, nil)
+	misses := readMisses(t, missesFile)
 	if len(timing) > 0 {
 		timing["seconds"], timing["merge"], timing["verdict"] = time.Since(start).Seconds(), res.Selection.Merge, res.Verdict
 		// The window the command's own reads of GitHub fall in, in the records gh's calls log.
 		timing["started"], timing["ended"] = start.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)
 		timing["branch"] = meta.HeadBranch
-		counts := map[string]int{}
-		for _, r := range res.Steps {
-			if r.Class == string(run.ClassCheck) || r.Class == string(run.ClassCompletion) {
-				counts[r.Status]++
-			}
-		}
-		timing["counts"] = counts
+		timing["misses"] = len(misses)
 	}
 	// QUALITY_PARITY_LIVE=1: the run is today's pull request's latest, and only the checks that
 	// read GitHub's state now are held to it (CompareLive).
 	if os.Getenv("QUALITY_PARITY_LIVE") == "1" {
-		findings := CompareLive(res, jobs)
+		findings := append(CompareLive(res, jobs), misses...)
 		writeParityEvidence(t, res, id, jobs, findings, nil)
 		for _, f := range findings {
 			t.Errorf("parity: %s", f)
@@ -245,12 +247,13 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 	full = fullOfTree(res, full, fullTree)
 	findings := append(CompareParity(res, jobs, full), unclassifiedFindings(unclassified)...)
+	findings = append(findings, misses...)
 	if out := os.Getenv("QUALITY_PARITY_OUT"); out != "" {
 		if err := os.MkdirAll(out, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		raw, _ := json.MarshalIndent(res, "", "  ")
-		writes := map[string][]byte{"local.json": raw, "ci-jobs.json": evidence(id, jobs), "findings.txt": []byte(strings.Join(findings, "\n") + "\n"), "not-compared.txt": []byte(strings.Join(StoppedBefore(res, jobs), "\n") + "\n")}
+		writes := map[string][]byte{"local.json": raw, "ci-jobs.json": evidence(id, jobs), "findings.txt": []byte(strings.Join(findings, "\n") + "\n"), "not-compared.txt": []byte(strings.Join(NotCompared(res, jobs), "\n") + "\n")}
 		for name, data := range writes {
 			if err := os.WriteFile(filepath.Join(out, name), data, 0o644); err != nil {
 				t.Fatal(err)
@@ -376,10 +379,8 @@ func pickFlip(res run.CIResult, jobs []CIJob, before []string) (string, bool) {
 		if slices.ContainsFunc(before, func(f string) bool { return strings.HasPrefix(f, name) }) {
 			continue
 		}
-		for _, s := range job.Steps {
-			if s.Number == ciNumber(job, r.Index) && sameStep(r, s) && s.ran() {
-				return planIdentity(r), true
-			}
+		if s, ok := ciStepAt(job, r.Index); ok && sameStep(r, s) && s.ran() {
+			return planIdentity(r), true
 		}
 	}
 	return "", false
@@ -474,4 +475,27 @@ func wpullBase(p *PullRequest, base string) string {
 		return p.Base
 	}
 	return base
+}
+
+// readMisses is a finding for each read of GitHub the records could not answer, from the misses
+// file the records gh wrote ("" is none).
+func readMisses(t *testing.T, path string) []string {
+	t.Helper()
+	if path == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line != "" {
+			out = append(out, "UNKNOWN: a step read gh "+line+", which the records do not hold")
+		}
+	}
+	return out
 }

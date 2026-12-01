@@ -149,45 +149,17 @@ derive_cutoff() {
   fi
 }
 
-# A local run before the push (go -C tools run ./quality/cmd/quality prepush) checks the title
-# alone: the open pull request's, or the head commit's subject, which the squash makes main's
-# commit subject when no pull request is open yet. Its payload, which GitHub never writes, says so
-# and carries the title; nothing is read from GitHub, and the title is held to the rules above
-# (check-private-names.sh's, with PRIVATE_NAME_BARE_HOSTS=yes, and the conventional subject).
-if jq -e '.quality_prepush.title_only == true' "$event" > /dev/null 2>&1; then
-  jq -r '.pull_request.title // ""' "$event" | tr -d '\000' > "$text/title"
-  status=0 title_status=0
-  PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" 2>&1 | sed -e "s|$text/||g" ||
-    status=$?
-  conventional_title "$text/title" || title_status=1
-  # Rule 6 over the title, decided as for a pull request: the marker commit is the oldest commit
-  # of the target's history in the run's workspace that touches $cutoff_file, the first parent of
-  # the run's merge; the cutoff comes from the same release history; a pull request opened before
-  # it is not read, and a title with no pull request yet is new text.
-  base_ref=$(jq -r '.pull_request.base.ref // "main"' "$event")
-  target=HEAD
-  git -C "${GITHUB_WORKSPACE:-.}" rev-parse --verify --quiet HEAD^2 > /dev/null && target=HEAD^1
-  skill_commit=$(git -C "${GITHUB_WORKSPACE:-.}" log --format=%H "$target" -- "$cutoff_file" | tail -n 1)
-  key_status=0 cutoff=''
-  if [ -z "$skill_commit" ]; then
-    echo "check-pr-text: the issue-key rule is inactive: no commit on $base_ref adds $cutoff_file"
-  else
-    derive_cutoff "$skill_commit"
-  fi
-  opened=$(jq -r '.pull_request.created_at // empty' "$event")
-  if [ -n "$cutoff" ] && [ -n "$opened" ] && [[ $opened < $cutoff ]]; then
-    echo "check-pr-text: the pull request was opened at $opened, before the issue-key rule's cutoff, so its title is not read for issue keys"
-  elif [ -n "$cutoff" ]; then
-    run_status=0
-    PRIVATE_NAME_RULES=keys "$script_dir/check-private-names.sh" "$text/title" 2>&1 | sed -e "s|$text/||g" ||
-      run_status=$?
-    if [ "$run_status" -gt "$key_status" ]; then key_status=$run_status; fi
-  fi
-  # The verdict, as the pull request's run composes it (the end of this script).
-  if [ "$key_status" -gt "$status" ]; then status=$key_status; fi
-  if [ "$status" -eq 0 ] && [ "$title_status" -ne 0 ]; then exit 1; fi
-  exit "$status"
-fi
+# A LOCAL RUN. quality prepush (go -C tools run ./quality/cmd/quality prepush) runs this script
+# before the push, with a payload GitHub never writes (.quality_prepush.local), its head H and
+# target T the commits it will push and push onto. It reads what exists before the push: the
+# title (the open pull request's, else H's subject, which the squash makes main's commit
+# subject), the branch name and T..H's commits, from git, as they will be pushed; with a pull
+# request open, its body, issue comments, reviews and review comments from GitHub, as THE READ
+# reads them; the diffs the issue-key rule reads, from git; and its marker commit from T's history.
+# It says what it did not read. Everything after the reads is the pull request's run's.
+local_run=false
+if jq -e '.quality_prepush.local == true' "$event" > /dev/null 2>&1; then local_run=true; fi
+workspace=${GITHUB_WORKSPACE:-.}
 
 pull="$work/pull.json"
 if ! jq -e '.pull_request' "$event" > "$pull"; then
@@ -380,7 +352,23 @@ read_lists() {
     [ "$(jq '[.[]] | any' <<< "$asked")" = true ] || break
   done
 }
-read_lists full commits history comments reviews threads
+if [ "$local_run" = false ]; then
+  read_lists full commits history comments reviews threads
+elif [ "$number" -gt 0 ]; then
+  read_lists full comments reviews threads
+else
+  jq '{title, body: "", headRefName: .head.ref, baseRefName: (.base.ref // "main"), createdAt: null}' \
+    "$pull" > "$live"
+  jq -n '{comments: {nodes: [], total: 0}, reviews: {nodes: [], total: 0}, threads: {nodes: [], total: 0}}' \
+    > "$reads"
+fi
+if [ "$local_run" = true ]; then
+  # The commits on the target that touch the marker, newest first, as GraphQL's history lists them.
+  git -C "$workspace" log --format=%H "$base" -- "$cutoff_file" | jq -R . |
+    jq -s '{nodes: map({oid: .}), total: length}' > "$work/history.json"
+  jq --slurpfile history "$work/history.json" '.history = $history[0]' "$reads" > "$reads.next"
+  mv "$reads.next" "$reads"
+fi
 # READ AGAIN. GitHub's count of a list and the items it lists can disagree for a moment while an
 # item lands: run 46114422660 refused #5960 at 05:58:10Z with its reviews counted 5 and listed 6,
 # a review was submitted at 05:58:14Z, and a run of the same head passed at 05:59:34Z. So a list
@@ -438,14 +426,38 @@ conventional_title "$text/title" || title_status=1
 # (their count)}: THE READ's comparison, or the compare route's when that comparison is short.
 commits_json="$work/commits.json"
 broken=$(jq -r '.commits.broken // empty' "$reads")
-if [ -n "$broken" ]; then
+if [ "$local_run" = true ]; then
+  # T..H's commits, oldest first, as git holds them; each committer date in UTC.
+  TZ=UTC git -C "$workspace" log --reverse --date=format-local:%Y-%m-%dT%H:%M:%SZ -z \
+    --format='%H%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%cd%x1f%B' "$base..$head" |
+    jq -Rs 'split("\u0000") | map(select(. != "") | split("\u001f")
+      | {sha: .[0], parents: (.[1] | split(" ") | map(select(. != "")) | length),
+         author: {name: .[2], email: .[3]}, committer: {name: .[4], email: .[5], date: .[6]},
+         message: (.[7:] | join("\u001f") | sub("\n$"; ""))})' > "$commits_json"
+  commit_count=$(jq length "$commits_json")
+  commit_words="$commit_count commit"
+  [ "$commit_count" = 1 ] || commit_words+=s
+  if [ "$number" -gt 0 ]; then
+    echo "check-pr-text: a local run before the push reads the title, body, issue comments, reviews" \
+      "and review comments of #$number from GitHub, and the branch name and $commit_words from git"
+  else
+    echo "check-pr-text: a local run before the push, with no pull request yet, reads the title, the" \
+      "branch name and $commit_words from git; a body, issue comments, reviews and review comments" \
+      "exist only once the pull request does, so they are not read"
+  fi
+elif [ -n "$broken" ]; then
   echo "::error::GitHub's GraphQL API answered no page $broken of the commits from $base_ref to $head," \
     "so they cannot all be checked" >&2
   exit 1
 fi
-compare_read=$(jq -r 'if (.commits.nodes | length) == .commits.total then "whole"
-  else "\(.commits.nodes | length) of its \(.commits.total)" end' "$reads")
-if [ "$compare_read" = whole ]; then
+compare_read=local
+if [ "$local_run" = false ]; then
+  compare_read=$(jq -r 'if (.commits.nodes | length) == .commits.total then "whole"
+    else "\(.commits.nodes | length) of its \(.commits.total)" end' "$reads")
+fi
+if [ "$compare_read" = local ]; then
+  :
+elif [ "$compare_read" = whole ]; then
   jq '[.commits.nodes[] | {sha: .oid, message, author: (.author // {} | {name, email}),
       committer: ((.committer // {} | {name, email}) + {date: .committedDate}),
       parents: (.parents.totalCount // 0)}]' \
@@ -818,6 +830,10 @@ AWK
     git -C "$history" cat-file -e "$1^{commit}" 2> /dev/null ||
       git -C "$history" fetch -q --filter=blob:none --no-tags origin "$1" 2> "$work/git-error"
   }
+  # The repository the diffs are read from: the history clone, which pr_commit fetches the pull
+  # request's commits into; a local run's own workspace, which holds them before the push.
+  diff_repo=$history
+  [ "$local_run" = false ] || diff_repo=$workspace
   # stage_git <from> <to> <stage>: stages the diff between two commits as git reads it, renames
   # found as GitHub finds them (-M): one whole diff, which fetches every blob at once, split at its
   # `diff --git` headers into sections and paired, in order, with the entries --name-status lists:
@@ -829,9 +845,9 @@ AWK
     rm -rf "$stage" && mkdir -p "$stage/sections"
     # A NUL byte is dropped, as the REST path drops it: git reads a file as text when its first
     # NUL comes past byte 8000, and the check's grep -I would skip a staged file that kept it.
-    git -C "$history" diff --no-color --no-ext-diff -M -U0 "$from" "$to" 2> "$work/git-error" |
+    git -C "$diff_repo" diff --no-color --no-ext-diff -M -U0 "$from" "$to" 2> "$work/git-error" |
       tr -d '\000' > "$work/whole.patch" || return 1
-    git -C "$history" diff -M -z --name-status "$from" "$to" > "$work/name-status" 2> "$work/git-error" ||
+    git -C "$diff_repo" diff -M -z --name-status "$from" "$to" > "$work/name-status" 2> "$work/git-error" ||
       return 1
     # Inside a hunk every line starts with " ", "+", "-" or "\", so a line that starts with
     # "diff --git " is a header.
@@ -953,6 +969,16 @@ AWK
     fi
     stage="$work/stage-$short"
     mkdir "$stage"
+    if [ "$local_run" = true ]; then
+      # GitHub does not hold a commit before the push: git reads its diff.
+      if ! stage_git "$sha^" "$sha" "$stage"; then
+        unread "commit $short's diff"
+        continue
+      fi
+      commit_stages+=("$stage")
+      commit_parts+=("added/$short")
+      continue
+    fi
     gh_wait_reset gh api "repos/$repository/commits/$sha?per_page=100" --paginate \
       > "$work/commit-$short"
     files=$(jq -s '[.[].files[]] | length' "$work/commit-$short")
@@ -983,7 +1009,17 @@ AWK
   # limit of 3000 files, and the pull request route totals them. A list short of those totals, or
   # a file with no patch, is read from git instead: the diff from where the head leaves the base
   # branch to the head. Its hits are `files:<path>:<line>`.
-  if [ "$merges" -gt 0 ]; then
+  if [ "$merges" -gt 0 ] && [ "$local_run" = true ]; then
+    stage="$work/stage-net"
+    mkdir "$stage"
+    if fork=$(git -C "$workspace" merge-base "$base" "$head" 2> "$work/git-error") &&
+      stage_git "$fork" "$head" "$stage"; then
+      carry_stages "$stage"
+      place_stage "$stage" net
+    else
+      unread "the net diff of $head"
+    fi
+  elif [ "$merges" -gt 0 ]; then
     stage="$work/stage-net"
     mkdir "$stage"
     gh_wait_reset gh api "repos/$repository/pulls/$number/files?per_page=100" --paginate \

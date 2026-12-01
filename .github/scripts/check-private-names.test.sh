@@ -451,28 +451,71 @@ check "does not print the title" "$(is "$(contains "$out" 'Keep the inbox order'
 run_pr_text "feat!: keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a breaking change with no scope passes" "$(is "$status" 0)"
 
-echo "case: a local run before the push checks the title alone, from its payload"
-# title_only <title>: check-pr-text.sh over a local run's payload, which carries the title.
-title_only() {
-  jq -n --arg title "$1" '{pull_request: {number: 0, title: $title}, quality_prepush: {title_only: true}}' \
-    > "$work/event.json"
+echo "case: a local run before the push reads what exists before it: the title, the branch and the commits"
+# local_run <title> <branch> <message> [author email] [committer email] [number]: check-pr-text.sh
+# over a local run's payload, in a workspace whose target T is one commit and whose head H adds one
+# commit with that message, author and committer, as quality prepush writes it.
+local_run() {
+  local repo=$work/local-workspace
+  rm -rf "$repo" && mkdir -p "$repo"
+  git -C "$repo" init -q -b main
+  printf 'a\n' > "$repo/a.txt"
+  git -C "$repo" add a.txt
+  git -C "$repo" -c user.name=Dev -c user.email=dev@example.com -c commit.gpgsign=false commit -q -m "base"
+  local target head
+  target=$(git -C "$repo" rev-parse HEAD)
+  printf 'b\n' > "$repo/b.txt"
+  git -C "$repo" add b.txt
+  GIT_AUTHOR_NAME=Dev GIT_AUTHOR_EMAIL=${4:-dev@example.com} GIT_COMMITTER_NAME=Dev \
+    GIT_COMMITTER_EMAIL=${5:-dev@example.com} git -C "$repo" -c commit.gpgsign=false commit -q -m "$3"
+  head=$(git -C "$repo" rev-parse HEAD)
+  jq -n --arg title "$1" --arg branch "$2" --arg head "$head" --arg target "$target" \
+    --argjson number "${6:-0}" '{number: $number, pull_request: {number: $number, title: $title,
+      head: {ref: $branch, sha: $head}, base: {ref: "main", sha: $target}},
+      quality_prepush: {local: true}}' > "$work/event.json"
   : > "$work/calls"
   set +e
-  out=$(GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo PATH="$work/bin:$PATH" \
+  out=$(GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo GITHUB_WORKSPACE="$repo" \
+    GITHUB_SERVER_URL="file://$work/remote" PR_TEXT_TEST_DIR="$work" PATH="$work/bin:$PATH" \
     "$pr_text_script" 2>&1)
   status=$?
   set -e
 }
-title_only "fix(dispatch): keep the inbox order"
-check "a conventional title passes" "$(is "$status" 0)"
-check "it reads nothing from GitHub" "$(is "$(wc -l < "$work/calls")" 0)"
-title_only "Keep the inbox order"
+local_run "fix(dispatch): keep the inbox order" fix/keep-the-order "fix: keep the order"
+check "a clean local run passes" "$(is "$status" 0)"
+check "it reads nothing from GitHub with no pull request" "$(is "$(grep -c -v '^api rate_limit' "$work/calls")" 0)"
+check "it names what it did not read" \
+  "$(contains "$out" '^check-pr-text: a local run before the push, with no pull request yet, reads the title, the branch name and 1 commit from git; a body, issue comments, reviews and review comments exist only once the pull request does, so they are not read$')"
+local_run "Keep the inbox order" fix/keep-the-order "fix: keep the order"
 check "a title that is no conventional commit subject fails" "$(is "$status" 1)"
 check "says the title must be one" \
   "$(contains "$out" '^::error::PR title must be a conventional commit subject (type(scope): summary)')"
-title_only "fix: as $company_proper Labs found"
+local_run "fix: as $company_proper Labs found" fix/keep-the-order "fix: keep the order"
 check "a title naming the company fails" "$(is "$status" 1)"
 check "names the title" "$(contains "$out" 'title:1: names the company')"
+local_run "fix(dispatch): keep the inbox order" fix/keep-the-order "fix: as $company_proper Labs found"
+check "a commit message naming the company fails" "$(is "$status" 1)"
+check "names the commits" "$(contains "$out" 'commits:1: names the company')"
+local_run "fix(dispatch): keep the inbox order" "fix/$planted" "fix: keep the order"
+check "a branch naming a private term fails" "$(is "$status" 1)"
+check "names the branch" "$(contains "$out" 'branch:1: names a term')"
+local_run "fix(dispatch): keep the inbox order" fix/keep-the-order "fix: keep the order" "dev@$company-$labs.com"
+check "an author email naming the company fails" "$(is "$status" 1)"
+check "names the commits' author email" "$(contains "$out" 'commits:3: names the company')"
+
+echo "case: a local run with the pull request open reads its body, comments and reviews from GitHub too"
+write_pr_text "fix(dispatch): keep the inbox order" "as $company_proper Labs found" "fix: keep the order"
+local_run "fix(dispatch): keep the inbox order" fix/keep-the-order "fix: keep the order" "" "" 7
+check "a body naming the company fails" "$(is "$status" 1)"
+check "names the body" "$(contains "$out" 'body:1: names the company')"
+check "reads the pull request through GraphQL" "$(contains "$(< "$work/calls")" '^graphql PrText ')"
+check "but not its commits, which are git's" "$(is "$(contains "$(< "$work/calls")" '"commits":true')" false)"
+check "it says what it read from where" \
+  "$(contains "$out" '^check-pr-text: a local run before the push reads the title, body, issue comments, reviews and review comments of #7 from GitHub, and the branch name and 1 commit from git$')"
+clean_pr
+items 101 "a comment as $company_proper Labs found" > "$work/comments.1"
+local_run "fix(dispatch): keep the inbox order" fix/keep-the-order "fix: keep the order" "" "" 7
+check "an App's comment naming the company fails" "$(is "$status" 1)"
 
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"

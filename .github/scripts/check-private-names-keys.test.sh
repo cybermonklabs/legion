@@ -990,33 +990,47 @@ check "the run's search grep, its pattern from a file, reached the fake grep" \
 check "no grep was handed the project's key in its arguments" "$(is "$(contains "$(< "$argv_log")" "$key_project")" false)"
 
 finish_self_log
-echo "case: a local run's title alone, the rule decided from the same release history"
-# local_title <title> [created at]: check-pr-text.sh over a local run's payload, in a workspace
-# whose history is the remote's (history_remote's source): the rule's marker commit is read there.
-local_title() {
-  jq -n --arg title "$1" --arg at "${2:-}" '{pull_request: ({number: 0, title: $title, base: {ref: "main"}}
-    + (if $at == "" then {} else {created_at: $at} end)), quality_prepush: {title_only: true}}' > "$work/event.json"
+echo "case: a local run before the push, the rule decided from the same release history"
+# local_change <title> <message> [number]: check-pr-text.sh over a local run's payload, in a
+# workspace cloned from local_source (history_remote's source by default), whose main is the target
+# T and one more commit with that message the head H: the rule's marker commit is read from T.
+local_change() {
+  local ws="$work/local-ws" base head
+  rm -rf "$ws"
+  git clone -q -b main "${local_source:-$work/history-src}" "$ws"
+  base=$(git -C "$ws" rev-parse HEAD)
+  git_fixture "$ws" commit -q --allow-empty -m "$2"
+  head=$(git -C "$ws" rev-parse HEAD)
+  jq -n --arg title "$1" --arg base "$base" --arg head "$head" --argjson number "${3:-0}" \
+    '{number: $number, pull_request: {number: $number, title: $title,
+      head: {ref: "fix/keep-the-order", sha: $head}, base: {ref: "main", sha: $base}},
+      quality_prepush: {local: true}}' > "$work/event.json"
   : > "$work/calls"
   set +e
   out=$(PRIVATE_NAME_TERMS=$key_terms GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo \
-    GITHUB_SERVER_URL="file://$work/remote" GITHUB_WORKSPACE="${local_workspace:-$work/history-src}" \
+    GITHUB_SERVER_URL="file://$work/remote" GITHUB_WORKSPACE="$ws" \
     PR_TEXT_TEST_DIR="$work" PATH="$work/bin:$PATH" "$pr_text_script" 2>&1)
   status=$?
   set -e
 }
 key_rule_on
-local_title "fix: keep the order for $planted_key"
+local_change "fix: keep the order for $planted_key" "fix: keep the order"
 check "a title naming an issue key fails once the rule is active" "$(is "$status" 1)"
 check "names the title" "$(contains "$out" "title:1: $key_refused")"
 check "says the rule is active, from the release history" "$(contains "$out" '^check-pr-text: the issue-key rule is active since legion-v9.0.0')"
-local_title "fix: keep the order for $planted_key" 2026-11-19T00:00:00Z
+local_change "fix: keep the order" "fix: keep the order for $planted_key"
+check "a commit message naming an issue key fails once the rule is active" "$(is "$status" 1)"
+check "names the commit" "$(contains "$out" "commit:[0-9a-f]*:1: $key_refused")"
+write_pr_text "fix: keep the order for $planted_key" "" "fix: keep the order"
+opened_at 2026-11-19T00:00:00Z
+local_change "fix: keep the order for $planted_key" "fix: keep the order" 7
 check "an open pull request opened before the cutoff is not read for issue keys" "$(is "$status" 0)"
-local_title "fix: keep the order"
-check "a clean title passes" "$(is "$status" 0)"
+local_change "fix: keep the order" "fix: keep the order"
+check "a clean change passes" "$(is "$status" 0)"
 mkdir -p "$work/no-marker"
 git_fixture "$work/no-marker" init -q -b main
 git_fixture "$work/no-marker" commit -q --allow-empty -m "no marker"
-local_workspace="$work/no-marker" local_title "fix: keep the order for $planted_key"
+local_source="$work/no-marker" local_change "fix: keep the order for $planted_key" "fix: keep the order"
 check "with no marker commit in the target's history the rule is inactive: the title passes" "$(is "$status" 0)"
 check "says the rule is inactive" "$(contains "$out" '^check-pr-text: the issue-key rule is inactive: no commit on main adds')"
 

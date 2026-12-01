@@ -8,9 +8,11 @@ package prepush
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -581,5 +583,45 @@ func TestTheOverlayCensusIsWellFormed(t *testing.T) {
 	}
 	if len(census) < 400 {
 		t.Fatalf("the census holds %d rows", len(census))
+	}
+	// Rows of one script (the census key's hash) agree on its class, unless each names why its
+	// step differs (same_script_differs), and no row rests on a line number or a count, which
+	// move with the tree.
+	raw, err := os.ReadFile(filepath.Join("testdata", "overlay-census.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Rows []struct {
+			Key, Class, Reason, Rule string
+			RestsOn                  string `json:"rests_on"`
+			Differs                  string `json:"same_script_differs"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	classes := map[string]map[string][]int{}
+	for i, r := range doc.Rows {
+		hash := r.Key[strings.LastIndex(r.Key, "|")+1:]
+		if classes[hash] == nil {
+			classes[hash] = map[string][]int{}
+		}
+		classes[hash][r.Class+": "+r.Reason] = append(classes[hash][r.Class+": "+r.Reason], i)
+		if regexp.MustCompile(`\.ya?ml:[0-9]+|[0-9]+ of [0-9]+`).MatchString(r.Rule + " " + r.RestsOn) {
+			t.Errorf("row %d rests on a line number or a count: %s / %s", i, r.Rule, r.RestsOn)
+		}
+	}
+	for hash, byClass := range classes {
+		if len(byClass) < 2 {
+			continue
+		}
+		for class, rows := range byClass {
+			for _, i := range rows {
+				if doc.Rows[i].Differs == "" {
+					t.Errorf("script %s is %s in row %d, and another class in rows %v, with no reason its step differs", hash, class, i, byClass)
+				}
+			}
+		}
 	}
 }
