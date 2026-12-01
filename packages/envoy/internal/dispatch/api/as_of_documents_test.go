@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -96,7 +95,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 		t.Fatalf("decode the text read at the cut: %v", err)
 	}
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 
 	editIssueDocument(t, handler, issue.Key, notes.Slug, []map[string]any{{"op": "insert", "after": "end", "markdown": "A version made after the cut.\n"}})
 	// The browser's peer joins after the version, so the room it opens holds the version, and what
@@ -297,7 +296,7 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 		}
 	}
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	removedDocument(t, handler, scratch.ID)
 	settleServed(t, served)
 
@@ -360,7 +359,7 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 		}
 	}
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	uploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe third version, made after the cut.\n")
 	uploadFile("The data as sent again after the cut.")
 	settleServed(t, served)
