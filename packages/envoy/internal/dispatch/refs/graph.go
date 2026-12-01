@@ -832,7 +832,7 @@ const RetiredDecisionsSlug = "decisions-md"
 // It spells the function's predicate (migration 20261117093337) over `artifacts` by its bare name
 // rather than calling it: a function's body reads the table itself, while a statement read at a
 // past time names artifacts through its shadow (asof), which answers the row and its retirement
-// as they stood then.
+// as they stood then. The two copies are one rule: a change to one is a change to both.
 // kept for one release: decisions-documents-fn
 func DecisionsDocumentOf(issue string) string {
 	return `from artifacts a

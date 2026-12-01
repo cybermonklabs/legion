@@ -4,8 +4,11 @@
 -- answered asks an agent moved out of an issue's spec and converts every section of the issue's
 -- decisions.md into a node, then retires that document (docs.RetireDocument). It finds the
 -- documents it owes that work through this one function, and so do its count of what it owes,
--- the census's lines and the two commands that run it by hand (graphcensus.ReadRestoreWork):
--- the step's Go code spells no slug and no role of the document, so the rule is written once.
+-- the census's lines and the two commands that run it by hand (graphcensus.ReadRestoreWork).
+-- The rule is written twice: here, and in refs.DecisionsDocumentOf, which spells the same
+-- predicate over artifacts by its bare name, since a statement read at a past time names
+-- artifacts through its shadow (asof) and a function's body reads the table itself. A change to
+-- one is a change to both.
 --
 -- decisions_documents() answers (id, issue_key, ref_key) of each document of an issue that plays
 -- the role decisions, or, for a document stored before the role existed, whose role is null and

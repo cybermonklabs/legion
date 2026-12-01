@@ -151,7 +151,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		// indexes in its own request: the write leaves the blocks to the block-index tick and
 		// writes the decision through the typed-node pass on its own (refs.DecisionIndexing.Queue).
 		Name: "refs/decision_nodes.go#Queue, above the deferral bound", Database: r.database,
-		Sites: []string{"refs/decision_nodes.go#Queue", "api/artifacts.go#storeArtifact"},
+		Sites: []string{"refs/decision_nodes.go#Queue", "api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "long.md", "actor": sessionActor("ses_long"),
