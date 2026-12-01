@@ -3,7 +3,8 @@ body: |-
   The Dispatch results contract adds `branches` to checks and adds `not_yet_due` and
   `no_pull_request_on_branches` to the comparison and standing reasons. The standing
   answer still uses `yes`, `no`, or `unknown`. The tool descriptions explain branch scope
-  and the `INVALID_CHECK_BRANCHES` document refusal.
+  and the `INVALID_CHECK_BRANCHES` document refusal. The v2 checks route's `compared_nothing`
+  also lists `not_merged`, which the v1 results already gave, beside the two new reasons.
 time: 2026-11-29T05:23:17Z
 custom:
   Issue: INFRA-6538

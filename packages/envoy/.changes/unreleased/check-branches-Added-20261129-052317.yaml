@@ -4,6 +4,11 @@ body: |-
   Version 12 can also create `plan_task.merges`. A `before_merge` check that names branches
   compares only with pull request heads on those branches. A `before_merge` check that names
   none is not yet due while any pull request on a named branch is open.
+  A document write is refused with `400 INVALID_CHECK_BRANCHES` when it puts in, or changes,
+  a check's `branches` that is empty or names a branch git does not allow, `HEAD` or `@`.
+  The Dispatch page shows a check that is not yet due as a state of its own, with its glyph
+  and a "Not yet due" pill, and it shows the branches a check names and why a check
+  compares with no head.
 time: 2026-11-29T05:23:17Z
 custom:
   Issue: INFRA-6538
