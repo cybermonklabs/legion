@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
-  NO_LIVE_SESSION,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
 import {
   broadcastDelivery,
