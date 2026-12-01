@@ -137,6 +137,12 @@ images:
     tag: ubuntu-534baea6
     digest: sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 
+  # scripts/e2e/tar-pin.sh reads Ubuntu 26.04's resolute-security Sources index through apt
+  # for tar's newest source and tests Ubuntu's stock tar.
+  - upstream: docker.io/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+    tag: ubuntu-26.04-d66b366d
+    digest: sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+
   # The Envoy listener image's web stage. Its upstream tag carries the Bun version .bun-version
   # locks, and check-ci-images.sh refuses a file where no row carries that version.
   - upstream: docker.io/oven/bun:1.4.4
@@ -155,6 +161,15 @@ images:
   - upstream: docker.io/library/golang:1.27.3-alpine
     tag: golang-1.27.3-alpine-d200d2dd
     digest: sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb
+
+  # The worker image's tar stage (packages/daemon/docker/worker.Dockerfile) builds static GNU tar
+  # on musl. scripts/e2e/tar-pin.sh compiles packages/daemon/docker/tar/openat2-enosys.c in this
+  # image. Rule 7 of check-ci-images.sh ties the golang row to ARG GO_VERSION, so sharing it
+  # would move tar's toolchain and change the binary's bytes with every Go bump. This row pins
+  # the multi-platform index digest. The build uses linux/amd64.
+  - upstream: docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    tag: alpine-3.24.4-f59abe65
+    digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
   # The Envoy listener image's runtime stage and the worker image's tools stage.
   - upstream: docker.io/library/debian:bookworm-slim
