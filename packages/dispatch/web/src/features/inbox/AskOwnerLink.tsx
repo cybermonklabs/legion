@@ -13,18 +13,19 @@ import { threadOwner } from "./list-row";
 /** The issue or project document an ask belongs to, as one truncating link: the issue's key and
  *  title, or the document's project and name. Its hover card is always the owner's. With `askId`
  *  the link opens that ask inside its owner (an Inbox row, whose own card is the ask); without it,
- *  the owner itself (an answers row, whose Open already goes to the ask). The issue's key is
- *  never cut; the title, or the document's whole name, is what ends in an ellipsis. Neither
- *  carries a native title: the link opens the owner's hover card (`referenceTriggerProps`),
- *  which shows the whole key and title or project and name, and a title would draw a second
- *  tooltip over that card.
+ *  the owner itself (an answers row, whose Open already goes to the ask). Outside the phone
+ *  strip (`fitStrip`, below), the issue's key is never cut; the title, or the document's whole
+ *  name, is what ends in an ellipsis. Neither carries a native title there: the link opens the
+ *  owner's hover card (`referenceTriggerProps`), which shows the whole key and title or project
+ *  and name, and a title would draw a second tooltip over that card.
  *
  *  `fitStrip` is the phone reading view's strip (`PhoneReadingView.tsx`), where the link shares
  *  one line with the item's mark and four 44 px controls: the issue's title gives up its width
  *  first, down to nothing, and then the key ends in an ellipsis, so no part of the link is
- *  drawn under the mark (dispatch://INFRA-6757/comment/f20c9d77-1261-4b24-a9d5-a69069e5f815).
- *  There the link carries its whole text as a native title, since a phone opens no hover
- *  card. */
+ *  drawn under the mark. There the link carries its whole text as a native title, as INFRA-6757's
+ *  architect decided (dispatch://INFRA-6757/comment/f20c9d77-1261-4b24-a9d5-a69069e5f815): a
+ *  touch press opens no hover card, and a mouse or keyboard reader of a window below 768 px gets
+ *  the card and the title both. */
 export function AskOwnerLink({
   askId,
   className = "",
