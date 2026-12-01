@@ -1911,6 +1911,7 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
   await expect(documentEditor(page)).toBeFocused();
   await page.keyboard.press("Control+k");
   await expect(scope).toHaveText(/Harbour notes/);
+  await expect(box).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(scope, "the Tab key").toHaveText(/The sextant sights the horizon/);
   await page.keyboard.press("Escape");
@@ -3497,7 +3498,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         if (request.method() !== "PATCH") return route.fallback();
         writing = true;
         answers.push({ response: await route.fetch(), route });
-        // The action sends its writes together (`WRITES_IN_FLIGHT`, issues-table-model.ts), so
+        // The action sends its writes together (`WRITES_IN_FLIGHT`, issues-table-limits.ts), so
         // the second answer is the last one.
         if (answers.length < taken.length) return;
         await context.setOffline(true);

@@ -169,8 +169,33 @@ func (p *legionIssuePage) runsRise(t *testing.T, stored time.Time, body legionIs
 // answers how many notes the hub has made, which unread counts from.
 func (p *legionIssuePage) mark(t *testing.T) int {
 	t.Helper()
-	p.rig.settle(t)
+	settleLegionHub(t, p.rig)
 	return p.rig.mark()
+}
+
+// settleLegionHub settles rig so that every recompute owed so far has run. On a clock standing
+// still a dirty view's recompute waits for the test's move and settle owes nothing for it
+// (viewOwes), so the hub is settled past its quiet window (settlePastQuiet); on the wall clock of
+// the timing lane those recomputes run by themselves, and settle waits for them.
+func settleLegionHub(t *testing.T, rig *hubRig) {
+	t.Helper()
+	if rig.clock.standsStill() {
+		rig.settlePastQuiet(t)
+		return
+	}
+	rig.settle(t)
+}
+
+// legionLiveHubClock is the hub clock of the live rows in lane. In the lane every run makes it
+// stands still at noon UTC, and a row moves it through each quiet window once the hub has routed
+// the store's notification (passLegionQuietWindow). On the clock it runs with the wall clock from
+// noon and nothing moves it, so the twin reads each delta's send time on the path production
+// takes, quiet window and all.
+func legionLiveHubClock(lane benchtime.Lane) *fakeHubClock {
+	if lane == benchtime.OnTheClock {
+		return newNoonHubClock()
+	}
+	return newStillHubClock()
 }
 
 // unread requires that row's store, made after start, the page's mark, left the page's hub owing
@@ -206,12 +231,14 @@ func (p *legionIssuePage) requireNoRecomputeSince(t *testing.T, start int, row s
 	}
 }
 
-// owesView names what the hub will do of its own accord to the view whose key is key (viewOwes):
-// empty when nothing, a recompute under way, or a mark that makes one due. The clock and the
-// generation's views are read as waitNothingOwed reads them: the clock first, the views in one
-// hold of the hub's lock.
+// owesView names what the hub owes the view whose key is key: empty when nothing, a recompute
+// under way, a dirty view, or an answer whose expiry the clock has reached. A dirty view is owed
+// whatever the clock (viewOwes read as on a clock that runs): on a clock standing still its
+// recompute waits for the test's move, and a mark a row requires the hub not to make must not
+// pass for nothing owed while that move has not come. The clock and the generation's views are
+// read as waitNothingOwed reads them: the clock first, the views in one hold of the hub's lock.
 func (r *hubRig) owesView(key string) string {
-	now, still := r.clock.Now(), r.clock.standsStill()
+	now := r.clock.Now()
 	r.hub.mu.Lock()
 	defer r.hub.mu.Unlock()
 	if r.hub.generation == nil {
@@ -221,7 +248,7 @@ func (r *hubRig) owesView(key string) string {
 	if !held {
 		return "no view held under its key"
 	}
-	return viewOwes(view, now, still)
+	return viewOwes(view, now, false)
 }
 
 // announce sends the notification one record of project's daemon's state sends
@@ -263,7 +290,8 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	// (terminateListener), and a switch that keeps it from dialing again until the test says.
 	var blind atomic.Bool
 	var dials listenerDials
-	rig := newHubRig(t, func(hub *deliveryHub) {
+	handlerA, databaseA, depsA := newTestServer(t, testServerOptions{})
+	rig := hubOn(t, handlerA, databaseA, depsA, legionLiveHubClock(lane), func(hub *deliveryHub) {
 		dial := hub.dial
 		hub.dial = dials.wrap(func(ctx context.Context) (*pgx.Conn, error) {
 			if blind.Load() {
@@ -276,14 +304,14 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	// Hub B is a second Dispatch process on the same database: a pool, a server and a hub of its
 	// own, which hears what hub A's process writes only through Postgres.
 	handlerB, databaseB, depsB := newTestServer(t, testServerOptions{store: storetest.SecondProcess(t, rig.database)})
-	rigB := hubOn(t, handlerB, databaseB, depsB, newNoonHubClock(), nil)
+	rigB := hubOn(t, handlerB, databaseB, depsB, legionLiveHubClock(lane), nil)
 	// notesAt answers how many notes each hub, A then B, has made, which passQuietWindow reads the
 	// notes after.
 	notesAt := func() [2]int { return [2]int{rig.mark(), rigB.mark()} }
 	// passQuietWindow spares a row the hub's quiet window in the lane every run makes
-	// (passLegionQuietWindow at each hub). On the clock the hub's clock runs with the wall clock
-	// alone, so the twin reads each delta's send time on the path production takes, quiet window
-	// and all.
+	// (passLegionQuietWindow at each hub), whose clocks only the rows move. On the clock the hub's
+	// clock runs with the wall clock alone (legionLiveHubClock), so the twin reads each delta's send
+	// time on the path production takes, quiet window and all.
 	passQuietWindow := func(from [2]int, channel, payload string) {
 		t.Helper()
 		if lane == benchtime.OnTheClock {
@@ -371,8 +399,8 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	// Legion view for, so no store of two rows is read half made by that recompute.
 	rig.waitFor(t, 0, "hub A's listener's first connection", listenerConnected)
 	rigB.waitFor(t, 0, "hub B's listener's first connection", listenerConnected)
-	rig.settle(t)
-	rigB.settle(t)
+	settleLegionHub(t, rig)
+	settleLegionHub(t, rigB)
 
 	// L-2: a new phase, stored with a good read, and its notify.
 	state.phase, state.since, state.seen = "implementing", tick(), true
@@ -583,7 +611,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	// no notify while it is down, once its backend is gone (terminateListener); the listener comes
 	// back, and the view sends the phase it missed. The hub settles first, so no recompute still
 	// owed reads the phase as though the listener had heard it.
-	rig.settle(t)
+	settleLegionHub(t, rig)
 	start := rig.mark()
 	blind.Store(true)
 	terminateListener(t, rig.database, &dials)
@@ -592,21 +620,32 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	// No notification of the phase is sent, and terminateListener has returned with no dial of the
 	// listener's in flight, so the hub's listener can hear nothing until the reconnection below, and
 	// nothing the hub holds says whether it hears the phase some other way. A hub that marked the
-	// view by the phase's store would begin its recompute within viewMaxWait of that mark (dueAt):
-	// the span is exactly viewMaxWait from the store, and the recompute count after it catches a
-	// recompute begun in it whose delta is not sent yet. The reconnection is what makes the hub
-	// hear the phase, so the later action whose effect would prove the absence is the one that ends
-	// it.
+	// view by the phase's store would begin its recompute within viewMaxWait of that mark (dueAt)
+	// on the wall clock of the timing lane, and would hold the view dirty on the clock standing
+	// still of the lane every run makes, whose recompute waits for a move: the span is exactly
+	// viewMaxWait from the store, and the recompute count after it catches a recompute begun in it
+	// whose delta is not sent yet, as the view's debt after it (owesView) catches a mark made in
+	// it. The reconnection is what makes the hub hear the phase, so the later action whose effect
+	// would prove the absence is the one that ends it.
 	testwait.Quiet(t, "the frames of "+pages[0].what()+" while hub A's listener is down", pages[0].conn.frames, viewMaxWait,
 		"L-13: no state of the hub tells a phase it cannot hear from one it hears some other way, and the only later "+
 			"action whose effect would, the listener's reconnection, is what makes it hear the phase; the span is "+
 			"viewMaxWait from the store, the latest a hub that marked the view by then would begin its recompute")
 	pages[0].requireNoRecomputeSince(t, start, "L-13, while hub A's listener is down")
+	if owed := rig.owesView(pages[0].view); owed != "" {
+		t.Fatalf("L-13: while hub A's listener is down, it owes %s's view (%s) %s, want nothing", pages[0].what(), pages[0].view, owed)
+	}
 	blind.Store(false)
 	rig.waitFor(t, start, "L-13, hub A's listener's reconnection", listenerConnected)
 	// The delta is read against the moment the test saw the reconnection, the first at which the
-	// hub can hear the phase.
-	pages[0].step(t, time.Now(), body, "state")
+	// hub can hear the phase. The reconnection marks every Legion view before its note
+	// (dirtyLegionViews), so in the lane every run makes a move of the clock by viewQuiet makes
+	// that recompute due, as passLegionQuietWindow does for a routed notification.
+	heard := time.Now()
+	if lane != benchtime.OnTheClock {
+		rig.clock.Advance(viewQuiet)
+	}
+	pages[0].step(t, heard, body, "state")
 }
 
 // TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt: a view of a key
@@ -639,7 +678,7 @@ func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefus
 // same announce path are TestAnIssuesLegionLiveViewOnTheClock's.
 func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState(t *testing.T) {
 	t.Parallel()
-	rig := newHubRig(t, nil)
+	rig := newStillHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "LIVE")
 	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.internal:13370")
 	key := seedLegionIssue(t, rig.database, "LIVE", 5, "An issue the daemon has not recorded", "a", nil, "")
