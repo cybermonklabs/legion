@@ -1554,13 +1554,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A correction moves the title the issue's document list, the document's own read and every
     // reference to it show; a removal takes the row out of them. Both name the document itself,
     // and both move the `attached_to` edge the issue's backlink panel lists. Neither touches a
-    // version, so the coverage and the results stand.
+    // version, so the coverage and the results stand. A removal also states the document's own
+    // node gone, which its Referenced by reads: nothing else lists it, since Dispatch removes
+    // only a document nothing links to and that holds no text (`artifactIsUntouched`).
+    const { id } = event.payload.artifact;
     targets.push(
       { queryKey: ["artifacts", key] },
-      { queryKey: ["artifact", event.payload.artifact.id] },
+      { queryKey: ["artifact", id] },
       issueSummaryOf(key, event),
       referencePanel(issueReference)
     );
+    if (event.type === "artifact.removed") {
+      targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+    }
     return targets;
   }
   if (event.type === "artifact.approved" || event.type === "artifact.changes_requested") {
@@ -1711,10 +1717,11 @@ function changedReferences(event: DispatchEvent): readonly ChangedReference[] {
   return Array.isArray(changed) ? (changed as ChangedReference[]) : [];
 }
 
-/** Every read that holds a count or a panel: what an event that says it was cut without saying
- *  which kinds refreshes, as a server written before `references_changed_truncated_kinds` says. */
+/** Every read that holds a count or a panel: what an event that cut a kind this build does not
+ *  know refreshes, since any of them may count it. */
 const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
   { queryKey: ["issue"] },
+  { queryKey: ["ask"] },
   { queryKey: ["asks"] },
   { queryKey: ["ask-thread"] },
   { queryKey: ["artifact"] },
@@ -1726,8 +1733,10 @@ const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
  *  kind from `references_changed` refreshes in place of the targets it no longer names: every
  *  issue's detail and references tab and every issue panel; every ask's read and thread, every
  *  ask list (an issue's, and a document's, the `["artifact", id, "asks"]` read whose rows are
- *  asks), the Inbox and every ask panel; every document panel; every block's graph read and every
- *  document panel, which lists the edges at its blocks. */
+ *  asks), the Inbox and every ask panel; every document panel; every graph read of a block of a
+ *  document and every document panel, which lists the edges at its blocks. A block of a comment,
+ *  a message or an ask is counted as its item (`refs.CountedChanges`), so no cut of blocks moves
+ *  its read. */
 const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarget[]>>> = {
   artifact: [referencePanels(({ node }) => node.kind === "artifact")],
   ask: [
@@ -1741,9 +1750,19 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
     { queryKey: inboxKey },
     referencePanels(({ node }) => node.kind === "ask"),
   ],
-  block: [referencePanels(({ node }) => node.kind === "block" || node.kind === "artifact")],
+  block: [
+    referencePanels(
+      ({ node }) =>
+        node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
+    ),
+  ],
   issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
 };
+
+/** The kinds a server written before `references_changed_truncated_kinds` counted, and so the
+ *  kinds an event it cut without that list may have cut: the list came with the document and
+ *  block kinds, and before it the server counted issues and asks alone. */
+const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
 
 /**
  * The reads that carry a changed target's backlinks, which `refs.CountedChanges` names in the
@@ -1754,19 +1773,18 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
  * panel, which lists the edges at its blocks. Past the server's cap of one kind the event names
  * none of that kind's targets and lists the kind in `references_changed_truncated_kinds`, so every
  * read of that kind refreshes beside the targets of the other kinds; an event that is truncated
- * without the list (an older server), or lists a kind this build does not know, refreshes every
- * read that holds a count or a panel.
+ * without the list (an older server) cut issues or asks, and one that lists a kind this build
+ * does not know refreshes every read that holds a count or a panel.
  */
 function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
-  const truncatedKinds = payloadStrings(event, "references_changed_truncated_kinds");
-  if (
-    (truncatedKinds === undefined &&
-      payloadValue(event, "references_changed_truncated") === true) ||
-    truncatedKinds?.some((kind) => TRUNCATED_KIND_READS[kind] === undefined) === true
-  ) {
+  const listedKinds = payloadStrings(event, "references_changed_truncated_kinds");
+  if (listedKinds?.some((kind) => TRUNCATED_KIND_READS[kind] === undefined) === true) {
     return [...EVERY_REFERENCE_READ];
   }
-  const targets: RefreshTarget[] = (truncatedKinds ?? []).flatMap(
+  const truncatedKinds =
+    listedKinds ??
+    (payloadValue(event, "references_changed_truncated") === true ? UNLISTED_TRUNCATED_KINDS : []);
+  const targets: RefreshTarget[] = truncatedKinds.flatMap(
     (kind) => TRUNCATED_KIND_READS[kind] ?? []
   );
   for (const target of changedReferences(event)) {

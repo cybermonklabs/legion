@@ -41,9 +41,10 @@
 #     its broker token. Only the current controller's proven token can set P0. Replacements,
 #     revocation and boot use the outbox. A daemon using dispatch_token_file publishes nothing.
 #     LEGION_E2E_CONTROLLER=1 runs only this test, overriding the other selectors.
-# The credential and renewal tests write tables to TMPDIR and log their paths. `go test -v`
-# prints each test's own `--- PASS` or `--- FAIL` line, which is the result, since a skip prints
-# `ok` too.
+# When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
+# to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
+# lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,
+# because a skip or a pattern that matches no test can also exit 0.
 #
 # Run it from a checkout on a Linux host with go, bun, psql and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -59,14 +60,19 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-refuse() { echo "FAIL prerequisites: $*" >&2; exit 2; }
-fail() { echo "FAIL prerequisites: $*" >&2; exit 1; }
+check=prerequisites
+refuse() { echo "FAIL $check: $*" >&2; exit 2; }
+fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 [ -n "${LEGION_TEST_PG_DSN:-}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the broker and Dispatch run on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
 for tool in bun go psql python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+# lib/go-tests-passed.sh holds go_tests_passed, which reads each test's own `--- PASS` line out of
+# go test's output. It needs nothing of this script's.
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 # lib/loopback-dsn.sh's require_loopback_dsn says why its callers clear these three, and why the
 # call comes after the tool check above.
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
@@ -83,16 +89,23 @@ if [ ! -d "$root/node_modules" ]; then
 fi
 
 export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
-run='^(TestTheDaemonWritesAsItselfOnlyInItsProject|TestARoleWritesEveryKindWithItsOwnToken|TestBrokerDaemonPublishesProjectController)$'
+# The tests the mode selects, and go test's -run for them.
+tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestBrokerDaemonPublishesProjectController)
 if [ "${LEGION_E2E_TOKEN_RENEWAL:-}" = 1 ]; then
-  run='^TestEveryClientRenewsAndStopsOnARefusal$'
+  tests=(TestEveryClientRenewsAndStopsOnARefusal)
 fi
 if [ "${LEGION_E2E_PROXY:-}" = 1 ]; then
-  run='^TestTheProxyServesAToolRunWithOneTradeForEachRenewal$'
+  tests=(TestTheProxyServesAToolRunWithOneTradeForEachRenewal)
 fi
 if [ "${LEGION_E2E_CONTROLLER:-}" = 1 ]; then
-  run='^TestBrokerDaemonPublishesProjectController$'
+  tests=(TestBrokerDaemonPublishesProjectController)
 fi
+run="^($(IFS='|'; echo "${tests[*]}"))\$"
+log=$(mktemp "${TMPDIR:-/tmp}/dispatch-broker-go-test.XXXXXXXX")
+echo "go test's output goes to $log as well"
+check=tests
 cd "$root/packages/daemon"
 GOCACHE=${GOCACHE:-${TMPDIR:-/tmp}/go-build} GOGC=20 GOMAXPROCS=2 \
-  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/
+  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log"
+missing=$(go_tests_passed "$log" "${tests[@]}") ||
+  fail "go test exited 0, and printed no --- PASS line for $missing: a skipped test, or a -run that matches no test, exits 0; see $log"
