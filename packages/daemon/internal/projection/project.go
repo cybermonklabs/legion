@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -319,7 +318,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has
 		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
-		// the issue's running step at its phase (record.Issue.RunningAt), the first in task id
+		// the issue's running step at its phase (record.Issue.WorkerAt), the first in task id
 		// order, and of the phase itself where no step runs at it (phase.RoleFor): so a root carries
 		// them as a child does, the architect at admitted and accepting, a phase role for each phase
 		// of Legion's after, and at step the role of the running step; a phase no role works carries
@@ -329,10 +328,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
 		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
 		// the same role's claim against, so the state shows what the admission pass weighs.
-		role := phase.RoleFor(issue.Phase)
-		if at := issue.RunningAt(issue.Phase); len(at) > 0 {
-			role = at[0].Role
-		}
+		role := issue.WorkerAt(issue.Phase)
 		if role != "" {
 			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, entries[issueRole{issue: issue.Key, role: role}].given
 		}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -72,13 +71,12 @@ type OwedResponse struct {
 // each refused turn arms asks this route before it goes. A run of refusals that can clear fails
 // no claim, so its reminders keep their pace.
 //
-// A daemon that reads no issue record, or does not know which role works a phase
-// (Options.Pool, Options.RoleFor), answers 500 rather than "nothing owed": the answer says only
-// what the record says, and an empty answer would give a guess as the record's word. The reminder
-// reads the 500 as a read that failed, which reminds no one and arms no reminder
-// (dispatch://INFRA-2746 R7). A phase worker that owes its phase and goes quiet is sent its task
-// again by the daemon's silence sweep (tellSilentPhaseWorkers in internal/daemon/silence.go), not
-// by a reminder.
+// A daemon that reads no issue record (Options.Pool) answers 500 rather than "nothing owed": the
+// answer says only what the record says, and an empty answer would give a guess as the record's
+// word. The reminder reads the 500 as a read that failed, which reminds no one and arms no
+// reminder (dispatch://INFRA-2746 R7). A phase worker that owes its phase and goes quiet is sent
+// its task again by the daemon's silence sweep (tellSilentPhaseWorkers in
+// internal/daemon/silence.go), not by a reminder.
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
@@ -113,7 +111,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 		return
 	}
-	if s.pool == nil || s.roleFor == nil {
+	if s.pool == nil {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
@@ -269,7 +267,7 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 			return OwedResponse{Owes: true, Work: "the retro after the close of " + issue.Key, Architect: owner}
 		}
 	}
-	works := slices.ContainsFunc(issue.RunningAt(issue.Phase), func(step record.RunningStep) bool { return step.Role == c.Role })
+	works := issue.RunsAt(issue.Phase, c.Role)
 	if position.lingers || !works {
 		return nothing
 	}

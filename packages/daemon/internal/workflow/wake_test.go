@@ -747,7 +747,7 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got claim.Role
-			if open := OpenWorkers(record.IssueStanding("LEGION-208", tc.p, "", false, nil)); len(open) > 0 {
+			if open := OpenWorkers(record.IssueStanding("LEGION-208", pods.StepStanding{Phase: tc.p})); len(open) > 0 {
 				got = open[0]
 			}
 			if got != tc.want {

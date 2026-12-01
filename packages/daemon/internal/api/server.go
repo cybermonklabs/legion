@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -243,12 +242,6 @@ type Options struct {
 	// (scheduleChildReleaseRetry), exactly as for a child on no unread repository, rather than
 	// answer it released and wait. Nil leaves none, and holds every child released as before.
 	AwaitRecovery func(repo, tree, child, parent string) bool
-	// RoleFor is the role that works a phase (phase.RoleFor). The operator's retry of a failed
-	// phase worker applies its issue's held phase only when that phase's role is the claim's
-	// (retryClaim); nil retries no held phase, leaving every one to its architect. The claim route
-	// `POST /legion/v1/claims/owed` reads it for whether a claim's role works its issue's phase,
-	// and nil answers that route 500.
-	RoleFor func(phase.Phase) claim.Role
 	// Record is the issue record the routes read and write (record.NewStore()). Nil is defaulted
 	// to one: the Postgres implementation is stateless, so a server given none still draws an
 	// operator tree's memory group. A route that needs a database as well tests Pool.
@@ -404,7 +397,6 @@ type server struct {
 	prepare     func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	unread      func(resolved string) bool
 	await       func(repo, tree, child, parent string) bool
-	roleFor     func(phase.Phase) claim.Role
 	records     record.Store
 	dispatch    dispatch.Client
 	claimReady  func(c supervise.Claim)
@@ -500,7 +492,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		prepare:            opts.PrepareRepository,
 		unread:             opts.RepositoryUnread,
 		await:              opts.AwaitRecovery,
-		roleFor:            opts.RoleFor,
 		records:            opts.Record,
 		dispatch:           opts.Dispatch,
 		claimReady:         opts.ClaimReady,

@@ -3211,7 +3211,7 @@ func (r *outbox) retryRefused(ctx context.Context, row record.OutboxRow, issue r
 //
 // A start of the issue's phase by the phase worker that works it — the row's phase is the issue's,
 // which the fence above holds it to, its role works a running step of the issue at that phase
-// (record.Issue.RunningAt, at step the role the plan names), and it is
+// (record.Issue.RunsAt, at step the role the plan names), and it is
 // no production check's look — is the one start that meets the held claim with the phase waiting
 // on it, and nothing would tell anyone: a new run of the issue that came by any road but the held
 // phase's retry (a person's todo on a held child, workflow's ReenterChild; the architect's backlog
@@ -3231,7 +3231,7 @@ func (r *outbox) heldStartRefused(ctx context.Context, row record.OutboxRow, iss
 	r.log.Error("outbox start finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's content, and no start of the daemon's own launches its agent again",
 		"row", row.ID, "issue", row.Issue, "role", payload.Role, "phase", payload.Phase, "claim", held.Token, "error", err)
 	if payload.CheckLook > 0 || payload.Phase == "" || payload.Phase != issue.Phase || payload.Role == claim.RoleArchitect ||
-		!slices.ContainsFunc(issue.RunningAt(issue.Phase), func(step record.RunningStep) bool { return step.Role == payload.Role }) {
+		!issue.RunsAt(issue.Phase, payload.Role) {
 		return nil
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-held:%s:%d", held.Token, row.ID),

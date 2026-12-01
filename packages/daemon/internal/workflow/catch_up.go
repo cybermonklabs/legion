@@ -373,7 +373,12 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // step's worker is given its own, at the phase its step runs as (IssueAtStep), whichever phase
 // the issue stands in.
 func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
-	return openStepIn(OpenStepsOf(issue), role)
+	for _, step := range issue.Running {
+		if takesWork(issue, step) && step.Role == role {
+			return step, true
+		}
+	}
+	return record.RunningStep{}, false
 }
 
 // openStepIn is the first step of open whose role is role, and false where none is.

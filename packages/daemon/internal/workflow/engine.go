@@ -1067,8 +1067,8 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return false, nil
 	}
 	// No role works a phase no step runs at, and a role that works one there, the step its stopped
-	// task stood at among them (rolesAt), has left no phase.
-	works, err := rolesAt(ctx, e.store, tx, issue, at)
+	// task stood at among them (record.WorkingRoles), has left no phase.
+	works, err := record.WorkingRoles(ctx, e.store, tx, issue, at)
 	if err != nil || len(works) == 0 || slices.Contains(works, role) {
 		return false, err
 	}
@@ -1466,7 +1466,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	working := issue.WorkingPhase()
 	failure := noticeFailure(fact)
-	works, err := worksAt(ctx, e.store, tx, *issue, working, fact.Role)
+	works, err := record.WorksAt(ctx, e.store, tx, *issue, working, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -2485,7 +2485,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 		return intake.Result{}, err
 	}
 	working := issue.WorkingPhase()
-	works, err := worksAt(ctx, e.store, tx, *issue, working, fact.Role)
+	works, err := record.WorksAt(ctx, e.store, tx, *issue, working, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -2646,6 +2646,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // merged change never moves back is none of its readings: backward, which holds the transaction,
 // reads the issue's pull request after this answers "" and refuses that move itself.
 func backwardRefusal(issue record.Issue, fact intake.BackwardMove, served bool) string {
+	roles := issue.RolesAt(issue.Phase)
 	switch {
 	case fact.To == "":
 		return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing",
@@ -2653,14 +2654,14 @@ func backwardRefusal(issue record.Issue, fact intake.BackwardMove, served bool) 
 	case !served:
 		return fmt.Sprintf("a backward move reaches an earlier phase, and no backward row of %s serves %s; the %s's move of %s changed nothing",
 			issue.Phase, fact.To, fact.Requester, issue.Key)
-	case !slices.ContainsFunc(issue.RunningAt(issue.Phase), func(step record.RunningStep) bool { return step.Role == fact.Requester }):
+	case !slices.Contains(roles, fact.Requester):
 		owners := "no role's"
-		if at := issue.RunningAt(issue.Phase); len(at) > 0 {
-			roles := make([]string, len(at))
-			for i, step := range at {
-				roles[i] = string(step.Role)
+		if len(roles) > 0 {
+			names := make([]string, len(roles))
+			for i, role := range roles {
+				names[i] = string(role)
 			}
-			owners = "the " + strings.Join(roles, " and the ") + "'s"
+			owners = "the " + strings.Join(names, " and the ") + "'s"
 		}
 		return fmt.Sprintf("a backward move is the role running the issue's phase: %s of %s is %s, so the %s's move to %s changed nothing",
 			issue.Phase, issue.Key, owners, fact.Requester, fact.To)

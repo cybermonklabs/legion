@@ -1388,9 +1388,8 @@ func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) str
 
 // entryBehind is one issue the plain state names for its phase entry: the issue, the role it is
 // named for, the entry the phases row of the role of its current phase stands on and the entry
-// that role was given (the role of the issue's running step at its phase, record.Issue.RunningAt,
-// or phase.RoleFor where none runs there: the role the state's two numbers are of), and, for a
-// root's architect, the arms the state names for it.
+// that role was given (phase.RoleFor, the role the state's two numbers are of), and, for a root's
+// architect, the arms the state names for it.
 type entryBehind struct {
 	issue string
 	role  legionclaim.Role
@@ -1420,8 +1419,11 @@ type entryBehind struct {
 // numbers are named for the role a phase worker works on any other issue, which is
 // dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, which
 // phase.RoleFor names the architect's phase, is named for nothing. An issue whose current phase
-// names no role at all carries neither number and is never named for them: the projection writes
-// them only where phase.RoleFor names a role, and that is the role this reads back for the line.
+// names no role at all is never named for them: at a phase no role works it carries neither
+// number, and at step it carries those of its running step's role (projection.Project), which
+// this line does not name, since api.Issue carries no running step. In every other phase the
+// projection writes them for the role phase.RoleFor names, and that is the role this reads back
+// for the line.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {

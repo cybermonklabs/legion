@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -2618,7 +2617,7 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 // ended (workflow's lateReport).
 //
 // Where the two differ, the rule first asks whether the role works the phase the issue stands in,
-// a running step of the role standing there (record.Issue.RunningAt), because the entry it
+// a running step of the role standing there (record.Issue.RunsAt), because the entry it
 // compares is the role's own row's, which stays where the role's last phase
 // left it. A claim can still serve an earlier entry after the issue has left the role's phase: a
 // taken completion always moves the phase on, so a behind completion taken here leaves its claim
@@ -2634,11 +2633,8 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 // completion of a phase it no longer works, and is recorded nowhere: the row keeps the run it
 // stands on.
 //
-// A completion at admitted is answered so too, whichever role sends it. Admitted is the
-// architect's own phase (phase.RoleFor), and the architect completes nothing (workflow's handoff
-// refuses it ACCEPTANCE_IS_SIGN_OFF), so the guard keeps the answer a completion at admitted had
-// while no role was named for that phase (dispatch://INFRA-2614, R2), now that a root's architect
-// holds an entry there.
+// A completion at admitted is answered so too, whichever role sends it: no step runs there
+// (record.RunningOf), so no role works it, the architect, whose own phase it is, among them.
 //
 // An entry above the row's is refused with the entry below it (unraisedEntry), though the record
 // should never produce it: the transition raises the row's entry in the transaction that composes
@@ -2650,7 +2646,7 @@ func EntryFence(issue record.Issue, role claim.Role, entry, current int64, moved
 		return nil
 	}
 	p := issue.Phase
-	if p == phase.Admitted || !slices.ContainsFunc(issue.RunningAt(p), func(step record.RunningStep) bool { return step.Role == role }) {
+	if !issue.RunsAt(p, role) {
 		return NotCurrentPhase(role, p, issue.Key)
 	}
 	if entry > current {

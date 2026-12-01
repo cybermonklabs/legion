@@ -220,7 +220,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		},
 		HandoutSeq: 88, DeclaredSeq: 89, DeclaredAt: declaredAt,
 		Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
-			Phase: phase.Step, Agent: "checker", Held: true}},
+			Phase: phase.Step, Agent: "checker"}},
 		// A person's claim a release left. Its instant is in a zone other than UTC, so the view's
 		// `at` is held to the UTC the projection writes it in.
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
