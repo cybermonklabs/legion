@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -90,25 +89,20 @@ func (r *registeredInstance) get() string {
 // since GitHub budgets the App rather than a process.
 //
 // interval is the period the loop runs the pass on, which is the pass's own bound: a pass too big
-// for one interval ends on it, logs its line and leaves the next pass the cursor it reached, so
-// the loop's lease is never held past the pass that is due next. It is also what the pass spreads
-// its requests over: the gap it leaves between two of them is a share of this interval divided by
-// the requests the work it knows of will take (cireconcile.RequestPace is the slowest it will
-// read, cireconcile.FastestRequestPace the fastest).
+// for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
+// next, so the loop's lease is never held past the pass that is due next. The pass leaves
+// cireconcile.RequestPace between two of its requests.
 //
 // instance is the holder the registration fills in (registeredInstance), which each pass records
 // its row under: the loop starts before the process is registered, so a pass has to ask for the
-// id rather than be handed it.
-//
-// renames is the rename pairs the boot read, which each pass names its repositories by
-// (cireconcile.Reconciler.Renames). counted is the process's one count of its calls to GitHub,
-// which the pass's client counts on for the rate reading (nil counts none).
+// id rather than be handed it. counted is the process's one count of its calls to GitHub, which
+// the pass's client counts on for the rate reading (nil counts none).
 //
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, reviewer, verdict string,
-	interval time.Duration, instance *registeredInstance, renames refs.Renames, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -137,7 +131,6 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}
 	return &cireconcile.Reconciler{
 		Pool:          database.Pool,
-		Renames:       renames,
 		GitHub:        github,
 		Limits:        limits,
 		Open:          open,

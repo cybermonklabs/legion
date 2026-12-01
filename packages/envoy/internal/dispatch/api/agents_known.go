@@ -43,13 +43,18 @@ type knownSessions struct {
 //   - ask followers: an ask the session follows, whose answers Dispatch delivers to it
 //     (ask_followers_session_id).
 //
-// An answer delivered to a session is one of these: an ask's answer reaches the ask's followers,
-// a comment its mentions and a message its deliveries. The events whose published_destinations
-// name the session's topic are not read: no index serves that array for every event (the partial
-// events_person_words_destinations, 20261125131000, serves it for a person's events of five types
-// alone), and every such event reached the session through one of the rows above. A person's own
-// marks on a conversation (user_agent_state, user_agent_read, user_agent_reply_read) are not
-// counted either: they are one viewer's, and a person may write one for any id at all.
+// An answer delivered to a session is one of these but in one case: an ask's answer reaches the
+// ask's followers, a comment its mentions and a message its deliveries. The events whose
+// published_destinations name the session's topic are not read: no index serves that array for
+// every event (the partial events_person_words_destinations, 20261125131000, serves it for a
+// person's events of five types alone), and every such event reached the session through one of
+// the rows above, but for that case. It is an answer whose text names a session that does not
+// follow the ask (model.AskAnsweredEventPayload.NamedTargets), which reaches the session with none
+// of those rows: such a session is counted by its own activity or the registry copy, and an
+// answer that named it alone is no record here, since no index serves named_targets or
+// published_destinations for every event. A person's own marks on a conversation
+// (user_agent_state, user_agent_read, user_agent_reply_read) are not counted either: they are one
+// viewer's, and a person may write one for any id at all.
 //
 // A session whose only trace is a live registration younger than the stored copy (at most
 // routeRosterTTL old) has no record here yet; a caller asks this route only for the sessions the

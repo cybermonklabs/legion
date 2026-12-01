@@ -829,3 +829,86 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 			last.Type, last.ID, written.issue.LastSeq, created.id, created.seq)
 	}
 }
+
+// TestTheParentStatusRuleTakesTheRollbacksOrders: with the rule on, a rollback that parks a
+// parent and its child in backlog, and its roll-forward to todo, are taken in bottom-up and
+// top-down order respectively, and refused in the other order. The rollback moves a child to
+// backlog before its parent, since a parent's backlog over a child in todo is refused, and the
+// roll-forward writes a parent's todo before its child's, since a child's todo under a parent at
+// backlog is refused. A moved child whose parent the rollback did not move takes its todo at
+// once; a parent with a child of another project in todo is not moved, which waits for that
+// child's own project; a child left at icebox or at triage takes no todo under its parent at
+// backlog; and a moved child whose parent was moved to backlog since takes its todo only once
+// that parent is open again.
+func TestTheParentStatusRuleTakesTheRollbacksOrders(t *testing.T) {
+	t.Parallel()
+	rig := newRuleRig(t, true)
+	backlog := map[string]any{"status": "backlog"}
+	todo := map[string]any{"status": "todo"}
+	// taken sends write and fails t unless the route takes it.
+	taken := func(t *testing.T, write ruleWrite) {
+		t.Helper()
+		if response := rig.send(t, write); response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%.300s, want it taken", write, response.Code, response.Body.String())
+		}
+	}
+	// refused sends write and fails t unless the rule refuses it, naming holds alone.
+	refused := func(t *testing.T, write ruleWrite, holds string) {
+		t.Helper()
+		requireParentStatusConflict(t, write.String(), rig.send(t, write), holds)
+	}
+	t.Run("the rollback's order: a child's backlog, then its parent's", func(t *testing.T) {
+		parent := rig.file(t, "Parent the rollback parks", "in_progress", "")
+		child := rig.file(t, "Child the rollback parks", "todo", parent)
+		refused(t, patchOf(parent, backlog), child)
+		taken(t, patchOf(child, backlog))
+		taken(t, patchOf(parent, backlog))
+	})
+	t.Run("the roll-forward's order: a parent's todo, then its child's", func(t *testing.T) {
+		parent := rig.file(t, "Parked parent", "backlog", "")
+		child := rig.file(t, "Parked child", "backlog", parent)
+		refused(t, patchOf(child, todo), parent)
+		taken(t, patchOf(parent, todo))
+		taken(t, patchOf(child, todo))
+	})
+	t.Run("a moved child's todo under a parent the rollback did not move", func(t *testing.T) {
+		parent := rig.file(t, "Parent left open", "in_progress", "")
+		child := rig.file(t, "Child moved alone", "todo", parent)
+		taken(t, patchOf(child, backlog))
+		taken(t, patchOf(child, todo))
+	})
+	t.Run("a parent's backlog while a child of another project is in todo", func(t *testing.T) {
+		parent := rig.file(t, "Parent over another project's child", "in_progress", "")
+		child := createListedIssues(t, rig.handler, "DEMO", 1)[0]
+		// The link is written as TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck
+		// writes one, so it reads the same at a build whose routes refuse a parent of another
+		// project.
+		if _, err := rig.database.Pool.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, parent, child); err != nil {
+			t.Fatalf("put %s under %s: %v", child, parent, err)
+		}
+		setIssueStatus(t, rig.handler, child, "todo")
+		refused(t, patchOf(parent, backlog), child)
+		if status, _ := rig.issue(t, parent); status != "in_progress" {
+			t.Errorf("the refused backlog left %s %s, want in_progress", parent, status)
+		}
+	})
+	t.Run("a child's todo from icebox under a parent at backlog", func(t *testing.T) {
+		parent := rig.file(t, "Parked parent over an iced child", "backlog", "")
+		child := rig.file(t, "Iced child", "icebox", parent)
+		refused(t, patchOf(child, todo), parent)
+	})
+	t.Run("a child's todo from triage under a parent at backlog", func(t *testing.T) {
+		parent := rig.file(t, "Parked parent over a child in triage", "backlog", "")
+		child := rig.file(t, "Child in triage", model.IssueStatusTriage, parent)
+		refused(t, patchOf(child, todo), parent)
+	})
+	t.Run("a moved child whose parent was moved to backlog since", func(t *testing.T) {
+		parent := rig.file(t, "Parent its own owner parks", "in_progress", "")
+		child := rig.file(t, "Child moved before its parent was parked", "todo", parent)
+		taken(t, patchOf(child, backlog))
+		taken(t, patchOf(parent, backlog))
+		refused(t, patchOf(child, todo), parent)
+		taken(t, patchOf(parent, todo))
+		taken(t, patchOf(child, todo))
+	})
+}
