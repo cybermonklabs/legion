@@ -158,9 +158,13 @@ test("two disconnected tabs restore each browser-held edit once @webkit @firefox
       firstPage.goto(`/issues/${issue.key}/spec`),
       secondPage.goto(`/issues/${issue.key}/spec`),
     ]);
+    // The dot reads connected once a socket opens, and each editor is drawn only once its socket
+    // has synced and been admitted: a tab severed before that never draws one to type in.
     await Promise.all([
       expect(connectedDot(firstPage)).toHaveText("connected"),
       expect(connectedDot(secondPage)).toHaveText("connected"),
+      expect(documentEditor(firstPage)).toBeVisible(),
+      expect(documentEditor(secondPage)).toBeVisible(),
     ]);
 
     firstTransport.hold();
