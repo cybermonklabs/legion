@@ -617,16 +617,23 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	requireOpenedHitRefused(t, "carol's read after the first record", dispatchRequest(t, handler, http.MethodGet, afterFirst, nil, carol), apicode.PositionInvalid)
 }
 
-// A search names every project it names, though its record keeps only the first ten of them:
-// alice searches through GET /api/v2/search-results naming the ten projects ROSTER0 to ROSTER9 and
-// then VAULT, a private project of hers, and she searches VAULT alone. Erin, an open member who
-// sees every ROSTER project and not VAULT, reads neither record and a total of 0: the first search
-// named VAULT as the second did, whatever its record keeps of its filters. Alice reads both.
+// A search's record is held to every project the search named, though it keeps only the first
+// ten of them. Alice searches through GET /api/v2/search-results naming the ten projects ROSTER0
+// to ROSTER9 and then VAULT, a private project of hers; she searches the ten ROSTER projects
+// alone, a record that keeps every project it names; and she searches VAULT alone. Alice is a full
+// member, so she sees each public ROSTER project, and a restricted member who sees one of them may
+// see her as the caller of a search. Erin, an open member who sees every ROSTER project and not
+// VAULT, reads the search of the ten alone and a total of 1. Frank, a restricted member whom each
+// ROSTER project's access list names and VAULT's does not, reads the search of the ten alone and
+// a total of 1 too, so his read holds out the other two for what they named, not for their
+// caller. Neither reads the search of eleven, though each sees the ten projects its record keeps:
+// it named VAULT as the search of VAULT did, whatever its record keeps of its filters. Alice reads
+// all three.
 func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	const erin = "erin@example.com"
+	const erin, frank = "erin@example.com", "frank@example.com"
 	var rosters []string
 	for index := range 10 {
 		rosters = append(rosters, fmt.Sprintf("ROSTER%d", index))
@@ -637,7 +644,11 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 			t.Fatalf("create the project %s: status=%d body=%s", key, created.Code, created.Body.String())
 		}
 	}
-	seedExec(t, database, "erin, a full member", `insert into people (email, member_kind) values ($1, 'full')`, erin)
+	// The test server records alice as somebody who has signed in; she is seeded a full member here
+	// all the same, since the rule that lets frank see her as a search's caller reads her kind.
+	seedExec(t, database, "alice and erin, full members, and frank, a restricted member",
+		`insert into people (email, member_kind) values ('alice', 'full'), ($1, 'full'), ($2, 'restricted')
+		on conflict (email) do update set member_kind = excluded.member_kind`, erin, frank)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the access writes: %v", err)
@@ -650,6 +661,11 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
 		t.Fatalf("make VAULT private: %v", err)
 	}
+	for _, key := range rosters {
+		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, key, access.PrincipalPerson, frank, by); err != nil {
+			t.Fatalf("name frank on %s's access list: %v", key, err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the access writes: %v", err)
 	}
@@ -657,18 +673,29 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	named := url.Values{"q": {"vaultkeeper"}, "project": append(slices.Clone(rosters), "VAULT")}
 	ofEleven := searchIDOf(t, "alice's search of the ten ROSTER projects and VAULT",
 		serveSearch(handler, searchAs("/api/v2/search-results?"+named.Encode(), "alice", "")))
+	ten := url.Values{"q": {"vaultkeeper"}, "project": rosters}
+	ofTen := searchIDOf(t, "alice's search of the ten ROSTER projects",
+		serveSearch(handler, searchAs("/api/v2/search-results?"+ten.Encode(), "alice", "")))
 	ofVault := searchIDOf(t, "alice's search of VAULT", serveSearch(handler, searchAs("/api/v2/search-results?q=vaultkeeper&project=VAULT", "alice", "")))
 	served.detached.wait()
 	now := time.Now().UTC()
 	window := "/api/v2/search-records?" + url.Values{
 		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 
-	if answer := readSearchRecords(t, handler, window, erin); len(answer.Items) != 0 || answer.Total == nil || *answer.Total != 0 {
-		t.Errorf("erin reads %v and a total of %s, want neither the search of eleven projects (%s) nor the search of VAULT (%s), and a total of 0",
-			searchRecordIDs(answer), searchRecordsTotal(answer), ofEleven, ofVault)
+	if answer := readSearchRecords(t, handler, window, erin); !slices.Equal(searchRecordIDs(answer), []string{ofTen}) ||
+		answer.Total == nil || *answer.Total != 1 {
+		t.Errorf("erin reads %v and a total of %s, want the search of the ten ROSTER projects (%s) alone and a total of 1, not the search of eleven projects (%s) nor the search of VAULT (%s)",
+			searchRecordIDs(answer), searchRecordsTotal(answer), ofTen, ofEleven, ofVault)
 	}
-	if read := searchRecordIDs(readSearchRecords(t, handler, window, "alice")); !slices.Contains(read, ofEleven) || !slices.Contains(read, ofVault) {
-		t.Errorf("alice reads %v, want her search of eleven projects (%s) and her search of VAULT (%s)", read, ofEleven, ofVault)
+	if answer := readSearchRecords(t, handler, window, frank); !slices.Equal(searchRecordIDs(answer), []string{ofTen}) ||
+		answer.Total == nil || *answer.Total != 1 {
+		t.Errorf("frank reads %v and a total of %s, want the search of the ten ROSTER projects (%s) alone and a total of 1, not the search of eleven projects (%s), though he sees each of the ten its record keeps, nor the search of VAULT (%s)",
+			searchRecordIDs(answer), searchRecordsTotal(answer), ofTen, ofEleven, ofVault)
+	}
+	if read := searchRecordIDs(readSearchRecords(t, handler, window, "alice")); !slices.Contains(read, ofEleven) ||
+		!slices.Contains(read, ofTen) || !slices.Contains(read, ofVault) {
+		t.Errorf("alice reads %v, want her search of eleven projects (%s), her search of the ten ROSTER projects (%s) and her search of VAULT (%s)",
+			read, ofEleven, ofTen, ofVault)
 	}
 }
 
