@@ -632,13 +632,23 @@ type RequestReady struct {
 // decision once that pause has ended (dropEndedPauseHold), the resume's event (ResumePause) among
 // them. A request of the operator or the controller that takes a pause's hold over clears its
 // Pause (holdSuspension).
+//
+// LeavesSession is the session this suspension stops the claim to leave: the claim's next start
+// begins in a session of its own (StartWork.LeaveSession), and the daemon suspends the claim
+// first so that no agent of the old session runs beside it (internal/daemon's suspendToLeave),
+// which alone sets it. Such a suspension cuts short a start of the claim that registers before
+// its decision takes the lock, as well as the start in flight (Handle, stopStart), since a start
+// it let through would resume the very session it leaves. Every other suspension leaves it "" and
+// cuts short only the start in flight: a start that registers before its decision runs, and the
+// suspension waits for that agent to be ready (holdSuspendUntilReady).
 type RequestSuspend struct {
-	Claim     claim.Token
-	Reason    string
-	By        SuspendSource
-	Deadline  time.Time
-	NeverHold bool
-	Pause     int64
+	Claim         claim.Token
+	Reason        string
+	By            SuspendSource
+	Deadline      time.Time
+	NeverHold     bool
+	Pause         int64
+	LeavesSession string
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,

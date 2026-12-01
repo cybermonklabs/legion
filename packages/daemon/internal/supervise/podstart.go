@@ -746,17 +746,20 @@ func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 // exception is that rule's own: a claim that holds a task of work its issue still holds, queued
 // during the park, goes on with the granted launch, for that task.
 //
-// A suspension cuts short every start that registers before its decision, the reads a decision
-// makes before it launches included (stopStart, startable): one that arrives while the grant
-// reads the start's work, a read of the issue's record that can take as long as that answer does,
-// waits for this decision's lock, so the start the granted launch then registers is born
-// cancelled. That launch asks the runtime for nothing and ends as a start its suspension cut short
-// in the runtime ends (launchTries): the claim launching with no process, which that suspension's
-// own row suspends at once (holdSuspendUntilReady), and the hold leaving the gate as the
-// suspension's (podStartFailed), so the pod goes to the next start that waits. The timer that ran
-// the grant logs no fault for that cut (fire). The read runs on the machine's context, which no
-// suspension cancels, so a suspension during the read ends the launch as its own, never as a read
-// that failed and is tried again (startReadFailed).
+// A suspension that leaves the claim's session (RequestSuspend.LeavesSession) cuts short every
+// start that registers before its decision, the reads a decision makes before it launches
+// included (stopStart, startable): one that arrives while the grant reads the start's work, a
+// read of the issue's record that can take as long as that answer does, waits for this decision's
+// lock, so the start the granted launch then registers is born cancelled. That launch asks the
+// runtime for nothing and ends as a start its suspension cut short in the runtime ends
+// (launchTries): the claim launching with no process, which that suspension's own row suspends at
+// once (holdSuspendUntilReady), and the hold leaving the gate as the suspension's
+// (podStartFailed), so the pod goes to the next start that waits. The timer that ran the grant
+// logs no fault for that cut (fire). The read runs on the machine's context, which no suspension
+// cancels, so a suspension during the read ends the launch as its own, never as a read that
+// failed and is tried again (startReadFailed). Any other suspension that arrives during the read
+// lets the granted launch start its process, and waits for that agent to be ready, as it waits
+// for any start it meets.
 func podStartDue(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
 	if waiting == nil || waiting.park == nil {

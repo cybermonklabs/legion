@@ -288,7 +288,8 @@ func TestTheDaemonsSuspensionTakesOverNoSourceThatHolds(t *testing.T) {
 
 // startInFlight places a start in flight on h's claim as far as a suspension can see one: the
 // cancel a launch registers under startMu (startable, stopStart), here one that counts its calls,
-// with no suspension's mark standing. It is cleared when the test ends.
+// with no mark of a suspension that leaves the claim's session standing. It is cleared when the
+// test ends.
 func startInFlight(t *testing.T, h *harness) *int {
 	t.Helper()
 	cancelled := 0

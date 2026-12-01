@@ -1997,10 +1997,12 @@ type Machine struct {
 	turnOutcomeDecided func()
 	// startStopAsked, when it is set, runs once a suspension's decision has asked the start in
 	// flight to stop (stopStart), whether or not one was registered, and before that decision waits
-	// for the lock: the moment from which the suspension's mark stands (stopsAsked). Only a test
-	// sets it, to let a decision that holds the lock go on from there
+	// for the lock: the moment from which the mark of a suspension that leaves the claim's session
+	// stands (stopsAsked), and the moment after which a start that registers outlives any other
+	// suspension's stop. Only a test sets it, to let a decision that holds the lock go on from there
 	// (TestASuspensionWhileAGrantJudgesItsParkedStartStartsNoProcess,
-	// TestASuspensionDuringAPacedWakesTurnStartsNoProcess); it is nil otherwise.
+	// TestASuspensionDuringAPacedWakesTurnStartsNoProcess,
+	// TestAPlainSuspensionRacingAParkedStartWaitsForTheAgent); it is nil otherwise.
 	startStopAsked func()
 	// askFirst is a restored claim whose agent an earlier daemon was talking to: a pending
 	// delivery it may already have sent, or a turn it saw start and may not have seen end. The
@@ -2167,18 +2169,22 @@ type Machine struct {
 	relaunch *waitingRelaunch
 	// cancelStart cancels the start in flight, and is nil between starts (launchTries).
 	// startStopped is whether a suspension cancelled one, read once by that suspension's own row
-	// (stoppedAStart). stopsAsked is how many suspensions have asked the start in flight to stop
-	// (stopStart) and have not yet taken the lock: while one stands, every start that registers is
-	// born cancelled and counts as stopped (startable), so a suspension cuts short every start
-	// that registers before its decision, the reads a decision makes before it launches included.
-	// startMu is their own lock, held only to set, clear or call them, so a suspension can reach
-	// them while the decision that registered the start holds mu for minutes (stopStart,
-	// startable). storeFaultTold is when the issue and the controller were last told the session
-	// store could not answer, so a start that retries every minute reports once an hour
-	// (startWaitsForStore).
+	// (stoppedAStart), and startLeaveCut whether a suspension that leaves the claim's session did
+	// (RequestSuspend.LeavesSession), which the timer whose decision ran that start reads (fire);
+	// both are cleared together. stopsAsked is how many suspensions that leave the claim's session
+	// have asked the start in flight to stop (stopStart) and have not yet taken the lock: while
+	// one stands, every start that registers is born cancelled and counts as stopped (startable),
+	// so a suspension that leaves a session cuts short every start that registers before its
+	// decision, the reads a decision makes before it launches included. Every other suspension
+	// sets no mark and cuts short only the start in flight. startMu is their own lock, held only to
+	// set, clear or call them, so a suspension can reach them while the decision that registered
+	// the start holds mu for minutes (stopStart, startable). storeFaultTold is when the issue and
+	// the controller were last told the session store could not answer, so a start that retries
+	// every minute reports once an hour (startWaitsForStore).
 	startMu        sync.Mutex
 	cancelStart    context.CancelFunc
 	startStopped   bool
+	startLeaveCut  bool
 	stopsAsked     int
 	storeFaultTold time.Time
 	// podRoundWaiting is whether the retry relaunchLater has armed is one of a start the runtime
@@ -2499,15 +2505,20 @@ func (m *Machine) build(c Claim) {
 // flight, if one is running (stopStart), and then waits for the decision that start belongs to as
 // every event does. Without that, suspending a worker whose pod is coming up waited out the whole
 // launch — minutes under Kubernetes, and 120 seconds was not enough for an operator's
-// `legion claims suspend` to be answered at all (dispatch://INFRA-714 R10). It also marks the
+// `legion claims suspend` to be answered at all (dispatch://INFRA-714 R10). The cancelled start
+// has charged nothing, and the row this suspension then runs finds a claim launching with no
+// process to stop (holdSuspendUntilReady).
+//
+// A suspension that leaves the claim's session (RequestSuspend.LeavesSession) also marks the
 // machine until its own decision takes the lock, and every start that registers meanwhile is born
-// cancelled (startable), so a suspension cuts short every start that registers before its
-// decision, the reads a decision makes before it launches included: a pod grant's judge of the
-// launch it grants, a paced wake's turn. The cancelled start has charged nothing, and the row
-// this suspension then runs finds a claim launching with no process to stop
-// (holdSuspendUntilReady). A project pause's stop whose pause has ended cancels nothing and marks
-// nothing, since it stops nothing (pauseStopEnded, ErrPauseEnded): the start it would cut short
-// may be the very launch the resume let out.
+// cancelled (startable), so it cuts short every start that registers before its decision, the
+// reads a decision makes before it launches included: a pod grant's judge of the launch it
+// grants, a paced wake's turn. A start it let through would resume the session it leaves. Every
+// other suspension marks nothing: a start that registers before its decision runs, and that
+// suspension waits for the agent to be ready, since the session it keeps is the one that start
+// resumes. A project pause's stop whose pause has ended cancels nothing and marks nothing, since
+// it stops nothing (pauseStopEnded, ErrPauseEnded): the start it would cut short may be the very
+// launch the resume let out.
 //
 // The controller's suspension that its row refuses — the operator's suspension holds the agent
 // (suspendRequest, Claim.HeldAgainst) — cancels nothing and marks nothing, and a refusal changes
@@ -2602,16 +2613,16 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// rule once, here, before anything reads it, as intake.ApplyFact gives every fact. Strings
 	// returns ev itself when nothing in it changes, and leaves its bytes as they are.
 	ev = storetext.Strings(ev)
-	stopping := false
+	leaving := false
 	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) && m.View().HeldAgainst(request.By) == nil {
-		m.stopStart("a suspension of the claim is waiting for its start")
-		stopping = true
+		leaving = request.LeavesSession != ""
+		m.stopStart("a suspension of the claim is waiting for its start", leaving)
 		if m.startStopAsked != nil {
 			m.startStopAsked()
 		}
 	}
 	m.mu.Lock()
-	if stopping {
+	if leaving {
 		m.stopReached()
 	}
 	defer m.unlock()
@@ -4197,8 +4208,9 @@ type launchTry struct {
 
 // podGrant is a try the pod's gate granted after it parked (podStartDue): the boot token its
 // claim was written with, and the hold of the pod it was granted. Its launch registers its start
-// as every launch does (launchTries), and a suspension that asked to stop while the grant judged
-// the try is still waiting for the lock then, so that start is born cancelled (startable).
+// as every launch does (launchTries), and a suspension that leaves the claim's session and asked
+// to stop while the grant judged the try is still waiting for the lock then, so that start is born
+// cancelled (startable). Any other suspension that asked then lets that start run.
 type podGrant struct {
 	token string
 	hold  *podHold
@@ -4221,10 +4233,11 @@ type podGrant struct {
 // launching, and its catch-up asks the claim's stop.
 //
 // Every try runs on a context of the machine's own (startable), which a suspension cancels, the
-// tries a grant runs as well. A launch that registers while a suspension waits for the lock is
-// born cancelled (startable), so a suspension cuts short every start that registers before its
-// decision, the reads a decision makes before it launches included: a grant's judge of the
-// parked try (podStartDue), a paced wake's turn (runWake).
+// tries a grant runs as well. A launch that registers while a suspension that leaves the claim's
+// session waits for the lock is born cancelled (startable), so such a suspension cuts short every
+// start that registers before its decision, the reads a decision makes before it launches
+// included: a grant's judge of the parked try (podStartDue), a paced wake's turn (runWake). Any
+// other suspension cuts short only a start already registered.
 //
 // A try asks its context before it writes anything: a try whose context has ended — one born
 // cancelled — writes nothing, asks no pod, lets nothing go and asks the runtime for nothing, so
@@ -4232,7 +4245,11 @@ type podGrant struct {
 // which that suspension's own row suspends at once (holdSuspendUntilReady). A grant's try, which
 // writes nothing before its start, asks its context before it asks the runtime instead, and one
 // cut short there ends as a start its context cut short in the runtime ends, its pod's hold
-// ending as that suspension's (podStartFailed).
+// ending as that suspension's (podStartFailed). A start cut short marks a stop left unconfirmed
+// only where it asked the runtime (stopUnconfirmed). These checks act only on a try whose context
+// has already ended — by the daemon's stop, a suspension's stop of the start in flight, or a
+// leave's mark — so no suspension decides differently for them: a try they end would have ended
+// at its write or in the runtime all the same.
 func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) error {
 	starting, started := m.startable(ctx)
 	defer started()
@@ -4508,19 +4525,22 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 // cancel through the machine (stopStart). A launch registers it as it begins (launchTries). The
 // returned function clears it and cancels what it left, so nothing outlives the launch.
 //
-// A start that registers while a suspension's mark stands — the suspension asked the start in
-// flight to stop and its decision has not yet taken the lock (stopStart, stopReached) — is born
-// cancelled and counts as stopped (startStopped), as one that suspension cancelled in flight
-// does, so its row suspends the claim at once (holdSuspendUntilReady). That is how a suspension
-// cuts short every start that registers before its decision, the reads a decision makes before
-// it launches included. Where no mark stands, a new registration forgets that an older one was
-// stopped, which only the suspension that stopped it reads.
+// A start that registers while the mark of a suspension that leaves the claim's session stands —
+// the suspension asked the start in flight to stop and its decision has not yet taken the lock
+// (stopStart, stopReached) — is born cancelled and counts as stopped (startStopped), and as cut by
+// a leave (startLeaveCut), as one that suspension cancelled in flight does, so its row suspends
+// the claim at once (holdSuspendUntilReady). That is how a suspension that leaves a session cuts
+// short every start that registers before its decision, the reads a decision makes before it
+// launches included. Where no mark stands — no such suspension waits, whatever other suspension
+// does — the start runs, and a new registration forgets that an older one was stopped, which only
+// the suspension that stopped it reads.
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancel(ctx)
 	m.startMu.Lock()
-	m.cancelStart, m.startStopped = cancel, m.stopsAsked > 0
-	if m.startStopped {
-		m.log.Info("supervise: cancelling a start that registered while a suspension of the claim waits for its decision")
+	marked := m.stopsAsked > 0
+	m.cancelStart, m.startStopped, m.startLeaveCut = cancel, marked, marked
+	if marked {
+		m.log.Info("supervise: cancelling a start that registered while a suspension that leaves the claim's session waits for its decision")
 		cancel()
 	}
 	m.startMu.Unlock()
@@ -4535,30 +4555,37 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 // stopStart ends the start in flight, if one is running, and reports whether it cancelled one. It
 // takes startMu alone, never mu, because the decision that is launching holds mu throughout: that
 // is the whole point — a suspension that waited for mu would wait out the very launch it is
-// cancelling (Handle). It also sets the suspension's mark (stopsAsked), whether or not a start was
-// registered, which stands until that suspension's decision takes the lock (stopReached): every
-// start that registers meanwhile is born cancelled (startable), so it cancels a start that has not
-// registered yet too, such as one whose decision still reads what it judges the launch by. The
-// mark is a count, so each of two suspensions in flight holds its own. That it stopped a start is
-// remembered for the suspension's own row, which runs once the cancelled launch has let the lock
-// go (stoppedAStart).
-func (m *Machine) stopStart(why string) bool {
+// cancelling (Handle). That it stopped a start is remembered for the suspension's own row, which
+// runs once the cancelled launch has let the lock go (stoppedAStart), and that a suspension that
+// leaves the claim's session did, for the timer whose decision ran that start (startLeaveCut,
+// fire).
+//
+// leaves is whether the suspension leaves the claim's session (RequestSuspend.LeavesSession). Such
+// a suspension also sets its mark (stopsAsked), whether or not a start was registered, which
+// stands until its decision takes the lock (stopReached): every start that registers meanwhile is
+// born cancelled (startable), so it cuts short a start that has not registered yet too, such as
+// one whose decision still reads what it judges the launch by. The mark is a count, so each of two
+// such suspensions in flight holds its own. Every other suspension sets no mark and cuts short
+// only a start already registered: a start that registers before its decision runs.
+func (m *Machine) stopStart(why string, leaves bool) bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
-	m.stopsAsked++
+	if leaves {
+		m.stopsAsked++
+	}
 	if m.cancelStart == nil {
 		return false
 	}
 	m.log.Info("supervise: cancelling the start in flight", "why", why)
 	m.cancelStart()
-	m.startStopped = true
+	m.startStopped, m.startLeaveCut = true, m.startLeaveCut || leaves
 	return true
 }
 
-// stopReached takes back the mark of a suspension whose stopStart set it (stopsAsked), as that
-// suspension's decision takes the lock and before anything of that decision runs (handle): a
-// start registered from then on is that decision's own, or a later one's, and is not born
-// cancelled for it.
+// stopReached takes back the mark of a suspension that leaves the claim's session, which its
+// stopStart set (stopsAsked), as that suspension's decision takes the lock and before anything of
+// that decision runs (handle): a start registered from then on is that decision's own, or a later
+// one's, and is not born cancelled for it.
 func (m *Machine) stopReached() {
 	m.startMu.Lock()
 	m.stopsAsked--
@@ -4567,13 +4594,23 @@ func (m *Machine) stopReached() {
 
 // stoppedAStart reports, once, whether the event now being handled stopped a start of this claim:
 // a claim left launching with nothing running because its own suspension cut the launch short,
-// which that suspension completes rather than holds (holdSuspendUntilReady).
+// which that suspension completes rather than holds (holdSuspendUntilReady). Whether a leave cut
+// it is forgotten with it (startLeaveCut).
 func (m *Machine) stoppedAStart() bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	stopped := m.startStopped
-	m.startStopped = false
+	m.startStopped, m.startLeaveCut = false, false
 	return stopped
+}
+
+// cutForLeave is whether the start a suspension cut short was cut by one that leaves the claim's
+// session (startLeaveCut), born cancelled under its mark or cancelled in flight by its stop, read
+// without taking it, beside startCutShort (fire).
+func (m *Machine) cutForLeave() bool {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	return m.startLeaveCut
 }
 
 // sessionStoreRetry is how long a start whose session store could not answer waits before trying
@@ -6042,18 +6079,19 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // runs on a fresh context. A decision that answers only that the launch it ran ended for a start
 // its issue left (startLeft, StartLeftAlone) logs no fault, since startLeft wrote its own line: its
 // answer is written whole at Debug, so a reader of a timer's decisions still finds what it said.
-// A decision whose start a suspension cut short (startCutShort, read as the decision ends) and
-// whose answer is that start's own cancellation and nothing else (cutAlone) is written whole at
-// Debug too, since the launch logged the cut and the suspension completes it; an answer that
-// carries any other error is a fault, logged whole at Error.
+// A decision whose start a suspension that leaves the claim's session cut short (startCutShort
+// and cutForLeave, read as the decision ends), and whose answer is that start's own cancellation
+// and nothing else (cutAlone), is written whole at Debug too, since the launch logged the cut and
+// that suspension completes it; every other answer, any other suspension's cut among them, is a
+// fault, logged whole at Error.
 func (m *Machine) fire(ev Timer) {
 	cut := false
-	switch err := m.handle(m.worker(), ev, func() { cut = m.startCutShort() }, nil); {
+	switch err := m.handle(m.worker(), ev, func() { cut = m.startCutShort() && m.cutForLeave() }, nil); {
 	case err == nil:
 	case StartLeftAlone(err):
 		m.log.Debug("supervise: a timer's decision ended its launch for a start its issue left", "timer", string(ev.Kind), "error", err)
 	case cut && cutAlone(err):
-		m.log.Debug("supervise: a timer's decision ended a launch a suspension cut short", "timer", string(ev.Kind), "error", err)
+		m.log.Debug("supervise: a timer's decision ended a launch a suspension that leaves its session cut short", "timer", string(ev.Kind), "error", err)
 	default:
 		m.log.Error("supervise: timer", "timer", string(ev.Kind), "error", err)
 	}

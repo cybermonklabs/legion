@@ -332,6 +332,7 @@ var rebuildFields = map[string]string{
 	"startMu":                "kept: a start's cancel belongs to the decision that holds mu",
 	"cancelStart":            "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":           "kept: a start's cancel belongs to the decision that holds mu",
+	"startLeaveCut":          "kept: a start's cancel belongs to the decision that holds mu",
 	"stopsAsked":             "kept: a start's cancel belongs to the decision that holds mu",
 	"turnOutcomeDecided":     "kept: a test's hook",
 	"startStopAsked":         "kept: a test's hook",

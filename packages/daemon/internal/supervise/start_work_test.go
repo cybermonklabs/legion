@@ -548,8 +548,9 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 // A suspension can reach a claim while the grant of its issue pod's start judges the launch the
 // gate parked: the daemon's suspension of a claim whose next start leaves its session
 // (internal/daemon's suspendToLeave) arrives while the grant's read of the start's work waits on
-// the issue's record (startLeftWhileParked), and waits for the grant's lock. Its mark stands until
-// its own decision takes the lock (stopStart), so the start the granted launch registers meanwhile
+// the issue's record (startLeftWhileParked), and waits for the grant's lock. It names the session
+// it leaves (RequestSuspend.LeavesSession), so its mark stands until its own decision takes the
+// lock (stopStart), and the start the granted launch registers meanwhile
 // is born cancelled (startable): the runtime is asked for no process, nothing is marked as a stop
 // left unconfirmed (stopUnconfirmed), the suspension's own row suspends the claim for the daemon
 // with no process recorded, and the pod goes to the next start that waits, whose start line names
@@ -600,8 +601,7 @@ func TestASuspensionWhileAGrantJudgesItsParkedStartStartsNoProcess(t *testing.T)
 			}
 			asked := make(chan struct{})
 			second.m.startStopAsked = func() { close(asked) }
-			suspended := h.postAsync(second.m, RequestSuspend{Claim: second.token, By: SuspendedByDaemon,
-				Reason: fmt.Sprintf("its agent's step on %s starts in a session of its own, which leaves session %s", podIssue, second.session)})
+			suspended := h.postAsync(second.m, leavingSuspension(second.token, second.session))
 			testwait.Receive(t, "the suspension's stop of the start in flight", asked)
 			releaseRead()
 			err := testwait.ReceiveWithin(t, helperWait(t), "the daemon's suspension", "the decision has not ended", suspended)
@@ -627,8 +627,9 @@ func TestASuspensionWhileAGrantJudgesItsParkedStartStartsNoProcess(t *testing.T)
 // A suspension can reach a claim while the wake pacing's turn of its parked launch judges that
 // launch: the daemon's suspension of a claim whose next start leaves its session
 // (internal/daemon's suspendToLeave) arrives while the turn's read of the start's work waits on the
-// issue's record (runWake, startLeftWhileParked), and waits for the turn's lock. Its mark stands
-// until its own decision takes the lock (stopStart), so the start the turn's launch registers
+// issue's record (runWake, startLeftWhileParked), and waits for the turn's lock. It names the
+// session it leaves (RequestSuspend.LeavesSession), so its mark stands until its own decision
+// takes the lock (stopStart), and the start the turn's launch registers
 // meanwhile is born cancelled (startable), and that try writes nothing and asks the runtime for
 // nothing (launchTries): the claim keeps the generation the park wrote, in memory and in the store,
 // the suspension's own row suspends it for the daemon with no process recorded, nothing is marked
@@ -686,14 +687,13 @@ func TestASuspensionDuringAPacedWakesTurnStartsNoProcess(t *testing.T) {
 			}
 			asked := make(chan struct{})
 			second.startStopAsked = func() { close(asked) }
-			suspended := h.postAsync(second, RequestSuspend{Claim: secondToken, By: SuspendedByDaemon,
-				Reason: "its agent's step on LEGION-209 starts in a session of its own, which leaves session " + session})
+			suspended := h.postAsync(second, leavingSuspension(secondToken, session))
 			testwait.Receive(t, "the suspension's stop of the start in flight", asked)
 			releaseRead()
 			testwait.Receive(t, "the move of the clock that ran the turn", moved)
 			err := testwait.ReceiveWithin(t, helperWait(t), "the daemon's suspension", "the decision has not ended", suspended)
 			h.wantStarts(secondToken, 0)
-			if lines := h.logs.lines("cancelling a start that registered while a suspension of the claim waits for its decision"); len(lines) != 1 {
+			if lines := h.logs.lines("cancelling a start that registered while a suspension that leaves the claim's session waits for its decision"); len(lines) != 1 {
 				t.Fatalf("the turn's launch logged %d starts born cancelled, want one: %v", len(lines), lines)
 			}
 			if err != nil {
@@ -734,20 +734,25 @@ func (s *cutSpawn) Spawn(ctx context.Context, _ runtime.SpawnSpec) (runtime.Loca
 	return runtime.Locator{}, ctx.Err()
 }
 
-// A timer's decision whose start a suspension cut short logs no fault only where its answer is
-// that cut alone (fire, cutAlone). Here the paced wake's turn of a parked launch asks the runtime
-// for its process, a daemon's suspension cuts that start short in the runtime, and the runtime
-// answers a failure of its own beside the cut: the timer logs that answer at Error, whole. The
-// control is the same cut answered with the start's cancellation alone, which the timer writes at
-// Debug and logs no fault for.
+// A timer's decision whose start a suspension cut short logs no fault only where that suspension
+// leaves the claim's session and the answer is that cut alone (fire, cutForLeave, cutAlone). Here
+// the paced wake's turn of a parked launch asks the runtime for its process, and a daemon's
+// suspension cuts that start short in the runtime. Where the suspension leaves the session and the
+// runtime answers a failure of its own beside the cut, the timer logs that answer at Error,
+// whole. The control is the same leave's cut answered with the start's cancellation alone, which
+// the timer writes at Debug and logs no fault for. A plain suspension's cut, answered with the
+// cancellation alone, is logged at Error as a timer's cut answer always was.
 func TestATimersAnswerOfACutStartThatCarriesAnotherFailureIsAFault(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		also  error
-		fault bool
+		name   string
+		also   error
+		leaves bool
+		// fault is what the one fault at Error names, "" for a cut logged at Debug.
+		fault string
 	}{
-		{"the runtime answers a failure of its own beside the cut", errBoom, true},
-		{"the control: the runtime answers the cut alone", nil, false},
+		{"the runtime answers a failure of its own beside the cut", errBoom, true, errBoom.Error()},
+		{"the control: the runtime answers the cut alone", nil, true, ""},
+		{"a plain suspension's cut, answered alone, is a fault as it always was", nil, false, context.Canceled.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
@@ -766,17 +771,20 @@ func TestATimersAnswerOfACutStartThatCarriesAnotherFailureIsAFault(t *testing.T)
 				h.clock.Advance(wakeInterval + wakePart)
 			}()
 			testwait.Receive(t, "the turn's start in the runtime", spawn.entered)
-			suspended := h.postAsync(second, RequestSuspend{Claim: secondToken, By: SuspendedByDaemon,
-				Reason: "its agent's step on LEGION-209 starts in a session of its own, which leaves session " + session})
+			suspension := plainSuspension(secondToken)
+			if tc.leaves {
+				suspension = leavingSuspension(secondToken, session)
+			}
+			suspended := h.postAsync(second, suspension)
 			testwait.Receive(t, "the move of the clock that ran the turn", moved)
 			testwait.ReceiveWithin(t, helperWait(t), "the daemon's suspension", "the decision has not ended", suspended)
 			h.settle(second)
 
 			faults := h.logs.lines("supervise: timer")
-			cuts := h.logs.lines("a timer's decision ended a launch a suspension cut short")
-			if tc.fault {
-				if len(faults) != 1 || !strings.Contains(faults[0], "level=ERROR") || !strings.Contains(faults[0], errBoom.Error()) || len(cuts) != 0 {
-					t.Fatalf("the timer logged faults %v and cut lines %v, want one fault at Error naming %q and no cut line", faults, cuts, errBoom)
+			cuts := h.logs.lines("a timer's decision ended a launch a suspension that leaves its session cut short")
+			if tc.fault != "" {
+				if len(faults) != 1 || !strings.Contains(faults[0], "level=ERROR") || !strings.Contains(faults[0], tc.fault) || len(cuts) != 0 {
+					t.Fatalf("the timer logged faults %v and cut lines %v, want one fault at Error naming %q and no cut line", faults, cuts, tc.fault)
 				}
 				return
 			}
@@ -785,6 +793,126 @@ func TestATimersAnswerOfACutStartThatCarriesAnotherFailureIsAFault(t *testing.T)
 			}
 		})
 	}
+}
+
+// leavingSuspension is the daemon's suspension of token to leave session, as internal/daemon's
+// suspendToLeave sends it: naming the session it leaves (RequestSuspend.LeavesSession).
+func leavingSuspension(token claim.Token, session string) RequestSuspend {
+	return RequestSuspend{Claim: token, By: SuspendedByDaemon, LeavesSession: session,
+		Reason: fmt.Sprintf("its agent's step on %s starts in a session of its own, which leaves session %s", podIssue, session)}
+}
+
+// plainSuspension is a daemon's suspension of token that leaves no session, as the daemon's other
+// suspensions, the idle release, the pause and the operator send one.
+func plainSuspension(token claim.Token) RequestSuspend {
+	return RequestSuspend{Claim: token, By: SuspendedByDaemon, Reason: "the tree lingers"}
+}
+
+// wantHeldOverAStart is m's claim after a suspension that met a start it let run: the start's
+// process recorded, the claim still launching, and the daemon's suspension held until the agent
+// is ready (holdSuspendUntilReady), with no start born cancelled.
+func (h *harness) wantHeldOverAStart(m *Machine) {
+	h.t.Helper()
+	got := h.claimOf(m)
+	if got.State != StateLaunching || got.Locator == nil || !got.SuspensionHeld || got.SuspensionHeldBy != SuspendedByDaemon {
+		h.t.Fatalf("the claim after the plain suspension = %s recording %+v, holding a suspension %v by %q; want launching over its process with the daemon's suspension held",
+			got.State, got.Locator, got.SuspensionHeld, got.SuspensionHeldBy)
+	}
+	if lines := h.logs.lines("cancelling a start that registered while a suspension"); len(lines) != 0 {
+		h.t.Fatalf("the launch logged %d starts born cancelled, want none: %v", len(lines), lines)
+	}
+}
+
+// A suspension that leaves no session — the daemon's other suspensions, the idle release, the
+// pause, the operator's — and that reaches a claim while a parked launch is judged under the
+// machine's lock keeps what it always did: it cuts short only a start already registered
+// (stopStart), so the launch that registers after it asked starts its process, and the suspension
+// waits for that agent to be ready (ErrSuspendHeld, holdSuspendUntilReady). The session it keeps
+// is the one that start resumes, so nothing it ends comes back. The read of the start's work is
+// held, as in the leave's tests (TestASuspensionWhileAGrantJudgesItsParkedStartStartsNoProcess,
+// TestASuspensionDuringAPacedWakesTurnStartsNoProcess), until the suspension has asked the start in
+// flight to stop (Machine.startStopAsked), at the pod's grant and at the paced wake's turn.
+func TestAPlainSuspensionRacingAParkedStartWaitsForTheAgent(t *testing.T) {
+	held := func(t *testing.T, suspended <-chan error) {
+		t.Helper()
+		if err := testwait.ReceiveWithin(t, helperWait(t), "the plain suspension", "the decision has not ended", suspended); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the plain suspension answered %v, want it held for the agent's ready (%v)", err, ErrSuspendHeld)
+		}
+	}
+	t.Run("at the pod's grant", func(t *testing.T) {
+		h := podHarness(t, "")
+		var holding atomic.Bool
+		reading, release := make(chan struct{}, 1), make(chan struct{})
+		releaseRead := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseRead)
+		h.deps.PhaseHolds = func(_ context.Context, c Claim, _ Delivery) (bool, error) {
+			if c.Role == claim.RoleImplementer && holding.CompareAndSwap(true, false) {
+				reading <- struct{}{}
+				<-release
+			}
+			return true, nil
+		}
+		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
+		third := h.podRole(claim.RoleTester, StateSuspended)
+		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+		h.wantStarts(first.token, 1)
+		h.parks(second, RequestRuleResume{Claim: second.token, Reason: "it owns its issue's phase", Start: startOfPhase}, 0)
+		h.parks(third, RequestResume{Claim: third.token, By: SuspendedByOperator}, 0)
+
+		holding.Store(true)
+		h.loadEnds(first)
+		testwait.Receive(t, "the grant's read of the parked start's work", reading)
+		asked := make(chan struct{})
+		second.m.startStopAsked = func() { close(asked) }
+		suspended := h.postAsync(second.m, plainSuspension(second.token))
+		testwait.Receive(t, "the suspension's stop of the start in flight", asked)
+		releaseRead()
+		held(t, suspended)
+		h.wantStarts(second.token, 1)
+		h.wantHeldOverAStart(second.m)
+		h.wantStarts(third.token, 0)
+		h.postsReturned()
+		h.wantNoTimerFaults()
+	})
+	t.Run("at the paced wake's turn", func(t *testing.T) {
+		var holding atomic.Bool
+		reading, release := make(chan struct{}, 1), make(chan struct{})
+		releaseRead := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseRead)
+		h := pacedHarness(t, wakeRate, func(d *Deps) {
+			d.PhaseHolds = func(_ context.Context, c Claim, _ Delivery) (bool, error) {
+				if c.Token == secondToken && holding.CompareAndSwap(true, false) {
+					reading <- struct{}{}
+					<-release
+				}
+				return true, nil
+			}
+		})
+		second := h.machineFor(wakeClaim(secondToken, StateQueued))
+		h.must(RequestSpawn{Claim: h.token})
+		h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase})
+		if second.View().WakeWaiting == nil {
+			t.Fatal("the second claim's launch is not waiting its turn")
+		}
+
+		holding.Store(true)
+		moved := make(chan struct{})
+		go func() {
+			defer close(moved)
+			h.clock.Advance(wakeInterval + wakePart)
+		}()
+		testwait.Receive(t, "the turn's read of the parked start's work", reading)
+		asked := make(chan struct{})
+		second.startStopAsked = func() { close(asked) }
+		suspended := h.postAsync(second, plainSuspension(secondToken))
+		testwait.Receive(t, "the suspension's stop of the start in flight", asked)
+		releaseRead()
+		testwait.Receive(t, "the move of the clock that ran the turn", moved)
+		held(t, suspended)
+		h.wantStarts(secondToken, 1)
+		h.wantHeldOverAStart(second)
+		h.wantNoTimerFaults()
+	})
 }
 
 // A start's launch the session store could not answer is tried again a minute later with the claim
