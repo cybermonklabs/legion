@@ -94,6 +94,7 @@ const TaskCopies = 20261201163533
 //   - 20261130114611_claim_start_work.up.sql
 //   - 20261130141611_observed_step_role.up.sql
 //   - 20261201163533_task_copies.up.sql
+//   - 20261201174104_pull_requests_by_task.up.sql
 //
 // internal/textcheck's TestTheWayBackDocNamesEveryHeaderThatCarriesOne holds this list to the
 // headers by name: it reads each migration file name in this comment as a name of the list.

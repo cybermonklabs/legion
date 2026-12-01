@@ -477,13 +477,15 @@ func launchReached(delivered bool, told, targeted uint64) uint64 {
 }
 
 // recordAskEnd records the launch a delivered row reached if the request is still for the
-// same head and role (MergeForwardAskEnded).
+// same head and role (MergeForwardAskEnded). The ask is the one on the pull request the row names
+// (mergeForwardPullRequest), so the end of an ask of one task's pull request writes that row and
+// no other task's, whose head may be the same commit.
 func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string, ask record.MergeForwardMessage, delivered bool, told uint64) error {
 	reached := launchReached(delivered, told, ask.SentLaunch)
 	if reached == 0 {
 		return nil
 	}
-	pr, err := store.PullRequest(ctx, tx, key)
+	pr, err := mergeForwardPullRequest(ctx, tx, store.TaskPullRequests, key, ask.PullRequest)
 	if err != nil || pr == nil || pr.MergeForward == nil {
 		return err
 	}
@@ -726,10 +728,11 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 }
 
 // MergeForwardAt reads in tx what a merge-forward message (record.MergeForwardMessage) of issue
-// key is judged by: the issue, whether its tree lingers (record.TreeLingers) and the pull request
-// the record holds for it. It returns the issue and that pull request, with why a message of step
-// to role about the merge forward asked of head is no longer to be delivered (leftMergeForwardAt),
-// "" while it is. An issue the record does not hold is a nil issue, no pull request and no reason.
+// key about its pull request number is judged by: the issue, whether its tree lingers
+// (record.TreeLingers) and the pull request the message is about (mergeForwardPullRequest). It
+// returns the issue and that pull request, with why a message of step to role about the merge
+// forward asked of head is no longer to be delivered (leftMergeForwardAt), "" while it is. An issue
+// the record does not hold is a nil issue, no pull request and no reason.
 // The daemon's executor is its one caller: it reads the rule in one transaction at each attempt of
 // a row, just before it delivers (the daemon's mergeForwardMessage), so the executor judges each
 // queued row by this rule, and no row outlives the state it was written for. The workflow calls
@@ -737,8 +740,8 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 // rule is kept beside mergeForward and mergeForwardLanded, which write the rows, and
 // clearMergeForward, which drops the ask they are about, since it restates their states for a row
 // already queued. It is exported for that executor. The pull request is its row alone
-// (record.Store.PullRequestRow): the executor names its repository and writes nothing of it.
-func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, role claim.Role, step record.MergeForwardStep, head string) (*record.Issue, *record.PullRequest, string, error) {
+// (record.Store.TaskPullRequestRows): the executor names its repository and writes nothing of it.
+func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, number int, role claim.Role, step record.MergeForwardStep, head string) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, nil, "", err
@@ -747,11 +750,35 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key stri
 	if err != nil {
 		return nil, nil, "", err
 	}
-	pr, err := store.PullRequestRow(ctx, tx, key)
+	pr, err := mergeForwardPullRequest(ctx, tx, store.TaskPullRequestRows, key, number)
 	if err != nil {
 		return nil, nil, "", err
 	}
 	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, role, step, head), nil
+}
+
+// mergeForwardPullRequest is the pull request of issue key a merge-forward message about pull
+// request number is about (record.MergeForwardMessage.PullRequest): the issue's row of that number
+// among each task's (rows, pullRequestNumbered), nil for none. A pull request has one head branch,
+// so one row of the issue holds its number, while two tasks whose heads are one commit can each
+// hold an ask of that head, so the number and not the head finds the row. A reader that writes the
+// row back reads the rows whole (record.Store.TaskPullRequests: recordAskEnd); one that only
+// judges the message reads them alone (TaskPullRequestRows: MergeForwardAt).
+func mergeForwardPullRequest(ctx context.Context, tx pgx.Tx, rows func(context.Context, pgx.Tx, string) ([]record.PullRequest, error),
+	key string, number int) (*record.PullRequest, error) {
+	prs, err := rows(ctx, tx, key)
+	if err != nil {
+		return nil, err
+	}
+	return pullRequestNumbered(prs, number), nil
+}
+
+// pullRequestNumbered is the pull request of prs numbered number, nil for none.
+func pullRequestNumbered(prs []record.PullRequest, number int) *record.PullRequest {
+	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Number == number }); at >= 0 {
+		return &prs[at]
+	}
+	return nil
 }
 
 // leftMergeForwardAt says why a merge-forward message of step to role about the merge forward
@@ -1018,12 +1045,17 @@ func mergedForwardOf(asked *record.MergeForward, commit string) (record.LandedMe
 // that holds no first read of that head and time - a later read already confirmed or released
 // it, the head moved and a read of the new head made one of its own, or a MERGEABLE read released
 // it and a later CONFLICTING read of the same head made a newer one, whose own row reads it - is
-// left as it is. It acts on nothing and moves nothing.
+// left as it is. It acts on nothing and moves nothing. The record is the pull request the fact
+// names, among each task's of the issue (record.Store.TaskPullRequests), so the release writes
+// that row and no other task's.
 func (e *Engine) conflictConfirmDone(ctx context.Context, tx pgx.Tx, fact intake.ConflictConfirmDone) (intake.Result, error) {
-	pr, err := e.store.PullRequest(ctx, tx, fact.Issue)
-	if err != nil || pr == nil || pr.Number != fact.Number || pr.ConflictRead == nil || pr.ConflictRead.Head != fact.Head ||
-		!pr.ConflictRead.At.Equal(fact.FirstReadAt) {
+	prs, err := e.store.TaskPullRequests(ctx, tx, fact.Issue)
+	if err != nil {
 		return intake.Result{}, err
+	}
+	pr := pullRequestNumbered(prs, fact.Number)
+	if pr == nil || pr.ConflictRead == nil || pr.ConflictRead.Head != fact.Head || !pr.ConflictRead.At.Equal(fact.FirstReadAt) {
+		return intake.Result{}, nil
 	}
 	first := *pr.ConflictRead
 	pr.ConflictRead = nil
