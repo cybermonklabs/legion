@@ -42,6 +42,8 @@ const (
 // closes a client that was the constructor's to return (checkedStart), and an ensure of the stream
 // the grant refuses, which closes the connection before it is the client's (startClient).
 func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
+	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED) and swaps the default logger
+	// (logtest.SetDefault), both of which the whole process shares.
 	errCheck := errors.New("the start check failed")
 	for _, row := range []struct {
 		name string
