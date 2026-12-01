@@ -16,7 +16,7 @@ import {
 import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
-import { NARROW_LEVELS, NOTHING_OPENED, type OpenedBranches, treeRows } from "./tree-fold";
+import { NOTHING_OPENED, type OpenedBranches, treeRows } from "./tree-fold";
 
 /**
  * The conversation's current point: the node the reader's next turn answers, and the drawn rows
@@ -344,7 +344,7 @@ test("the rows of a zoomed outline are marked by their trails", () => {
   const path = currentPath(root, NOTHING_AIMED);
   const [zoom] = root.children;
   if (zoom === undefined) throw new Error("the issue holds no comment to zoom into");
-  const zoomed = (opened: OpenedBranches) => treeRows(zoom, opened, [KEY], NARROW_LEVELS);
+  const zoomed = (opened: OpenedBranches) => treeRows(zoom, opened, [KEY]);
   expect(Object.fromEntries(pointMarks(zoomed(NOTHING_OPENED), path))).toEqual({
     "CORE-1>c1>c2>a1": "here",
   });
@@ -370,21 +370,6 @@ test("a transcluded placement's rows are never marked", () => {
     "CORE-1": "path",
     "CORE-1>spec#b-r2": "path",
     [`CORE-1>spec#b-r2>${CHECK}`]: "path",
-  });
-});
-
-// A branch opened below the drawn levels folds to one row standing for it, which is no node's
-// own row and is never marked, though the point is inside it.
-test("a row standing for a deeper branch is never marked", () => {
-  const root = issue([comment("c1", at(1), [comment("c2", at(2), [comment("c3", at(3))])])]);
-  const path = currentPath(root, NOTHING_AIMED);
-  expect(path).toEqual([KEY, "c1", "c2", "c3"]);
-  const opened = { ...NOTHING_OPENED, branches: new Set(["c1"]) };
-  const rows = treeRows(root, opened, [], NARROW_LEVELS);
-  expect(rows.map((row) => row.kind)).toEqual(["node", "node", "deeper"]);
-  expect(Object.fromEntries(pointMarks(rows, path))).toEqual({
-    "CORE-1": "path",
-    "CORE-1>c1": "path",
   });
 });
 

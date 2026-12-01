@@ -943,12 +943,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** The one panel of the issue's properties, which opens over the right of the page, and the
    *  control at the right of the header's first row that opens it (R14). */
   details: "Details",
-  /** The one row a branch below the three drawn levels folds to, which opens it in place: the
-   *  count before it is the branch's own and carries `AUTHOR_TEXT_ATTRIBUTE` (R1), and the
-   *  words agree with it: "1 more row below", "3 more rows below". A node is a row to the
-   *  reader, the word the tree's own keys use (`useTreeKeymap.ts`). */
-  deeper_row: "more row below",
-  deeper_rows: "more rows below",
   /** The panel's list of the issue's history (R15): its status moves, claims, handoffs, the
    *  Legion daemon's messages, what agents wrote outside every thread a person wrote in, and
    *  every other event that is no row of the outline, newest first. `/activity` opens it. */
@@ -980,11 +974,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   filter_files: "Filter files and documents",
   /** Closes a branch of the tree (R1). */
   fold: "Fold",
-  /** What a folded branch says it holds, after the count of the rows under it (R1): they are
-   *  not gone, they are out of sight until the branch is opened. It agrees with its count, as
-   *  `deeper_row` does. */
-  folded_row: "row hidden inside",
-  folded_rows: "rows hidden inside",
+  /** What a folded row says it holds, after the count of the rows under it (R1, dispatch://
+   *  INFRA-6968's design part 5.1): a quiet button that opens the row, "1 row inside", "3 rows
+   *  inside". The count carries `AUTHOR_TEXT_ATTRIBUTE`, and the words agree with it. */
+  folded_row: "row inside",
+  folded_rows: "rows inside",
   /** Draws one branch of the outline at a time, the Contents pane's current one, by zooming the
    *  outline to it; pressed again, the whole outline (R14). */
   focus_branch: "Focus branch",

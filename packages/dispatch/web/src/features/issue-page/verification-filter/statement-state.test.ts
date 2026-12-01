@@ -513,7 +513,7 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
   const tree = issueTree([regressed]);
   expect(placed(tree, "c-one")?.state).toBe("failed");
   expect(bodyStates(tree, [regressed])).toEqual(["failed"]);
-  // The check is open and unanswered, so the fold opens its statement down to it.
+  // Every level is drawn (design part 5.1), so the statement is open down to the check.
   const rows = treeRows(tree);
   expect(rows.find((row) => row.kind === "node" && row.node.id === statement)).toMatchObject({
     expanded: true,

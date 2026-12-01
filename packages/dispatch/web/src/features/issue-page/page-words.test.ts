@@ -358,8 +358,6 @@ test("what the page draws unasked holds no sentence about the page or about Disp
     }
   }
   expect(offenders).toEqual([]);
-  expect(CONTROL_LABELS.deeper_row).toBe("more row below");
-  expect(CONTROL_LABELS.deeper_rows).toBe("more rows below");
 });
 
 // What the page says in answer to the reader's own act - a refusal, a key's report, a failed
@@ -476,8 +474,8 @@ test("every gap line is one sentence that says what is absent", () => {
 test("no word the page declares is the model's word for a node", () => {
   expect(DECLARED_WORDS).not.toContain("node");
   expect(DECLARED_WORDS).not.toContain("nodes");
-  expect([CONTROL_LABELS.folded_row, CONTROL_LABELS.deeper_row].join(" ")).not.toMatch(/\brows\b/);
-  expect([CONTROL_LABELS.folded_rows, CONTROL_LABELS.deeper_rows].join(" ")).not.toMatch(/\brow\b/);
+  expect(CONTROL_LABELS.folded_row).not.toMatch(/\brows\b/);
+  expect(CONTROL_LABELS.folded_rows).not.toMatch(/\brow\b/);
 });
 
 // A state is told apart by its word, so no two states of a check share one, and no other word

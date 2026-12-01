@@ -301,7 +301,6 @@ function Page({
           artifacts={new Map()}
           context={new Set()}
           emptyLine="Nothing here."
-          filtering={false}
           focusReveal={false}
           holdsEscape={false}
           isClosed={place.closed === true}

@@ -1,5 +1,8 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 
+import { lineWordsRaw, type TreeNode } from "./issue-tree";
+import { CONTROL_LABELS, GLYPH_TOKENS, NODE_TYPE_NAMES, sentenceCase } from "./page-words";
+
 /**
  * The interface by which a view hands the heading line under the view row its groups
  * (`heading-line.tsx`, design part 5): where each group starts on the page and what the line says
@@ -64,10 +67,12 @@ function publishOffer(next: HeadingGroups | undefined): void {
   for (const listener of offerListeners) listener();
 }
 
-/** Hands the heading line `groups`, a view's groups, for as long as the caller is mounted.
- *  `groups` is held by identity, so the caller memoises it. */
-export function useOfferHeadings(groups: HeadingGroups): void {
+/** Hands the heading line `groups`, a view's groups, for as long as the caller is mounted, and
+ *  nothing while `groups` is undefined. `groups` is held by identity, so the caller memoises
+ *  it. */
+export function useOfferHeadings(groups: HeadingGroups | undefined): void {
   useLayoutEffect(() => {
+    if (groups === undefined) return;
     publishOffer(groups);
     return () => {
       if (offered === groups) publishOffer(undefined);
@@ -82,4 +87,28 @@ export function useOfferedHeadings(): HeadingGroups | undefined {
     () => offered,
     () => undefined
   );
+}
+
+/** Conversation's groups, its first-level nodes: the outline's rows of the first level. */
+const CONVERSATION_HEADS = `[role="tree"][aria-label="${CONTROL_LABELS.tree}"] [data-node-row][aria-level="1"]`;
+
+/** Conversation's groups (design part 5.1), which the outline offers (`IssueTree.tsx`): its
+ *  first-level nodes, `nodes`, whatever their kind, each named by its kind's shape and its first
+ *  line, or its kind's word where it has no words. */
+export function conversationHeadings(nodes: readonly TreeNode[]): HeadingGroups {
+  return {
+    heads: CONVERSATION_HEADS,
+    idOf: (head) => head.dataset.nodeId,
+    words: new Map(nodes.map((node): [string, HeadingWords] => [node.id, nodeWords(node)])),
+  };
+}
+
+/** A first-level node as the heading line names it: its kind's shape and its first line, or its
+ *  kind's word where it has no words. */
+function nodeWords(node: TreeNode): HeadingWords {
+  const words = lineWordsRaw(node);
+  const mark = { token: GLYPH_TOKENS.types[node.type] };
+  return words === ""
+    ? { counts: [], mark, pageWords: true, words: sentenceCase(NODE_TYPE_NAMES[node.type]) }
+    : { counts: [], mark, words };
 }

@@ -8,8 +8,7 @@ import type { TreeNode } from "./issue-tree";
 import { NODE_TYPE_NAMES, type NodeType, type Preset } from "./page-words";
 import { filterSignals, isFilter, presetView } from "./presets";
 import { parentLinkWords } from "./projection-fixture";
-import { type DrawnRow, NOTHING_OPENED, treeRows } from "./tree-fold";
-import { everythingOpened } from "./tree-keys";
+import { type DrawnRow, treeRows } from "./tree-fold";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -55,18 +54,16 @@ function statement(
   return node(id, "requirement", children, { statement: true, ...extra });
 }
 
-/** The ids of every row drawn, in reading order; a branch's own row reads as `more:<id>`. */
+/** The ids of every row drawn, in reading order. */
 function idsOf(rows: readonly DrawnRow[]): string[] {
-  return rows.map((row) => (row.kind === "deeper" ? `more:${row.of.id}` : row.node.id));
+  return rows.map((row) => row.node.id);
 }
 
-/** The rows the page draws for `preset` under `query`: a filtered view with every branch it kept
- *  open, which is the fold `IssueTree.tsx` draws, and the issue's own row dropped where the view
- *  draws none. Each row reads as its id and its depth. */
+/** The rows the page draws for `preset` under `query`: every branch of the view open, which is
+ *  the fold `IssueTree.tsx` draws, and the issue's own row dropped where the view draws none. */
 function drawn(root: TreeNode, preset: Preset, query = ""): string[] {
   const view = presetView(root, preset, query);
-  const fold = view.filtering ? everythingOpened(view.root) : NOTHING_OPENED;
-  const rows = treeRows(view.root, fold);
+  const rows = treeRows(view.root);
   return idsOf(view.rootRow ? rows : rows.slice(1));
 }
 
@@ -206,11 +203,7 @@ test("Decisions draws the asks and decisions, a decision under its ask and anoth
 test("a node the address names is drawn whatever the filter", () => {
   const root = issue();
   const view = presetView(root, "spec", "", new Set(["comment-1"]));
-  expect(idsOf(treeRows(view.root, everythingOpened(view.root))).slice(1)).toEqual([
-    "spec#b-r1",
-    "spec#b-r2",
-    "comment-1",
-  ]);
+  expect(idsOf(treeRows(view.root)).slice(1)).toEqual(["spec#b-r1", "spec#b-r2", "comment-1"]);
   // It is drawn and not counted: the count is the filter's own kind.
   expect(view.matches).toBe(2);
 });

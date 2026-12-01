@@ -2,14 +2,8 @@ import { expect, test } from "bun:test";
 
 import type { TreeNode } from "./issue-tree";
 import type { NodeType } from "./page-words";
-import { NARROW_LEVELS, NOTHING_OPENED, pathTo, treeRows } from "./tree-fold";
-import {
-  decisionBehind,
-  everythingOpened,
-  nextQuestion,
-  nodesInOrder,
-  rowKeyOf,
-} from "./tree-keys";
+import { NOTHING_OPENED, pathTo, treeRows } from "./tree-fold";
+import { decisionBehind, nextQuestion, nodesInOrder, rowKeyOf } from "./tree-keys";
 
 /**
  * What the tree's keyboard asks of the model, over a tree built by hand.
@@ -130,31 +124,12 @@ test("the decision behind a check is the one that informed the requirement it se
   expect(decisionBehind(root, "result-1")).toBeUndefined();
 });
 
-test("the last state of the cycle opens every branch of the tree", () => {
-  const opened = everythingOpened(issue());
-  expect(opened.branches.has("spec")).toBe(true);
-  expect(opened.deeper.has("spec")).toBe(true);
-  expect([...opened.branches]).toEqual([
-    "CORE-1",
-    "spec",
-    "spec#b-q1",
-    "spec#b-r1",
-    "spec#b-q2",
-    "spec#b-answered",
-    "decisions-md#b-d1",
-    "decisions-md#b-d2",
-  ]);
-});
-
 test("a row is told from another by the path from the root down to it", () => {
   const one = node("spec#b-r1", "requirement");
   expect(rowKeyOf({ kind: "node", level: 2, node: one, trail: ["CORE-1"] })).toBe(
     "CORE-1>spec#b-r1"
   );
   expect(rowKeyOf({ kind: "node", level: 1, node: one, trail: [] })).toBe("spec#b-r1");
-  expect(
-    rowKeyOf({ held: 3, kind: "deeper", level: 4, of: one, trail: ["CORE-1", "spec#b-r2"] })
-  ).toBe("deeper:CORE-1>spec#b-r2>spec#b-r1");
 });
 
 // R9: a check that serves two requirements is one node built under both (`issue-tree.ts`), so
@@ -171,21 +146,19 @@ test("a node drawn under two requirements gives every row below it a key of its 
     node("spec#b-r2", "requirement", [check()]),
   ]);
 
-  const open = treeRows(root, everythingOpened(root)).map(rowKeyOf);
+  const open = treeRows(root).map(rowKeyOf);
   expect(new Set(open).size).toBe(open.length);
   expect(open).toContain("CORE-1>spec#b-r1>verification-md#b-c1>res1");
   expect(open).toContain("CORE-1>spec#b-r2>verification-md#b-c1>res1");
-  // Nothing under either copy is open, so each arrives folded; opened by the reader, each
-  // copy's branch below the three drawn levels is its own row too.
-  const folded = treeRows(root, {
-    branches: new Set(["spec#b-r1", "spec#b-r2", "verification-md#b-c1", "res1"]),
-    closed: new Set(),
-    deeper: new Set(),
-  }).map(rowKeyOf);
+  // The reader's fold of the check folds both its rows, each still a row of its own.
+  const folded = treeRows(root, { closed: new Set(["verification-md#b-c1"]) }).map(rowKeyOf);
   expect(new Set(folded).size).toBe(folded.length);
-  expect(folded.filter((key) => key.startsWith("deeper:"))).toEqual([
-    "deeper:CORE-1>spec#b-r1>verification-md#b-c1>res1",
-    "deeper:CORE-1>spec#b-r2>verification-md#b-c1>res1",
+  expect(folded).toEqual([
+    "CORE-1",
+    "CORE-1>spec#b-r1",
+    "CORE-1>spec#b-r1>verification-md#b-c1",
+    "CORE-1>spec#b-r2",
+    "CORE-1>spec#b-r2>verification-md#b-c1",
   ]);
 });
 
@@ -199,26 +172,26 @@ test("a row keeps its key when the tree is drawn from the node a zoom is on", ()
   ]);
   const above = pathTo(root, "spec#b-r1") ?? [];
 
-  const whole = treeRows(root, everythingOpened(root)).map(rowKeyOf);
+  const whole = treeRows(root).map(rowKeyOf);
   const zoomed = treeRows(
     above.at(-1) ?? root,
-    everythingOpened(root),
+    NOTHING_OPENED,
     above.slice(0, -1).map((one) => one.id)
   ).map(rowKeyOf);
   expect(zoomed).toEqual(["CORE-1>spec#b-r1", "CORE-1>spec#b-r1>verification-md#b-c1"]);
   expect(whole).toEqual(["CORE-1", ...zoomed]);
 });
 
-// R9: below 1024 px the outline draws the frontier's paths whatever their depth, so one node
-// placed under two parents is reached both ways, and each of those rows carries the path it is
-// drawn under: two placements are two keys, never one key drawn twice.
-test("every row of a narrow drawing has a key of its own", () => {
+// R9: every level is drawn, so one node placed under two parents is reached both ways, and each
+// of those rows carries the path it is drawn under: two placements are two keys, never one key
+// drawn twice.
+test("every row of a node placed under two parents has a key of its own", () => {
   const under = node("spec#b-r1", "requirement", [
     node("spec#b-q1", "ask", [], { question: true, state: "open" }),
   ]);
   const root = node("CORE-1", "issue", [node("spec", "document", [under]), under]);
 
-  const keys = treeRows(root, NOTHING_OPENED, [], NARROW_LEVELS).map(rowKeyOf);
+  const keys = treeRows(root).map(rowKeyOf);
   expect(new Set(keys).size).toBe(keys.length);
   expect(keys).toEqual([
     "CORE-1",

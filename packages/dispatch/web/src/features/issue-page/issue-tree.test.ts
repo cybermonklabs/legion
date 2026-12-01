@@ -3318,11 +3318,12 @@ test("a check block outside the Verification document draws no state and is coun
     covered: true,
     state: "met",
   });
-  // Nothing under the statement is open, so the fold leaves it folded.
-  expect(treeRows(root).some((row) => row.kind === "node" && row.node.id === planned)).toBe(false);
-  expect(
-    treeRows(root).find((row) => row.kind === "node" && row.node.id === statement)
-  ).toMatchObject({ expanded: false });
+  // Every level is drawn (design part 5.1): the statement's row is open, and the plan's block
+  // under it is a row of its own, which draws no state.
+  const rows = treeRows(root);
+  expect(rows.find((row) => row.node.id === statement)).toMatchObject({ expanded: true });
+  expect(rows.find((row) => row.node.id === planned)?.node.state).toBeUndefined();
+  expect(rows.some((row) => row.node.id === planned)).toBe(true);
 });
 
 /** The state the page reads for the one check of a Verification document: what `payload`

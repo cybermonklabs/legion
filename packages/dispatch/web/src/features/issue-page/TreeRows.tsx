@@ -1,24 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import {
-  pageControlHeight,
-  pageControlHitArea,
-  pageGuideLineBg,
-  pageQuietText,
-} from "../../theme/classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { PointMark } from "./current-point";
 import { useDocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
-import { NodeRow } from "./NodeRow";
+import { isOwnTurn, NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
-import { authorText, pageChrome } from "./page-structure";
-import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
+import { authorKind, isReader } from "./page-words";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
@@ -26,10 +19,9 @@ import { nodeEditable } from "./useNodeEditing";
 /**
  * The rows of the issue's tree, drawn.
  *
- * It is the drawing alone: which rows there are is the fold's (`tree-fold.ts`), and what the
- * reader opened, pinned, focused and is editing in is `IssueTree.tsx`'s, which hands each row
- * what it is. A row below the levels the fold drew is one line saying how many nodes it holds
- * and opening them in place.
+ * It is the drawing alone: which rows there are is the fold's (`tree-fold.ts`), every level of
+ * them at every width, and what the reader folded, pinned, focused and is editing in is
+ * `IssueTree.tsx`'s, which hands each row what it is.
  */
 export function TreeRows({
   artifacts,
@@ -39,13 +31,13 @@ export function TreeRows({
   focused,
   isClosed,
   onFocus,
-  onOpenDeeper,
   onPin,
   onToggle,
   pinned,
   points,
   report,
   rows,
+  statementNumbers,
   tabStop,
   threads,
   unplaced,
@@ -65,7 +57,6 @@ export function TreeRows({
   focused: string | undefined;
   isClosed: boolean;
   onFocus: (row: string, node: TreeNode) => void;
-  onOpenDeeper: (id: string) => void;
   onPin: (row: string) => void;
   onToggle: (node: TreeNode, expanded: boolean | undefined) => void;
   /** The keys of the rows whose bodies the reader pinned open. */
@@ -77,6 +68,9 @@ export function TreeRows({
    *  which draws it (`NodeRow`'s `report`). */
   report?: { readonly line: string; readonly row: string | undefined };
   rows: readonly DrawnRow[];
+  /** Each statement of the issue by its address, with its number in the whole tree, by which a
+   *  row's line of other parents names it (`NodeRow`'s `statementNumbers`). */
+  statementNumbers?: ReadonlyMap<string, number>;
   /** The key of the row that is the tree's one tab stop. */
   tabStop: string | undefined;
   /** Each thread's newest write by the node that draws it (`threadMarks`). */
@@ -100,23 +94,20 @@ export function TreeRows({
   // What each document's room last admitted the page to, read once for every row: a row of a
   // document its room admitted read-only takes no typing (`nodeEditable`).
   const admissions = useDocumentAdmissions();
+  // How many of the reader's own rows stand on the path down to the row at each level, the last
+  // row drawn at that level's own included: the rows are in reading order, so the last row drawn
+  // a level up is a row's parent (`NodeRow`'s `ownAbove`).
+  const ownThrough: number[] = [];
   return (
     <>
       {rows.map((row) => {
         const key = rowKeyOf(row);
-        if (row.kind === "deeper") {
-          return (
-            <BranchMore
-              held={row.held}
-              key={key}
-              level={row.level}
-              onOpen={() => onOpenDeeper(row.of.id)}
-            />
-          );
-        }
         const place = documentOfNode(row.node.id, artifacts);
         const mark = threads.get(row.node.id);
         const current = points.get(key);
+        const ownAbove = ownThrough[row.level - 1] ?? 0;
+        const readerWrote = isReader(row.node.author, reader);
+        ownThrough[row.level] = ownAbove + (isOwnTurn(readerWrote, row.node) ? 1 : 0);
         return (
           <NodeRow
             {...(row.node.answer === undefined
@@ -125,7 +116,7 @@ export function TreeRows({
             author={{
               kind: authorKind(row.node.author),
               name: agentText.author(row.node.author),
-              reader: isReader(row.node.author, reader),
+              reader: readerWrote,
             }}
             body={
               focused === key ||
@@ -149,11 +140,13 @@ export function TreeRows({
             onFocus={() => onFocus(key, row.node)}
             onPin={() => onPin(key)}
             onToggle={() => onToggle(row.node, row.expanded)}
+            ownAbove={ownAbove}
             ownAnswer={isReader(row.node.answer?.by, reader)}
             pinned={pinned.has(key)}
             placesItself={unplaced !== key}
             {...(report?.row === key ? { report: report.line } : {})}
             rowKey={key}
+            {...(statementNumbers === undefined ? {} : { statementNumbers })}
             tabStop={tabStop === key}
             {...(mark === undefined ? {} : { threadRead: mark })}
           />
@@ -182,56 +175,4 @@ const BODIES_TO_LEVEL = 2;
 /** Whether the cycle draws the body of a row at `level`, whatever the focus and the pins say. */
 function drawsBody(cycle: number, level: number): boolean {
   return cycle === EVERYTHING || (cycle === 1 && level <= BODIES_TO_LEVEL);
-}
-
-/** The one row a branch below the drawn levels folds to: how many rows it holds, in words
- *  that agree with the count, and the control that opens them in place, at the level its nodes
- *  would stand at and under the guides of the levels above it, its words where a row's words
- *  start (`NODE_ROW_LAYOUT`'s bullet column and gap). The control is the page's (design part 4):
- *  its control height, and its hit area by touch. */
-function BranchMore({
-  held,
-  level,
-  onOpen,
-}: {
-  held: number;
-  level: number;
-  onOpen: () => void;
-}): ReactNode {
-  const depth = level - 1;
-  return (
-    <div
-      aria-level={level}
-      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] any-pointer-coarse:pl-[calc(var(--row-depth)*23px+44px)] max-[761px]:any-pointer-coarse:pl-[calc(var(--row-depth)*17px+42px)] ${pageQuietText}`}
-      data-branch-more=""
-      role="treeitem"
-      style={{ "--row-depth": depth } as CSSProperties}
-      tabIndex={-1}
-    >
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] any-pointer-coarse:left-[calc(var(--guide)*23px+18px)] max-[761px]:any-pointer-coarse:left-[calc(var(--guide)*17px+18px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
-      <button
-        className={`inline-flex items-center font-medium underline decoration-page-hair underline-offset-[3px] ${pageControlHeight} ${pageControlHitArea}`}
-        onClick={onOpen}
-        tabIndex={-1}
-        type="button"
-        {...pageChrome}
-      >
-        {/* One run of text: the control is a flex box, which would lay the count's own span
-            and the words after it out as two boxes side by side, the space that opens the words
-            dropped at the start of theirs, and the line read "21more rows below". */}
-        <span>
-          <span {...authorText}>{held}</span>{" "}
-          {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}
-        </span>
-      </button>
-    </div>
-  );
 }

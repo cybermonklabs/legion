@@ -134,21 +134,24 @@ const MARKS: readonly {
   { glyph: GLYPH_TOKENS.states.check.failed, mark: "failing", tone: pageFailedText },
 ];
 
-/** The pixels a line of the list spends beside its words: its side margins and right padding,
- *  the 6 px it starts at and 16 px a level for six levels at most (design part 3.2), the fold
- *  mark's 16, the kind's dot of 7, and the 7 px gaps between them; and after the words the
- *  waiting dot's 8 and each mark's 12 px shape, the 2 px between it and its count, and the 6 px
- *  between marks (the prototype's `.cnts`). */
+/** The pixels a line of the list spends beside its words (design parts 3.2 and 4), each on the
+ *  page's spacing scale: its 4 px side margins, which keep the line, a control, 4 px inside the
+ *  scroller's edge, its 4 px right padding, the 4 px it starts at and 16 px a level for six
+ *  levels at most; the fold mark's 16 and the kind's mark's 16, and the 4 px gaps between the
+ *  line's parts; and after the words the waiting dot's 8 and each mark's 12 px shape, the 2 px
+ *  between it and its count, and the 6 px between marks (the prototype's `.cnts`). So at 280 px
+ *  an entry of the first level keeps 227 px of the pane's 279 inside its border for its words,
+ *  the 200 px of about 30 characters that part 3.2 asks for, with room for a scrollbar. */
 const ROW = {
-  dot: 7,
-  gap: 7,
+  gap: 4,
   indent: 16,
-  inset: 6,
-  margins: 12,
+  inset: 4,
+  kind: 16,
+  margins: 8,
   markGap: 6,
   markGlyph: 12,
   markInner: 2,
-  paddingRight: 6,
+  paddingRight: 4,
   twisty: 16,
   waiting: 8,
 };
@@ -540,7 +543,7 @@ export function ContentsList({
             ? undefined
             : oneLineCut({
                 after: 0,
-                before: ROW.twisty + ROW.gap + ROW.dot + ROW.gap + after,
+                before: ROW.twisty + ROW.gap + ROW.kind + ROW.gap + after,
                 room: box.width - ROW.margins - ROW.paddingRight - indent,
                 text: words,
                 widthOf: (text) =>
@@ -644,9 +647,9 @@ export function ContentsList({
               aria-expanded={holds ? !folded.has(node.id) : undefined}
               aria-level={depth + 1}
               aria-selected={isCurrent}
-              className={`relative mx-1.5 flex ${pageListLine} ${
-                under ? "flex-wrap gap-x-[7px]" : "gap-[7px]"
-              } cursor-pointer items-center rounded-md pr-1.5 text-sm leading-5 whitespace-nowrap select-none ${focusVisibleRing} ${
+              className={`relative mx-1 flex ${pageListLine} ${
+                under ? "flex-wrap gap-x-1" : "gap-1"
+              } cursor-pointer items-center rounded-md pr-1 text-sm leading-5 whitespace-nowrap select-none ${focusVisibleRing} ${
                 isCurrent
                   ? `font-semibold shadow-[inset_2px_0_0_var(--color-page-ink)] ${pageMarkBg} ${pageInkText}`
                   : pageInkText
@@ -672,12 +675,14 @@ export function ContentsList({
                 />
               ))}
               {holds ? (
-                // The entry's own fold mark, directly left of its words, 16 px square. The whole
+                // The entry's own fold mark, directly left of its words, 16 px wide. The whole
                 // line is the target a hit area would be, so the control draws none and takes
-                // no tab stop: the arrow keys fold and unfold (design part 4).
+                // no tab stop: the arrow keys fold and unfold (design part 4). It is the page's
+                // control height, which takes it out of the 44 px floor below 1280 px, where a
+                // 44 px box took 28 px of the entry's words and made the line 44 px tall.
                 <button
                   aria-label={folded.has(node.id) ? CONTROL_LABELS.unfold : CONTROL_LABELS.fold}
-                  className={`inline-flex size-4 shrink-0 items-center justify-center ${pageQuietText}`}
+                  className={`inline-flex w-4 shrink-0 items-center justify-center ${pageControlHeight} ${pageQuietText}`}
                   onClick={(event) => {
                     event.stopPropagation();
                     fold(node.id, !folded.has(node.id));
@@ -690,12 +695,17 @@ export function ContentsList({
               ) : (
                 <span aria-hidden="true" className="size-4 shrink-0" />
               )}
+              {/* The kind's mark: its dot in a 16 px box, the page's one mark size. */}
               <span
                 aria-hidden="true"
-                className={`inline-block size-[7px] shrink-0 rounded-full ${
-                  node.type === "ask" ? pageQuestionBg : pagePersonBg
-                }`}
-              />
+                className="inline-flex size-4 shrink-0 items-center justify-center"
+              >
+                <i
+                  className={`size-[7px] rounded-full ${
+                    node.type === "ask" ? pageQuestionBg : pagePersonBg
+                  }`}
+                />
+              </span>
               <span className="sr-only" {...pageChrome}>
                 {sentenceCase(NODE_TYPE_NAMES[node.type])}
               </span>

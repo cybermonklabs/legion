@@ -1,7 +1,5 @@
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
 
-import { primarySpec } from "../../api/issue-cache";
 import {
   focusVisibleRing,
   pageControlHeight,
@@ -14,23 +12,14 @@ import {
 import { OUTLINE_CONTROL_ATTRIBUTE, PAGE_INSET, PANE_WIDTHS, usePane } from "./contents-frame";
 import { entryAtOrBefore } from "./current-point";
 import { drawnLine, firstLineOf } from "./first-line";
-import { type HeadingGroups, type HeadingWords, useOfferedHeadings } from "./heading-groups";
-import { issueAddress } from "./issue-address";
-import { lineWordsRaw, type TreeNode } from "./issue-tree";
+import { useOfferedHeadings } from "./heading-groups";
+import type { TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
 import { oneLineCut, referenceStandIns, useIssueNames, useOneLineBox } from "./one-line";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, pageChrome } from "./page-structure";
-import {
-  CONTROL_LABELS,
-  GLYPH_TOKENS,
-  NODE_TYPE_NAMES,
-  sentenceCase,
-  VERIFICATION_WORDS,
-} from "./page-words";
-import { presetView } from "./presets";
+import { VERIFICATION_WORDS } from "./page-words";
 import type { SlotProps } from "./slot-props";
-import { specSummary } from "./spec-summary";
 import {
   type FilterShown,
   FilterShownWords,
@@ -49,9 +38,9 @@ import {
  * sheet at it (`bringEntry`).
  *
  * Each view gives it its groups (`useOfferHeadings`, `HeadingGroups`): Spec its statements,
- * Verification its statements' groups and the checks that serve none, Decisions its parts; and
- * Conversation its first-level nodes, which the line reads off the outline the page draws
- * (`useConversationHeadings`). The later view tasks give it the groups they draw.
+ * Verification its statements' groups and the checks that serve none, Decisions its parts, and
+ * Conversation its first-level nodes, which the outline offers (`IssueTree.tsx`,
+ * `conversationHeadings`). The later view tasks give it the groups they draw.
  */
 
 /** The group the heading line names now, and how far it is pushed up under the view row. */
@@ -111,45 +100,6 @@ export function headingAt({
 
 /** What holds group heads that are no part of the content column: the Contents pane. */
 const NOT_THE_COLUMN = '[data-testid="issue-contents"]';
-
-/** Conversation's groups, its first-level nodes: the outline's rows of the first level. */
-const CONVERSATION_HEADS = `[role="tree"][aria-label="${CONTROL_LABELS.tree}"] [data-node-row][aria-level="1"]`;
-
-/** Conversation's groups (design part 5.1): the first-level nodes of the outline the page draws
- *  under it, as the Conversation view leaves the tree with the words filter, each named by its
- *  kind's shape and its first line, or its kind's word where it has no words. Undefined where
- *  Conversation is not on (`on`). */
-function useConversationHeadings(
-  { issue, route }: SlotProps,
-  on: boolean
-): HeadingGroups | undefined {
-  const { hash, search } = useLocation();
-  const specSlug = primarySpec(issue)?.slug ?? "";
-  const { filter } = issueAddress(route, search, hash, specSlug);
-  const { root } = useOutlineReads(issue);
-  return useMemo(() => {
-    if (!on) return undefined;
-    const summary = specSummary(root, specSlug);
-    const view = presetView(root, "conversation", filter, undefined, summary?.id).root;
-    return {
-      heads: CONVERSATION_HEADS,
-      idOf: (head) => head.dataset.nodeId,
-      words: new Map(
-        view.children.map((node): [string, HeadingWords] => [node.id, nodeWords(node)])
-      ),
-    };
-  }, [filter, on, root, specSlug]);
-}
-
-/** A first-level node as the heading line names it: its kind's shape and its first line, or its
- *  kind's word where it has no words. */
-function nodeWords(node: TreeNode): HeadingWords {
-  const words = lineWordsRaw(node);
-  const mark = { token: GLYPH_TOKENS.types[node.type] };
-  return words === ""
-    ? { counts: [], mark, pageWords: true, words: sentenceCase(NODE_TYPE_NAMES[node.type]) }
-    : { counts: [], mark, words };
-}
 
 /** How many frames the press waits for the Outline sheet to open and take the focus before it
  *  brings the entry into its view. */
@@ -233,13 +183,9 @@ function shownText(shown: FilterShown): string {
  * (`headingAt`), read again on every scroll, every resize and every change of the page's rows.
  */
 export function HeadingLine(props: SlotProps): ReactNode {
-  const { issue, route } = props;
-  const { hash, search } = useLocation();
-  const { preset } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const { issue } = props;
   const { root } = useOutlineReads(issue);
-  const conversation = useConversationHeadings(props, preset === "conversation");
-  const views = useOfferedHeadings();
-  const groups = preset === "conversation" ? conversation : views;
+  const groups = useOfferedHeadings();
   const shown = filterShown(useOfferedFilter(), useStateOn());
   const pane = usePane();
   const lineNames = useIssueNames(issue.key);

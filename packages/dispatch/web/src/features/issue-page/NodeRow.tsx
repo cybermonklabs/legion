@@ -1,6 +1,7 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type CSSProperties,
+  Fragment,
   type ReactNode,
   type RefObject,
   useLayoutEffect,
@@ -13,11 +14,11 @@ import { Link } from "react-router-dom";
 import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
+  pageControlGap,
   pageControlHeight,
   pageControlHitArea,
   pageFailedText,
   pageFocusedRow,
-  pageFoldedHalo,
   pageGuideLineBg,
   pageInkText,
   pageKindBullet,
@@ -25,9 +26,7 @@ import {
   pageMutedText,
   pageOwnWordsRule,
   pagePathRing,
-  pagePathRingFolded,
   pagePointRing,
-  pagePointRingFolded,
   pageQuietText,
   pageRowAct,
   pageRowActs,
@@ -51,6 +50,7 @@ import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
+import { FoldMark } from "./IssueContents";
 import { bringOnScreen, CLEARANCE, FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
@@ -77,7 +77,9 @@ import {
   nodeStateWord,
 } from "./page-words";
 import { RowText, useOutOfTabOrder } from "./RowText";
+import { abortOnReaderAct } from "./reader-acts";
 import { titleReading } from "./statement-rules";
+import { indentOf } from "./tree-fold";
 
 /**
  * One row of the issue's outline, and the body it opens on focus (R1, R6, R9, R34, and the
@@ -136,11 +138,13 @@ export function NodeRow({
   onFocus,
   onPin,
   onToggle,
+  ownAbove = 0,
   ownAnswer,
   pinned,
   placesItself,
   report,
   rowKey,
+  statementNumbers,
   tabStop,
   tabStops = false,
   threadRead,
@@ -192,6 +196,11 @@ export function NodeRow({
   onFocus: () => void;
   onPin: () => void;
   onToggle: () => void;
+  /** How many rows on the path down to this one draw the reader's own words, each on R34's
+   *  second left edge (`pageOwnWordsRule`'s 10 px): the row stands that much further right, so
+   *  its words start one indent right of its parent's words, as every child's do (dispatch://
+   *  INFRA-6968's design part 5.1). None unless the tree passes it. */
+  ownAbove?: number;
   /** Whether the answer this ask carries is the reader's own, which carries the ink rule. */
   ownAnswer: boolean;
   pinned: boolean;
@@ -208,6 +217,10 @@ export function NodeRow({
   /** What tells this row from every other, including another placement of the same node
    *  (`rowKeyOf`): the row the caret was taken from is found by it (`useNodeEditing.ts`). */
   rowKey: string;
+  /** Each statement of the issue by its address, with its number in the whole tree
+   *  (`spec-index.ts`'s `statementNumbers`): the row's line of other parents names a statement
+   *  by its number, as Spec draws it. Without it each is named as a chip. */
+  statementNumbers?: ReadonlyMap<string, number>;
   /** Whether this row is the tree's one tab stop: the focused row, or the tree's first row
    *  before the reader has touched it. */
   tabStop: boolean;
@@ -225,9 +238,7 @@ export function NodeRow({
   // A comment or a message its author deleted keeps its row, and draws the deleted line where
   // its words stood (INFRA-1523, R3).
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
-  // The reader's own words: a turn a person wrote who is the reader (R34). An ask, a block or a
-  // decision is not a turn, so its words are never the reader's here, whoever asked it.
-  const own = author.reader && (node.type === "comment" || node.type === "message");
+  const own = isOwnTurn(author.reader, node);
   const tone = context ? "context" : toneOf(node, author.kind);
   // A folded branch draws one line and its count (R1); its focus draws its words whole.
   const collapsed = expanded === false;
@@ -235,15 +246,30 @@ export function NodeRow({
 
   const press = useRowOnScreen(row, focused, BELOW_WHAT_STAYS, placesItself);
 
-  const depth = level - 1;
-  // How many nodes a folded branch holds: on its one line, and after its words once its focus
-  // or its pin draws them whole, so the reader still knows what the fold hides (R1).
+  const depth = indentOf(level);
+  // How many nodes a folded branch holds: a quiet button at the end of its one line, and after
+  // its words once its focus or its pin draws them whole, which opens the row (design part 5.1):
+  // "3 rows inside". It is the page's control, 28 px tall with a mouse and 36 px by touch with
+  // its 44 px hit area, and gives back above and below what it is taller than the words' 24 px
+  // line, so the line does not grow.
   const count =
     folded === undefined ? null : (
-      <span className="whitespace-nowrap" data-node-count="" {...pageChrome}>
-        <span {...authorText}>{folded.toLocaleString()}</span>{" "}
-        {folded === 1 ? CONTROL_LABELS.folded_row : CONTROL_LABELS.folded_rows}
-      </span>
+      <button
+        className={`-my-0.5 inline-flex items-center font-medium whitespace-nowrap underline decoration-page-hair underline-offset-[3px] any-pointer-coarse:-my-1.5 ${pageControlHeight} ${pageControlHitArea} ${pageQuietText}`}
+        data-node-count=""
+        onClick={onToggle}
+        onMouseDown={(event) => event.preventDefault()}
+        tabIndex={tabStops ? undefined : -1}
+        type="button"
+        {...pageChrome}
+      >
+        {/* One run of text: the control is a flex box, which would lay the count's own span
+            and the words after it out as two boxes side by side. */}
+        <span>
+          <span {...authorText}>{folded.toLocaleString()}</span>{" "}
+          {folded === 1 ? CONTROL_LABELS.folded_row : CONTROL_LABELS.folded_rows}
+        </span>
+      </button>
     );
   const edges = node.alsoUnder.length > 0 || node.chips.length > 0 || node.gaps.length > 0;
   // The node's ties, its gap words and a focused branch's count, at the end of its words, on
@@ -256,7 +282,9 @@ export function NodeRow({
         data-node-trail=""
       >
         {count}
-        {edges ? <NodeEdges node={node} tabStops={tabStops} /> : null}
+        {edges ? (
+          <NodeEdges node={node} statementNumbers={statementNumbers} tabStops={tabStops} />
+        ) : null}
       </span>
     );
   const trailInWords = editing === undefined;
@@ -267,7 +295,15 @@ export function NodeRow({
       aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      // The row's indent (design part 5.1): 16 px a level in an outline column under 480 px and
+      // 24 px from 480 px (`--row-step`, read off the tree's own width, `IssueTree.tsx`'s
+      // container), six levels at most (`indentOf`), and the 10 px of R34's second left edge for
+      // each of the reader's own rows above it (`ownAbove`). Under each row 4 px with a mouse, so
+      // its last line stands 8 px above the next row's first; and by touch 8 px under its box,
+      // whose first line its card centres in 36 px (below), so two rows' 36 px fold controls
+      // stand 8 px apart and their 44 px hit areas meet and do not overlap (design part 4). A
+      // row of the first level stands 8 px further down, but the tree's first.
+      className={`relative min-w-0 pb-1 pl-[calc(var(--row-depth)*var(--row-step)+var(--own-above)*10px)] outline-none [--row-step:16px] any-pointer-coarse:pb-2 @min-[480px]:[--row-step:24px] ${level === 1 ? "mt-2 first:mt-0" : ""}`}
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -281,29 +317,33 @@ export function NodeRow({
       onPointerDown={press}
       ref={row}
       role="treeitem"
-      style={{ "--row-depth": depth } as CSSProperties}
+      style={{ "--own-above": ownAbove, "--row-depth": depth } as CSSProperties}
       tabIndex={tabStop ? 0 : -1}
       // A dialog opened from one of the row's acts, which go as the row loses the focus to it,
       // gives the focus back to the row as it closes (decision 396).
       {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
     >
-      {/* One faint guide per level above the row, each at the middle of that level's bullet
-          (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
-          wide on a phone; by touch 18 px in, the middle of the bullet's 36 px column). The rows
-          stand one under another, so a level's guides join into one line down its whole
-          branch. */}
+      {/* One faint guide per level above the row, each at the middle of that level's bullet,
+          one indent apart (`--row-step`), 9 px into a level of an 18 px bullet column, 8 px into
+          one of 16 px on a phone, and by touch 18 px in, the middle of the bullet's 36 px
+          column. The rows stand one under another, the space under each inside it, so a
+          level's guides join into one line down its whole branch. */}
       {Array.from({ length: depth }, (_unused, guide) => (
         <span
           aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] any-pointer-coarse:left-[calc(var(--guide)*23px+18px)] max-[761px]:any-pointer-coarse:left-[calc(var(--guide)*17px+18px)] ${pageGuideLineBg}`}
+          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*var(--row-step)+9px)] max-[761px]:left-[calc(var(--guide)*var(--row-step)+8px)] any-pointer-coarse:left-[calc(var(--guide)*var(--row-step)+18px)] max-[761px]:any-pointer-coarse:left-[calc(var(--guide)*var(--row-step)+18px)] ${pageGuideLineBg}`}
           // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
           key={guide}
           style={{ "--guide": guide } as CSSProperties}
         />
       ))}
-      <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
+      {/* By touch the card takes 6 px above and below its first line, so a row of one line is
+          36 px tall, its fold control's box (`NODE_ROW_LAYOUT.foldControl`). */}
+      <div
+        className={`${NODE_ROW_LAYOUT.box} any-pointer-coarse:py-1.5 ${focused ? pageFocusedRow : ""}`}
+        data-node-card=""
+      >
         <Bullet
-          collapsed={collapsed}
           current={current}
           expanded={expanded}
           foldable={foldable}
@@ -472,9 +512,14 @@ export const NODE_ROW_LAYOUT = {
  * Brings the focused row inside the viewport and clear of the sticky identity block after every
  * move, by the one rule the whole page places a target with (R9, `identity-block.ts`), then below
  * everything else that stays at the top of the screen above the rows (`belowWhatStays`); and
- * again whenever the row grows under it: a body draws more once it is open - the editor a
- * reader puts the caret in arrives on the row's stage after the row has the focus
- * (`document-stage.tsx`) - and the text would otherwise push its foot off the screen.
+ * again whenever the row grows under it, until the reader's first act since it took the focus: a
+ * body draws more once it is open - the editor a reader puts the caret in arrives on the row's
+ * stage after the row has the focus (`document-stage.tsx`) - and the text would otherwise push
+ * its foot off the screen. From the reader's first scroll, wheel, touch or key on
+ * (`READER_ACTS`), the row grows where it stands: the page stays where the reader put it, and
+ * does not move back to the row the page landed them on as another session's words change its
+ * size (dispatch://INFRA-6968's design parts 3.3 and 5.1, survey C1). A move to another row is
+ * placed again, as that row takes the focus.
  *
  * Except while a press inside the row is held. A press on an unfocused row focuses it on
  * mousedown, before the press ends, and a scroll then moves what the pointer went down on: the
@@ -548,9 +593,11 @@ export function useRowOnScreen(
     element.addEventListener("focusin", clear);
     const grown = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
     grown?.observe(element);
+    const acted = abortOnReaderAct(() => grown?.disconnect());
     return () => {
       element.removeEventListener("focusin", clear);
       grown?.disconnect();
+      acted.abort();
     };
   }, [below, focused, row]);
   return press;
@@ -634,6 +681,14 @@ function clearOfHeldActs(row: HTMLElement, control: HTMLElement): void {
  *  kind"). Every other kind is a typed node, and its tag names it. */
 export const UNTYPED: Readonly<Partial<Record<NodeType, true>>> = { comment: true, message: true };
 
+/** Whether a row draws the reader's own words, on R34's second left edge with its ink rule
+ *  (`pageOwnWordsRule`): a turn a person wrote who is the reader, `reader`. An ask, a block or a
+ *  decision is not a turn, so its words are never the reader's here, whoever asked it. The rows
+ *  under such a row stand as much further right (`NodeRow`'s `ownAbove`). */
+export function isOwnTurn(reader: boolean, node: Pick<TreeNode, "type">): boolean {
+  return reader && (node.type === "comment" || node.type === "message");
+}
+
 /** A node's colour, as `pageKindBullet` and `pageKindTag` name them, by what it is and, for a
  *  turn, by who wrote it: a person's words are the ink, an agent's the quiet grey. */
 export type Tone = keyof typeof pageKindBullet;
@@ -680,21 +735,21 @@ function stateTone(node: TreeNode): keyof typeof pageStateText {
 }
 
 /**
- * The bullet: a 7 px dot in the node's colour in an 18 px column (the prototype's `.bul`), and
- * the node's fold control where it holds nodes, named by what pressing it does. A folded
- * branch's dot keeps a halo, as the prototype's `.card.collapsed` does, beside the count of what
- * it holds. Out of the tab order, as every control inside a row is (R9), unless `tabStops` holds.
- * A press leaves the focus where it is, as 'more', an option and the acts do: focusing the row
+ * The bullet: a 7 px dot in the node's colour in an 18 px column (the prototype's `.bul`), and,
+ * where the node holds nodes, its fold control in the bullet's box instead: a chevron in the
+ * node's colour that says whether the row is open, pointing down while it is and right while it
+ * is folded (dispatch://INFRA-6968's design part 5.1, survey C3), named by what pressing it
+ * does. Out of the tab order, as every control inside a row is (R9), unless `tabStops` holds. A
+ * press leaves the focus where it is, as 'more', an option and the acts do: focusing the row
  * would open its body, and a folded row with its body open draws its words whole, not the one
  * line the fold is for (R1). The fold control's box is the page's control height, 28 px with a
  * mouse and 36 px by touch, with its 44 px hit area by touch (`NODE_ROW_LAYOUT.foldControl`).
  *
- * A row that carries the conversation's current point rings the dot (R12, `pointRing`): quietly
- * on the point's own row, lighter on each row above it on its path while its own row is folded
- * away. The ring is drawn, never a control, and moves no focus.
+ * A row that carries the conversation's current point rings its dot or its chevron (R12,
+ * `pointRing`): quietly on the point's own row, lighter on each row above it on its path while
+ * its own row is folded away. The ring is drawn, never a control, and moves no focus.
  */
 function Bullet({
-  collapsed,
   current,
   expanded,
   foldable,
@@ -702,7 +757,6 @@ function Bullet({
   tabStops,
   tone,
 }: {
-  collapsed: boolean;
   current?: PointMark;
   expanded?: boolean;
   foldable: boolean;
@@ -710,23 +764,14 @@ function Bullet({
   tabStops: boolean;
   tone: Tone;
 }): ReactNode {
-  const dot = (
-    <i
-      aria-hidden="true"
-      className={`block size-[7px] rounded-full ${pageKindBullet[tone]} ${collapsed ? pageFoldedHalo : ""} ${pointRing(current, collapsed)}`}
-    />
-  );
-  if (!foldable) {
+  const ring = pointRing(current);
+  if (!foldable || expanded === undefined) {
     return (
       <span className={NODE_ROW_LAYOUT.bullet} data-node-bullet="">
-        {dot}
-      </span>
-    );
-  }
-  if (expanded === undefined) {
-    return (
-      <span className={NODE_ROW_LAYOUT.bullet} data-node-bullet="">
-        {dot}
+        <i
+          aria-hidden="true"
+          className={`block size-[7px] rounded-full ${pageKindBullet[tone]} ${ring}`}
+        />
       </span>
     );
   }
@@ -741,17 +786,19 @@ function Bullet({
       tabIndex={tabStops ? undefined : -1}
       type="button"
     >
-      {dot}
+      <i aria-hidden="true" className={`inline-flex rounded-full ${pageKindTag[tone]} ${ring}`}>
+        <FoldMark open={expanded} />
+      </i>
     </button>
   );
 }
 
-/** The ring on the bullet's dot of a row that carries the conversation's current point (R12): the
- *  quiet ring on the point's own row and the lighter one on a row above it on its path, each set
- *  outside the halo on a folded branch's dot; nothing on every other row. */
-function pointRing(current: PointMark | undefined, collapsed: boolean): string {
-  if (current === "here") return collapsed ? pagePointRingFolded : pagePointRing;
-  if (current === "path") return collapsed ? pagePathRingFolded : pagePathRing;
+/** The ring on the bullet's dot or chevron of a row that carries the conversation's current
+ *  point (R12): the quiet ring on the point's own row and the lighter one on a row above it on
+ *  its path; nothing on every other row. */
+function pointRing(current: PointMark | undefined): string {
+  if (current === "here") return pagePointRing;
+  if (current === "path") return pagePathRing;
   return "";
 }
 
@@ -940,7 +987,11 @@ export function NodeOptions({
   const picks =
     writer?.answer !== undefined && writer.answer.nodeId === node.id ? writer.answer.selected : [];
   return (
-    <ul className="my-0.5 text-sm leading-[21px]" data-node-options="" ref={list}>
+    <ul
+      className={`my-0.5 text-sm leading-[21px] ${answering ? `flex flex-col ${pageControlGap}` : ""}`}
+      data-node-options=""
+      ref={list}
+    >
       {(node.options ?? []).map((option) => {
         const picked = chosen.has(option.label);
         const words = (
@@ -998,10 +1049,14 @@ export function NodeOptions({
               // opens its body, whose options' own words push every option below one that has
               // them down, and the press would end on another option or on none. Once the press
               // has picked, the focus goes to the row, which opens it: one press picks the option
-              // and opens the row it is drawn on (decision 120).
+              // and opens the row it is drawn on (decision 120). An option is a control of the
+              // page (dispatch://INFRA-6968's design part 4): its one line of 21 px is 28 px tall
+              // with a mouse and 36 px by touch, by its padding, which `dispatch-inline-link`'s
+              // 6 px gives way to; its words may wrap, and it grows with them; and by touch its
+              // hit area is 44 px, 8 px from the next option's box (`NodeOptions`' list).
               <button
                 aria-pressed={picks.includes(option.label)}
-                className={`dispatch-inline-link ${pageRowOption} ${
+                className={`dispatch-inline-link py-[3.5px]! any-pointer-coarse:py-[7.5px]! ${pageControlHitArea} ${pageRowOption} ${
                   node.waiting ? pageStateText.waiting : pageQuietText
                 }`}
                 data-pick-option={option.label}
@@ -1108,7 +1163,7 @@ export function RowActs({
     <p className={`${pageRowActs} ${STICKY_ROW_ACTS}`} data-row-acts="">
       {acts.map(({ act, label, run }) => (
         <button
-          className={`dispatch-inline-link ${pageRowAct}`}
+          className={ROW_ACT}
           data-row-act={act}
           key={act}
           onClick={run}
@@ -1122,7 +1177,7 @@ export function RowActs({
       ))}
       {reference === undefined ? null : (
         <button
-          className={`dispatch-inline-link ${pageRowAct}`}
+          className={ROW_ACT}
           data-row-copy=""
           onClick={() => copy(reference)}
           onMouseDown={(event) => event.preventDefault()}
@@ -1145,6 +1200,11 @@ export function RowActs({
     </p>
   );
 }
+
+/** A control on the focused row's line of acts (Reply, Answer, Change answer, Copy reference)
+ *  and Keep open under its body: the page's control (dispatch://INFRA-6968's design part 4), 28 px
+ *  tall with a mouse and 36 px by touch, with its 44 px hit area by touch. */
+const ROW_ACT = `inline-flex items-center ${pageControlHeight} ${pageControlHitArea} ${pageRowAct}`;
 
 /**
  * A person's answer to an ask, which is part of the ask and no node of its own
@@ -1251,14 +1311,19 @@ function AnswerChoices({
 }
 
 /** Every edge of the node that is not the spine, and every gap on it, at the end of its words
- *  (the prototype's `.trail`): the chips naming what it also sits under and what it points at,
- *  each with the page's word for its tie where the model gives one, and the one word each gap is
- *  known by, which its body says in full (R4, R10, ruling 5). */
+ *  (the prototype's `.trail`): its other parents as one line of links that wraps, "Also under"
+ *  and each of them, a statement by its number (dispatch://INFRA-6968's design part 5.1, survey
+ *  C6); the chips naming what it points at, each with the page's word for its tie where the
+ *  model gives one; and the one word each gap is known by, which its body says in full (R4,
+ *  R10, ruling 5). */
 export function NodeEdges({
   node,
+  statementNumbers,
   tabStops = false,
 }: {
   node: TreeNode;
+  /** Each statement of the issue by its address, with its number (`NodeRow`'s). */
+  statementNumbers?: ReadonlyMap<string, number>;
   /** Whether a chip's link keeps its place in the tab order (`NodeRow`'s `tabStops`). */
   tabStops?: boolean;
 }): ReactNode {
@@ -1266,15 +1331,25 @@ export function NodeEdges({
   const issue = node.source?.issue;
   return (
     <>
-      {node.alsoUnder.map((chip) => (
-        <Chip
-          chip={chip}
-          issue={issue}
-          key={`also:${chip.ref}`}
-          label={CONTROL_LABELS.also_under}
-          tabStops={tabStops}
-        />
-      ))}
+      {node.alsoUnder.length === 0 ? null : (
+        <span className="min-w-0" data-other-parents="">
+          <span {...pageChrome}>{CONTROL_LABELS.also_under} </span>
+          {node.alsoUnder.map((chip, at) => {
+            const number = statementNumbers?.get(chip.ref);
+            return (
+              <Fragment key={chip.ref}>
+                {at === 0 ? null : <span {...pageChrome}>, </span>}
+                <Chip
+                  chip={chip}
+                  issue={issue}
+                  {...(number === undefined ? {} : { shortName: String(number) })}
+                  tabStops={tabStops}
+                />
+              </Fragment>
+            );
+          })}
+        </span>
+      )}
       {node.chips.map((chip) => (
         <Chip chip={chip} issue={issue} key={chip.ref} label={chip.label} tabStops={tabStops} />
       ))}
@@ -1325,11 +1400,15 @@ function Chip({
   chip,
   issue,
   label,
+  shortName,
   tabStops,
 }: {
   chip: NodeChip;
   issue: string | undefined;
   label?: string;
+  /** The page's own short name for the target, drawn in place of its name where the page has
+   *  one: a statement's number in a row's line of other parents (`NodeEdges`). */
+  shortName?: string;
   tabStops: boolean;
 }): ReactNode {
   // A chip names a node the page may not be drawing, and the old page's decision cards reached
@@ -1360,7 +1439,12 @@ function Chip({
   // The address as one text run, which the projection reads as the reference it is.
   const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
   const { reads, text } = usePlainHeadline(
-    ambiguous || gone || word !== undefined || blockLine || deletedLine !== undefined
+    ambiguous ||
+      gone ||
+      word !== undefined ||
+      blockLine ||
+      deletedLine !== undefined ||
+      shortName !== undefined
       ? undefined
       : address,
     undefined,
@@ -1377,7 +1461,7 @@ function Chip({
         : text !== undefined && named
           ? chipName(target, text.text)
           : "";
-  const words = ambiguous ? chip.ref : (word ?? name);
+  const words = shortName ?? (ambiguous ? chip.ref : (word ?? name));
   if (!gone && words === "") return reads;
   const href = chip.gone || target === undefined ? undefined : referenceHref(target);
   // A target's name is its author's words, but for the page's own in it: the deleted line's
@@ -1393,7 +1477,7 @@ function Chip({
       <EditedMark at={chip.editedAt} marks={pageChrome} />
     );
   const shown =
-    ambiguous || word !== undefined ? (
+    shortName !== undefined || ambiguous || word !== undefined ? (
       words
     ) : deletedLine !== undefined ? (
       <span className="italic" data-post-deleted="" {...pageChrome}>
@@ -1406,8 +1490,9 @@ function Chip({
         {mark}
       </>
     );
-  // The page's word for a document is the page's, and a target's own words are its author's.
-  const marks = word === undefined ? authorText : pageChrome;
+  // The page's word for a document and its number for a statement are the page's, and a
+  // target's own words are its author's.
+  const marks = word === undefined && shortName === undefined ? authorText : pageChrome;
   return (
     <span className="min-w-0 [overflow-wrap:anywhere]" data-node-chip="">
       {reads}
@@ -1424,9 +1509,12 @@ function Chip({
       ) : (
         // Out of the tab order, as every other control inside a row is, unless `tabStops` holds:
         // the tree is one tab stop and the row's own keys reach what it holds: `f` steps to a
-        // chip, and Enter on it follows the link (R9, WCAG 2.1.1, `useTreeKeymap.ts`).
+        // chip, and Enter on it follows the link (R9, WCAG 2.1.1, `useTreeKeymap.ts`). It is the
+        // page's control (dispatch://INFRA-6968's design part 4), 28 px tall with a mouse and 36
+        // px by touch with its 44 px hit area, and gives back above and below what it is taller
+        // than its 24 px line, so the line does not grow.
         <Link
-          className={`dispatch-inline-link font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] ${pageMutedText}`}
+          className={`-my-0.5 inline-flex items-center font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] any-pointer-coarse:-my-1.5 ${pageControlHeight} ${pageControlHitArea} ${pageMutedText}`}
           data-chip-name=""
           tabIndex={tabStops ? undefined : -1}
           to={href}
@@ -1548,7 +1636,7 @@ export function KeepOpen({
   return (
     <p>
       <button
-        className={`dispatch-inline-link text-xs leading-6 font-medium ${pageQuietText}`}
+        className={`inline-flex items-center text-xs font-medium ${pageControlHeight} ${pageControlHitArea} ${pageQuietText}`}
         onClick={onPin}
         // A press leaves the focus where it is, as the row's other press controls do: "Let
         // close" on a row that does not hold the focus would take it, close the body under the

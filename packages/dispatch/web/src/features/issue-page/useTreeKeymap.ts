@@ -8,7 +8,7 @@ import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, replyItemOf, takesAnswer } from "./outline-writer";
 import { KEY_REPORTS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { type DrawnRow, pathTo } from "./tree-fold";
+import type { DrawnRow } from "./tree-fold";
 import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
 
 /**
@@ -68,8 +68,6 @@ export interface TreeKeyboard {
   readonly onEditEnd: () => void;
   /** Opens or closes one branch. */
   readonly onFold: (id: string, open: boolean) => void;
-  /** Draws a branch that sits below the drawn levels where it stands. */
-  readonly onOpenDeeper: (id: string) => void;
   /** Keeps one row's body open, or lets it close. */
   readonly onPin: (row: string) => void;
   /** Says where a key could not go, which the tree draws at the row the key was pressed on, and
@@ -79,9 +77,6 @@ export interface TreeKeyboard {
   readonly onReveal: (id: string) => void;
   /** Roots the tree at one node; the issue's own id is the whole tree. */
   readonly onZoom: (id: string) => void;
-  /** Whether the tree is read one node at a time, which is how it is drawn below 1024 px
-   *  (`ZOOMED_TREE_QUERY`): there the arrows that would walk into a branch zoom into it instead. */
-  readonly oneNodeAtATime: boolean;
   /** Whether every read the tree is built from holds its answer (`slots/body.tsx`). Until then
    *  the next open question or the decision behind a row may be a node that has not arrived, so
    *  `q` and `w` with nowhere to go say nothing rather than an absence that may be false. */
@@ -91,8 +86,7 @@ export interface TreeKeyboard {
   /** The tree the preset left, which the keys that look past the drawn rows walk. */
   readonly root: TreeNode;
   /** The node the rows are drawn from where that is not the issue, and undefined where the
-   *  whole tree is drawn from the issue. Where the tree is read one node at a time it is never
-   *  undefined: there the issue's own id stands for the issue. */
+   *  whole tree is drawn from the issue. */
   readonly zoom: string | undefined;
   /** Where the reader writes, which `r` and `a` set to reply to the focused row and to answer
    *  the focused open question. It is provided wherever the page's writer provider stands above
@@ -101,8 +95,7 @@ export interface TreeKeyboard {
   readonly writer: OutlineWriter | undefined;
 }
 
-/** One row of the tree that stands for a node. The one row a deeper branch folds to stands for
- *  no node and takes no focus, so the keys step from the row above it to the row below. */
+/** One row of the tree that stands for a node. */
 type NodeRow = Extract<DrawnRow, { kind: "node" }>;
 
 const NODE_ROW = "[data-node-row]";
@@ -356,27 +349,17 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         const row = rows[on];
         if (row === undefined) return;
         tree.onReport("");
-        // A row with nothing under it gives the key nowhere to go at every width, the row the
-        // tree is zoomed to as much as any other, and the key says so at the row. Where the tree
-        // is read one node at a time the key zooms into any other row, and steps into the zoom's
-        // own row, drawn open over what it holds, as into any open row: zooming into that row
-        // again moved nothing and said nothing.
+        // A row with nothing under it gives the key nowhere to go, the row the tree is zoomed to
+        // as much as any other, and the key says so at the row.
         if (row.expanded === undefined) {
           tree.onReport(KEY_REPORTS.nothing_under);
-          return;
-        }
-        if (tree.oneNodeAtATime && row.node.id !== tree.zoom) {
-          tree.onZoom(row.node.id);
           return;
         }
         if (row.expanded === false) {
           tree.onFold(row.node.id, true);
           return;
         }
-        // A branch below the drawn levels folds to one line of its own, so the first child is
-        // drawn only once this opens it in place.
         if ((rows[on + 1]?.level ?? 0) > row.level) moveTo(on + 1);
-        else tree.onOpenDeeper(row.node.id);
       },
       when: () => !scrollsABlock() && at(drawn().elements) !== -1,
     },
@@ -391,24 +374,8 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         const row = rows[on];
         if (row === undefined) return;
         tree.onReport("");
-        if (tree.oneNodeAtATime) {
-          // A child of the row the tree is zoomed to asked to zoom to that row, which is the
-          // zoom already: at 390 px the key moved nothing and said nothing. It says so at the
-          // row, in the words of `KEY_REPORTS`, and the zoom's own row zooms out.
-          const parent = row.trail.at(-1);
-          if (parent === undefined) return;
-          if (parent === tree.zoom) {
-            tree.onReport(
-              parent === tree.root.id ? KEY_REPORTS.whole_tree : KEY_REPORTS.parent_zoomed
-            );
-            return;
-          }
-          tree.onZoom(parent);
-          return;
-        }
-        // Where the whole tree is drawn, the row the tree is zoomed to stays open over what it
-        // holds and its parent is above the zoom, which no row draws: the key has nowhere to go,
-        // and says so at the row.
+        // The row the tree is zoomed to stays open over what it holds and its parent is above
+        // the zoom, which no row draws: the key has nowhere to go, and says so at the row.
         if (row.node.id === tree.zoom) {
           tree.onReport(KEY_REPORTS.already_zoomed);
           return;
@@ -424,8 +391,8 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
           }
         }
         // A top-level row of the whole tree, with nothing to fold, has the issue for its parent,
-        // which no row draws: the key has nowhere to go, and says so at the row. Where the whole
-        // tree is drawn the zoom is undefined while the rows are drawn from the issue.
+        // which no row draws: the key has nowhere to go, and says so at the row. The zoom is
+        // undefined while the rows are drawn from the issue.
         if (tree.zoom === undefined && row.trail.at(-1) === tree.root.id) {
           tree.onReport(KEY_REPORTS.whole_tree);
         }
@@ -528,12 +495,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
           return;
         }
         tree.onReport("");
-        // Where the tree is read one node at a time the key walks the breadcrumb back up a
-        // crumb at a time, so every node of the issue is reachable from any other; where the
-        // whole tree is drawn there is nothing between a zoom and the issue, so it is the
-        // issue the key comes back to.
-        const above = pathTo(tree.root, zoomed)?.at(-2)?.id ?? tree.root.id;
-        tree.onZoom(tree.oneNodeAtATime ? above : tree.root.id);
+        // There is nothing between a zoom and the issue, so it is the issue the key comes back
+        // to.
+        tree.onZoom(tree.root.id);
         tree.onReveal(zoomed);
       },
       when: reading,

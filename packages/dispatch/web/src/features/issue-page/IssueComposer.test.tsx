@@ -27,13 +27,7 @@ import type {
   MessageRead,
   SearchResult,
 } from "../../api/types";
-import {
-  pageFailedText,
-  pageMutedText,
-  pagePathRing,
-  pagePathRingFolded,
-  pagePointRing,
-} from "../../theme/classes";
+import { pageFailedText, pageMutedText, pagePathRing, pagePointRing } from "../../theme/classes";
 import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -2419,37 +2413,35 @@ test("the current point is the question that waits on the reader, then the newes
 });
 
 // R12: while the point's row is folded away, each row above it on its path carries the path's
-// mark and the lighter ring - outside the halo on a folded branch's bullet - and no row carries
-// `aria-current`; unfolded, the point's own row alone is marked, with the quiet ring. The reply's
-// Fold, pressed by hand, puts the path back, and its Unfold the point.
+// mark and the lighter ring on its chevron, and no row carries `aria-current`; unfolded, the
+// point's own row alone is marked, with the quiet ring. The page opens with every level drawn
+// (dispatch://INFRA-6968's design part 5.1); a Fold pressed by hand puts the path back, and its
+// Unfold the point.
 test("the rows above a folded-away point carry the path's ring, and its own row the point's", async () => {
   const user = userEvent.setup();
   renderPage({}, branchOutline());
-  // The page opens with bob's comment folded, the newest act two levels under it.
-  expect(drawnPoint()).toEqual(pathThrough("comment-1"));
-  expect(dotOf("comment-1")).toHaveClass(pagePathRingFolded);
+  // The page opens with every level drawn, so the newest act two levels down is the point.
+  expect(drawnPoint()).toEqual(pointOn("comment-1b"));
+  expect(dotOf("comment-1b")).toHaveClass(pagePointRing);
 
-  // Bob's comment unfolded and his reply still folded: both are on the path, each ringed as its
-  // bullet is drawn.
-  await user.click(within(rowOf("comment-1")).getByRole("button", { name: CONTROL_LABELS.unfold }));
+  const toggle = (row: string, name: string) =>
+    user.click(within(rowOf(row)).getByRole("button", { name }));
+  // Bob's comment folded: it is the path, ringed on its chevron.
+  await toggle("comment-1", CONTROL_LABELS.fold);
+  await waitFor(() => expect(drawnPoint()).toEqual(pathThrough("comment-1")));
+  expect(dotOf("comment-1")).toHaveClass(pagePathRing);
+
+  // Bob's comment unfolded and his reply folded: both are on the path, each ringed.
+  await toggle("comment-1", CONTROL_LABELS.unfold);
+  await toggle("comment-1a", CONTROL_LABELS.fold);
   await waitFor(() => expect(drawnPoint()).toEqual(pathThrough("comment-1", "comment-1a")));
   expect(dotOf("comment-1")).toHaveClass(pagePathRing);
-  expect(dotOf("comment-1a")).toHaveClass(pagePathRingFolded);
+  expect(dotOf("comment-1a")).toHaveClass(pagePathRing);
 
-  const toggle = (name: string) =>
-    user.click(within(rowOf("comment-1a")).getByRole("button", { name }));
-  await toggle(CONTROL_LABELS.unfold);
+  await toggle("comment-1a", CONTROL_LABELS.unfold);
   await waitFor(() => expect(drawnPoint()).toEqual(pointOn("comment-1b")));
   expect(dotOf("comment-1b")).toHaveClass(pagePointRing);
   expect(dotOf("comment-1")).not.toHaveClass("outline-page-bullet");
-
-  await toggle(CONTROL_LABELS.fold);
-  await waitFor(() => expect(drawnPoint()).toEqual(pathThrough("comment-1", "comment-1a")));
-  expect(dotOf("comment-1")).toHaveClass(pagePathRing);
-  expect(dotOf("comment-1a")).toHaveClass(pagePathRingFolded);
-  await toggle(CONTROL_LABELS.unfold);
-  await waitFor(() => expect(drawnPoint()).toEqual(pointOn("comment-1b")));
-  expect(dotOf("comment-1b")).toHaveClass(pagePointRing);
 });
 
 /** Every string `value` holds, however deeply, in the order it holds them. */

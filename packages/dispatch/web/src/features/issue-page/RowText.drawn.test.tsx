@@ -59,7 +59,6 @@ function drawComment(text: string): RenderResult {
         <IssueTree
           artifacts={new Map()}
           context={new Set()}
-          filtering={false}
           focusReveal={false}
           holdsEscape={false}
           isClosed={false}

@@ -39,16 +39,18 @@ import { ADDRESS_FALLBACK_WORDS, EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
 import { abortOnReaderAct } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
+import { statementNumbers } from "../spec-filter/spec-index";
 import { specSummary } from "../spec-summary";
 import { focusIsLoose } from "../tree-focus";
+import { nodesInOrder } from "../tree-keys";
 import { FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
 
 /** Filled by INFRA-1196 part G, "A node's row", then part I, "The outline". */
 export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNode {
-  // The outline: the issue's one tree as the Conversation view leaves it, folded to the
-  // frontier, in place of the rows drawn with every branch open before it. The spec's summary
-  // callout is no row of it: the Spec view draws it as the issue's three sentences.
+  // The outline: the issue's one tree as the Conversation view leaves it, every level drawn, in
+  // place of the rows drawn with every branch open before it. The spec's summary callout is no
+  // row of it: the Spec view draws it as the issue's three sentences.
   const { hash, search } = useLocation();
   const following = useFollowing();
   const specSlug = primarySpec(issue)?.slug;
@@ -69,6 +71,19 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   const key = issue.key;
   // The conversation's current point (R12), read from the whole tree so a filter does not move it.
   const point = useCurrentPoint(root);
+  // Each statement of the issue by its address, with its number, read from the whole tree so a
+  // filter numbers none of them again, which a row's line of other parents names it by.
+  const numbers = useMemo(() => {
+    const byId = statementNumbers(root);
+    return new Map(
+      nodesInOrder(root).flatMap((node): [string, number][] => {
+        const number = byId.get(node.id);
+        return number === undefined || node.reference === undefined
+          ? []
+          : [[node.reference, number]];
+      })
+    );
+  }, [root]);
   // The address's own node is resolved against the whole tree and then kept by the view, so an
   // address that names a node the words filter would not have matched still draws it. An item
   // the tree holds no node of falls back to the item's own page once the reads are held, unless
@@ -163,7 +178,6 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
                   : undefined
             }
             failedReads={failed}
-            filtering={view.filtering}
             focusReveal
             // The words filter's Escape comes before the outline is left.
             holdsEscape={address.filter !== ""}
@@ -178,6 +192,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
             reveal={ancestor ?? addressed.reveal}
             root={view.root}
             rootRow={view.rootRow}
+            statementNumbers={numbers}
           />
         )}
       </div>

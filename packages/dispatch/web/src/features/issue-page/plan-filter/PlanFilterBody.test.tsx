@@ -350,7 +350,6 @@ function renderBody(
                     artifacts={artifacts}
                     context={new Set()}
                     emptyLine={EMPTY_STATE_LINES.plan}
-                    filtering
                     focusReveal
                     holdsEscape={false}
                     isClosed={false}

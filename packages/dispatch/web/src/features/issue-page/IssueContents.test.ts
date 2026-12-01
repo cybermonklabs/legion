@@ -437,12 +437,13 @@ const LIST_LINE = pageListLine.split(" ");
 // entry's indent, cut at a word to that line's width, and the row grows to hold it. An entry
 // whose line fits beside its parts keeps its one line.
 test("an entry whose row leaves its line no word draws the line under the row's other parts", () => {
-  // 275 px: the question five levels down starts 86 px in, and its twisty, bullet and mark with
-  // their gaps take 62 px of the 171 px inside its indent, which leaves its line 108 px beside
-  // them (the pixel for rounding kept), short of "Configuration…" (112 px). Under them it has the
-  // 171 px less that pixel, where "Configuration drift…" (160 px) fits and "Configuration drift
-  // between…" (224 px) does not.
-  const narrow = drawList(deep, 275);
+  // 267 px: the question five levels down starts 84 px in, which leaves 171 px inside its indent
+  // (the line's 4 px margins and 4 px right padding), and its fold mark, kind's mark and mark
+  // with their gaps take 66 px of them, which leaves its line 104 px beside them (the pixel for
+  // rounding kept), short of "Configuration…" (112 px). Under them it has the 171 px less that
+  // pixel, where "Configuration drift…" (160 px) fits and "Configuration drift between…" (224 px)
+  // does not.
+  const narrow = drawList(deep, 267);
   try {
     const row = narrow.container.querySelector<HTMLElement>('[data-contents-entry="ask-5"]');
     const line = row?.querySelector<HTMLElement>("[data-contents-line]");
@@ -509,14 +510,14 @@ test("an entry that cites a labelled statement is cut before the name goes in, n
   const opened = node("CORE-1", "issue", [
     node("ask-1", "ask", [], { text: `Should ${cited} stay as it is? Then more.` }),
   ]);
-  // 600 px leaves the whole first sentence room: 45 characters, 360 px. 262 px leaves the line
-  // 200 px beside the entry's other parts (24 px of margins, padding and inset, 37 of the 16 px
-  // fold mark, the bullet and the gaps, the pixel for rounding): "Should R1. Every node is
-  // whole…" (248 px) does not fit, and "Should R1. Every node is…" (200 px), cut at the space
-  // between two of the name's words, does.
+  // 600 px leaves the whole first sentence room: 45 characters, 360 px. 257 px leaves the line
+  // 200 px beside the entry's other parts (16 px of margins, padding and inset, 40 of the 16 px
+  // fold mark, the 16 px kind's mark and the gaps, the pixel for rounding): "Should R1. Every
+  // node is whole…" (248 px) does not fit, and "Should R1. Every node is…" (200 px), cut at the
+  // space between two of the name's words, does.
   for (const [width, drawn] of [
     [600, "Should R1. Every node is whole stay as it is?"],
-    [262, "Should R1. Every node is…"],
+    [257, "Should R1. Every node is…"],
   ] as const) {
     const view = drawList(opened, width, lineNames);
     try {

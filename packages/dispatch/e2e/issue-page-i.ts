@@ -236,26 +236,6 @@ export function drawnItems(
   );
 }
 
-/** Each deeper branch's one line: the `--row-depth` it is drawn at and its computed left
- *  padding, in pixels, which is its indent (`TreeRows.tsx`'s `BranchMore`). */
-export function branchMoreIndents(
-  page: Page
-): Promise<{ readonly depth: number; readonly padding: number }[]> {
-  return page.evaluate(
-    (selectors) =>
-      [...document.querySelectorAll(`${selectors.issuePage} ${selectors.branchMore}`)].map(
-        (line) => {
-          const style = getComputedStyle(line);
-          return {
-            depth: Number.parseFloat(style.getPropertyValue("--row-depth")),
-            padding: Number.parseFloat(style.paddingLeft),
-          };
-        }
-      ),
-    SELECTORS
-  );
-}
-
 /** The `data-enabled` of each line of the open Keys list (`ShortcutHelp.tsx`) whose keys are
  *  `chord`, such as `t h`: the list greys a binding that cannot run where the focus is, and
  *  does not hide it. */

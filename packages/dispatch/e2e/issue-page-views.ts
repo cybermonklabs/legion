@@ -1438,6 +1438,29 @@ export const PART_SIX_MOVES: readonly {
       ),
     to: "the view's header (part 6, d.1 #7, #8, e.1 #6 to #12, f.1 D2, D5)",
   },
+  {
+    // a.2 `NARROW_LEVELS`: the base folded a branch the frontier did not open, a row's "Unfold"
+    // and its "N rows hidden inside"; every level is drawn now, so a folded row, its "Unfold"
+    // and its count, the design's "N rows inside" (part 5.1), are one press away, a press on a
+    // row's "Fold". A "Fold" that is gone from the page is no move, and still fails.
+    carried: (reading) =>
+      reading.controls.some(
+        (entry) => entry.role === "button" && entry.name === CONTROL_LABELS.fold
+      ) ||
+      [
+        ...reading.controls.map((entry) => entry.name),
+        ...reading.words.map((line) => line.text),
+      ].some((words) =>
+        new RegExp(
+          `^[\\d,]+ (?:${escaped(CONTROL_LABELS.folded_row)}|${escaped(CONTROL_LABELS.folded_rows)})$`
+        ).test(words)
+      ),
+    moves: (recorded) =>
+      recorded.kind === "control"
+        ? recorded.control.role === "button" && recorded.control.name === CONTROL_LABELS.unfold
+        : /^[\d,]+ rows? hidden inside$/.test(recorded.line.text),
+    to: "a folded row, one press on a row's Fold away (part 6, a.2)",
+  },
 ];
 
 /** `text` with each number in it - a count, a day's date, a decimal - read as any number: a count
@@ -1449,12 +1472,17 @@ function anyNumber(text: string): string {
 
 /**
  * Every entry of `recorded` the page does not carry, each named with where it was recorded: a
- * control is carried where `reading` holds its role and its name, and a line of words where it
- * holds the same words, each with its numbers read as any number (`anyNumber`), so
- * "Waiting on you (82)" is carried by "Waiting on you (81)", while "7 earlier results" is still
- * lost where the page draws no "N earlier results" at all; a link is carried where `reading`
- * holds a link to the same address, whatever its name says now. And each of them is carried
- * where a move of part 6 that names it finds its place drawn.
+ * control is carried where `reading` holds its role and its name, with its numbers read as any
+ * number (`anyNumber`), so "Waiting on you (82)" is carried by "Waiting on you (81)", while
+ * "7 earlier results" is still lost where the page draws no "N earlier results" at all; a
+ * control's name keeps its case, so a control that is gone is lost whatever case it was named
+ * in. A line of words is carried where `reading` holds the same words, its numbers read as any
+ * number and its letters compared with no regard to their case, which is a style: the base drew
+ * the pane's headings "CONTENTS" and "IN SHORT" in capitals by a `text-transform`, which
+ * `innerText` returns, and the build draws the same words, "Contents" and "In short", on its
+ * sections' heading lines. A link is carried where `reading` holds a link to the same address,
+ * whatever its name says now. And each of them is carried where a move of part 6 that names it
+ * finds its place drawn.
  */
 export function notCarried(
   recorded: StateInventory,
@@ -1463,7 +1491,7 @@ export function notCarried(
 ): string[] {
   const controls = new Set(reading.controls.map((entry) => anyNumber(controlKey(entry))));
   const addresses = new Set(reading.links.map((link) => link.address));
-  const words = new Set(reading.words.map((line) => anyNumber(line.text)));
+  const words = new Set(reading.words.map((line) => anyNumber(line.text).toLowerCase()));
   const moved = (entry: Recorded) =>
     PART_SIX_MOVES.some((move) => move.moves(entry) && move.carried(reading, entry));
   return [
@@ -1477,7 +1505,9 @@ export function notCarried(
       .filter((link) => !addresses.has(link.address))
       .map((link) => `${where}: ${linkKey(link)}`),
     ...recorded.words
-      .filter((line) => !words.has(anyNumber(line.text)) && !moved({ kind: "words", line }))
+      .filter(
+        (line) => !words.has(anyNumber(line.text).toLowerCase()) && !moved({ kind: "words", line })
+      )
       .map(
         (line) =>
           `${where}: the words "${line.text}"${line.ids.length === 0 ? "" : ` (${line.ids.join(", ")})`}`
