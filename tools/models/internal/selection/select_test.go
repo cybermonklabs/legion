@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -191,7 +192,8 @@ func TestSharedInputsSelectEveryModel(t *testing.T) {
 }
 
 func TestToolChangesSelectModelsThatUseThem(t *testing.T) {
-	root := t.TempDir()
+	// The catalog's Go tests need their modules: an unreadable workspace selects its model.
+	root := moduleRoot(t)
 	bin := t.TempDir()
 	files := map[string]string{
 		filepath.Join(bin, "git"): `#!/bin/sh
@@ -210,7 +212,12 @@ esac
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", bin)
+	// Reading a Go test's workspace runs go, so keep its directory and no other.
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+filepath.Dir(goBin))
 	models := append(catalog(), manifest.Model{
 		ID: "other-quint", Kind: "quint", Dir: "models/other",
 		Properties: []manifest.Property{{Name: "hold", Kind: "hold"}},
