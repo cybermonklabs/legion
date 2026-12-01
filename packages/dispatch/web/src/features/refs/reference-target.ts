@@ -366,11 +366,15 @@ export const blockQuery = (reference: string | undefined) =>
  *  reference graph share. Keyed by the source, so two texts of one source read it once. A text
  *  reads it to learn which document it belongs to, and draws its `#id`s from that document's own
  *  read (`useQuestionMap`). A source whose text belongs to no document answers 404, which leaves
- *  its `#id`s as plain text, so the read is not retried. Events keep it fresh (`EVENT_FRESH`,
+ *  its `#id`s as plain text, so the read is not retried. While the document a text belongs to is
+ *  deleted, the document's own read and the read of each of its sources answer
+ *  `410 ARTIFACT_DELETED`, which names no document. Events keep it fresh (`EVENT_FRESH`,
  *  `questionMapTargets` in `api/event-refresh.ts`): a change of project access reads every source's
- *  read again; a document's own read, which every text bound to it draws from, is read again by a
- *  version of the document and by an ask event of its block asks or of an ask its map holds; and
- *  the whole-cache refresh after a gap in the feed reads them all. */
+ *  read again; a document's delete and its restore read again its own read and each source's read
+ *  that names it, and the restore each source's read that holds no answer and was refused
+ *  `410 ARTIFACT_DELETED`; a document's own read, which every text bound to it draws from, is read
+ *  again by a version of the document and by an ask event of its block asks or of an ask its map
+ *  holds; and the whole-cache refresh after a gap in the feed reads them all. */
 export const questionsQuery = (source: TextSource | undefined) =>
   queryOptions({
     queryKey: ["references", "questions", source?.kind, source?.id] as const,

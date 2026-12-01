@@ -1,11 +1,16 @@
 import { expect, test } from "bun:test";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
-import { blockQuery } from "../features/refs/reference-target";
+import {
+  blockQuery,
+  questionReferences,
+  questionsQuery,
+  referencesQuery,
+} from "../features/refs/reference-target";
 
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
 import { ownQuery, refreshQueries } from "./query-refresh";
-import type { DispatchEvent } from "./types";
+import type { DispatchEvent, ReferenceQuestions } from "./types";
 
 type WayBackType = "artifact.renamed" | "artifact.removed" | "artifact.restored";
 
@@ -148,9 +153,11 @@ test("a project document's restore refreshes a reference summary read while it w
 });
 // A link to a block of an issue's document reads its block graph entry (`blockQuery`,
 // `staleTime: Infinity`), pinned or not. A delete makes that block read `410 ARTIFACT_DELETED`
-// and a restore brings its text back, so both events refresh every block read of that document,
-// leaving block reads of another document, a comment or a message alone.
-test("an issue document's delete and restore refresh its pinned and unpinned block reads and leave other blocks alone", () => {
+// and a restore brings its text back, so both events refresh every block read of that document.
+// The delete leaves block reads of another document, a comment or a message alone; the restore
+// reads every block read again, since an edge at one of the document's blocks, which the delete
+// left out of every answer, comes back with it.
+test("an issue document's delete and restore refresh its pinned and unpinned block reads, and a delete leaves other blocks alone", () => {
   const unpinned = blockQuery("dispatch://CORE-1/artifact/launch-notes#b-intro").queryKey;
   const pinned = blockQuery("dispatch://CORE-1/artifact/launch-notes#b-intro@v2").queryKey;
   const otherDocument = blockQuery("dispatch://CORE-1/artifact/release-notes#b-intro").queryKey;
@@ -169,18 +176,20 @@ test("an issue document's delete and restore refresh its pinned and unpinned blo
     [commentBlock, { edges: [], node: { id: "comment/comment-1#b1", kind: "block" } }],
     [messageBlock, { edges: [], node: { id: "message/message-1#b1", kind: "block" } }],
   ] as const;
-  for (const type of ["artifact.removed", "artifact.restored"] as const) {
-    expect(staleAfter(wayBackEvent(type), reads)).toEqual([
-      JSON.stringify(unpinned),
-      JSON.stringify(pinned),
-    ]);
-  }
+  expect(staleAfter(wayBackEvent("artifact.removed"), reads)).toEqual([
+    JSON.stringify(unpinned),
+    JSON.stringify(pinned),
+  ]);
+  expect(staleAfter(wayBackEvent("artifact.restored"), reads)).toEqual(
+    reads.map(([queryKey]) => JSON.stringify(queryKey))
+  );
 });
 
 // A block link to a project's document is keyed by `dispatch://<PROJECT>/artifact/<slug>#b-...`,
-// pinned or not. A delete and a restore refresh every block read of that document and leave
-// another document's, another project's, or a comment's block on the document alone.
-test("a project document's delete and restore refresh its pinned and unpinned block reads and leave other blocks alone", () => {
+// pinned or not. A delete and a restore refresh every block read of that document; the delete
+// leaves another document's, another project's, or a comment's block on the document alone, and
+// the restore reads every block read again, for the edges at the document's blocks it gives back.
+test("a project document's delete and restore refresh its pinned and unpinned block reads, and a delete leaves other blocks alone", () => {
   const unpinned = blockQuery("dispatch://CORE/artifact/launch-notes#b-intro").queryKey;
   const pinned = blockQuery("dispatch://CORE/artifact/launch-notes#b-intro@v2").queryKey;
   const otherDocument = blockQuery("dispatch://CORE/artifact/release-notes#b-intro").queryKey;
@@ -199,19 +208,21 @@ test("a project document's delete and restore refresh its pinned and unpinned bl
     [otherProject, blockData("OPS/launch-notes#intro", "artifact-5")],
     [documentCommentBlock, { edges: [], node: { id: "comment/comment-1#b1", kind: "block" } }],
   ] as const;
-  for (const type of ["artifact.removed", "artifact.restored"] as const) {
-    expect(staleAfter(wayBackEvent(type, null), reads)).toEqual([
-      JSON.stringify(unpinned),
-      JSON.stringify(pinned),
-    ]);
-  }
+  expect(staleAfter(wayBackEvent("artifact.removed", null), reads)).toEqual([
+    JSON.stringify(unpinned),
+    JSON.stringify(pinned),
+  ]);
+  expect(staleAfter(wayBackEvent("artifact.restored", null), reads)).toEqual(
+    reads.map(([queryKey]) => JSON.stringify(queryKey))
+  );
 });
 
-// A block read made while its document was deleted answered `410 ARTIFACT_DELETED` and holds no
-// data. A restore reaches both the pinned and the unpinned failed block reads of that document -
-// on an issue's document and on a project's - by the document's address in the query key, while
-// leaving another document's failed block read alone.
-test("a document's restore refreshes pinned and unpinned block reads that answered 410 while it was deleted", async () => {
+// A block read that holds no data, as one made while its document was deleted, which answered
+// `410 ARTIFACT_DELETED`, does, is reached by the document's address in its query key: a delete
+// reaches the document's own, pinned and unpinned, on an issue's document and on a project's, and
+// leaves another document's alone; a restore reads every block read again, the document's own
+// failed ones among them.
+test("a document's delete and restore refresh its pinned and unpinned block reads that hold no data, and a delete leaves another document's alone", async () => {
   const cases = [
     {
       issueKey: "CORE-1",
@@ -227,28 +238,30 @@ test("a document's restore refreshes pinned and unpinned block reads that answer
     },
   ] as const;
   for (const { issueKey, other, pinned, unpinned } of cases) {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const reached: string[] = [];
-    const keys = [unpinned, pinned, other];
-    const owners = keys.map((queryKey) =>
-      ownQuery(queryClient, queryKey, () => reached.push(JSON.stringify(queryKey)))
-    );
-    for (const queryKey of keys) {
-      await queryClient
-        .fetchQuery({
-          queryFn: () =>
-            Promise.reject(new ApiError(410, { code: "ARTIFACT_DELETED", error: "deleted" })),
-          queryKey,
-        })
-        .catch(() => undefined);
+    for (const [type, expected] of [
+      ["artifact.removed", [unpinned, pinned]],
+      ["artifact.restored", [unpinned, pinned, other]],
+    ] as const) {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const reached: string[] = [];
+      const keys = [unpinned, pinned, other];
+      const owners = keys.map((queryKey) =>
+        ownQuery(queryClient, queryKey, () => reached.push(JSON.stringify(queryKey)))
+      );
+      for (const queryKey of keys) {
+        await queryClient
+          .fetchQuery({
+            queryFn: () =>
+              Promise.reject(new ApiError(410, { code: "ARTIFACT_DELETED", error: "deleted" })),
+            queryKey,
+          })
+          .catch(() => undefined);
+      }
+      refreshQueries(queryClient, eventRefreshTargets(wayBackEvent(type, issueKey), "alice"));
+      expect(reached).toEqual(expected.map((queryKey) => JSON.stringify(queryKey)));
+      for (const owner of owners) owner.stop();
+      queryClient.clear();
     }
-    refreshQueries(
-      queryClient,
-      eventRefreshTargets(wayBackEvent("artifact.restored", issueKey), "alice")
-    );
-    expect(reached).toEqual([JSON.stringify(unpinned), JSON.stringify(pinned)]);
-    for (const owner of owners) owner.stop();
-    queryClient.clear();
   }
 });
 
@@ -276,4 +289,365 @@ test("a document's delete refreshes a block read with no data and a rename leave
   expect(reached).toEqual([JSON.stringify(unpinned), JSON.stringify(pinned)]);
   for (const owner of owners) owner.stop();
   queryClient.clear();
+});
+
+/** The question map `GET /api/v1/references/questions` answers for a text of `document`: the
+ *  document the text belongs to and its one question block, which ask-1 settled. */
+function questionMap(document: string): ReferenceQuestions {
+  return {
+    document,
+    questions: [
+      { ask: "ask-1", block_id: "launch-date", reference: "dispatch://CORE-1/ask/ask-1" },
+    ],
+  };
+}
+
+// A text draws its `#id`s from the map of the document it belongs to (`useQuestionMap`): the
+// document's own read (`["references", "questions", "artifact", <id>]`), once the read of the
+// text's source has named that document. A delete makes both answer `410 ARTIFACT_DELETED` and a
+// restore gives the map back, so both events read again the document's own map and each source
+// map that names the document, on an issue's document and on a project's, and leave the maps of
+// another document alone. A correction moves no question block and reads none of them.
+test("a document's delete and restore read again its own question map and each source map naming it, and leave another document's alone", () => {
+  const own = questionsQuery({ id: "artifact-3", issue: undefined, kind: "artifact" }).queryKey;
+  const comment = questionsQuery({ id: "comment-1", issue: "CORE-1", kind: "comment" }).queryKey;
+  const otherDocument = questionsQuery({
+    id: "artifact-4",
+    issue: undefined,
+    kind: "artifact",
+  }).queryKey;
+  const otherComment = questionsQuery({
+    id: "comment-9",
+    issue: "CORE-1",
+    kind: "comment",
+  }).queryKey;
+  const reads = [
+    [own, questionMap("artifact-3")],
+    [comment, questionMap("artifact-3")],
+    [otherDocument, questionMap("artifact-4")],
+    [otherComment, questionMap("artifact-4")],
+  ] as const;
+  for (const issueKey of ["CORE-1", null] as const) {
+    for (const type of ["artifact.removed", "artifact.restored"] as const) {
+      expect(staleAfter(wayBackEvent(type, issueKey), reads)).toEqual([
+        JSON.stringify(own),
+        JSON.stringify(comment),
+      ]);
+    }
+    expect(staleAfter(wayBackEvent("artifact.renamed", issueKey), reads)).toEqual([]);
+  }
+});
+
+// A comment on the document read while the document was deleted had its question map refused
+// `410 ARTIFACT_DELETED` and holds no map, so it never learned the document's id, and the page
+// started no read of the document's own map: each `#id` in it was plain text. The refusal names no
+// document, so the restore reads again every source map that holds no data and answered it, and
+// the document's own map; read again, the comment's map names the document, whose map resolves
+// the `#id`. Another document's own map refused the same way, whose key names that document, and
+// a source map refused for another reason stand. The refresh reaches a failed read through an
+// owner (`ownQuery`), which here reads it again as a drawn text does.
+test("a document's restore reads again a comment's question map that answered 410 while it was deleted, whose #id then resolves", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let deleted = true;
+  const whileDeleted = (document: string) => () =>
+    deleted
+      ? Promise.reject(new ApiError(410, { code: "ARTIFACT_DELETED", error: "deleted" }))
+      : Promise.resolve(questionMap(document));
+  const comment = questionsQuery({ id: "comment-1", issue: "CORE-1", kind: "comment" }).queryKey;
+  const own = questionsQuery({ id: "artifact-3", issue: undefined, kind: "artifact" }).queryKey;
+  const otherDocument = questionsQuery({
+    id: "artifact-4",
+    issue: undefined,
+    kind: "artifact",
+  }).queryKey;
+  const noDocument = questionsQuery({ id: "comment-9", issue: "CORE-1", kind: "comment" }).queryKey;
+  const answers: readonly (readonly [QueryKey, () => Promise<ReferenceQuestions>])[] = [
+    [comment, whileDeleted("artifact-3")],
+    [own, whileDeleted("artifact-3")],
+    [
+      otherDocument,
+      () => Promise.reject(new ApiError(410, { code: "ARTIFACT_DELETED", error: "deleted" })),
+    ],
+    [
+      noDocument,
+      () =>
+        Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "belongs to no document" })),
+    ],
+  ];
+  const reached: string[] = [];
+  const readsAgain: Promise<void>[] = [];
+  const owners = answers.map(([queryKey]) =>
+    ownQuery(queryClient, queryKey, () => {
+      reached.push(JSON.stringify(queryKey));
+      readsAgain.push(queryClient.refetchQueries({ exact: true, queryKey }));
+    })
+  );
+  for (const [queryKey, queryFn] of answers) {
+    await queryClient.fetchQuery({ queryFn, queryKey }).catch(() => undefined);
+  }
+  deleted = false;
+  refreshQueries(queryClient, eventRefreshTargets(wayBackEvent("artifact.restored"), "alice"));
+  await Promise.all(readsAgain);
+  expect([...reached].sort()).toEqual([JSON.stringify(comment), JSON.stringify(own)].sort());
+  const document = queryClient.getQueryData<ReferenceQuestions>(comment)?.document;
+  expect(document).toBe("artifact-3");
+  const documentMap = questionsQuery({ id: document ?? "", issue: undefined, kind: "artifact" });
+  expect(questionReferences(queryClient.getQueryData(documentMap.queryKey))).toEqual({
+    "launch-date": "dispatch://CORE-1/ask/ask-1",
+  });
+  for (const owner of owners) owner.stop();
+  queryClient.clear();
+});
+
+// A document's own Referenced by read and the read of its parts (`part_of`), both keyed by its
+// address, answer its node with the delete's mark, and leave out every edge at one of its blocks
+// while it is deleted. Both events refresh them, on an issue's document and on a project's; the
+// delete leaves another document's and another project's alone, and the restore reads every
+// Referenced by read again, for the edges at the document's blocks it gives back.
+test("a document's delete and restore refresh its Referenced by and its parts, and a delete leaves another document's alone", () => {
+  const node = (id: string) => ({ edges: [], node: { id, kind: "artifact" } });
+  for (const [issueKey, owner] of [
+    ["CORE-1", "CORE-1"],
+    [null, "CORE"],
+  ] as const) {
+    const panel = referencesQuery(`dispatch://${owner}/artifact/launch-notes`).queryKey;
+    const parts = ["references", "to", `dispatch://${owner}/artifact/launch-notes`, "part_of"];
+    const otherDocument = referencesQuery(`dispatch://${owner}/artifact/release-notes`).queryKey;
+    const otherOwner = referencesQuery("dispatch://OPS/artifact/launch-notes").queryKey;
+    const reads = [
+      [panel, node("artifact-3")],
+      [parts, node("artifact-3")],
+      [otherDocument, node("artifact-4")],
+      [otherOwner, node("artifact-5")],
+    ] as const;
+    expect(staleAfter(wayBackEvent("artifact.removed", issueKey), reads)).toEqual([
+      JSON.stringify(panel),
+      JSON.stringify(parts),
+    ]);
+    expect(staleAfter(wayBackEvent("artifact.restored", issueKey), reads)).toEqual(
+      reads.map(([queryKey]) => JSON.stringify(queryKey))
+    );
+  }
+});
+
+// A document's own Referenced by read that holds no data, as one that failed does, names nothing
+// to test, so both events reach it by its key, on an issue's document and on a project's. The
+// delete leaves another document's failed read alone, and the restore reads it again with every
+// Referenced by read.
+test("a document's delete and restore refresh its own Referenced by read with no data, and a delete leaves another document's alone", async () => {
+  for (const [issueKey, owner] of [
+    ["CORE-1", "CORE-1"],
+    [null, "CORE"],
+  ] as const) {
+    const panel = referencesQuery(`dispatch://${owner}/artifact/launch-notes`).queryKey;
+    const other = referencesQuery(`dispatch://${owner}/artifact/release-notes`).queryKey;
+    for (const [type, expected] of [
+      ["artifact.removed", [panel]],
+      ["artifact.restored", [panel, other]],
+    ] as const) {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const reached: string[] = [];
+      const owners = [panel, other].map((queryKey) =>
+        ownQuery(queryClient, queryKey, () => reached.push(JSON.stringify(queryKey)))
+      );
+      for (const queryKey of [panel, other]) {
+        await queryClient
+          .fetchQuery({
+            queryFn: () => Promise.reject(new ApiError(500, { code: "INTERNAL", error: "boom" })),
+            queryKey,
+          })
+          .catch(() => undefined);
+      }
+      refreshQueries(queryClient, eventRefreshTargets(wayBackEvent(type, issueKey), "alice"));
+      expect(reached).toEqual(expected.map((queryKey) => JSON.stringify(queryKey)));
+      for (const each of owners) each.stop();
+      queryClient.clear();
+    }
+  }
+});
+
+// A project document's page and an ask card on it list the document's subscribers
+// (`["subscribers", <id>]`), which a delete answers `410 ARTIFACT_DELETED` and a restore lists
+// again. Both events refresh that read and leave another document's and an issue's alone.
+test("a project document's delete and restore refresh its subscribers and leave another's alone", () => {
+  const reads = [
+    [["subscribers", "artifact-3"], []],
+    [["subscribers", "artifact-4"], []],
+    [["subscribers", "CORE-1"], []],
+  ] as const;
+  for (const type of ["artifact.removed", "artifact.restored"] as const) {
+    expect(staleAfter(wayBackEvent(type, null), reads)).toEqual([
+      JSON.stringify(["subscribers", "artifact-3"]),
+    ]);
+  }
+});
+
+// The issue's references read (the Artifacts tab's) carries each document it reaches with the
+// delete's mark, and leaves out every edge at a block of a deleted one, so an issue document's
+// delete and restore refresh that issue's read. The delete leaves another issue's alone, and the
+// restore reads every issue's references read again, for the rows at the document's blocks it
+// gives back.
+test("an issue document's delete and restore refresh the issue's references, and a delete leaves another issue's alone", () => {
+  const references = { linked_from: [], links: [], members: [], truncated: false };
+  const reads = [
+    [["issue", "CORE-1", "references"], references],
+    [["issue", "CORE-2", "references"], references],
+  ] as const;
+  expect(staleAfter(wayBackEvent("artifact.removed"), reads)).toEqual([
+    JSON.stringify(["issue", "CORE-1", "references"]),
+  ]);
+  expect(staleAfter(wayBackEvent("artifact.restored"), reads)).toEqual(
+    reads.map(([queryKey]) => JSON.stringify(queryKey))
+  );
+});
+
+/** An edge of a graph read from `node`, the other end of the edge, as `GET /api/v1/references`
+ *  lists it. */
+function edgeFrom(node: { readonly id: string; readonly kind: string; readonly parent?: unknown }) {
+  return { created_at: "2026-11-10T00:00:00Z", direction: "in", kind: "mentions", node };
+}
+
+// A Referenced by read of another node lists each edge with its other end's node, which for the
+// deleted document carries the delete's mark (`ReferencedBy` draws it), and which for a block of
+// it is left out while it is deleted. A delete refreshes each read that holds such an edge,
+// whether the page reads another document's panel or an issue's, on an issue's document and on a
+// project's, and leaves a read whose edges hold another document, or a comment, alone; a restore
+// reads every Referenced by read again, these among them.
+test("a document's delete and restore refresh another node's Referenced by read that lists an edge from it, and a delete leaves one that does not alone", () => {
+  const fromDocument = referencesQuery("dispatch://CORE-1/artifact/release-notes").queryKey;
+  const fromBlock = referencesQuery("dispatch://CORE-2").queryKey;
+  const fromOther = referencesQuery("dispatch://CORE-3").queryKey;
+  const reads = [
+    [
+      fromDocument,
+      {
+        edges: [edgeFrom({ id: "artifact-3", kind: "artifact" })],
+        node: { id: "artifact-4", kind: "artifact" },
+      },
+    ],
+    [
+      fromBlock,
+      {
+        edges: [
+          edgeFrom({
+            id: "CORE-1/launch-notes#intro",
+            kind: "block",
+            parent: { id: "artifact-3", kind: "artifact" },
+          }),
+        ],
+        node: { id: "CORE-2", kind: "issue" },
+      },
+    ],
+    [
+      fromOther,
+      {
+        edges: [
+          edgeFrom({ id: "artifact-4", kind: "artifact" }),
+          edgeFrom({ id: "comment-1", kind: "comment" }),
+        ],
+        node: { id: "CORE-3", kind: "issue" },
+      },
+    ],
+  ] as const;
+  for (const issueKey of ["CORE-1", null] as const) {
+    expect(staleAfter(wayBackEvent("artifact.removed", issueKey), reads)).toEqual([
+      JSON.stringify(fromDocument),
+      JSON.stringify(fromBlock),
+    ]);
+    expect(staleAfter(wayBackEvent("artifact.restored", issueKey), reads)).toEqual(
+      reads.map(([queryKey]) => JSON.stringify(queryKey))
+    );
+  }
+});
+
+// Another issue's references read (the Artifacts tab's) holds the deleted document where the
+// issue links to it or is linked from it, each row with the document's node and its mark, or, from
+// a build before the one-hop read, as one of its members, read whole with the mark. A delete
+// refreshes each such read, on an issue's document and on a project's, and leaves an issue's read
+// that holds only other documents alone; a restore reads every issue's references read again,
+// these among them.
+test("a document's delete and restore refresh another issue's references read that holds it, and a delete leaves one that does not alone", () => {
+  const via = { kind: "mentions" };
+  const row = (id: string) => ({
+    kinds: ["mentions"],
+    name: id,
+    node: { id, kind: "artifact" },
+    via,
+  });
+  const links = ["issue", "CORE-2", "references"];
+  const linkedFrom = ["issue", "CORE-3", "references"];
+  const members = ["issue", "CORE-4", "references"];
+  const other = ["issue", "CORE-9", "references"];
+  const reads = [
+    [links, { linked_from: [], links: [row("artifact-3")], members: [], truncated: false }],
+    [linkedFrom, { linked_from: [row("artifact-3")], links: [], members: [], truncated: false }],
+    [members, { members: [{ artifact: { id: "artifact-3" }, depth: 1, via }], truncated: false }],
+    [
+      other,
+      {
+        linked_from: [row("artifact-4")],
+        links: [row("artifact-5")],
+        members: [{ artifact: { id: "artifact-4" }, depth: 1, via }],
+        truncated: false,
+      },
+    ],
+  ] as const;
+  for (const issueKey of ["CORE-1", null] as const) {
+    expect(staleAfter(wayBackEvent("artifact.removed", issueKey), reads)).toEqual([
+      JSON.stringify(links),
+      JSON.stringify(linkedFrom),
+      JSON.stringify(members),
+    ]);
+    expect(staleAfter(wayBackEvent("artifact.restored", issueKey), reads)).toEqual(
+      reads.map(([queryKey]) => JSON.stringify(queryKey))
+    );
+  }
+});
+
+// A restore gives back every edge at one of the document's blocks, which the delete left out of
+// every answer. Another node's Referenced by read whose only edge from the document was at one of
+// its blocks holds nothing that names the document, so the restore reads every Referenced by read
+// again, on an issue's document and on a project's; the delete, which reads only those that hold
+// the document, leaves it alone.
+test("a document's restore reads again another node's Referenced by read whose only edge from it, at one of its blocks, its answer left out", () => {
+  const panel = referencesQuery("dispatch://CORE-2").queryKey;
+  const reads = [
+    [
+      panel,
+      {
+        edges: [edgeFrom({ id: "comment-1", kind: "comment" })],
+        node: { id: "CORE-2", kind: "issue" },
+      },
+    ],
+  ] as const;
+  for (const issueKey of ["CORE-1", null] as const) {
+    expect(staleAfter(wayBackEvent("artifact.restored", issueKey), reads)).toEqual([
+      JSON.stringify(panel),
+    ]);
+    expect(staleAfter(wayBackEvent("artifact.removed", issueKey), reads)).toEqual([]);
+  }
+});
+
+// Another issue's references read whose only row at the document is a link to one of its blocks
+// lost that row with the delete, so while the document is deleted it holds nothing that names the
+// document. The restore gives the row back, so it reads every issue's references read again, on an
+// issue's document and on a project's; the delete, which reads only those that hold the document,
+// leaves it alone.
+test("a document's restore reads again another issue's references read whose only row at it, a link to one of its blocks, its answer left out", () => {
+  const references = ["issue", "CORE-2", "references"];
+  const otherRow = {
+    kinds: ["mentions"],
+    name: "Release notes",
+    node: { id: "artifact-4", kind: "artifact" },
+    via: { kind: "mentions" },
+  };
+  const reads = [
+    [references, { linked_from: [], links: [otherRow], members: [], truncated: false }],
+  ] as const;
+  for (const issueKey of ["CORE-1", null] as const) {
+    expect(staleAfter(wayBackEvent("artifact.restored", issueKey), reads)).toEqual([
+      JSON.stringify(references),
+    ]);
+    expect(staleAfter(wayBackEvent("artifact.removed", issueKey), reads)).toEqual([]);
+  }
 });

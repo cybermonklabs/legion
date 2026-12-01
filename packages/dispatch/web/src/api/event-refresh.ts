@@ -9,6 +9,7 @@ import {
   parseNodeReference,
 } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
+import { isArtifactDeleted } from "./client";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -33,10 +34,12 @@ import type {
   DispatchEvent,
   DocumentReferenceSummary,
   EventType,
+  GraphEdge,
   GraphReferences,
   InboxRow,
   IssueDetails,
   IssueReferenceSummary,
+  IssueReferencesAnswer,
   IssueSummary,
   MyRepliesResponse,
   MyReplyRow,
@@ -575,24 +578,85 @@ function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget 
 }
 
 /**
- * Every read of a block of the document at `document` (`blockQuery`, `["references", "to",
- * "<document>#b-<block>[@vN]"]`, pinned or not), matched by the document's address in the query
- * key rather than its answer data. A block read made while its document was deleted answered
- * `410 ARTIFACT_DELETED` and holds no data, so matching by the key reaches both live reads on a
- * delete and failed reads on a restore, while leaving blocks of another document, a comment or a
- * message alone (a comment on a project document has `/comment/` between the document address and
- * `#b-`).
+ * Every graph read keyed by the address `document` of a document: its Referenced by panel
+ * (`["references", "to", <document>]`), the read of its parts (`[…, "part_of"]`), and each read of
+ * one of its blocks (`blockQuery`, `["references", "to", "<document>#b-<block>[@vN]"]`, pinned or
+ * not), matched by the address in the query key rather than by its answer data. A delete marks
+ * the document's node and leaves out every edge at one of its blocks, and a block read made while
+ * its document was deleted answered `410 ARTIFACT_DELETED` and holds no data, so matching by the
+ * key reaches both live reads on a delete and failed reads on a restore, while leaving another
+ * document's, a comment's or a message's alone (a comment on a project document has `/comment/`
+ * between the document address and `#b-`).
  */
-function documentBlockReads(document: string): RefreshTarget {
-  const prefix = `${document}#b-`;
+function documentAddressReads(document: string): RefreshTarget {
+  const blocks = `${document}#b-`;
   return {
     queryKey: ["references", "to"],
     when: (_data, query) => {
       const reference = query.queryKey[2];
-      return typeof reference === "string" && reference.startsWith(prefix);
+      return (
+        typeof reference === "string" && (reference === document || reference.startsWith(blocks))
+      );
     },
   };
 }
+
+/**
+ * Every graph read whose answer holds the document `id`, whatever it is keyed by: a Referenced by
+ * read (`referencesQuery`, `blockQuery`) whose node, or the other end of one of whose edges, is the
+ * document or a block of it, and an issue's references read (the Artifacts tab's
+ * `["issue", <key>, "references"]`) whose links, linked-from rows or members hold the document. The
+ * document's node in each carries the delete's mark (`ReferencedBy` draws it on a row), and an edge
+ * at one of its blocks is left out while it is deleted, so a delete and a restore change each such
+ * answer. The match is on the answer, so a read that holds no data is not reached here, and nor
+ * is a read whose only edge or row at the document was at one of its blocks, which the answer left
+ * out while the document was deleted: the document's own reads are reached by their key
+ * (`documentAddressReads`), an issue document's own issue's references read by its key, and on a
+ * restore every graph read that can list such an edge or row (`RESTORED_GRAPH_READS`).
+ */
+function readsHoldingDocument(id: string): RefreshTarget[] {
+  const isDocument = (node: Pick<GraphEdge["node"], "id" | "kind" | "parent">) =>
+    (node.kind === "artifact" && node.id === id) ||
+    (node.kind === "block" && node.parent?.kind === "artifact" && node.parent.id === id);
+  return [
+    referencePanels(
+      ({ edges, node }) => isDocument(node) || (edges ?? []).some((edge) => isDocument(edge.node))
+    ),
+    {
+      queryKey: ["issue"],
+      when: (data, query) => {
+        if (query.queryKey.length !== 3 || query.queryKey[2] !== "references") {
+          return false;
+        }
+        const answer = data as IssueReferencesAnswer | undefined;
+        return (
+          (answer?.members ?? []).some((member) => member.artifact.id === id) ||
+          [...(answer?.links ?? []), ...(answer?.linked_from ?? [])].some((row) =>
+            isDocument(row.node)
+          )
+        );
+      },
+    },
+  ];
+}
+
+/**
+ * Every graph read that can list an edge or a row at a block of a document, whatever it holds:
+ * each Referenced by read and block read (`["references", "to", …]`) and each issue's references
+ * read (`["issue", <key>, "references"]`). It is what a document's restore reads again. The delete
+ * left every edge and row at one of the document's blocks out of every answer, so a read whose
+ * only edge or row at the document was at one of its blocks holds nothing that names it, and the
+ * page cannot tell which reads the restore gives such an edge or row back to. A restore is rare,
+ * so the cost is one read of each of these the page has open, and a stale mark on each it holds
+ * closed, which reads it again when it is drawn (`refreshQueries`).
+ */
+const RESTORED_GRAPH_READS: readonly RefreshTarget[] = [
+  { queryKey: ["references", "to"] },
+  {
+    queryKey: ["issue"],
+    when: (_data, query) => query.queryKey.length === 3 && query.queryKey[2] === "references",
+  },
+];
 
 /** The read of the block of a comment or message a reply names (`reply_block`, its node id),
  *  which lists the reply under the block. */
@@ -1087,18 +1151,25 @@ function priorityWriteTargets(
  *   carries it.
  * - `access`: a change of who may see a project can change every map the reader holds, and which
  *   document a source's text belongs to for that reader.
- * - `none`: every other event moves no question block.
+ * - `delete`: a document's delete (`artifact.removed`) and its restore (`artifact.restored`) move
+ *   no block, but turn the map of that document, and of every source whose text belongs to it,
+ *   between the map and `410 ARTIFACT_DELETED`, which names no document (`readQuestionMap` in
+ *   packages/envoy/internal/dispatch/api/references.go).
+ * - `none`: every other event moves no question block and leaves every map readable as it was.
  */
-export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | "access"> = {
+export const QUESTION_MAP_RULES: Record<
+  EventType,
+  "none" | "version" | "ask" | "access" | "delete"
+> = {
   "architecture.sync_failed": "none",
   "architecture.synced": "none",
   "artifact.approved": "none",
   "artifact.changes_requested": "none",
   "artifact.created": "none",
   "artifact.human_edited": "none",
-  "artifact.removed": "none",
+  "artifact.removed": "delete",
   "artifact.renamed": "none",
-  "artifact.restored": "none",
+  "artifact.restored": "delete",
   "artifact.version": "version",
   "ask.anchor_refreshed": "ask",
   "ask.answered": "ask",
@@ -1180,7 +1251,9 @@ const DOCUMENT_MAPS = [...QUESTION_MAPS, "artifact"] as const;
  * so its events read no document's map. Every ask event reads each document map that holds the
  * ask: a copied block carries its source's ask, so the map of each document that copied it is
  * among them. A change of access reads every question-map read, the read of each source among
- * them. The read of a source (`questionsQuery`) says only which document its text belongs to, so
+ * them. A document's delete and its restore read the document's own map and each source read that
+ * names the document, and the restore each source read refused for a deleted document, which names
+ * none. The read of a source (`questionsQuery`) says only which document its text belongs to, so
  * nothing else reads it again but an event this build cannot read (`unknownEventTargets`) that
  * names that document, or names its issue where a read the page holds lists that document, and
  * the whole-cache refresh after a gap (`refreshQueries` with no targets).
@@ -1217,6 +1290,39 @@ export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
     }
     case "access":
       return [{ queryKey: QUESTION_MAPS }];
+    case "delete": {
+      // Only these two types take the rule; the test narrows the payload to theirs.
+      if (event.type !== "artifact.removed" && event.type !== "artifact.restored") {
+        return [];
+      }
+      const document = event.payload.artifact.id;
+      // The document's own read, whatever it holds, and each source read whose answer names the
+      // document. A read that answered the map before the delete keeps that answer through the
+      // delete's refusal, so the restore reaches it by the document it names.
+      const targets: RefreshTarget[] = [
+        { exact: true, queryKey: [...DOCUMENT_MAPS, document] },
+        {
+          queryKey: QUESTION_MAPS,
+          when: (data) => (data as ReferenceQuestions | undefined)?.document === document,
+        },
+      ];
+      // A source first read while the document was deleted holds no answer, and its refusal,
+      // `410 ARTIFACT_DELETED`, names no document: its body is the code, the message and the
+      // delete's mark. The page cannot tell which document such a read was refused for, so the
+      // restore reads again every source read that holds no answer and was refused so. A
+      // document's own read is left out of that, since its key names its document, and so is the
+      // delete: while this document was live, no read was refused for it.
+      if (event.type === "artifact.restored") {
+        targets.push({
+          queryKey: QUESTION_MAPS,
+          when: (data, query) =>
+            data === undefined &&
+            query.queryKey[2] !== "artifact" &&
+            isArtifactDeleted(query.state.error),
+        });
+      }
+      return targets;
+    }
     case "none":
       return [];
   }
@@ -1317,13 +1423,23 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     });
   }
   if (event.type === "artifact.removed" || event.type === "artifact.restored") {
+    // While the document is deleted every graph read that holds it carries its node with the
+    // delete's mark and leaves out each edge at one of its blocks, its block reads are refused,
+    // and the read of its subscribers (`DocumentPage`, an ask card's recipients) answers
+    // `410 ARTIFACT_DELETED`; the restore takes each back. Its reviews
+    // (`["artifact-reviews", id]`), comments, asks and events read as they did, and its question
+    // maps have their own rule (`questionMapTargets`).
+    targets.push({ queryKey: ["subscribers", id] }, ...readsHoldingDocument(id));
     const { slug } = event.payload.artifact;
     if (slug !== undefined) {
       targets.push(
-        documentBlockReads(
+        documentAddressReads(
           buildDispatchReference({ kind: "document", project: event.project, slug })
         )
       );
+    }
+    if (event.type === "artifact.restored") {
+      targets.push(...RESTORED_GRAPH_READS);
     }
   }
   if (isAskEvent(event)) {
@@ -1636,7 +1752,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // draws the document again. Each names the document itself, and each moves the
     // `attached_to` edge the issue's backlink panel lists. None touches a version, so the
     // coverage and the results stand. A delete and a restore also move the mark the document's
-    // own node carries, which its Referenced by reads.
+    // node carries, which every graph read that holds it shows - its own, another node's
+    // Referenced by that lists an edge from it, and an issue's references read (the Artifacts
+    // tab's) - and every edge at one of its blocks, which those reads leave out while it is
+    // deleted and which its block reads then refuse. Its reviews, comments, asks and events read
+    // as they did, and its question maps have their own rule (`questionMapTargets`).
     const { id, slug } = event.payload.artifact;
     targets.push(
       { queryKey: ["artifacts", key] },
@@ -1645,9 +1765,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       referencePanel(issueReference)
     );
     if (event.type === "artifact.removed" || event.type === "artifact.restored") {
-      targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+      targets.push(
+        { exact: true, queryKey: ["issue", key, "references"] },
+        ...readsHoldingDocument(id)
+      );
       if (slug !== undefined) {
-        targets.push(documentBlockReads(buildDispatchReference({ key, kind: "artifact", slug })));
+        targets.push(documentAddressReads(buildDispatchReference({ key, kind: "artifact", slug })));
+      }
+      if (event.type === "artifact.restored") {
+        targets.push(...RESTORED_GRAPH_READS);
       }
     }
     return targets;

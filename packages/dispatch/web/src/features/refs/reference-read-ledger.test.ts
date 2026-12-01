@@ -508,10 +508,23 @@ const ROWS: Readonly<Record<string, Row>> = {
       event: event("artifact.removed", { artifact: DRAFT_ARTIFACT }),
       reads: { draftPanel: 1, issuePanel: 1, summary: 1 },
     },
-  "document inventory: a restore reads the summary, the issue's panel, where it is attached, and the restored document's own panel":
+  "document inventory: a restore reads the summary and every Referenced by and block read once, since no read can name an edge at the restored document's blocks":
     {
       event: event("artifact.restored", { artifact: DRAFT_ARTIFACT }),
-      reads: { draftPanel: 1, issuePanel: 1, summary: 1 },
+      reads: {
+        citedPanel: 1,
+        commentBlock: 1,
+        draftPanel: 1,
+        issuePanel: 1,
+        notesBlock: 1,
+        notesPanel: 1,
+        otherProjectPanel: 1,
+        parentPanel: 1,
+        specBlock: 1,
+        specPanel: 1,
+        summary: 1,
+        unrelatedPanel: 1,
+      },
     },
   "document version: a version reads the summary, and the block it changed with its document's panel":
     {
