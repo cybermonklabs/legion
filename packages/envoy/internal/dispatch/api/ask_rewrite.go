@@ -135,13 +135,9 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	if err != nil {
 		return askRewriteAnswer{}, "", false, err
 	}
-	var owned *string
-	if err := tx.QueryRow(ctx, askProjectRead, id).Scan(&owned); err != nil {
+	project, err := readAskProject(ctx, tx, id)
+	if err != nil {
 		return askRewriteAnswer{}, "", false, err
-	}
-	project := ""
-	if owned != nil {
-		project = *owned
 	}
 	switch {
 	case s.deps.RewriteDefine == nil:

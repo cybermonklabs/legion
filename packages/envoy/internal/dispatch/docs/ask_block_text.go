@@ -388,17 +388,33 @@ func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdo
 // AskBlockQuestionMarkdown is the question of the ask block blockID of markdown as the document
 // holds it: its paragraphs' own markdown, with their pictures, links and marks, which an ask's row
 // leaves out (parseAskBlock reads the text alone). A rewrite of a decision block reads it
-// (reviewer.BuildRecord) and writes its own back the same way (AskBlockEdit.QuestionMarkdown).
+// (reviewer.BuildRecord) and writes its own back the same way (AskBlockEdit.QuestionMarkdown). It
+// is AskBlockWording's question.
 func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
+	question, _, err := AskBlockWording(markdown, blockID)
+	return question, err
+}
+
+// AskBlockWording is the wording of the ask block blockID of markdown, read in one parse: its
+// question as the document holds it (AskBlockQuestionMarkdown), and its options as settlement's
+// parse reads them (parseAskBlock), each item's label and description, which an ask's row holds.
+// A block whose one parse failure is an empty question is read leniently, as an ask edit reads
+// it (askBlockToEdit). A Define of a decision block drawn at a past version of its document reads
+// the block's wording at that version (the server's defineSubject).
+func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error) {
 	tree, err := pmdoc.Parse(markdown)
 	if err != nil {
-		return "", fmt.Errorf("parse the document: %w", err)
+		return "", nil, fmt.Errorf("parse the document: %w", err)
 	}
 	block, _, err := askBlockToEdit(tree, blockID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return questionMarkdownOf(block.node)
+	question, err := questionMarkdownOf(block.node)
+	if err != nil {
+		return "", nil, err
+	}
+	return question, block.options, nil
 }
 
 // questionMarkdownOf is the markdown the question paragraphs of an ask block render to, trimmed

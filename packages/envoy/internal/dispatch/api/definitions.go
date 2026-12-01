@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,11 +17,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // definitions.go serves Define for a person: what
@@ -28,16 +31,16 @@ import (
 // /api/v2 by one declaration.
 //
 //   - POST /definitions answers at once with the definition read from Dispatch's record (the
-//     component's Define, one model call), of selections the ask's or the document's text holds
-//     (heldWords). Words in an ask, a decision block's included, also send the session that asked
-//     it one side question, what it means by those words, when Envoy reads that session live and
-//     its host advertises btw: a listener frame from Dispatch whose message id is the definition's
-//     own id, with no stored message and no event. The session's answer comes to POST
-//     /api/v1/messages/{id}/reply under that id (answerDefinitionFrame), which keeps it with the
-//     definition, writes no message row and no event, and takes it for the side question's wait
-//     from the definition's time; a keyed repeat of that reply is answered as its key kept it
-//     (replayDefinitionAnswer). Words in a document of an issue or a project get the record's
-//     definition alone.
+//     component's Define, one model call), of every selection the person made. The selections
+//     an ask's own text holds (heldWords, definedText), a decision block's included, also send the
+//     session that asked it one side question, what it means by those words, when Envoy reads
+//     that session live and its host advertises btw: a listener frame from Dispatch whose message
+//     id is the definition's own id, with no stored message and no event. The session's answer
+//     comes to POST /api/v1/messages/{id}/reply under that id (answerDefinitionFrame), which keeps
+//     it with the definition, writes no message row and no event, and takes it for the side
+//     question's wait from the definition's time; a keyed repeat of that reply is answered as its
+//     key kept it (replayDefinitionAnswer). A selection the ask's own text does not hold, and
+//     words in a document of an issue or a project, get the record's definition alone.
 //   - GET /definitions/{id} reads one of the caller's own definitions, the agent's answer with it
 //     once it came; GET /me/definitions lists the caller's own, one page of them. No person reads
 //     another's: a definition is kept for the person who asked for it.
@@ -54,8 +57,9 @@ const (
 
 // The states of a definition's side question (definitionAgent.State).
 const (
-	// definitionAgentNone is a definition that sent no side question: words in a document, an ask
-	// no session opened, or a session Envoy did not read live with a host that takes btw.
+	// definitionAgentNone is a definition that sent no side question: words in a document,
+	// selections none of which the ask's own text holds (heldWords), an ask no session opened, or
+	// a session Envoy did not read live with a host that takes btw.
 	definitionAgentNone = "none"
 	// definitionAgentWaiting is a side question whose answer may still come, until Until.
 	definitionAgentWaiting = "waiting"
@@ -74,14 +78,18 @@ var (
 	definedDocumentRefusal   = apicode.Refusal{Condition: apicode.DefinedDocumentMissing, Code: apicode.ArtifactNotFound}
 )
 
-// defineInput is POST /definitions's body: where the words are, an ask or a document, and the
-// words.
+// defineInput is POST /definitions's body: where the words are, an ask or a document, the version
+// of the document the page draws, and the words.
 type defineInput struct {
 	// AskID is the ask the words are in, a decision block's included.
 	AskID string `json:"ask_id"`
-	// Document is the document the words are in, of an issue or a project, read at its latest
-	// version; set it or AskID, never both.
+	// Document is the document the words are in, of an issue or a project, read at Version, else
+	// at its latest version; set it or AskID, never both.
 	Document string `json:"document"`
+	// Version is the version of the document the page draws, set where the page draws a past
+	// one: of Document, or of the document of the decision block AskID names, whose own question
+	// and options are then read at that version. An ask that is no decision block's has none.
+	Version *int `json:"version"`
 	// Words are the person's selections, each the words as the text holds them.
 	Words []string `json:"words" required:"true"`
 }
@@ -141,18 +149,25 @@ type definitionAnswerRead struct {
 // defineSubject is where a Define's words are: the record's subject, the agent text its record
 // names ("ask:<id>", "version:<document id>:<number>"), its project, and the ask or the document.
 // An ask's original is the wording before its rewrite, as the ask's read carries it
-// (attachAskRewrites), nil where the ask carries no rewrite.
+// (readAskRewrites), nil where the ask carries no rewrite. A decision block's block is its own
+// question and options at the version of its document the page draws (blockWordingAt), nil where
+// the page draws the newest, whose wording the record reads.
 type defineSubject struct {
 	subject    reviewer.Subject
 	answers    string
 	project    string
 	askID      *string
 	original   *model.TextWording
+	block      *model.TextWording
 	artifactID *string
 	version    *int
 }
 
-// createDefinition is POST /definitions.
+// createDefinition is POST /definitions: every selection is defined from Dispatch's record, and
+// the selections the ask's own text holds (heldWords) go to the asking session as one side
+// question, where its session takes one (sideQuestionSession). A Define of an ask whose own text
+// holds none of the selections, and a Define of a document, sends none: the definition then names
+// no writer and no question.
 func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	person, ok := s.actingPerson(w, r)
 	if !ok {
@@ -186,9 +201,14 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := heldWords(where, record, words); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	var held []string
+	if where.askID != nil {
+		own, err := s.definedText(ctx, where, record, person)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		held = heldWords(own, words)
 	}
 	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{})
 	failure := ""
@@ -206,8 +226,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	id := uuid.NewString()
 	writer, question := "", ""
-	if where.askID != nil && s.sideQuestionSession(ctx, where.subject.Writer, true) {
-		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(words)); err != nil {
+	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer, true) {
+		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
 			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
 			question = ""
 		} else {
@@ -356,53 +376,133 @@ func defineWords(selected []string) ([]string, error) {
 	return words, nil
 }
 
-// heldWords refuses 400 DEFINITION_INPUT a selection that none of the texts where names holds
-// (definedText): an ask's question and options, a rewrite's original question and options, the
-// ask's issue's title and a decision block's document, or a document's version. Each run of white
-// space in the selection reads as one space. A Define defines words of Dispatch's record, and its
-// side question carries them to the asking session as Dispatch's own.
-func heldWords(where defineSubject, record reviewer.Record, words []string) error {
-	text, place := definedText(where, record), "document"
-	if where.askID != nil {
-		place = "ask"
-	}
+// heldWords is the selections of words that own, an ask's own text (definedText), holds, in their
+// order and as they were selected, each run of white space in a selection read as one space: the
+// words a Define's side question carries to the asking session as words of Dispatch's record. A
+// selection own does not hold is no words of the ask's, and is defined from the record alone.
+func heldWords(own string, words []string) []string {
+	var held []string
 	for _, word := range words {
-		if !strings.Contains(text, collapsedSpace(word)) {
-			return errorf(apicode.DefinitionInput, "words names %q, which the %s does not hold: each selection is words of its text", word, place)
+		if strings.Contains(own, collapsedSpace(word)) {
+			held = append(held, word)
 		}
 	}
-	return nil
+	return held
 }
 
-// definedText is the text a Define's selections are words of, each run of white space one space.
-// An ask's is what its card shows: its question and its options' labels and descriptions, and
-// the original's question and options where a rewrite left one (defineSubject.original),
-// each as it is kept and as it is shown (shownText); its issue's title, which the record shows;
-// and for a decision block, its document's text as it is shown. A document's is its version as
-// it is shown, and never its markdown.
-func definedText(where defineSubject, record reviewer.Record) string {
-	text := where.subject.Text
-	if where.askID == nil {
-		return collapsedSpace(shownText(text.Body))
+// definedText is an ask's own text, the text a Define's side question takes selections of, each
+// run of white space one space: its question and its options' labels and descriptions, and the
+// original question and options a rewrite left (defineSubject.original). A decision block's
+// question and options are the block's own at the version of its document the page draws
+// (defineSubject.block), else as the record reads them at the newest (reviewer.Record.Text, whose
+// question is the block's as its document holds it), and never the rest of its document. The
+// issue's title is no part of it. Each part is held as it is kept, as it is shown (shownText), and,
+// where it shows a `dispatch://` reference, as the card draws it (referenceNames,
+// drawnReferences), for person, who reads the card.
+func (s *server) definedText(ctx context.Context, where defineSubject, record reviewer.Record, person model.Actor) (string, error) {
+	wording := where.block
+	if wording == nil {
+		wording = &model.TextWording{Body: record.Text.Body, Options: record.Text.Options}
 	}
-	parts := keptAndShown([]string{record.IssueTitle}, text.Body, text.Options)
-	if original := where.original; original != nil {
-		parts = keptAndShown(parts, original.Body, original.Options)
+	kept := wordingParts(nil, *wording)
+	if where.original != nil {
+		kept = wordingParts(kept, *where.original)
 	}
-	if text.Kind == reviewer.KindDecisionBlock && record.Document != nil {
-		parts = append(parts, shownText(record.Document.Markdown))
+	shown := make([]string, len(kept))
+	for index, part := range kept {
+		shown[index] = shownText(part)
 	}
-	return collapsedSpace(strings.Join(parts, "\n"))
+	names, err := s.referenceNames(ctx, person, shown)
+	if err != nil {
+		return "", err
+	}
+	parts := slices.Concat(kept, shown)
+	for _, part := range shown {
+		if drawn, named := drawnReferences(part, names); named {
+			parts = append(parts, drawn)
+		}
+	}
+	return collapsedSpace(strings.Join(parts, "\n")), nil
 }
 
-// keptAndShown is parts with a question and its options' labels and descriptions after them,
-// each as it is kept and as it is shown (shownText).
-func keptAndShown(parts []string, question string, options []model.AskOption) []string {
-	parts = append(parts, question, shownText(question))
-	for _, option := range options {
-		parts = append(parts, option.Label, shownText(option.Label), option.Description, shownText(option.Description))
+// wordingParts is parts with wording's question and its options' labels and descriptions after
+// them.
+func wordingParts(parts []string, wording model.TextWording) []string {
+	parts = append(parts, wording.Body)
+	for _, option := range wording.Options {
+		parts = append(parts, option.Label, option.Description)
 	}
 	return parts
+}
+
+// referenceNames is the words a card draws in place of each `dispatch://` reference that shown
+// shows, by the reference as it is written: the name the server reads for its target, which the
+// page's batched reference read answers too (referenceTargets, refs.TargetNames), an issue's after
+// its key, as the card draws an issue's reference (the page's RefLink and useReferenceLabel). The
+// names are read for person, so a target person may not see is no name. A reference with no name
+// keeps the words written: a party's, one the grammar reads as no target (parseRequestRef), one
+// whose target is gone, and each past the first referenceTargetsMax distinct ones, the most one
+// read names. Texts that show no reference cost no query.
+func (s *server) referenceNames(ctx context.Context, person model.Actor, shown []string) (map[string]string, error) {
+	var (
+		written []string
+		parsed  []text.Ref
+		seen    = map[string]bool{}
+	)
+	for _, part := range shown {
+		for _, span := range text.DispatchSpans(part) {
+			reference := part[span[0]:span[1]]
+			if seen[reference] || len(written) == referenceTargetsMax {
+				continue
+			}
+			seen[reference] = true
+			if ref, err := parseRequestRef(reference, s.deps.Origins); err == nil {
+				written, parsed = append(written, reference), append(parsed, ref)
+			}
+		}
+	}
+	if len(written) == 0 {
+		return nil, nil
+	}
+	targets, err := s.referenceTargets(ctx, person, written, nil)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(targets))
+	for index, target := range targets {
+		switch {
+		case target.Gone || target.Name == "":
+		case target.Kind == "issue":
+			names[written[index]] = parsed[index].ID + " " + target.Name
+		default:
+			names[written[index]] = target.Name
+		}
+	}
+	return names, nil
+}
+
+// drawnReferences is shown with each `dispatch://` reference that names holds a name for drawn as
+// that name, as the card draws it, and whether it drew any.
+func drawnReferences(shown string, names map[string]string) (string, bool) {
+	if len(names) == 0 {
+		return "", false
+	}
+	var drawn strings.Builder
+	at := 0
+	for _, span := range text.DispatchSpans(shown) {
+		name, named := names[shown[span[0]:span[1]]]
+		if !named {
+			continue
+		}
+		drawn.WriteString(shown[at:span[0]])
+		drawn.WriteString(name)
+		at = span[1]
+	}
+	if at == 0 {
+		return "", false
+	}
+	drawn.WriteString(shown[at:])
+	return drawn.String(), true
 }
 
 // shownText is the plain text markdown is shown as (pmdoc.ReadForDisplay): its text runs in their
@@ -439,9 +539,11 @@ func collapsedSpace(text string) string {
 
 // defineSubject reads where input's words are: an ask, whose record a rewrite reads too
 // (reviewer.AskSubject), with the original its rewrite left as the ask's read carries it
-// (attachAskRewrites), or a document of an issue or a project at its latest version, whose record
-// is the document and its issue or project. The person reads the definition, so their recorded
-// words are the record's reader's.
+// (readAskRewrites) and, for a decision block the page draws at a past version of its document,
+// the block's wording at that version (blockWordingAt); or a document of an issue or a project at
+// input's version, else its latest, whose record is the document and its issue or project. The
+// person reads the definition, so their recorded words are the record's reader's. A version the
+// document does not have is 404 VERSION_NOT_FOUND.
 func (s *server) defineSubject(ctx context.Context, input defineInput, person model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -459,27 +561,29 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 			return defineSubject{}, err
 		}
 		subject.Reader = person.ID
-		var project *string
-		if err := s.deps.Store.Pool.QueryRow(ctx, askProjectRead, askID).Scan(&project); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
-			}
+		project, err := readAskProject(ctx, s.deps.Store.Pool, askID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
+		}
+		if err != nil {
 			return defineSubject{}, err
 		}
-		projectKey := ""
-		if project != nil {
-			projectKey = *project
-		}
-		read := model.Ask{ID: askID}
-		if err := attachAskRewrites(ctx, s.deps.Store.Pool, []*model.Ask{&read}); err != nil {
+		rewrites, err := readAskRewrites(ctx, s.deps.Store.Pool, []string{askID})
+		if err != nil {
 			return defineSubject{}, err
 		}
 		var original *model.TextWording
-		if read.Rewrite != nil {
-			original = &read.Rewrite.Original
+		if rewrite, held := rewrites[askID]; held {
+			original = &rewrite.Original
+		}
+		var block *model.TextWording
+		if input.Version != nil {
+			if block, err = s.blockWordingAt(ctx, askID, subject, *input.Version); err != nil {
+				return defineSubject{}, err
+			}
 		}
 		return defineSubject{
-			subject: subject, answers: "ask:" + askID, project: projectKey, askID: &askID, original: original,
+			subject: subject, answers: "ask:" + askID, project: project, askID: &askID, original: original, block: block,
 		}, nil
 	}
 	if _, err := uuid.Parse(document); err != nil {
@@ -496,17 +600,21 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 			v.number, coalesce(v.markdown, '')
 		from artifacts a
 		left join lateral (
-			select number, markdown from artifact_versions where artifact_id = a.id order by number desc limit 1
+			select number, markdown from artifact_versions
+			where artifact_id = a.id and ($2::int is null or number = $2)
+			order by number desc limit 1
 		) v on true
-		where a.id = $1::uuid`, document).Scan(&kind, &agentOwned, &project, &version, &markdown)
+		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return defineSubject{}, errorf(apicode.ArtifactNotFound, "artifact not found")
 	case err != nil:
 		return defineSubject{}, err
-	case kind != "doc" || agentOwned || version == nil:
+	case kind != "doc" || agentOwned || (version == nil && input.Version == nil):
 		return defineSubject{}, errorf(apicode.DefinitionInput,
 			"document is not a document of an issue or a project: a file, an image or an agent conversation's upload has no words to define")
+	case version == nil:
+		return defineSubject{}, errorf(apicode.VersionNotFound, "the document has no version %d", *input.Version)
 	}
 	subject := reviewer.Subject{
 		Text:       reviewer.Text{Kind: reviewer.KindDocument, Body: markdown},
@@ -519,6 +627,38 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		subject: subject, answers: fmt.Sprintf("version:%s:%d", document, *version), project: project,
 		artifactID: &document, version: version,
 	}, nil
+}
+
+// blockWordingAt is the question and the options of the decision block subject is, the ask askID,
+// as version of the block's document holds them (docs.AskBlockWording): what the page draws of
+// the block where it draws that version. An ask that is no decision block's has no version, 400
+// DEFINITION_INPUT, and a version the document does not have is 404 VERSION_NOT_FOUND. A version
+// that holds no such block, or none that reads as a decision, holds no words of it: the wording
+// answered is empty.
+func (s *server) blockWordingAt(ctx context.Context, askID string, subject reviewer.Subject, version int) (*model.TextWording, error) {
+	if subject.Text.Kind != reviewer.KindDecisionBlock {
+		return nil, errorf(apicode.DefinitionInput,
+			"version names a version of a decision block's document, and ask %s is no decision block: name no version with it", askID)
+	}
+	var markdown string
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid and number = $2`,
+		subject.DocumentID, version).Scan(&markdown)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errorf(apicode.VersionNotFound, "the decision block's document has no version %d", version)
+	}
+	if err != nil {
+		return nil, err
+	}
+	question, options, err := docs.AskBlockWording(markdown, subject.BlockID)
+	var unreadable *docs.ErrAskBlockUnrepresentable
+	switch {
+	case errors.Is(err, pmdoc.ErrTargetNotFound), errors.As(err, &unreadable):
+		return &model.TextWording{}, nil
+	case err != nil:
+		return nil, fmt.Errorf("read decision block %s at version %d: %w", subject.BlockID, version, err)
+	}
+	return &model.TextWording{Body: question, Options: options}, nil
 }
 
 // recordInputs names the parts of Dispatch's record a definition read: the text, and each other

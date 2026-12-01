@@ -60,23 +60,34 @@ func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextR
 	})
 }
 
-// attachAskRewrites reads the asks' rewrites in one query on q and stamps each ask with its own.
+// attachAskRewrites reads the asks' rewrites in one query on q (readAskRewrites) and stamps each
+// ask with its own.
 func attachAskRewrites(ctx context.Context, q queryer, asks []*model.Ask) error {
-	askIDs := distinctAskIDs(asks)
-	if len(askIDs) == 0 {
-		return nil
-	}
-	bound := askRewriteBound()
-	rewrites := map[string]model.TextRewrite{}
-	rows, err := q.Query(ctx, askRewritesStatement, askIDs, intervalOf(bound))
+	rewrites, err := readAskRewrites(ctx, q, distinctAskIDs(asks))
 	if err != nil {
-		return err
-	}
-	if err := scanAskRewrites(rows, bound, rewrites); err != nil {
 		return err
 	}
 	applyAskRewrites(asks, rewrites)
 	return nil
+}
+
+// readAskRewrites reads the rewrites of the asks ids names in one query on q, by ask id: an ask
+// that carries none has no entry, and no ids cost no query. A Define of one ask reads its own
+// rewrite so (the server's defineSubject), with no ask read to stamp.
+func readAskRewrites(ctx context.Context, q queryer, ids []string) (map[string]model.TextRewrite, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	bound := askRewriteBound()
+	rows, err := q.Query(ctx, askRewritesStatement, ids, intervalOf(bound))
+	if err != nil {
+		return nil, err
+	}
+	rewrites := map[string]model.TextRewrite{}
+	if err := scanAskRewrites(rows, bound, rewrites); err != nil {
+		return nil, err
+	}
+	return rewrites, nil
 }
 
 // applyAskRewrites stamps each ask with its rewrite, where it has one.

@@ -435,7 +435,7 @@ var (
 	// VersionNotFound is a version of a document that it does not have: the 404 of a /api/v2 path
 	// that names one (dispatch://INFRA-4071/spec R7), and, since #4179 on main, of the form of The
 	// Spec's read of a version in either version (spec_form.go), which /api/v1 answers under the
-	// same name.
+	// same name, and of the version a Define body names (definitions.go) in both.
 	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
 	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
 )
@@ -512,7 +512,8 @@ var (
 	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable)
 	DefineNoModel  = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable)
 	// DefinitionInput refuses a Define no definition can be made of: no words, too many or too
-	// long selections, neither or both of an ask and a document, or a document with no words.
+	// long selections, neither or both of an ask and a document, a document with no words, or a
+	// version with an ask that is no decision block's.
 	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest)
 	// DefinitionNotFound is a definition's {id} that names none of the caller's own definitions:
 	// another person's answers it too, so an id tells nobody whose it is.

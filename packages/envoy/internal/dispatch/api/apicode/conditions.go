@@ -21,7 +21,8 @@ type Refusal struct {
 
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist (dispatch://INFRA-4071/spec
-// R7).
+// R7). VersionMissing is also the version a Define body names (POST /api/v2/definitions's
+// version) that its document does not have, which the version routes answer the same way.
 var (
 	IssueMissing             = Condition{"issue missing"}
 	ProjectMissing           = Condition{"project missing"}
@@ -720,8 +721,9 @@ var (
 // The conditions of a person's Define and of the words a person asked about.
 var (
 	// DefinitionInvalid is a Define body no definition can be made of: no words, too many
-	// selections or one too long, neither or both of an ask and a document, an id of neither, or
-	// a document that holds no words of an issue or a project.
+	// selections or one too long, neither or both of an ask and a document, an id of neither, a
+	// document that holds no words of an issue or a project, or a version with an ask that is no
+	// decision block's.
 	DefinitionInvalid = Condition{"definition input invalid"}
 	// DefinitionMissing is a definition's {id} (GET /api/v2/definitions/{id}) that names none of
 	// the caller's own definitions: another person's reads as none.
