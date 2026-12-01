@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -245,6 +246,83 @@ func TestAKeyValueReadLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	entry, answered, err := BoundedOn(context.Background(), kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
 	if err != nil || !answered || string(entry.Value()) != "row" {
 		t.Fatalf("the read again after the reconnect = %v, answered %t; want the row", err, answered)
+	}
+}
+
+// heldReconnectLine is a log handler that discards every record but the client's
+// `envoy nats reconnected` line, whose Handle closes entered, once, and then waits until release is
+// closed: a write that waits on its sink, as one to a file under write-back or to a full pipe can.
+type heldReconnectLine struct {
+	entered chan struct{}
+	enter   sync.Once
+	release chan struct{}
+}
+
+func (h *heldReconnectLine) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *heldReconnectLine) Handle(_ context.Context, record slog.Record) error {
+	if record.Message != "envoy nats reconnected" {
+		return nil
+	}
+	h.enter.Do(func() { close(h.entered) })
+	<-h.release
+	return nil
+}
+
+func (h *heldReconnectLine) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *heldReconnectLine) WithGroup(string) slog.Handler { return h }
+
+// A KV read waited for through BoundedOn, lost with its connection, fails with
+// ErrRequestLostWithConnection within lostRequestAfterReconnect of the reconnect while the
+// client's `envoy nats reconnected` line is held in its logger's handler (heldReconnectLine): the
+// client reports the reconnect before it writes the line. nats.go runs the reconnect's callback on
+// the connection's one callback goroutine, so a line written before the report would hold the
+// report, and the connection watch the read waits under, for as long as the write waited on its
+// sink, and the read would fail only at its deadline.
+// It must not run in parallel: the read must fail within 500 ms of the reconnect it times.
+func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T) {
+	const (
+		bucket = "envoy_read_lost_under_held_line"
+		key    = "ses_read_lost_under_held_line"
+	)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
+	h := &heldReconnectLine{entered: make(chan struct{}), release: make(chan struct{})}
+	client, err := Connect([]string{relay.URL()}, WithLogger(slog.New(h)))
+	if err != nil {
+		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatalf("open JetStream through the relay: %v", err)
+	}
+	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	// Cleanups run last-registered first, so the held line is let go before the bucket's delete
+	// and the client's Close: nats.go runs the close's callback (onClosed) on the goroutine the
+	// line holds, after the line, so a line held through the Close would keep that callback
+	// waiting and that goroutine alive past the row.
+	t.Cleanup(func() { close(h.release) })
+	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	if _, err := kv.Put(key, []byte("row")); err != nil {
+		t.Fatalf("write the key the row reads: %v", err)
+	}
+
+	requireLostWithTheConnection(t, relay, client.Connection(), "a KV read whose reconnect line is held", func(ctx context.Context) error {
+		_, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+		return err
+	})
+
+	// The client wrote its reconnect line through this handler, which holds it until the row's
+	// cleanup, so the read failed while the line was not yet written. The row reads the key no
+	// more: the held line keeps the connection's callback goroutine busy until then.
+	select {
+	case <-h.entered:
+	case <-time.After(lostRequestWait):
+		t.Fatalf("the client wrote no envoy nats reconnected line within %s of the read's failure", lostRequestWait)
 	}
 }
 
