@@ -245,10 +245,11 @@ function domObserverOf(view: EditorView): DOMObserver {
  * leaves there for a timer of its own: when it stops observing before its `MutationObserver`
  * has delivered a change (`DOMObserver.stop`), and when it puts a read off on purpose
  * (`flushSoon`). ProseMirror reads that queued change in a task of its own, as it would without
- * this read, while the write carries the selection the editor holds. Inside `applyTheirChange`,
- * where `writing` is set, an edit this read finds stays out of the fragment until the next diff
- * of the editor's blocks against the fragment carries it (the reader's next edit, or the
- * binding's first write once it has adopted).
+ * this read, while the write carries the selection the editor holds. Inside `applyTheirChange`
+ * what this read finds is a caret move the browser has not reported yet, and nothing else:
+ * another person's change arrives in a task of its own, and by then ProseMirror's
+ * `MutationObserver` has delivered each DOM change the reader made, at the end of the task that
+ * made it.
  */
 export function readThePage(view: EditorView): void {
   const observer = domObserverOf(view);
