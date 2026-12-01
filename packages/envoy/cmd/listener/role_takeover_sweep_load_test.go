@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // takeoverWire reads, off the wire, the JetStream API requests sent in a row's account: a connection
@@ -349,6 +350,53 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 				t.Errorf("the sweep wrote the record %d times, want one terminal write in the pass that copied", got)
 			}
 		})
+	}
+}
+
+func TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const role, previous = "takeover-lost-tail", "ses_takeover_lost_tail"
+	first := rig.lateForward(previous, role, "the forward the pass copies")
+	rig.lateForward(previous, role, "the forward removed during the pass")
+	forwards := rig.stored(contracts.LegacyAgentSubject(previous))
+	if len(forwards) != 2 {
+		t.Fatalf("the previous holder's subject holds %d forwards, want two", len(forwards))
+	}
+	firstSeq, lastSeq := forwards[0].seq, forwards[1].seq
+	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: rig.clock.Now().Add(-50 * time.Minute).UnixMilli(), Next: firstSeq}
+	cfg := rig.cfg()
+	ctx := testwait.Context(t)
+	if err := cfg.client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
+		t.Fatal(err)
+	}
+	rig.clock.advance(11 * time.Minute)
+
+	js := rig.harness.client.JS()
+	var writes atomic.Int32
+	setTakeoverFaults(t, cfg, takeoverFaultSet{
+		beforeCopy: func(r, p string, seq uint64) error {
+			if r == role && p == previous && seq == firstSeq {
+				// The pass already read the tail. Its next read now finds no message.
+				return js.DeleteMsg(bus.Stream, lastSeq, natsgo.Context(ctx))
+			}
+			return nil
+		},
+		beforeRecordWrite: func(r, p string, _ uint64, _ bool) {
+			if r == role && p == previous {
+				writes.Add(1)
+			}
+		},
+	})
+	sweepOnce(ctx, cfg)
+	if copies := rig.kept(role); len(copies) != 1 || copies[0] != first {
+		t.Errorf("the kept lane holds %v, want just the first forward %s", copies, first)
+	}
+	if finished := rig.onlyRecord(role, previous); !finished.Finished {
+		t.Errorf("the takeover record did not finish in the pass that copied the first forward: %+v", finished)
+	}
+	if got := writes.Load(); got != 1 {
+		t.Errorf("the sweep wrote the record %d times, want one terminal write in the pass that copied", got)
 	}
 }
 

@@ -10,8 +10,8 @@
 // subject from the acknowledgement floor of its session consumer on and copies each role message of
 // the role under a minted dedupe key of its own (runTakeoverPasses, takenFrameDedupeKey), and writes
 // the record when it changed it or once its last write is takeoverRecordRefresh old; the claim
-// route's handover and the kept lane's sweep run the passes (handOverTakenRole). The session relay
-// copies a role message whose role another session holds instead of delivering it
+// route's handover and the kept lane's sweep run the passes (runTakenRoleDrain, handOverSweptLane).
+// The session relay copies a role message whose role another session holds instead of delivering it
 // (sessionRelays.takeOverFrame). Dispatch marks a send for a role route from its own identity alone
 // (internal/dispatch/envoy, Send), which is what lets a copy find a message Dispatch sent. A
 // claim that names the session it replaces adds a handover record, whose passes are these passes
@@ -418,10 +418,9 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 
 // runTakenRoleDrain is runKeptRoleDrain for a role the claim route has just granted: under the
 // role's guard and the handover's window, it runs the passes of the role's takeover records
-// (passRecords) and then hands its kept lane over, which it does whether or not this listener
-// runs passes (handOverTakenRole). An edge listener runs none (cfg.edge), as it hands no kept lane
-// over (drainKeptRole): a pass writes the kept role lane and the takeover lane, which its grant
-// publishes neither of (natsgrant.Edge).
+// (passRecords, runTakeoverPasses) and always hands its kept lane over (handOverKeptRole). An edge
+// listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane, which
+// its grant publishes neither of (natsgrant.Edge).
 func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
 	if cfg.edge != nil {
 		return
@@ -442,7 +441,8 @@ func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
 			slog.String("role", role),
 			slog.String("error", err.Error()))
 	}
-	_, err = handOverTakenRole(ctx, cfg, role, records, true)
+	runTakeoverPasses(ctx, cfg, records)
+	_, err = handOverKeptRole(ctx, cfg, role, cfg.now)
 	reportKeptRoleDrain(cfg, role, err)
 }
 
@@ -457,15 +457,6 @@ func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role st
 		return nil, nil
 	}
 	return cfg.client.TakeoverRecords(ctx, role)
-}
-
-// handOverTakenRole runs the takeover records under the caller's role guard. It then drains
-// the lane if the caller saw a copy, is the claim route, or the passes may have published a copy.
-func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, drain bool) (keptRoleHandover, error) {
-	if mayHaveCopied := runTakeoverPasses(ctx, cfg, records); !drain && !mayHaveCopied {
-		return keptRoleHandover{}, nil
-	}
-	return handOverKeptRole(ctx, cfg, role, cfg.now)
 }
 
 // runTakeoverPasses runs passes of each of records that is not finished, each record's until one
@@ -745,18 +736,13 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return nil
 	}
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
-		message, err := cfg.client.NextStoredMessage(ctx, agent, next)
-		if !bounded && errors.Is(err, nats.ErrMsgNotFound) {
+		message, err := nextStoredThrough(ctx, cfg.client, agent, next, last)
+		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
 		}
 		if err != nil {
 			return stop(fmt.Errorf("read %s after %d: %w", agent, next, err))
-		}
-		if bounded && message.Sequence > last {
-			// Retention removed the remaining messages in the bounded range.
-			reachedEnd = true
-			break
 		}
 		frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
 		if kind == takenRoleCopy && message.Time.Before(since) {

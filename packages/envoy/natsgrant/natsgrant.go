@@ -149,6 +149,9 @@ func listenerGrant(machineID string) Permissions {
 // the listener those users run refuses every registration that asks for consumer delivery 503
 // no_grant (the consumer call returns bus.ErrConsumerNotGranted), writes nothing of the session it
 // names, and keeps only its own durable.
+//
+// The grant gives CONSUMER.LIST and CONSUMER.INFO together. bus.SessionConsumers.ProbeConsumerCalls
+// uses LIST to check for the INFO permission bus.Client.SessionReadFloor needs.
 func sessionConsumerCalls() []string {
 	return []string{
 		jsAPI + "CONSUMER.CREATE." + bus.Stream + ".*",

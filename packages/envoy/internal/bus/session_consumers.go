@@ -934,6 +934,8 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 
 // ProbeConsumerCalls checks the session consumer grant with one CONSUMER.LIST request. The
 // server clamps the offset to the consumer count, so it need not collect any consumer details.
+// The session consumer grant gives CONSUMER.LIST and CONSUMER.INFO together
+// (natsgrant.sessionConsumerCalls), so LIST probes the INFO permission Client.SessionReadFloor needs.
 // Dispatch and host users hold none of these calls (natsgrant.Dispatch, natsgrant.Host). A
 // grant refusal wraps ErrConsumerNotGranted and ErrPublishDenied, just as a consumer read does.
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {

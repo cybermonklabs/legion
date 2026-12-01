@@ -128,10 +128,12 @@ func newKeptRoleSweep() *keptRoleSweep {
 // starts (keptRoleSweep.begin), reads the newest kept sequence, and walks from its start through
 // that sequence (walkKeptCopies), one stream read per copy. It also reads the takeover records.
 // A role the walk found costs two reads of its lane head (readKeptLaneHead). A taken role's
-// record passes run first, even if the lane looks empty. If the walk did not find the role, the
-// sweep reads its lane head only if a pass may have put a copy there (handOverTakenRole). A
-// copy published after the walk's bound that the pass does not hand over is read on the next
-// walk. Whether the role has a live holder is the handover's own resolution to make.
+// record passes run before its handover, even if the walk found no copies. For a lane the walk
+// did not find, the sweep reads its head only if a takeover pass may have stored a copy there
+// (handOverSweptLane). JetStream counts a read of an empty lane as an API error, so a failed walk
+// leaves unreached taken lanes to the next pass unless a takeover pass may have stored a copy.
+// The next walk can also find copies published after this walk's bound. The handover resolves
+// whether the role has a live holder.
 //
 // The walk is what keeps the pass off the stream's 72 hours: only the stream's leader answers a
 // stored-message read, and each loads the file-store block that holds the message it answers, so a
@@ -255,17 +257,12 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64) (keptC
 	}
 	walk.lanes = make(map[string][]walkedKeptCopy)
 	for next := from; next <= last; {
-		stored, err := client.NextStoredMessage(ctx, subject, next)
+		stored, err := nextStoredThrough(ctx, client, subject, next, last)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			return walk, nil
 		}
 		if err != nil {
 			return walk, fmt.Errorf("read the kept copies from %d: %w", next, err)
-		}
-		if stored.Sequence > last {
-			// Retention removed the remaining copies in the bounded range. The next walk
-			// will pick up this newer copy.
-			break
 		}
 		walked := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time}
 		walk.copies++
@@ -275,6 +272,16 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64) (keptC
 		}
 	}
 	return walk, nil
+}
+
+// nextStoredThrough reads the next message on subject, or returns nats.ErrMsgNotFound if the
+// message is past last. A last of zero leaves the read unbounded.
+func nextStoredThrough(ctx context.Context, client *bus.Client, subject string, next, last uint64) (bus.StoredMessage, error) {
+	stored, err := client.NextStoredMessage(ctx, subject, next)
+	if err == nil && last != 0 && stored.Sequence > last {
+		return bus.StoredMessage{}, nats.ErrMsgNotFound
+	}
+	return stored, err
 }
 
 // readBackStands reports whether the stream still holds mark (keptRoleSweep.mark) at its sequence
@@ -473,8 +480,8 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 // role's kept lane over (handOverKeptRole) within roleKeepHandoverWindow, a deadline on the real
 // clock (context.WithTimeout), after the passes of records, the role's takeover records that are
 // not finished as the sweep listed them. It reads the head only if the walk saw the lane
-// or a takeover pass may have stored a copy there (handOverTakenRole). It logs failures
-// (reportKeptRoleDrain) and returns the sequence the role's wake read starts from
+// or a takeover pass may have stored a copy there. It logs failures (reportKeptRoleDrain) and
+// returns the sequence the role's wake read starts from
 // (raiseKeptRoleWake), 0 for a handover after which the role's wake report is not raised again.
 // That sequence is the copy inside its hour the handover's walk with no holder stopped at, when
 // the handover's last pass resolved no live holder - roles.Unclaimed or roles.Lapsed
@@ -487,7 +494,11 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 func handOverSweptLane(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, sawLane bool) uint64 {
 	handoverCtx, cancel := context.WithTimeout(ctx, roleKeepHandoverWindow)
 	defer cancel()
-	handover, err := handOverTakenRole(handoverCtx, cfg, role, records, sawLane)
+	mayHaveCopied := runTakeoverPasses(handoverCtx, cfg, records)
+	if !sawLane && !mayHaveCopied {
+		return 0
+	}
+	handover, err := handOverKeptRole(handoverCtx, cfg, role, cfg.now)
 	reportKeptRoleDrain(cfg, role, err)
 	if !roleKeepable(roles.Resolution{State: handover.resolved}) {
 		return 0

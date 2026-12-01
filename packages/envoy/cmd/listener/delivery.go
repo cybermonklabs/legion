@@ -124,9 +124,9 @@ type listenerDeliveryHandlerConfig struct {
 	// (envoy_role_kept_undecodable_total, judgeKeptRoleCopy).
 	roleKeptUndecodable *metrics.Counter
 	// roleKeptSweepWalked counts the kept copies the kept-role sweep's walks read
-	// (envoy_role_kept_sweep_walked_total, walkKeptCopies), one stream read each: every copy from
-	// where the sweep's last completed pass left off to the stream's end, so a reading that climbs
-	// by many each pass says that pass walked far behind the stream's end.
+	// (envoy_role_kept_sweep_walked_total, walkKeptCopies), one stream read each. Each walk reads
+	// from where the last completed pass left off through the newest kept copy at walk start.
+	// A large increase each pass means the walk starts far behind the newest kept copy.
 	roleKeptSweepWalked *metrics.Counter
 	// roleKeptSweepHoldAge is the age, in seconds, of the kept copy the sweep's next walk starts at
 	// because a lane the sweep cannot say is finished holds it there
