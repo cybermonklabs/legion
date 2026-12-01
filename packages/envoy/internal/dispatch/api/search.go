@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -950,6 +951,13 @@ var searchStatementBound = 15 * time.Second
 // The fallback uses a short budget so a slow meaning search cannot consume two full allowances.
 const searchTimeoutFallbackBudget = time.Second
 
+// searchFallbackAllowance is the budget the keyword fallback after a meaning timeout runs under:
+// searchTimeoutFallbackBudget on every server the deployment builds, since register sets no
+// searchFallbackBudget, and whatever a test set otherwise.
+func (s *server) searchFallbackAllowance() time.Duration {
+	return cmp.Or(s.searchFallbackBudget, searchTimeoutFallbackBudget)
+}
+
 // searchClientConnectionCheck is the connection check both scans set (searchMeaningScan says
 // what it is for).
 const searchClientConnectionCheck = `set local client_connection_check_interval = '1s'`
@@ -1880,7 +1888,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		return response, err
 	}
 
-	fallbackCtx, cancel := context.WithTimeout(ctx, searchTimeoutFallbackBudget)
+	fallbackCtx, cancel := context.WithTimeout(ctx, s.searchFallbackAllowance())
 	defer cancel()
 	deadline, _ := fallbackCtx.Deadline()
 	bound := time.Until(deadline)
