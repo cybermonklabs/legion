@@ -248,6 +248,7 @@ An unreported count stays `states=unknown` or `samples=unknown`, not zero.
 A check that did not start a checker omits `time=`.
 A check that uses several checker commands adds their wall times.
 A `go test` row also gives `build=` and `run=`: the time `go test` took to build the test binary, up to the `start` event it prints when the binary starts, and the time the binary ran after that.
+A row leaves the split out where no binary ran: a build that failed, for which `go` prints a `start` event of its own, and a command the limit stopped before the event. It also leaves it out for a `start` outside the command's own span, which a clock step can produce.
 As each of a model's stages (typecheck, test, simulate, exhaustive, go-tests, build, fuzz, faults) starts and ends, `run` writes a line with a UTC time and the seconds since the model's checks began to standard error, for example `models: stall-notice: stage go-tests ended at 09:10:28.408Z (+300.0s, 298.1s wall)`.
 These lines appear in a CI job log while the stages run.
 The runner recognizes LF, CRLF and lone CR as line endings when it splits checker output.

@@ -105,11 +105,18 @@ func TestStagesAndChecksRecordWhenTheyRan(t *testing.T) {
 func seconds(d time.Duration) string { return fmt.Sprintf("%.1f", d.Seconds()) }
 
 // goTime splits a go test's time at the start event, and gives nothing for a command that never
-// started or printed none, as a build the limit stopped does.
+// started, printed no start event (as a build the limit stopped), failed to build, or timed its
+// start outside the span the command was measured over.
 func TestGoTimeSplitsAtTheStartEvent(t *testing.T) {
 	started := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	elapsed := 10 * time.Second
 	start := `{"Time":"2026-12-01T09:00:07.5Z","Action":"start","Package":"example.com/checks"}` + "\n"
+	// go prints the package's start event after a failed build too, and then no binary runs.
+	buildFailed := `{"ImportPath":"example.com/checks [example.com/checks.test]","Action":"build-output","Output":"# example.com/checks\n"}` + "\n" +
+		`{"ImportPath":"example.com/checks [example.com/checks.test]","Action":"build-fail"}` + "\n" + start +
+		`{"Time":"2026-12-01T09:00:07.5Z","Action":"fail","Package":"example.com/checks","Elapsed":0,"FailedBuild":"example.com/checks [example.com/checks.test]"}` + "\n"
+	before := `{"Time":"2026-12-01T08:59:50Z","Action":"start","Package":"example.com/checks"}` + "\n"
+	after := `{"Time":"2026-12-01T09:00:30Z","Action":"start","Package":"example.com/checks"}` + "\n"
 	for _, tc := range []struct {
 		name string
 		out  checker.Output
@@ -118,6 +125,9 @@ func TestGoTimeSplitsAtTheStartEvent(t *testing.T) {
 		{"built then ran", checker.Output{Text: "go: downloading x\n" + start, Started: started, Elapsed: &elapsed}, &report.GoTime{Build: 7500 * time.Millisecond, Run: 2500 * time.Millisecond}},
 		{"stopped while it built", checker.Output{Text: "", Started: started, Elapsed: &elapsed}, nil},
 		{"never started", checker.Output{Text: start}, nil},
+		{"build failed", checker.Output{Text: buildFailed, Code: 1, Started: started, Elapsed: &elapsed}, nil},
+		{"start before the command", checker.Output{Text: before, Started: started, Elapsed: &elapsed}, nil},
+		{"start after the command ended", checker.Output{Text: after, Started: started, Elapsed: &elapsed}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := goTime(tc.out)

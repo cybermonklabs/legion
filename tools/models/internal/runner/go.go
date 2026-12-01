@@ -243,23 +243,36 @@ func goTestCommand(test manifest.GoTest, args ...string) []string {
 
 // goTime splits a go test command's time at the start event it prints once the test binary is
 // built and linked and its run begins (cmd/go's runTestActor makes test2json's converter then):
-// before it go built, after it the binary ran. Nil when the command never started or printed no
-// start event, as when the limit stopped it while it still built.
+// before it go built, after it the binary ran. Nil where there is no run to report: the command
+// never started, printed no start event (as when the limit stopped it while it still built), or
+// failed to build, which go reports with a start event of its own that no binary follows. Nil
+// too for a start a clock step put outside the span the command was measured over.
 func goTime(out checker.Output) *report.GoTime {
 	if out.Started.IsZero() || out.Elapsed == nil {
 		return nil
 	}
+	var start time.Time
 	for line := range strings.Lines(out.Text) {
 		var event struct {
-			Action string
-			Time   time.Time
+			Action      string
+			Time        time.Time
+			FailedBuild string
 		}
-		if json.Unmarshal([]byte(line), &event) == nil && event.Action == "start" && !event.Time.IsZero() {
-			build := event.Time.Sub(out.Started)
-			return &report.GoTime{Build: build, Run: *out.Elapsed - build}
+		if json.Unmarshal([]byte(line), &event) != nil {
+			continue
+		}
+		if event.Action == "build-fail" || event.FailedBuild != "" {
+			return nil
+		}
+		if start.IsZero() && event.Action == "start" && !event.Time.IsZero() {
+			start = event.Time
 		}
 	}
-	return nil
+	build := start.Sub(out.Started)
+	if start.IsZero() || build < 0 || build > *out.Elapsed {
+		return nil
+	}
+	return &report.GoTime{Build: build, Run: *out.Elapsed - build}
 }
 
 func corpusEntries(corpus string) ([]fs.DirEntry, error) {
