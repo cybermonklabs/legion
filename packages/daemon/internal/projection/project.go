@@ -148,7 +148,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		return api.State{}, err
 	}
 	// The roles whose start waits because their issue's pod was built before the deployment
-	// defined them, by issue: a start waiting on its backoff, and a role with no claim to show.
+	// defined them, by issue: a start waiting on its backoff, of a role the pod runs no process of.
 	waitingForPod, err := in.Store.StartsWaitingForPod(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err

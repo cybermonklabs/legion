@@ -341,7 +341,7 @@ func claimWorkedSince(since string) string {
 //
 //   - at the boundary, where no role process of the pod has been stopped yet, a task, notice,
 //     message or start of the issue addressed to a role of the pod that the release did not
-//     queue itself, a start that waits for its pod excepted (pods.StartWaitsForPodPrefix), since
+//     queue itself, a start that waits for its pod excepted (pods.StartWaitsForPodSQL), since
 //     the next pod is the one that serves it.
 //     One below the release's own rows was queued by a transaction already in
 //     flight when the mark was written; one above them was queued once the mark stood, while
@@ -376,12 +376,9 @@ func (s *Store) IssueReleaseStop(ctx context.Context, project, issue string, row
 			return err
 		}
 		if !overtaken && row == mark.boundary {
-			// A start queued for news alone, and a start that waits because the pod was built
-			// before its role, are no work the pod was given (idleWaitingRow): the idle rule's
-			// Waiting leaves them out too.
 			if err := tx.QueryRow(ctx, `select exists (
-				select 1 from outbox where issue = $1 and `+idleWaitingRow("$5")+` and (id < $3 or id > $4))`,
-				issue, idleWaitingKinds, mark.first, mark.last, pods.StartWaitsForPodPrefix).Scan(&overtaken); err != nil {
+				select 1 from outbox where issue = $1 and `+idleWaitingRow+` and (id < $3 or id > $4))`,
+				issue, idleWaitingKinds, mark.first, mark.last).Scan(&overtaken); err != nil {
 				return err
 			}
 		}
@@ -620,12 +617,12 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		}
 		if !overtaken {
 			if err := tx.QueryRow(ctx, `select exists (
-				select 1 from outbox where issue = $1 and `+idleWaitingRow("$5")+` and (id < $4 or id > $3)
+				select 1 from outbox where issue = $1 and `+idleWaitingRow+` and (id < $4 or id > $3)
 					and kind = 'supervise' and payload->>'op' = 'start'
-					and not (`+wakeStartRow+` and payload->>'role' = any(coalesce($6::text[], '{}'))
-						and exists (select 1 from pod_resumes woken where woken.project = $7 and woken.issue = $1
-							and woken.id > $8 and woken.role = outbox.payload->>'role')))`,
-				release.Issue, idleWaitingKinds, mark.last, mark.first, pods.StartWaitsForPodPrefix, mark.suspended, project, mark.wake).Scan(&overtaken); err != nil {
+					and not (`+wakeStartRow+` and payload->>'role' = any(coalesce($5::text[], '{}'))
+						and exists (select 1 from pod_resumes woken where woken.project = $6 and woken.issue = $1
+							and woken.id > $7 and woken.role = outbox.payload->>'role')))`,
+				release.Issue, idleWaitingKinds, mark.last, mark.first, mark.suspended, project, mark.wake).Scan(&overtaken); err != nil {
 				return err
 			}
 		}

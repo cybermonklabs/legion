@@ -44,7 +44,7 @@ const (
 	// whose launch is not yet known.
 	IdleHoldInTurn
 	// IdleHoldDelivery: a task, notice, message or start waits for delivery to a role of the pod;
-	// a start that waits for its pod, built before its role, is none (pods.StartWaitsForPodPrefix).
+	// a start that waits for its pod, built before its role, is none (pods.StartWaitsForPodSQL).
 	IdleHoldDelivery
 	// IdleHoldBackgroundWork: a live role's session reported background work of its own running.
 	IdleHoldBackgroundWork

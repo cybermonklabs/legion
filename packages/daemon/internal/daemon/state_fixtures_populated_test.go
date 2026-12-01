@@ -605,8 +605,11 @@ func populatedOutbox(s *seeding) populatedRows {
 	tried := s.lease(checker, at(22, 9, 17, 41), time.Minute)
 	waits := fmt.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, "checker", "LEGION-220",
 		"legion-legion-legion-220", runtime.ErrAwaitsPodUpdate)
+	// The try ended in the wait at the moment the lease was taken, by the outbox's clock, which is
+	// what the row keeps as the start of its wait (record.Store.RetryOutbox's awaitsPodAt).
+	waited := at(22, 9, 17, 41)
 	s.in("the wait of LEGION-220's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.RetryOutbox(ctx, tx, tried.ID, tried.LeaseToken, at(22, 9, 18, 41), waits.Error())
+		return s.records.RetryOutbox(ctx, tx, tried.ID, tried.LeaseToken, at(22, 9, 18, 41), waits.Error(), &waited)
 	})
 	return populatedRows{started211: started, running208: running, runningLease: lease.LeaseToken}
 }

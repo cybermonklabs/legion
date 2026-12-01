@@ -2,14 +2,18 @@ kind: Added
 body: |-
     `GET /legion/v1/state`, `GET /legion/v1/issues/{key}/record` and `read_record` name, on each
     issue, the roles whose start waits because the issue's pod was built before the deployment
-    defined them, as `startWaitsForPod` (contract entry 20261201150105, start-waits-for-pod). Such
-    a role has no claim to show, and its start tries again until the pod's update round or its
-    release replaces the pod. An issue no such start waits on carries no key, and a caller below the
-    entry is served each issue without it. Such a start no longer keeps the issue's pod from its
-    idle release, and no longer cancels a release at its boundary or at its teardown: the pod cannot
-    run the start, and the release is one of the two things that let it start. A start of another
-    role that takes the waiting start's row keeps its own last error, so it does not read as
-    waiting for the pod.
+    defined them, as `startWaitsForPod` (contract entry 20261201150105, start-waits-for-pod). The
+    pod runs no process of such a role yet, and its start tries again until the pod's update round
+    or its release replaces the pod; a role whose claim exists already, a resume's or a retry's,
+    is under `workers` too. An issue no such start waits on carries no key, and a caller below the
+    entry is served each issue without it. Such a start does not keep the issue's pod from its idle
+    release, and does not cancel a release at its boundary or at its teardown: the pod cannot run
+    the start, and the release is one of the two things that let it start. The daemon records the
+    wait in the outbox row, in the column `outbox.awaits_pod_since` that the migration
+    20261201160224_outbox_awaits_pod adds, null on existing rows: a try of the start that ends in
+    the wait sets it, and any other end of a try clears it. A rollback to a release before it runs
+    the way back in the migration's header first, with every daemon of the database stopped, which
+    drops the column and deletes its version row.
 time: 2026-12-01T15:03:53Z
 custom:
     Issue: INFRA-4333

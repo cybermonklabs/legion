@@ -909,10 +909,18 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 // keeps cause's text as record.Store.RetryOutbox stores it (storetext.FarSideError). The whole
 // text is logged where the failed attempt is settled (settle), not here: a deferral behind
 // another row's GitHub rate limit, the one other caller (outbox_lanes.go), made no attempt, and
-// the error its cause wraps is the limited row's own, which that row's settle logged.
+// the error its cause wraps is the limited row's own, which that row's settle logged. A cause that
+// is a wait for the issue's pod (runtime.ErrAwaitsPodUpdate, roleWaitsForItsPod) hands the store
+// now by the outbox's clock, which the row keeps as the moment its wait began; any other cause
+// hands none, and the store clears the wait (record.Store.RetryOutbox).
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
+	var awaitsPodAt *time.Time
+	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
+		now := r.now().UTC()
+		awaitsPodAt = &now
+	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error())
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}
@@ -5590,7 +5598,9 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // the issue's disk with everything they did not push. It answers a wait, which is
 // runtime.ErrAwaitsPodUpdate too. Its text begins with pods.StartWaitsForPodPrefix, names the
 // role, the issue and the pod, and ends with runtime.ErrAwaitsPodUpdate's sentence, which says
-// why once. The row tries again on its own backoff; once the pod is gone — released, or replaced
+// why once. The row's retry records the wait in the row itself (retryAt, record.Store.RetryOutbox's
+// awaitsPodAt), which is what every reader of the wait tests, never the text. The row tries again
+// on its own backoff; once the pod is gone — released, or replaced
 // by its update round — the start creates the claim, whose launch builds the new pod with every
 // role. A runtime with no pods answers nothing, and the start goes on as before. The pod's other
 // roles keep working in it: the role the deployment added is drift of the kind

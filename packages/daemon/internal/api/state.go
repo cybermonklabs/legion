@@ -1070,10 +1070,11 @@ type Issue struct {
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
 	// StartWaitsForPod are the roles whose start waits because the issue's pod was built before
-	// the deployment defined them (record.Store.StartsWaitingForPod): such a role has no claim to
-	// show, and only the pod's update round or its release lets it start. Absent where none waits,
-	// and absent from every issue of the body the route serves a caller below
-	// startWaitsForPodContract (shapeIssue, withoutStartWaitsForPod).
+	// the deployment defined them (record.Store.StartsWaitingForPod), each once in the order their
+	// starts were queued: the pod runs no process of theirs yet, and only the pod's update round
+	// or its release lets them start. A role whose claim exists already, a resume's or a retry's,
+	// is under `workers` too. Absent where none waits, and absent from every issue of the body the
+	// route serves a caller below startWaitsForPodContract (shapeIssue, withoutStartWaitsForPod).
 	StartWaitsForPod []string `json:"startWaitsForPod,omitempty"`
 }
 

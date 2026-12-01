@@ -204,9 +204,25 @@ type IdleRoot struct {
 }
 
 // StartWaitsForPodPrefix begins the last error of a start row that waits because the issue's
-// pod was built before the deployment defined its role (the outbox's roleWaitsForItsPod): the one
-// text the outbox writes and the idle view, the release's boundary and the served state read.
+// pod was built before the deployment defined its role (the outbox's roleWaitsForItsPod). The
+// text is for the people who read the row.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
+
+// StartWaitsForPodSQL is the predicate of a start that waits because the issue's pod was built
+// before the deployment defined its role, over row, an SQL name of the outbox row: a supervise
+// start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
+// the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
+// end of a try, and every write that resets the row's attempt clears it too, so the column alone
+// says the row waits so, from when.
+//
+// It is the one statement of that rule, and every reader of it embeds this text: the store's idle
+// view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
+// (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
+// (record.Postgres.StartsWaitingForPod). It lives here because store and record import neither
+// each other, and both import this package.
+func StartWaitsForPodSQL(row string) string {
+	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
+}
 
 // IdleView is one issue's pod as the idle rule reads it, in one read per issue: every claim of
 // the pod, whether any queued outbox row is addressed to one of its roles, the issue's own place
@@ -235,13 +251,13 @@ type IdleView struct {
 	// message to a role with no claim this pod answers: such a role comes back only by a start or
 	// a resume, the operator's or the controller's, which brings a pod of its own (store's
 	// idleWaitingRow). A start that waits because the pod was built before its role
-	// (StartWaitsForPodPrefix) is no such delivery either: the pod cannot run it, so it is counted
+	// (StartWaitsForPodSQL) is no such delivery either: the pod cannot run it, so it is counted
 	// in StartsWaitingForPod instead. The rule reads only whether there is one, so the store reads
 	// only that.
 	Waiting bool
 	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
 	// start waits because the issue's pod was built before the deployment defined them (an outbox
-	// start row whose last error begins with StartWaitsForPodPrefix): only the pod's update round
+	// start row StartWaitsForPodSQL holds): only the pod's update round
 	// or its release lets them start.
 	StartsWaitingForPod []claim.Role
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in

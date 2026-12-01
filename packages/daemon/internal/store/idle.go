@@ -25,7 +25,7 @@ import (
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), and each message of a merge forward, the ask to the implementer or,
 // in merging, the merger, and the word to the worker of the phase the issue stays in
-// (record.MergeForwardMessage). A start that waits for its pod is excepted (startWaitsForPodRow,
+// (record.MergeForwardMessage). A start that waits for its pod is excepted (pods.StartWaitsForPodSQL,
 // below). Two reads of GitHub reach no session themselves, but their answers are what write a
 // message, so each holds the pod as its message does: the read that comes before a merge-queue
 // removal's message (record.MergeQueueRead), and the second read of a head a first read found
@@ -43,18 +43,10 @@ import (
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "update_ask", "merge_queue_read",
 	"merge_queue_removal", "conflict_confirm", "merge_forward"}
 
-// startWaitsForPodRow is the predicate of a start row that waits because the issue's pod was
-// built before the deployment defined its role (the outbox's roleWaitsForItsPod writes its last
-// error with pods.StartWaitsForPodPrefix, the parameter %s names). Such a start is no delivery the
-// pod waits for: the pod cannot run it, and only its update round or its release lets it start.
-// The view's StartsWaitingForPod lists the roles of such starts (readIdleView).
-const startWaitsForPodRow = `(kind = 'supervise' and payload->>'op' = 'start' and starts_with(coalesce(last_error, ''), %s))`
-
-// idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2 and
-// pods.StartWaitsForPodPrefix as the parameter prefix names, of a row that waits for a role of the
-// pod, and so holds the pod and cancels its release at the boundary (readIdleView,
-// IssueReleaseStop), and, where it is a start, at the teardown (IssueRelease): a row of one of
-// those kinds, but four kinds of row that a release under them takes nothing from.
+// idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
+// waits for a role of the pod, and so holds the pod and cancels its release at the boundary
+// (readIdleView, IssueReleaseStop), and, where it is a start, at the teardown (IssueRelease): a
+// row of one of those kinds, but four kinds of row that a release under them takes nothing from.
 //
 // Two kinds of start that can wait a long time. Each reaches its role only when it runs, and the
 // claim an idle release suspended comes back when it does: the start resumes it as any start does.
@@ -72,7 +64,10 @@ const startWaitsForPodRow = `(kind = 'supervise' and payload->>'op' = 'start' an
 //
 // A pod held for either would stand idle for all that time.
 //
-// A start that waits because the pod was built before its role (startWaitsForPodRow). The pod
+// A start that waits because the pod was built before its role (pods.StartWaitsForPodSQL, which
+// tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
+// waits for, and only its update round or its release lets it start; the view's
+// StartsWaitingForPod lists the roles of such starts (readIdleView). The pod
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
@@ -93,11 +88,9 @@ const startWaitsForPodRow = `(kind = 'supervise' and payload->>'op' = 'start' an
 // release never disagree. The teardown passes over one start of this predicate: a wake's own
 // start of a role the release recorded, with a wake since the mark (wakeStartRow, IssueRelease).
 // That start waits for the teardown and starts the role in the pod that comes back.
-func idleWaitingRow(prefix string) string {
-	return `kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
+var idleWaitingRow = `kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
 	and not (` + slotWaitingStart + `)
-	and not (` + heldMessageForNoClaimThisPodAnswers + `) and not ` + fmt.Sprintf(startWaitsForPodRow, prefix)
-}
+	and not (` + heldMessageForNoClaimThisPodAnswers + `) and not ` + pods.StartWaitsForPodSQL("outbox")
 
 // slotWaitingStart is the predicate, over an outbox row the statement names `outbox`, of a worker
 // start marked as waiting for its issue's admission slot (record.SuperviseRequest.NeedsSlot, which
@@ -990,18 +983,18 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	// pod's close queues before any stop (the outbox kind keeps the name of the release's save,
 	// record.OutboxKindIssueBundle).
 	if err := tx.QueryRow(ctx, `select
-		exists (select 1 from outbox where issue = $1 and `+idleWaitingRow("$3")+`),
+		exists (select 1 from outbox where issue = $1 and `+idleWaitingRow+`),
 		exists (select 1 from outbox where issue = $1 and kind = 'supervise'
 			and payload->>'op' in ('suspend', 'issue_close', 'tree_close', 'release')),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_suspend'),
 		exists (select 1 from outbox where issue = $1 and kind = 'check_look'),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_bundle')`,
-		issue, idleWaitingKinds, pods.StartWaitsForPodPrefix).Scan(&view.Waiting, &view.RoleStopQueued,
+		issue, idleWaitingKinds).Scan(&view.Waiting, &view.RoleStopQueued,
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	waitingForPod, err := tx.Query(ctx, fmt.Sprintf(`select payload->>'role' from outbox
-		where issue = $1 and %s order by id`, fmt.Sprintf(startWaitsForPodRow, "$2")), issue, pods.StartWaitsForPodPrefix)
+	waitingForPod, err := tx.Query(ctx, `select payload->>'role' from outbox
+		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}

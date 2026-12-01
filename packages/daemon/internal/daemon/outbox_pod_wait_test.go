@@ -3,8 +3,12 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -12,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -93,5 +98,79 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 				t.Errorf("the runtime was asked %d spawns and %d resumes, want none", len(spawns), len(resumes))
 			}
 		})
+	}
+}
+
+// A start whose try ends in a wait for its pod is recorded as waiting by its own row, through the
+// outbox's whole run of it: the lane's claim, the start's fence, the settle and its retry
+// (retryAt, which hands record.Store.RetryOutbox the moment of a wait for the pod). The state then
+// names the checker as waiting (record.Store.StartsWaitingForPod), and the row holds the moment
+// the try ended. A later try that ends in another error clears the wait: here the issue's record
+// has moved to another tree while the start backed off, so the start's tree check refuses it
+// with a plain error before its fence runs. The control is retryAt handing no moment for any
+// cause, which leaves the first try recording no wait.
+func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	runner, _, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+	clock := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	runner.now = func() time.Time { return clock }
+	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.",
+		Generation: issue.Generation}, clock)
+	var id int64
+	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := runner.records.Enqueue(ctx, tx, start); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, issue.Key).Scan(&id)
+	}); err != nil {
+		t.Fatalf("queue the checker's start: %v", err)
+	}
+	// read is what the state and the row say of the start after a run.
+	read := func(t *testing.T) (map[string][]claim.Role, *time.Time, string) {
+		t.Helper()
+		var waiting map[string][]claim.Role
+		var since *time.Time
+		var lastError string
+		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if waiting, err = runner.records.StartsWaitingForPod(ctx, tx, "LEGION"); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select awaits_pod_since, last_error from outbox where id = $1`, id).Scan(&since, &lastError)
+		}); err != nil {
+			t.Fatalf("read the checker's start: %v", err)
+		}
+		return waiting, since, lastError
+	}
+
+	if err := runner.runRow(ctx, record.OutboxRow{ID: id, Kind: start.Kind, Issue: start.Issue}); err != nil {
+		t.Fatalf("run the checker's start: %v", err)
+	}
+	waiting, since, lastError := read(t)
+	if !slices.Equal(waiting[issue.Key], []claim.Role{"checker"}) {
+		t.Fatalf("the starts of %s that wait for their pod after the first try = %v, want [checker]", issue.Key, waiting[issue.Key])
+	}
+	if since == nil || !since.Equal(clock) {
+		t.Fatalf("the row's wait for its pod is from %v, want the moment its try ended, %s", since, clock)
+	}
+	if !strings.HasPrefix(lastError, pods.StartWaitsForPodPrefix) {
+		t.Fatalf("the row's last error = %q, want the wait's text", lastError)
+	}
+
+	moved := issue
+	moved.Tree = "LEGION-200"
+	putOutboxIssue(t, runner.pool, runner.records, moved)
+	clock = clock.Add(time.Hour)
+	if err := runner.runRow(ctx, record.OutboxRow{ID: id, Kind: start.Kind, Issue: start.Issue}); err != nil {
+		t.Fatalf("run the checker's start again: %v", err)
+	}
+	waiting, since, lastError = read(t)
+	if !strings.Contains(lastError, "does not match issue LEGION-208 tree LEGION-200") {
+		t.Fatalf("the row's last error after its second try = %q, want the start's tree check: this test proves nothing", lastError)
+	}
+	if len(waiting[issue.Key]) != 0 || since != nil {
+		t.Fatalf("after a try that ended in another error the starts of %s that wait for their pod = %v and the row's wait is from %v, want none",
+			issue.Key, waiting[issue.Key], since)
 	}
 }
