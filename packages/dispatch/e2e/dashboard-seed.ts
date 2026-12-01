@@ -14,7 +14,6 @@ import {
 } from "@legion/contracts/legion-api";
 import type { Actor } from "../web/src/api/types";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
-import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
   answerAsk,
   baseUrl,
@@ -1019,7 +1018,10 @@ export const ASK_TODAY = {
   picture: "Rollout map",
   questionShaped: "What should the next batch contain?",
   reply: "Both orders work for the next batch.",
-  unsure: "Unsure: we have not measured how frequently the list changes.",
+  /** The reason the second decision's maker is unsure, its node's `uncertainty_reason`. */
+  unsure: "We have not measured how frequently the list changes.",
+  /** The paragraph the second decision gains after its tie, so its words changed since. */
+  unsureChange: "The count is read again on each load.",
 } as const;
 
 export interface AskTodayDecision {
@@ -1139,7 +1141,9 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
   const questionShaped = await createAsk(key, { question: ASK_TODAY.questionShaped }, asPlanner);
 
   // The second decision already shapes r4, which seedDashboard edited after the tie.
-  // Change the decision after that edit, but keep its first paragraph for the Change quote.
+  // Change the decision after that edit, but keep its first paragraph for the Change quote, and
+  // mark it unsure as an agent does: the level and the reason are its node's attributes, which a
+  // retype sets beside the `shaped` tie it keeps as written.
   const words = seededDecisions(key, seed.asks.answered);
   await editArtifact(
     seed.decisionsDocumentId,
@@ -1148,7 +1152,17 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
         {
           find: words.second.words,
           op: "replace",
-          with: `${words.second.words}\n\n${ASK_TODAY.unsure}`,
+          with: `${words.second.words}\n\n${ASK_TODAY.unsureChange}`,
+        },
+        {
+          attributes: {
+            shaped: [statement(key, "r4")],
+            uncertainty: "high",
+            uncertainty_reason: ASK_TODAY.unsure,
+          },
+          block: seed.decisions.second.id,
+          op: "retype",
+          type: "decision",
         },
       ],
     },
@@ -1162,10 +1176,11 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
     const tie = changed?.shaped?.find(({ to }) => to.block_id === "r4");
     if (
       changed?.waiting_review &&
-      changed.text.includes(ASK_TODAY.unsure) &&
+      changed.uncertainty === "high" &&
+      changed.uncertainty_reason === ASK_TODAY.unsure &&
+      changed.text.includes(ASK_TODAY.unsureChange) &&
       tie?.stale &&
-      tie.to.changed_at != null &&
-      compareTimestamps(tie.to.changed_at, tie.created_at) > 0
+      tie.changed_since_tie
     ) {
       break;
     }
@@ -1219,7 +1234,9 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
       },
       {
         case: "person",
-        heading: words.person.heading,
+        // A person's decision is named by the question of the ask they answered, which
+        // `writeDecisions` writes as the heading's words and a question mark.
+        heading: `${words.person.heading}?`,
         section: "Your decisions",
         ties: [REQUIREMENTS.r2],
         text: "Decided in",

@@ -926,6 +926,10 @@ const LONG_QUESTION_REST = "A link that stops answering loses its reader.";
 const LONG_ANSWER = "Each of them, the anchors as well.";
 /** The words the row gives statement 7 once its decision ties it. */
 const REWRITTEN_SEVENTH = "Requirement 7 of the redesign stands on a row of its own, as it did.";
+/** The question the row asks in the spec, tied to statements 3 to 5: one sentence. */
+const PERSON_QUESTION = "Which statements must the new page keep from the old one?";
+/** The reader's answer to it, one sentence, so the quote is the whole of it. */
+const PERSON_ANSWER = "Keep the three on addresses.";
 
 // c-home. The Spec view's body: the decision beside the statements it shaped, in the words it
 // came from, and one line on each statement's own row (R5), drawn with the focus elsewhere and
@@ -933,14 +937,13 @@ const REWRITTEN_SEVENTH = "Requirement 7 of the redesign stands on a row of its 
 // "because:", that question's first sentence, then the quote. The tester's F7 is read here too -
 // the line is a link to the decision, and `w` moves the focus to it - and F20: no text of the
 // view is a raw address or a fence. Then the row asks a question of its own whose first sentence
-// runs past 100 characters, answers it, and writes a version of the decisions document whose
-// person's section cites that answer and ties statement 7: the cell beside it and its line each
-// draw that first sentence to its end, with no ellipsis. Once the row rewrites statement 7 after
-// that tie, its line says "Changed since", and no other statement's does. Partial on today's
-// data: a statement carries no `from` yet, so no statement hangs under an answered ask and the
-// body draws one group with no heading; a criterion, an agent decision's level of uncertainty and
-// its reason, and the versions of a view's query wait on reads of their own, so this row reads
-// the live Spec view.
+// runs past 100 characters and ties statement 7, and answers it: the cell beside statement 7 and
+// its line each draw that first sentence to its end, with no ellipsis. Once the row rewrites
+// statement 7 after that tie, its line says "Changed since", and no other statement's does.
+// Partial on today's data: a statement carries no `from` yet, so no statement hangs under an
+// answered ask and the body draws one group with no heading; a criterion, an agent decision's
+// level of uncertainty and its reason, and the versions of a view's query wait on reads of their
+// own, so this row reads the live Spec view.
 // SLOW(>=2s): the whole seeded issue, its decisions and answer read back, the pointer and the
 // focus moved across the view, and two more loads after a question, a decision and a statement
 // written, each waited on until it redraws.
@@ -950,14 +953,103 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
     const statement = (index: number) => blockNodeId(specSlug, requirementBlockId(index));
     const decisionNode = (index: number) => blockNodeId(specSlug, seeded.decisions[index] ?? "");
+    // A person's decision is the answered ask itself (dispatch://INFRA-1150/spec#b-r-decision-node).
+    // The seed's answered question is an issue-level ask, which its second decision settles as an
+    // agent's decision waiting for review (R9), drawn as the agent's. The row asks a question of
+    // its own in the spec, tied to statements 3 to 5, which the reader answers, and the planner
+    // marks that second decision replaced by it, so no line stands on the agent's record (R5).
+    const threeToFive = [3, 4, 5].map((index) =>
+      specBlockRef(seeded.key, requirementBlockId(index))
+    );
+    await editArtifact(
+      seeded.specArtifactId,
+      {
+        ops: [
+          {
+            after: "end",
+            markdown: `:::ask{#q-person urgency="high" shaped="${threeToFive.join(" ")}"}\n${PERSON_QUESTION}\n:::`,
+            op: "insert",
+          },
+          {
+            attributes: {
+              from_ask: `dispatch://${seeded.key}/ask/${seeded.answeredAskId}`,
+              replaced: true,
+              shaped: threeToFive,
+            },
+            block: seeded.decisions[1] ?? "",
+            op: "retype",
+            type: "decision",
+          },
+        ],
+      },
+      asPlanner
+    );
+    let personId = "";
+    await expect
+      .poll(
+        async () => {
+          const found = (await listIssueAsks(seeded.key)).find(
+            (ask) => ask.block_id === "q-person"
+          );
+          if (found !== undefined) personId = found.id;
+          return found !== undefined;
+        },
+        { message: "the ask block q-person was not indexed" }
+      )
+      .toBe(true);
+    await answerAsk(personId, { expected_edited_at: null, selected: [], text: PERSON_ANSWER });
+    const personTies = async () => {
+      const entries = (await getIssueDecisions(seeded.key)).entries ?? [];
+      const made = entries.find((one) => one.node.kind === "ask" && one.node.id === personId);
+      return (made?.shaped ?? []).map((link) => link.to.block_id).sort();
+    };
+    await expect
+      .poll(personTies, { message: "the decisions read holds no tie of the person's decision" })
+      .toEqual([3, 4, 5].map(requirementBlockId).sort());
+    // The read orders its entries by time - an answer's, else the version a decision's words last
+    // changed in, oldest first - and a statement's run is headed by the first of its ties in that
+    // order (`shapedBy`). The planner rewrites the two decisions that also shaped statements 4 and
+    // 5 once the reader has answered, so the reader's decision heads all three runs, while the
+    // tree's order still names those two before it.
+    const informing = [seeded.decisions[4] ?? "", seeded.decisions[5] ?? ""];
+    await editArtifact(
+      seeded.specArtifactId,
+      {
+        ops: [
+          {
+            find: "One panel holds the properties and the conversation.",
+            op: "replace",
+            with: "One panel holds the properties and the conversation, side by side.",
+          },
+          {
+            find: "A document is a node under the block that cites it.",
+            op: "replace",
+            with: "A document is a node, drawn under the block that cites it.",
+          },
+        ],
+      },
+      asPlanner
+    );
+    await expect
+      .poll(
+        async () => {
+          const entries = (await getIssueDecisions(seeded.key)).entries ?? [];
+          const person = entries.findIndex((one) => one.node.id === personId);
+          return informing.every(
+            (id) => entries.findIndex((one) => one.document?.block_id === id) > person
+          );
+        },
+        { message: "the decisions read does not name the person's decision first" }
+      )
+      .toBe(true);
     const stored = (await getIssueDecisions(seeded.key)).entries ?? [];
     expect(
-      stored.some((one) => one.kind === "person"),
-      "the seed holds no decision the server reads as a person's"
+      stored.some((one) => one.kind === "person" && one.node.id === personId),
+      "the server does not read the answered ask as a person's decision"
     ).toBe(true);
-    const answered = await getAsk(seeded.answeredAskId);
+    const answered = await getAsk(personId);
     const answer = answered.ask.answer?.text ?? "";
-    expect(answer, "the seeded ask holds no answer to quote").not.toBe("");
+    expect(answer, "the row's ask holds no answer to quote").not.toBe("");
     const quote = firstLineOf(answer).line;
     // An agent's decision is quoted by its first block's line, as every one-line place cuts a
     // node's (`lineWords`): for a decision that is its own heading, never the heading run into
@@ -1005,7 +1097,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     await expect(
       yours.locator("[data-spec-whole]"),
       "the cell carries no link to the whole answer"
-    ).toHaveAttribute("href", `/issues/${seeded.key}/asks/${seeded.answeredAskId}`);
+    ).toHaveAttribute("href", `/issues/${seeded.key}/asks/${personId}`);
 
     // The agent's decision stands beside the two it shaped, marked as an agent's, in its own
     // words.
@@ -1100,7 +1192,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     await expect(
       shaped.locator("[data-spec-because] a[data-spec-because-link]"),
       "the focused statement does not link the decision that shaped it"
-    ).toHaveAttribute("href", `/issues/${seeded.key}/asks/${seeded.answeredAskId}`);
+    ).toHaveAttribute("href", `/issues/${seeded.key}/asks/${personId}`);
     await page.keyboard.press("w");
     await expect
       .poll(
@@ -1238,7 +1330,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
       .poll(
         async () => {
           const link = await seventhTie();
-          const changed = link?.to.changed_at ?? null;
+          const changed = link?.text_changed_at ?? null;
           return (
             link !== undefined &&
             changed !== null &&

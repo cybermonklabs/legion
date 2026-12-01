@@ -827,7 +827,10 @@ test("today's Decisions tab and the margin draw every decision with the one card
       .getByRole("link", { name: ASK_TODAY.blockQuestion, exact: false })
   ).toBeVisible();
   await expect(panel.locator(BODY)).toHaveCount(0);
-  await expect(panel.locator(CARD)).toHaveCount(5);
+  // A person's decision is the ask they answered, so beside the five cases the tab draws the
+  // seed's two other answered asks as cards of "Your decisions": "Where does a person answer a
+  // question on this issue?" and "Which batch should run first?". Seven in all.
+  await expect(panel.locator(CARD)).toHaveCount(7);
   for (const entry of data.decisionCases)
     await expectDecision(markedCard(decisionRoots(page, entry, false)), entry, data);
   await page.goto(spec(data));
@@ -951,7 +954,9 @@ test("each surface sends main's reads and no other", async ({ context }) => {
       const reads = getPaths(traffic);
       expectReads(traffic, data, where);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
-      expect(reads).not.toContain(text);
+      // The decisions are blocks of the spec, whose text the spec surface reads on its load to
+      // draw it, so only the Decisions tab leaves the read to the Change that sends.
+      if (where === "decisions") expect(reads).not.toContain(text);
       await button(card, "Change").click();
       // The click leaves the pointer on Change. `fill` then focuses the box by script, and the
       // browser scrolls the page under the pointer to show the box. A reference link that comes to
@@ -982,14 +987,19 @@ test("today's Decisions tab and Spec margin read every statement's first line in
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
+  // R21's batch reads the first lines the Decisions read does not carry. This release's read
+  // names each statement a decision shaped by its node's text (`shaped[].to.text`), so a card
+  // reads none; a read that names none sends the one batch of every statement.
+  const entries = (await getIssueDecisions(data.key)).entries ?? [];
+  const unnamed = entries.some((entry) => (entry.shaped ?? []).some((link) => !link.to.text));
   for (const where of ["decisions", "spec"] as const) {
     const page = await context.newPage();
     try {
       await wide(page);
       const traffic = watchApiRequests(page);
       await page.goto(`/issues/${data.key}/${where}`);
-      // A card draws a statement by its first line once the batch has answered for it, and by
-      // the card's word for a statement it shaped before, so each line drawn here is the batch's.
+      // A card draws a statement by its first line once its words are read, and by the card's
+      // word for a statement it shaped before, so each line drawn here is the read's or the batch's.
       for (const entry of data.decisionCases) {
         if (where === "spec" && entry.case === "replaced") continue;
         const statements = decisionRoots(page, entry, where === "spec")
@@ -1005,7 +1015,7 @@ test("today's Decisions tab and Spec margin read every statement's first line in
       expect(
         referenceTargetReads(traffic),
         `today's ${where} tab read its statements' lines other than in one batch of them all`
-      ).toEqual([shapedStatements(data)]);
+      ).toEqual(unnamed ? [shapedStatements(data)] : []);
     } finally {
       await page.close();
     }
@@ -1070,6 +1080,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  // The person's decision is an answered ask block of the spec (the seed's `person` case), which
+  // the Conversation and the reader's Answers draw with its answer. That answer cites the ask it
+  // settles and the statement it shaped, so each link reads its target as main's `RefLink` does
+  // for any answer that cites them.
+  const citedByPersonAnswer = (sent: URL, path: string) =>
+    path === askRead(data.asks.answered) ||
+    (sent.pathname === `${api}/references` &&
+      sent.searchParams.get("to") === specBlockRef(data.key, "r2") &&
+      !sent.searchParams.has("kind"));
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
@@ -1092,11 +1111,19 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       return false;
     }
-    if (answers)
-      return sent.pathname === `${api}/me/answers` || path === askRead(data.records.changed);
+    if (answers) {
+      return (
+        sent.pathname === `${api}/me/answers` ||
+        path === askRead(data.records.changed) ||
+        citedByPersonAnswer(sent, path)
+      );
+    }
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
+    // The person's decision is an ask block of the spec's `## Decisions` part, so the spec reads
+    // that ask as it reads each ask block it draws.
+    if (specSurface && path === askRead(data.decisions.person)) return true;
     if (specSurface || decisionsTab) {
       if (path === `${issue}/decisions`) return true;
       // R21's one new read, which the count below holds to one batch of every statement.
@@ -1117,6 +1144,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         return true;
       }
     }
+    if (conversationTab && citedByPersonAnswer(sent, path)) return true;
     return (
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||
