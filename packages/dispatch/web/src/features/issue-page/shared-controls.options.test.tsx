@@ -1848,9 +1848,7 @@ test("author names a session by its title and never by its short id", async () =
         <UnreachableRouteMarker
           issue={{
             route: `session:${NAMELESS_SESSION}`,
-            route_holder: null,
             route_status: "no_holder",
-            route_status_reason: null,
           }}
         />
       </div>
@@ -2471,9 +2469,7 @@ test("the default shapes keep their recorded class strings", async () => {
         <UnreachableRouteMarker
           issue={{
             route: "role:architect",
-            route_holder: null,
             route_status: "no_holder",
-            route_status_reason: null,
           }}
         />
       </div>
@@ -3423,9 +3419,7 @@ test("outside NoTooltips a labelled CopyButton's words and a route marker's rout
         <UnreachableRouteMarker
           issue={{
             route: "role:architect",
-            route_holder: null,
             route_status: "no_holder",
-            route_status_reason: null,
           }}
           showRoute
         />

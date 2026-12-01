@@ -8,7 +8,7 @@ import { memo, type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage, artifactVersionPath } from "../../api/client";
-import type { ArtifactV2, IssueReferencesRead } from "../../api/types";
+import type { ArtifactV2, IssueReferencesRead, ListedArtifact } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
@@ -313,7 +313,7 @@ const References = memo(function References({
 });
 
 /** When a row was last updated: its newest version's time, or its own where it holds none. */
-function updatedAt(artifact: ArtifactV2): string {
+function updatedAt(artifact: ListedArtifact): string {
   return artifact.latest_version_at ?? artifact.created_at;
 }
 
@@ -329,7 +329,7 @@ function ArtifactRow({
   isClosed,
   issueKey,
 }: {
-  artifact: ArtifactV2;
+  artifact: ListedArtifact;
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {

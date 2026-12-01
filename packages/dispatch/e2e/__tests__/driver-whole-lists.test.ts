@@ -12,8 +12,9 @@ import { fileURLToPath } from "node:url";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { holdRefusedPort } from "@legion/test-fixtures/refused-port";
 
-import { ListChangedError } from "../../web/src/api/whole-list";
+import { type InstantRead, ListChangedError } from "../../web/src/api/whole-list";
 import type * as driverModule from "../api";
+import { DRIVER_INSTANT_READS } from "../whole-list-census";
 
 // e2e/api.ts reads its port when it loads (`baseUrlOf`), so the rows set it and then load the
 // module, as packages/pi-legion/scripts/skill-scenarios/seed.test.ts does; PLAYWRIGHT_BASE_URL
@@ -24,7 +25,9 @@ restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
  *  and the schema of its `200` answer, a `$ref` into `components.schemas` or the schema itself. */
 interface OpenApiSchema {
   $ref?: string;
-  properties?: Record<string, unknown>;
+  anyOf?: OpenApiSchema[];
+  items?: OpenApiSchema;
+  properties?: Record<string, OpenApiSchema>;
 }
 
 interface OpenApiDocument {
@@ -33,6 +36,7 @@ interface OpenApiDocument {
     string,
     {
       get?: {
+        description?: string;
         parameters?: { name: string }[];
         responses?: Record<string, { content?: Record<string, { schema?: OpenApiSchema }> }>;
       };
@@ -42,12 +46,28 @@ interface OpenApiDocument {
 
 /** One GET route of the `/api/v2` document: its path pattern, split into its segments, whether it
  *  is a list route, an operation whose `200` answer holds `items` and `limit` - the page `/api/v2`
- *  answers a list with - and whether its query declares `as_of`, the cut it answers a read at. */
+ *  answers a list with - whether its query declares `as_of`, the cut it answers a read at, the
+ *  members its description says a cut can leave out, each as the JSON Pointer the answer names it
+ *  by in `Dispatch-As-Of-Absent`, and whether a row of its list holds a member, named by its path
+ *  from the row (`holdsMember`). */
 interface ReadRoute {
   asOf: boolean;
+  holdsMember: (path: string) => boolean;
+  leftOut: string[];
   list: boolean;
   route: string;
   segments: string[];
+}
+
+/** The members a route's description says its answer can leave out at a cut, as the JSON Pointers
+ *  the answer names them by: the list after "can leave out these members, because the records at
+ *  the cut do not give them:", none for a route whose description holds no such sentence. */
+function leftOutAtACut(description: string): string[] {
+  const sentence =
+    /can leave out these members, because the records at the cut do not give them: (.*?)\. The answer names each member/u.exec(
+      description.replace(/\s+/gu, " ")
+    );
+  return sentence === null ? [] : (sentence[1] ?? "").split(", ");
 }
 
 /** Every GET route of the `/api/v2` document, read from the contracts package's committed copy
@@ -70,9 +90,20 @@ function v2ReadRoutes(): ReadRoute[] {
     const answer = operations.get.responses?.["200"]?.content?.["application/json"]?.schema;
     const properties = resolved(answer)?.properties ?? {};
     const list = "items" in properties && "limit" in properties;
+    const row = resolved(resolved(properties.items)?.items);
     return [
       {
         asOf: (operations.get.parameters ?? []).some(({ name }) => name === "as_of"),
+        holdsMember: (path) =>
+          path.split("/").reduce<OpenApiSchema | undefined>((schema, segment) => {
+            const shapes = [resolved(schema), ...(resolved(schema)?.anyOf ?? []).map(resolved)];
+            for (const shape of shapes) {
+              const member = segment === "*" ? shape?.items : shape?.properties?.[segment];
+              if (member !== undefined) return resolved(member);
+            }
+            return undefined;
+          }, row) !== undefined,
+        leftOut: leftOutAtACut(operations.get.description ?? ""),
         list,
         route,
         segments: route.split("/"),
@@ -230,8 +261,8 @@ const DRIVER_WHOLE_LIST_CENSUS: Record<
       "`/issues/{key}/events`: the issue's events by seq, oldest first; an event lands after, " +
       "and a write dated by its transaction's start can land before the rows already read " +
       "(an event 249 s older than one with a lower id). The route takes `as_of`; an event of " +
-      "a post deleted after the cut leaves out its body, which the read meets by taking the " +
-      "list again at the present",
+      "a post deleted after the cut leaves out its body, which a row of the suite reads " +
+      "(`event.payload.body`), so a page that leaves it out starts the read again at the present",
   },
   getIssueResults: {
     changes: true,
@@ -339,13 +370,14 @@ const DRIVER_WHOLE_LIST_CENSUS: Record<
   },
   listIssues: {
     changes: true,
-    how: "instant",
+    how: "by key",
     why:
       "`/issues`: in the lifecycle order of the issue's status, then by rank, creation time " +
       "and key, under the filters; a status or a rank that changes moves a row across a " +
-      "page, and an issue that no longer matches a filter leaves. The route takes `as_of`; " +
-      "an issue with a route names its route status as left out at a cut, which the read " +
-      "meets by taking the list again at the present",
+      "page, and an issue that no longer matches a filter leaves. The route takes `as_of`, " +
+      "but at a cut it leaves out route_status of an issue with a route, which the page " +
+      "draws on each Board card and table row (UnreachableRouteMarker), so no cut serves " +
+      "the read",
   },
   listMyReplies: {
     changes: true,
@@ -379,7 +411,9 @@ const DRIVER_WHOLE_LIST_CENSUS: Record<
       "lands as the outbox records its publish, and a write dated by its transaction's start " +
       "can land before the rows already read. The route takes `as_of`; at a cut it can leave " +
       "out `/items` and `/total`, which the read meets by taking the list again at the " +
-      "present, and this read names no `to`, which is 400 AS_OF_NOT_SERVED at a cut",
+      "present, and the question of each answer's ask, which no row of the suite reads, so a " +
+      "page that leaves out only that is kept; this read names no `to`, which is 400 " +
+      "AS_OF_NOT_SERVED at a cut",
   },
 };
 
@@ -475,14 +509,17 @@ const CHANGES: Record<string, PageScript> = {
     request.offset === 1 ? { limit: 1, rows: [1], total: WHOLE_LIST_TOTAL } : STEADY(request),
 };
 
-/** What a read of a list at an instant meets on a page after the first. Each is the read at the
- *  instant's alone: a page read at the present is the steady list. */
+/** A page at an instant that names `pointers` in `Dispatch-As-Of-Absent`. A page read at the
+ *  present is the steady list. */
+const leavesOut =
+  (pointers: readonly string[]): PageScript =>
+  (request) =>
+    request.asOf === null ? STEADY(request) : { ...STEADY(request), absent: pointers };
+
+/** What a read of a list at an instant meets on a page after the first that no member it leaves
+ *  out changes: the route refuses its `as_of`, or a release before the header names no instant.
+ *  Each is the read at the instant's alone: a page read at the present is the steady list. */
 const CUTS: Record<string, PageScript> = {
-  // The page at the instant names a member it leaves out, as an event's body.
-  "names a member left out": (request) =>
-    request.asOf === null
-      ? STEADY(request)
-      : { ...STEADY(request), absent: ["/items/0/payload/body"] },
   "is refused AS_OF_NOT_SERVED": (request) =>
     request.asOf === null ? STEADY(request) : { ...STEADY(request), refusal: "AS_OF_NOT_SERVED" },
   "is refused INVALID_AS_OF": (request) =>
@@ -490,6 +527,36 @@ const CUTS: Record<string, PageScript> = {
   // A release before the header: the first answer names no instant.
   "names no instant": (request) => ({ ...STEADY(request), named: null }),
 };
+
+/** The script of a read not at an instant that names a member a cut leaves out: it never asks for
+ *  a cut, whatever the route leaves out. */
+const NAMES_A_MEMBER = "names a member left out";
+/** A later page that leaves out a member a caller of the read draws (`drawn` of its entry). */
+const LEAVES_OUT_DRAWN = "leaves out a member a caller reads:";
+/** A later page that leaves out a member of the page itself, as `/total`. */
+const LEAVES_OUT_PAGE = "leaves out a member of the page:";
+/** A later page that leaves out only members no caller of the read draws. */
+const LEAVES_OUT_UNDRAWN = "leaves out only members no caller reads";
+
+/** The scripts a read at an instant meets that leave out members, from its census entry: each
+ *  member a caller draws alone, a member of the page, and every other member of a row the route
+ *  leaves out, all in one page. */
+function memberScripts(read: InstantRead, route: ReadRoute): [string, PageScript][] {
+  const drawn = read.drawn.map((member) => `/items/*/${member}`);
+  const undrawn = route.leftOut.filter(
+    (pointer) => !drawn.includes(pointer) && pointer.startsWith("/items/*/")
+  );
+  return [
+    ...drawn.map((pointer): [string, PageScript] => [
+      `${LEAVES_OUT_DRAWN} ${pointer}`,
+      leavesOut([pointer]),
+    ]),
+    [`${LEAVES_OUT_PAGE} /total`, leavesOut(["/total"])],
+    ...(undrawn.length === 0
+      ? []
+      : [[LEAVES_OUT_UNDRAWN, leavesOut(undrawn)] as [string, PageScript]]),
+  ];
+}
 
 /** What a request of the census's reads sent beyond the route's own query, as one line:
  *  `offset`, `as_of` and `after`, `-` for each it left out. */
@@ -508,8 +575,12 @@ function expectedSent(how: Exclude<WholeListRead, "after">, script: string): str
   const cut = how === "instant" ? INSTANT : "-";
   const steady = [FIRST, at(1, cut)];
   const readAtThePresent = [FIRST, at(1)];
+  if (script.startsWith(LEAVES_OUT_DRAWN) || script.startsWith(LEAVES_OUT_PAGE)) {
+    return [...steady, ...readAtThePresent];
+  }
   switch (script) {
     case "steady":
+    case LEAVES_OUT_UNDRAWN:
       return steady;
     case "repeats":
       return how === "fixed" ? steady : [...steady, ...steady];
@@ -519,10 +590,10 @@ function expectedSent(how: Exclude<WholeListRead, "after">, script: string): str
       return how === "fixed" ? [FIRST, at(2)] : [FIRST, at(2, cut), FIRST, at(2, cut)];
     case "never settles":
       return how === "fixed" ? steady : Array.from({ length: 4 }, () => steady).flat();
-    case "names a member left out":
     case "is refused AS_OF_NOT_SERVED":
     case "is refused INVALID_AS_OF":
       return how === "instant" ? [...steady, ...readAtThePresent] : readAtThePresent;
+    case NAMES_A_MEMBER:
     case "names no instant":
       return readAtThePresent;
     default:
@@ -720,20 +791,27 @@ test("every read of a list route through the driver reads every row, or is one i
 });
 
 /**
- * One whole-list function of the driver, read under each script of `CHANGES` and `CUTS` and under
- * the steady list, as its class says it reads. Answers what it found wrong, each line naming the
- * function; none when the function reads as its census entry says.
+ * One whole-list function of the driver, read under each script of `CHANGES` and `CUTS`, under
+ * the steady list, and under the pages that leave out members, as its class says it reads. A read
+ * at an instant meets the pages that leave out each member a caller draws, and the one that
+ * leaves out every other member the route leaves out of a row (`memberScripts`); any other read
+ * meets a page that names a member and never asks for one at a cut. Answers what it found wrong,
+ * each line naming the function; none when the function reads as its census entry says.
  */
 async function censusReadProblems(
   name: string,
   how: Exclude<WholeListRead, "after">,
-  routes: readonly ReadRoute[]
+  routes: readonly ReadRoute[],
+  instant: { read: InstantRead; route: ReadRoute } | undefined
 ): Promise<string[]> {
   const problems: string[] = [];
   const scripts: [string, PageScript][] = [
     ["steady", STEADY],
     ...Object.entries(CHANGES),
     ...Object.entries(CUTS),
+    ...(instant === undefined
+      ? [[NAMES_A_MEMBER, leavesOut(["/items/*/payload/body"])] as [string, PageScript]]
+      : memberScripts(instant.read, instant.route)),
   ];
   for (const [script, run] of scripts) {
     const { sent, settled } = await underScript(routes, run, async (driver, requests) => {
@@ -774,10 +852,14 @@ async function censusReadProblems(
  *   answer named. `instant` and `by key`: a page whose rows repeat a key an earlier page held, a
  *   later page whose total is not the first page's, and a count of kept rows that is not the
  *   total each start the read again from its first page, and after the third read again the
- *   function rejects with `ListChangedError`. `instant`: a later page that names a member it
- *   leaves out, or that the route refuses (`AS_OF_NOT_SERVED`, `INVALID_AS_OF`), starts the read
- *   of the whole list again at the present with no `as_of`, and so does a first answer that names
- *   no instant, which never sends one.
+ *   function rejects with `ListChangedError`. `instant`: a later page that the route refuses
+ *   (`AS_OF_NOT_SERVED`, `INVALID_AS_OF`), or that leaves out a member a caller of the read
+ *   reads (`DRIVER_INSTANT_READS`, `e2e/whole-list-census.ts`: the members its entry names, each
+ *   held to a member of the route's rows) or a member of the page itself, starts the read of
+ *   the whole list again at the present with no `as_of`, and so does a first answer that names
+ *   no instant, which never sends one. A later page that leaves out only members no caller
+ *   reads, every other member of a row the route's description lists, is kept, and the read
+ *   stays at its instant.
  * - `by key`: no page sends `as_of`, whatever the route takes.
  * - `fixed`: no `as_of` and no read again.
  * - `after`: see its own row.
@@ -816,8 +898,36 @@ test("every whole-list read of the driver is in the census and reads as the cens
     if (new Set(lists.map(({ pathname }) => pathname)).size !== 1) {
       problems.push(`${name}: reads more than one list; the census names one read`);
     }
+    const instant =
+      entry.how === "instant"
+        ? (DRIVER_INSTANT_READS as Record<string, InstantRead>)[name]
+        : undefined;
     if (entry.how === "instant" && route?.asOf !== true) {
       problems.push(`${name}: is read at an instant, and ${route?.route} takes no as_of`);
+    }
+    if (entry.how === "instant" && instant === undefined) {
+      problems.push(`${name}: is read at an instant and has no entry in DRIVER_INSTANT_READS`);
+    }
+    if (entry.how !== "instant" && Object.hasOwn(DRIVER_INSTANT_READS, name)) {
+      problems.push(`${name}: is read ${entry.how} and has an entry in DRIVER_INSTANT_READS`);
+    }
+    if (instant !== undefined && route !== undefined) {
+      if (instant.route !== route.route) {
+        problems.push(
+          `${name}: reads ${route.route}, and its DRIVER_INSTANT_READS entry says ${instant.route}`
+        );
+      }
+      // A row holds a member its schema gives, or one only the route's description names: an
+      // event's payload is `unknown` in the document, and the description lists what a cut takes
+      // out of it.
+      for (const member of instant.drawn) {
+        if (!route.holdsMember(member) && !route.leftOut.includes(`/items/*/${member}`)) {
+          problems.push(`${name}: reads ${member}, which a row of ${route.route} does not hold`);
+        }
+      }
+      if (new Set(instant.drawn).size !== instant.drawn.length) {
+        problems.push(`${name}: names a member twice`);
+      }
     }
     if (entry.how === "after" && route?.route !== "/api/v2/agents") {
       problems.push(`${name}: is read by after, and only /api/v2/agents is a log on its key`);
@@ -837,11 +947,23 @@ test("every whole-list read of the driver is in the census and reads as the cens
     }
     if (entry.why.length < 60) problems.push(`${name}: names no reason`);
     if (entry.how !== "after") {
-      problems.push(...(await censusReadProblems(name, entry.how, routes)));
+      problems.push(
+        ...(await censusReadProblems(
+          name,
+          entry.how,
+          routes,
+          instant !== undefined && route !== undefined ? { read: instant, route } : undefined
+        ))
+      );
     }
   }
   for (const name of Object.keys(DRIVER_WHOLE_LIST_CENSUS)) {
     if (!read.has(name)) problems.push(`${name}: is in the census and reads no list whole`);
+  }
+  for (const name of Object.keys(DRIVER_INSTANT_READS)) {
+    if (!read.has(name)) {
+      problems.push(`${name}: is in DRIVER_INSTANT_READS and reads no list whole`);
+    }
   }
   // The census went through the driver's whole-list reads, not a handful.
   expect(read.size).toBeGreaterThan(20);

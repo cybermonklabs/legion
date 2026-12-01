@@ -1003,9 +1003,7 @@ function routeMarkers(nobody = "role:architect", unresponsive = "role:reviewer")
       <UnreachableRouteMarker
         issue={{
           route: nobody,
-          route_holder: null,
           route_status: "no_holder",
-          route_status_reason: null,
         }}
         showRoute
         testId="route-nobody"
@@ -1013,9 +1011,7 @@ function routeMarkers(nobody = "role:architect", unresponsive = "role:reviewer")
       <UnreachableRouteMarker
         issue={{
           route: `session:${GONE_SESSION}`,
-          route_holder: null,
           route_status: "no_holder",
-          route_status_reason: null,
         }}
         showRoute
         testId="route-not-running"

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import type { ArtifactV2 } from "../../api/types";
+import type { ListedArtifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -38,7 +38,7 @@ import { Timestamp } from "../refs/Timestamp";
  *  columns of a grid whose first column shrinks, the name truncating with its whole text as its
  *  title; on a phone Name takes a line of its own and the other three share the line under it,
  *  each moving to the next line whole when that line is too narrow. */
-function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
+function DocumentRow({ document }: { document: ListedArtifact }): ReactNode {
   // The latest version's stored size (its markdown's bytes), so a document near the size cap
   // shows in the list without being opened.
   const size = document.latest_version_size;

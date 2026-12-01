@@ -88,12 +88,13 @@ type MembersOf<T, Members> = {
  * that Dispatch never answers null (`NeverNull`) not null, in every object it reaches. The web
  * app reads the present. A whole-list read of a list that can change names `as_of` on the pages
  * after its first, the instant the first answer names in `Dispatch-As-Of` (`readWhole` in
- * `whole-list.ts`), but it keeps no page whose answer names a member in `Dispatch-As-Of-Absent`,
- * or whose `as_of` the route refuses: it reads the whole list again at the present then, so none
- * of them is ever absent from a row it keeps. That header on an answer at the present names the
- * instant of its read and marks no answer at a cut, and nothing here reads it as one. A member
- * the document marks optional for any other reason - an `include` that adds it, a record that
- * has none - stays optional.
+ * `whole-list.ts`), and keeps no page whose answer names in `Dispatch-As-Of-Absent` a member its
+ * views draw (or whose `as_of` the route refuses): it reads the whole list again at the present
+ * then, so no member a view draws is ever absent from a row it keeps, and the rows of such a read
+ * hold only the members its census entry names (`LiveDrawing`). That header on an answer at the
+ * present names the instant of its read and marks no answer at a cut, and nothing here reads it
+ * as one. A member the document marks optional for any other reason - an `include` that adds it,
+ * a record that has none - stays optional.
  */
 export type Live<T> = 0 extends 1 & T
   ? T
@@ -108,6 +109,37 @@ export type Live<T> = 0 extends 1 & T
           [K in keyof T as K extends MembersOf<T, AbsentAtACut> ? K : never]-?: Live<T[K]>;
         } & {
           [K in keyof T as K extends MembersOf<T, NeverNull> ? K : never]: NonNullable<Live<T[K]>>;
+        }
+      : T;
+
+// `Live<T>` for a row of a list read at an instant, where only the members of `Drawn` can be
+// present among those a read at a past time leaves out (`AbsentAtACut`): each such member is
+// present, as in `Live`, when its path from the row is in `Drawn`, and is not a member of the type
+// at all otherwise. A path is the names from the row down to the member, joined by `/`, with `*`
+// for each array it passes through, which is how `Dispatch-As-Of-Absent` names a member below
+// `/items/*`: `question`, `components/ids`, `thread/replies/*/body`. `Drawn` is the `drawn` of the
+// read's census entry (`INSTANT_READS`, `whole-list-census.ts`), so a view that starts to draw a
+// member the entry does not name fails the type check until the entry names it. `Path` is where
+// `T` stands in the row, with a `/` after each name.
+export type LiveDrawing<T, Drawn extends string, Path extends string = ""> = 0 extends 1 & T
+  ? T
+  : T extends readonly (infer Item)[]
+    ? LiveDrawing<Item, Drawn, `${Path}*/`>[]
+    : T extends object
+      ? {
+          [K in keyof T as K extends MembersOf<T, AbsentAtACut> | MembersOf<T, NeverNull>
+            ? never
+            : K]: LiveDrawing<T[K], Drawn, `${Path}${K & string}/`>;
+        } & {
+          [K in keyof T as K extends MembersOf<T, AbsentAtACut>
+            ? `${Path}${K & string}` extends Drawn
+              ? K
+              : never
+            : never]-?: LiveDrawing<T[K], Drawn, `${Path}${K & string}/`>;
+        } & {
+          [K in keyof T as K extends MembersOf<T, NeverNull> ? K : never]: NonNullable<
+            LiveDrawing<T[K], Drawn, `${Path}${K & string}/`>
+          >;
         }
       : T;
 

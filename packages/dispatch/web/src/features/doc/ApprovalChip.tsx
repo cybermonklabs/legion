@@ -9,7 +9,7 @@ import {
   isSpecFormRefusal,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
-import type { ArtifactApprovalWithTrees, ArtifactV2 } from "../../api/types";
+import type { ArtifactApprovalWithTrees, ListedArtifact } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -140,7 +140,7 @@ function approvalScope(approval: ArtifactApprovalWithTrees): string {
 /** The versions an Approve of `artifact` judges: each document of its open request at the version
  *  the request names, or the document's latest version when the request names it alone
  *  (`requestVersions`), as each card of the request writes them. */
-function approvalVersionsOf(artifact: ArtifactV2): string | undefined {
+function approvalVersionsOf(artifact: ListedArtifact): string | undefined {
   return requestVersions(artifact.approval?.documents, {
     artifact_id: artifact.id,
     version: artifact.approval?.latest_version,
@@ -397,7 +397,7 @@ export interface ApprovalChipProps {
    *  everywhere outside `NoTooltips`, where no caller passes it today and the words to join them
    *  are not loaded, each action is named by its words alone, as on `main`. */
   actionsDocument?: string;
-  artifact: ArtifactV2;
+  artifact: ListedArtifact;
   /** `header`: shown on the document header, with an approval-state chip.
    * `list` (default): shown in a compact list row. */
   variant?: "header" | "list";
@@ -424,7 +424,7 @@ export interface ApprovalChipProps {
  *  Approve, where and for which version it was pressed (`pressOn`), which a refusal of the form
  *  gives its focus back to. */
 interface DocumentReview {
-  readonly artifact: ArtifactV2;
+  readonly artifact: ListedArtifact;
   readonly input: CreateArtifactReviewInput;
   readonly at?: FormRefusalPress;
 }

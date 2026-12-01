@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 
 import { artifactVersionPath } from "../../api/client";
 import { artifactVersionsQuery } from "../../api/queries";
-import type { ArtifactV2, Version } from "../../api/types";
+import type { ListedArtifact, Version } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
@@ -80,7 +80,7 @@ export function ArtifactHeader({
   toolbar,
   version,
 }: {
-  artifact: ArtifactV2;
+  artifact: ListedArtifact;
   children: ReactNode;
   highlight: boolean;
   isClosed?: boolean;
@@ -333,7 +333,7 @@ export function ArtifactBlobView({
   artifact,
   version,
 }: {
-  artifact: ArtifactV2;
+  artifact: ListedArtifact;
   version: number | undefined;
 }): ReactNode {
   const versionList = useQuery(artifactVersionsQuery(artifact.id));

@@ -392,9 +392,7 @@ export function AskRecipients({
                     <UnreachableRouteMarker
                       issue={{
                         route: row.id,
-                        route_holder: null,
                         route_status: routeStatus,
-                        route_status_reason: null,
                       }}
                     />
                   )}

@@ -39,6 +39,8 @@ import type {
   MarkV2,
 } from "../web/src/api/types";
 import {
+  type DrawnRow,
+  type InstantRead,
   type ItemOf,
   type ListPattern,
   type PageAt,
@@ -52,6 +54,7 @@ import {
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { DRIVER_INSTANT_READS } from "./whole-list-census";
 
 /** The Dispatch server a process of `env`'s stack addresses: the deployed server `env` names,
  *  else the harness server of that stack, whose port e2e/global-setup.ts writes into the
@@ -400,27 +403,33 @@ type WholeList<P extends ListPattern> = Omit<Json200<Op<P, "get">>, "items"> & {
   items: ItemOf<P>[];
 };
 
+/** A list route's answer read whole at one instant (`DRIVER_INSTANT_READS`): as `WholeList` gives
+ *  it, but each row holds, of the members a read at a past time can leave out, only those the
+ *  read's census entry names (`DrawnRow`). */
+type WholeListAt<E extends InstantRead> = Omit<Json200<Op<E["route"], "get">>, "items"> & {
+  items: DrawnRow<E["route"], E["drawn"][number]>[];
+};
+
+/** One comment as `listComments` and `listArtifactComments` answer it: the document's row with,
+ *  of the members a cut can leave out, those the callers read (`DRIVER_INSTANT_READS`). */
+export type ListedComment = DrawnRow<
+  (typeof DRIVER_INSTANT_READS)["listComments"]["route"],
+  (typeof DRIVER_INSTANT_READS)["listComments"]["drawn"][number]
+>;
+
 /** The key of a row that carries its own `id`, as a read that keeps each row once by key takes
  *  it (`by key`, `instant`): the most common key a list has. */
 const byId = { how: "by key", key: ({ id }: { readonly id: string }) => id } as const;
-const instantById = { how: "instant", key: ({ id }: { readonly id: string }) => id } as const;
 
-/** Every row of a list route, read as the dashboard reads one (`readWhole`,
- *  web/src/api/whole-list.ts, which the dashboard's `readWholeList` reads through too): each page
- *  asks for no `limit`, so it is the route's own default, and the next starts where the rows read
- *  so far end (`offset`), until the rows read are the `total` the route counts or a page comes
- *  back short of its limit. `how` says how the list is kept while it is read - at one instant, by
- *  key, by position or as it comes (`WholeListReadAs`) - which a row of a browser test needs for
- *  a list that its own page, or a stand-in it started, can write while this reads. Answers the
- *  first page's members beside the rows, with every page's rows in the route's own order. */
-async function getWholeList<P extends ListPattern>(
-  pattern: P,
-  args: CallArgs<P, "get">,
-  how: WholeListReadAs<P>,
-  options: ApiOptions = {}
-): Promise<WholeList<P>> {
-  type Row = ItemOf<P>;
-  const readPage = async (at: PageAt): Promise<PageRead<WholePage<Row>>> => {
+/** One page of a list route, read as `readWhole` asks for it (`PageAt`): the page, the instant its
+ *  answer names in `Dispatch-As-Of` and the members it names in `Dispatch-As-Of-Absent`; or that
+ *  the route refused the page's `as_of`. */
+function pageReader<Row>(
+  pattern: ListPattern,
+  args: { params?: object; query?: object },
+  options: ApiOptions
+) {
+  return async (at: PageAt): Promise<PageRead<WholePage<Row>>> => {
     const path = routeUrl(pattern, args.params ?? {}, { ...args.query, ...at });
     const response = await fetchResponse(path, "GET", undefined, options);
     if (!response.ok) {
@@ -436,8 +445,49 @@ async function getWholeList<P extends ListPattern>(
       page: (await response.json()) as WholePage<Row>,
     };
   };
-  const { first, items } = await readWhole<Row, WholePage<Row>>(readPage, how as WholeListHow<Row>);
+}
+
+/** Every row of a list route, read as the dashboard reads one (`readWhole`,
+ *  web/src/api/whole-list.ts, which the dashboard's `readWholeList` reads through too): each page
+ *  asks for no `limit`, so it is the route's own default, and the next starts where the rows read
+ *  so far end (`offset`), until the rows read are the `total` the route counts or a page comes
+ *  back short of its limit. `how` says how the list is kept while it is read - by key, by
+ *  position or as it comes (`WholeListReadAs`) - which a row of a browser test needs for a list
+ *  that its own page, or a stand-in it started, can write while this reads; a list a cut serves
+ *  is read at one instant (`getWholeListAt`). Answers the first page's members beside the rows,
+ *  with every page's rows in the route's own order. */
+async function getWholeList<P extends ListPattern>(
+  pattern: P,
+  args: CallArgs<P, "get">,
+  how: WholeListReadAs<P>,
+  options: ApiOptions = {}
+): Promise<WholeList<P>> {
+  type Row = ItemOf<P>;
+  const { first, items } = await readWhole<Row, WholePage<Row>>(
+    pageReader<Row>(pattern, args, options),
+    how as WholeListHow<Row>
+  );
   return { ...(first as object), items } as WholeList<P>;
+}
+
+/** Every row of a list route a cut serves, read at one instant as the dashboard reads one
+ *  (`readWholeListAt`, web/src/api/client.ts): the first page at the present, every later page at
+ *  the instant its answer names. `entry` is the read's census entry (`DRIVER_INSTANT_READS`): the
+ *  route and the members of its rows the callers draw. A later page that leaves out one of them,
+ *  or whose `as_of` the route refuses, makes the read begin again at the present; a page that
+ *  leaves out only others is kept. */
+async function getWholeListAt<E extends InstantRead>(
+  entry: E,
+  args: CallArgs<E["route"], "get">,
+  key: (row: DrawnRow<E["route"], E["drawn"][number]>) => string,
+  options: ApiOptions = {}
+): Promise<WholeListAt<E>> {
+  type Row = DrawnRow<E["route"], E["drawn"][number]>;
+  const { first, items } = await readWhole<Row, WholePage<Row>>(
+    pageReader<Row>(entry.route, args, options),
+    { drawn: entry.drawn, how: "instant", key }
+  );
+  return { ...(first as object), items } as WholeListAt<E>;
 }
 
 /** The `code` of an error answer's JSON body, or undefined where the body is not JSON or names
@@ -566,10 +616,10 @@ export async function getIssueEvents(
   const args = { params: { key }, query: page };
   const read =
     page.limit === undefined && page.offset === undefined
-      ? await getWholeList(
-          "/api/v2/issues/{key}/events",
+      ? await getWholeListAt(
+          DRIVER_INSTANT_READS.getIssueEvents,
           args,
-          { how: "instant", key: ({ id }) => String(id) },
+          ({ id }) => String(id),
           options
         )
       : await get("/api/v2/issues/{key}/events", args, options);
@@ -674,7 +724,7 @@ export async function listIssues(project: string, options: ApiOptions = {}) {
     await getWholeList(
       "/api/v2/issues",
       { query: { project: [project] } },
-      { how: "instant", key: ({ key }) => key },
+      { how: "by key", key: ({ key }) => key },
       options
     )
   ).items;
@@ -843,10 +893,10 @@ export async function listAgentMessages(sessionID: string, options: ApiOptions =
  *  published_destinations hold the session's own topic, so an item is there once the outbox has
  *  recorded the batch that published it there. An item is its `kind` and its `id` once. */
 export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) {
-  return getWholeList(
-    "/api/v2/agents/{session_id}/answers",
+  return getWholeListAt(
+    DRIVER_INSTANT_READS.listSessionAnswers,
     { params: { session_id: sessionID } },
-    { how: "instant", key: ({ id, kind }) => `${kind}:${id}` },
+    ({ id, kind }) => `${kind}:${id}`,
     options
   );
 }
@@ -866,10 +916,10 @@ export function createAsk(
 /** Every ask on the issue, whatever its state (the route's default `state=all`), every page. */
 export async function listIssueAsks(issue: string, options: ApiOptions = {}) {
   return (
-    await getWholeList(
-      "/api/v2/issues/{key}/asks",
+    await getWholeListAt(
+      DRIVER_INSTANT_READS.listIssueAsks,
       { params: { key: issue } },
-      instantById,
+      byId.key,
       options
     )
   ).items;
@@ -955,10 +1005,10 @@ export async function uploadAgentPicture(sessionID: string, name: string): Promi
  *  version. */
 export async function listIssueArtifacts(issue: string, options: ApiOptions = {}) {
   return (
-    await getWholeList(
-      "/api/v2/issues/{key}/artifacts",
+    await getWholeListAt(
+      DRIVER_INSTANT_READS.listIssueArtifacts,
       { params: { key: issue } },
-      instantById,
+      byId.key,
       options
     )
   ).items;
@@ -1007,10 +1057,10 @@ export function createArtifactComment(
 
 export async function listArtifactComments(artifactID: string, options: ApiOptions = {}) {
   return (
-    await getWholeList(
-      "/api/v2/artifacts/{id}/comments",
+    await getWholeListAt(
+      DRIVER_INSTANT_READS.listArtifactComments,
       { params: { id: artifactID } },
-      instantById,
+      byId.key,
       options
     )
   ).items;
@@ -1084,10 +1134,10 @@ export function deleteComment(id: string, options: ApiOptions = {}) {
  *  comment replaced, newest first, each with the actor that replaced it and the time, beside the
  *  deletion mark. */
 export function getCommentHistory(id: string, options: ApiOptions = {}) {
-  return getWholeList(
-    "/api/v2/comments/{id}/corrections",
+  return getWholeListAt(
+    DRIVER_INSTANT_READS.getCommentHistory,
     { params: { id } },
-    { how: "instant", key: ({ id }) => String(id) },
+    ({ id }) => String(id),
     options
   );
 }
@@ -1170,10 +1220,10 @@ export async function listComments(
   options: ApiOptions = {}
 ) {
   return (
-    await getWholeList(
-      "/api/v2/issues/{key}/comments",
+    await getWholeListAt(
+      DRIVER_INSTANT_READS.listComments,
       { params: { key: issue }, query: artifact === undefined ? {} : { artifact } },
-      instantById,
+      byId.key,
       options
     )
   ).items;
@@ -1454,10 +1504,10 @@ export function getBroadcast(id: string, options: ApiOptions = {}) {
  *  first, each with its replies, as the Conversation reads them. */
 export async function listIssueMessages(issue: string, options: ApiOptions = {}) {
   return (
-    await getWholeList(
-      "/api/v2/issues/{key}/messages",
+    await getWholeListAt(
+      DRIVER_INSTANT_READS.listIssueMessages,
       { params: { key: issue } },
-      instantById,
+      byId.key,
       options
     )
   ).items;
@@ -1489,10 +1539,10 @@ export function deleteMessage(id: string, options: ApiOptions = {}) {
  *  message replaced, newest first, each with the actor that replaced it and the time, beside the
  *  deletion mark. */
 export function getMessageHistory(id: string, options: ApiOptions = {}) {
-  return getWholeList(
-    "/api/v2/messages/{id}/corrections",
+  return getWholeListAt(
+    DRIVER_INSTANT_READS.getMessageHistory,
     { params: { id } },
-    { how: "instant", key: ({ id }) => String(id) },
+    ({ id }) => String(id),
     options
   );
 }

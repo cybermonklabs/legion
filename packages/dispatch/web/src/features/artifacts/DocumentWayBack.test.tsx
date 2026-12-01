@@ -62,7 +62,7 @@ function Location(): ReactNode {
 }
 
 /** The address of `artifact`'s own page on its issue. */
-function pathOf(artifact: ArtifactV2): string {
+function pathOf(artifact: Pick<ArtifactV2, "slug">): string {
   return buildIssuePath({ key: "CORE-1", kind: "artifact", slug: artifact.slug });
 }
 

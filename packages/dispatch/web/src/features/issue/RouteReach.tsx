@@ -88,7 +88,7 @@ export function UnreachableRouteMarker({
   showRoute = false,
   testId = "issue-route-unreachable",
 }: {
-  issue: RoutedIssue;
+  issue: Pick<RoutedIssue, "route" | "route_status">;
   showRoute?: boolean;
   /** The marker's test id: the header's is the one every check reads, and a second reading of
    *  the same route on a page carries its own, so the two are never one ambiguous name. */

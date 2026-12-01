@@ -305,6 +305,11 @@ import type { Live } from "./paths";
 export type AgentMessageV2 = Live<AgentMessageV2Document>;
 export type ArtifactUploadV2 = Live<ArtifactUploadV2Document>;
 export type ArtifactV2 = Live<ArtifactV2Document>;
+
+/** One document as a list of documents holds it (`api.listArtifacts`, `api.listProjectArtifacts`):
+ *  those reads ask for no blocks, so a row names none, and the members of a block that a read at a
+ *  past time leaves out (`INSTANT_READS`, `whole-list-census.ts`) are none of a row's. */
+export type ListedArtifact = Omit<ArtifactV2, "blocks">;
 export type AskListV2 = Live<AskListV2Document>;
 export type AskThreadItemV2 = Live<AskThreadItemV2Document>;
 export type AskThread = Live<AskThreadDocument>;

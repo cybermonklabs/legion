@@ -65,6 +65,8 @@ import type {
   TargetCandidate,
 } from "./types";
 import {
+  type DrawnRow,
+  type InstantRead,
   type ItemOf,
   ListChangedError,
   type ListPattern,
@@ -76,6 +78,7 @@ import {
   type WholeListReadAs,
   type WholePage,
 } from "./whole-list";
+import { INSTANT_READS } from "./whole-list-census";
 
 export type FetchImplementation = (
   input: RequestInfo | URL,
@@ -106,10 +109,20 @@ export type WholeList<P extends ListPattern> = Omit<Json200<Op<P, "get">>, "item
   readonly items: ItemOf<P>[];
 };
 
+/** A list route's answer read whole at one instant (`INSTANT_READS`): as `WholeList` gives it, but
+ *  each row holds, of the members a read at a past time can leave out, only those the read's
+ *  census entry names (`DrawnRow`). */
+export type WholeListAt<E extends InstantRead> = Omit<Json200<Op<E["route"], "get">>, "items"> & {
+  readonly items: DrawnRow<E["route"], E["drawn"][number]>[];
+};
+
+/** A row of a read that asks for `include=thread`, which the document marks optional because the
+ *  route answers it only as `include` asks for it, with the thread present. */
+type Threaded<R extends { thread?: unknown }> = R & { readonly thread: NonNullable<R["thread"]> };
+
 /** The key of a row that carries its own `id`, as a read that keeps each row once by key takes
- *  it (`by key`, `instant`): the most common key a list has. */
+ *  it: the most common key a list has. */
 const byId = { how: "by key", key: ({ id }: { readonly id: string }) => id } as const;
-const instantById = { how: "instant", key: ({ id }: { readonly id: string }) => id } as const;
 
 /** The largest body a write the page lets finish as it goes (`keepalive`) may carry: the browser
  *  caps every such request's body together at 64 KiB. */
@@ -1142,29 +1155,14 @@ export class DispatchApiClient {
     return this.json<Json200<Op<P, "get">>>(routeUrl(pattern, params, query), init, deadlineMs);
   }
 
-  /**
-   * Every row of a list route, read a page at a time as `how` says (`WholeListReadAs`, read by
-   * `readWhole` in `whole-list.ts`): each page asks for no `limit`, so it is the route's own
-   * default (50 for most lists), and the next one starts where the rows read so far end
-   * (`offset`), until the rows read are the `total` the route counts or a page comes back short
-   * of its limit - which is also how a route that counts no total ends (the global event log, and
-   * the caller's dismissed threads). A list that can change while it is read is read at one
-   * instant (`instant`, from the `Dispatch-As-Of` its first page's answer names) or by key
-   * (`by key`), and the agents list by position (`after`). Answers the first page's members
-   * beside the rows - its counts, and the `as_of` it was read at, which no later page's rows can
-   * be older than - with every page's rows in the route's own order.
-   */
-  private async readWholeList<P extends ListPattern>(
-    pattern: P,
-    params: PathParams<Op<P, "get">>,
-    how: WholeListReadAs<P>,
-    query?: Omit<QueryParams<Op<P, "get">>, "limit" | "offset">
-  ): Promise<WholeList<P>> {
-    type Row = ItemOf<P>;
-    const readPage = async (at: PageAt): Promise<PageRead<WholePage<Row>>> => {
+  /** One page of a list route, read as `readWhole` asks for it (`PageAt`): the page, the instant
+   *  its answer names in `Dispatch-As-Of` and the members it names in `Dispatch-As-Of-Absent`; or
+   *  that the route refused the page's `as_of`. */
+  private pageReader<Row>(pattern: ListPattern, params: object, query: object | undefined) {
+    return async (at: PageAt): Promise<PageRead<WholePage<Row>>> => {
       try {
         return await this.exchange(
-          routeUrl(pattern, params, { ...(query as object | undefined), ...at }),
+          routeUrl(pattern, params, { ...query, ...at }),
           {},
           undefined,
           async (response) => ({
@@ -1184,11 +1182,55 @@ export class DispatchApiClient {
         throw error;
       }
     };
+  }
+
+  /**
+   * Every row of a list route, read a page at a time as `how` says (`WholeListReadAs`, read by
+   * `readWhole` in `whole-list.ts`): each page asks for no `limit`, so it is the route's own
+   * default (50 for most lists), and the next one starts where the rows read so far end
+   * (`offset`), until the rows read are the `total` the route counts or a page comes back short
+   * of its limit - which is also how a route that counts no total ends (the global event log, and
+   * the caller's dismissed threads). A list that can change while it is read is read by key
+   * (`by key`), and the agents list by position (`after`); a list a cut serves is read at one
+   * instant (`readWholeListAt`). Answers the first page's members beside the rows - its counts -
+   * with every page's rows in the route's own order.
+   */
+  private async readWholeList<P extends ListPattern>(
+    pattern: P,
+    params: PathParams<Op<P, "get">>,
+    how: WholeListReadAs<P>,
+    query?: Omit<QueryParams<Op<P, "get">>, "limit" | "offset">
+  ): Promise<WholeList<P>> {
+    type Row = ItemOf<P>;
     const { first, items } = await readWhole<Row, WholePage<Row>>(
-      readPage,
+      this.pageReader<Row>(pattern, params, query),
       how as WholeListHow<Row>
     );
     return { ...(first as object), items } as WholeList<P>;
+  }
+
+  /**
+   * Every row of a list route a cut serves, read a page at a time at one instant (`instant` in
+   * `whole-list.ts`): the first page reads at the present and every later page sends the instant
+   * its answer names in `Dispatch-As-Of` as `as_of`, so every page shows the list as it stood
+   * then. `entry` is the read's census entry (`INSTANT_READS`): the route and the members of its
+   * rows the views of the read draw. A later page that leaves out a member `entry` names, or whose
+   * `as_of` the route refuses, makes the read begin again at the present, and a page that leaves
+   * out only members `entry` does not name is kept. The rows have the type `entry` gives
+   * (`DrawnRow`): of the members a cut can leave out, only those it names.
+   */
+  private async readWholeListAt<E extends InstantRead>(
+    entry: E,
+    params: PathParams<Op<E["route"], "get">>,
+    key: (row: DrawnRow<E["route"], E["drawn"][number]>) => string,
+    query?: Omit<QueryParams<Op<E["route"], "get">>, "limit" | "offset">
+  ): Promise<WholeListAt<E>> {
+    type Row = DrawnRow<E["route"], E["drawn"][number]>;
+    const { first, items } = await readWhole<Row, WholePage<Row>>(
+      this.pageReader<Row>(entry.route, params, query),
+      { drawn: entry.drawn, how: "instant", key }
+    );
+    return { ...(first as object), items } as WholeListAt<E>;
   }
 
   private async post<P extends PathsOf<"post">>(
@@ -1382,13 +1424,15 @@ export class DispatchApiClient {
   }
 
   /** The issue list's rows, every page of them (`GET /api/v2/issues`): `project`, repeatable,
-   *  keeps those projects' issues, and with none every project's. */
+   *  keeps those projects' issues, and with none every project's. Read by key at the present, not
+   *  at an instant: at a cut the route leaves out `route_status` of an issue with a route, which
+   *  `UnreachableRouteMarker` draws on each Board card and table row. */
   async listIssues(query: Omit<Query<"/api/v2/issues", "get">, "limit" | "offset"> = {}) {
     return (
       await this.readWholeList(
         "/api/v2/issues",
         {},
-        { how: "instant", key: ({ key }) => key },
+        { how: "by key", key: ({ key }) => key },
         query
       )
     ).items;
@@ -1625,7 +1669,7 @@ export class DispatchApiClient {
   /** `GET /api/v2/issues/{key}/asks`, every page: the issue's asks with their newest reply and
    *  no thread, for a reader that renders the ask itself. */
   async listIssueAsks(key: string, state: "all" | "open" | "answered" = "all") {
-    return (await this.readWholeList("/api/v2/issues/{key}/asks", { key }, instantById, { state }))
+    return (await this.readWholeListAt(INSTANT_READS.listIssueAsks, { key }, byId.key, { state }))
       .items;
   }
 
@@ -1636,11 +1680,11 @@ export class DispatchApiClient {
     key: string,
     state: "all" | "open" | "answered" = "all"
   ): Promise<AskWithThread[]> {
-    const asks = await this.readWholeList("/api/v2/issues/{key}/asks", { key }, instantById, {
+    const asks = await this.readWholeListAt(INSTANT_READS.listIssueAskThreads, { key }, byId.key, {
       include: ["thread"],
       state,
     });
-    return asks.items as AskWithThread[];
+    return asks.items as Threaded<(typeof asks.items)[number]>[];
   }
 
   /** `GET /api/v2/issues/{key}/ask-threads`: one page of the issue's ask threads, each ask with
@@ -1729,10 +1773,10 @@ export class DispatchApiClient {
 
   async listComments(key: string, artifact?: string) {
     return (
-      await this.readWholeList(
-        "/api/v2/issues/{key}/comments",
+      await this.readWholeListAt(
+        INSTANT_READS.listComments,
         { key },
-        instantById,
+        byId.key,
         artifact === undefined ? {} : { artifact }
       )
     ).items;
@@ -1866,7 +1910,7 @@ export class DispatchApiClient {
   /** `GET /api/v2/issues/{key}/messages`, every page: every root message of the issue, oldest
    *  first, each with its deliveries and its replies. */
   async listIssueMessages(key: string) {
-    return (await this.readWholeList("/api/v2/issues/{key}/messages", { key }, instantById)).items;
+    return (await this.readWholeListAt(INSTANT_READS.listIssueMessages, { key }, byId.key)).items;
   }
 
   /** `GET /api/v2/issues/{key}/message-threads`: one page of the issue's message threads, the
@@ -1921,17 +1965,17 @@ export class DispatchApiClient {
   /** An issue's documents, every page, each row with its newest version's time and size and its
    *  count of versions (`latest_version_at`, `latest_version_size`, `version_count`). */
   async listArtifacts(key: string) {
-    return (await this.readWholeList("/api/v2/issues/{key}/artifacts", { key }, instantById)).items;
+    return (await this.readWholeListAt(INSTANT_READS.listArtifacts, { key }, byId.key)).items;
   }
 
   /** A project's documents, every page, each row as `listArtifacts` reads one: `unlinked` keeps
    *  those of no issue (`issue=none`). */
   async listProjectArtifacts(key: string, unlinked?: boolean) {
     return (
-      await this.readWholeList(
-        "/api/v2/projects/{key}/artifacts",
+      await this.readWholeListAt(
+        INSTANT_READS.listProjectArtifacts,
         { key },
-        instantById,
+        byId.key,
         unlinked === true ? { issue: "none" } : {}
       )
     ).items;
@@ -2158,7 +2202,7 @@ export class DispatchApiClient {
   }
 
   async listArtifactAsks(id: string, state: "all" | "open" | "answered" = "all") {
-    return (await this.readWholeList("/api/v2/artifacts/{id}/asks", { id }, instantById, { state }))
+    return (await this.readWholeListAt(INSTANT_READS.listArtifactAsks, { id }, byId.key, { state }))
       .items;
   }
 
@@ -2171,7 +2215,7 @@ export class DispatchApiClient {
   }
 
   async listArtifactComments(id: string) {
-    return (await this.readWholeList("/api/v2/artifacts/{id}/comments", { id }, instantById)).items;
+    return (await this.readWholeListAt(INSTANT_READS.listArtifactComments, { id }, byId.key)).items;
   }
 
   createArtifactComment(

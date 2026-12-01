@@ -18,14 +18,20 @@ From the first `legion-envoy` release that carries pull request #4274 every API 
 `packages/contracts/schemas/dispatch-openapi-v2.json`. Every write sends an `Idempotency-Key` and
 retries under it, `PUT` and `DELETE` included, and a list the page shows whole is read page by page
 until it holds the list's `total` (`web/src/api/whole-list.ts`). A list that can change while it is
-read is read at one instant where its route answers `as_of`: the first page at the present, and
-every later page at the instant that answer names in `Dispatch-As-Of`. Each of its rows is kept
-once by its key, and the read starts again, three times at most, when a key repeats, when a later
-page's `total` differs from the first page's, when the rows kept differ in number from `total`, or
-when a later page at the instant names a member it leaves out (`Dispatch-As-Of-Absent`) or is
-refused its `as_of`; after the third read again the page shows its read error with Retry. The agents
-list is read by position on its session id (`after`) and sorted by the page, and the census of
-whole-list reads in `web/src/__tests__/client.test.ts` names each read's class. `/api/v1` is
+read is read at one instant where its route answers `as_of` and a cut serves the read: the first
+page at the present, and every later page at the instant that answer names in `Dispatch-As-Of`.
+Each of its rows is kept once by its key, and the read starts again, three times at most, when a
+key repeats, when a later page's `total` differs from the first page's, when the rows kept differ
+in number from `total`, or when a later page at the instant names in `Dispatch-As-Of-Absent` a
+member that the read's views draw or is refused its `as_of`; after the third read again the page
+shows its read error with Retry. A page that leaves out only members no view of the read draws is
+kept. The census of reads at an instant (`web/src/api/whole-list-census.ts`) names those members
+for each read, and the type of the read's rows holds, of the members a cut can leave out, only
+the ones its entry names, so a view that starts to draw another fails `tsc` until the entry names
+it. A list whose cut leaves out a member the views draw of every row, as the issue list's
+`route_status`, is read by key at the present. The agents list is read by position on its session
+id (`after`) and sorted by the page, and the census of whole-list reads in
+`web/src/__tests__/client.test.ts` names each read's class. `/api/v1` is
 deprecated from that release and ends at the instant the deployment sets in
 `DISPATCH_API_V1_END`. The one `/api/v1` request left replays a write a build before it saved, to
 the path it was first sent to and under its own key; once the deployment has ended `/api/v1`, that

@@ -1,6 +1,11 @@
-import type { Comment } from "../web/src/api/types";
-
-import { createComment, createIssue, createProject, getAsk, listComments } from "./api";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  getAsk,
+  type ListedComment,
+  listComments,
+} from "./api";
 import {
   barAction,
   composer,
@@ -286,7 +291,7 @@ test("undo and redo after a switch write back no comment mark when a sent sugges
       await barAction(alicePage, "Suggest");
       await composer(alicePage).getByLabel("Replacement").fill("red");
       await composer(alicePage).getByRole("button", { exact: true, name: "Send" }).click();
-      let suggestion: Comment | undefined;
+      let suggestion: ListedComment | undefined;
       await expect
         .poll(async () => {
           [suggestion] = await listComments(issueKey, artifactId);

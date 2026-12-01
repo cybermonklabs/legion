@@ -11,7 +11,7 @@
 
 import { DISPATCH_AS_OF_NOT_SERVED, DISPATCH_INVALID_AS_OF } from "@legion/contracts";
 
-import type { Json200, Op, PathsOf, QueryParams } from "./paths";
+import type { Json200, LiveDrawing, Op, PathsOf, QueryParams } from "./paths";
 
 /** Every GET route whose answer is a page of a list: `{items, total, limit, offset}`, with what
  *  stands beside them. */
@@ -24,6 +24,35 @@ export type ListPattern = {
 /** One row of a list route's page. */
 export type ItemOf<P extends ListPattern> =
   Json200<Op<P, "get">> extends { items: readonly (infer T)[] | null } ? T : never;
+
+/** Every list route whose query declares `as_of`: the routes a read can stand at one instant on. */
+export type ListPatternAtACut = {
+  [P in ListPattern]: "as_of" extends keyof QueryParams<Op<P, "get">> ? P : never;
+}[ListPattern];
+
+/** One row of a list route's page as the document types it, before `Live` makes present the
+ *  members only a read at a past time leaves out. */
+type DocumentItemOf<P extends ListPattern> =
+  Op<P, "get"> extends {
+    responses: { 200: { content: { "application/json": { items: readonly (infer T)[] | null } } } };
+  }
+    ? T
+    : never;
+
+/** One row of a read at an instant of the list route `P`: as `ItemOf` gives it, but of the members
+ *  a cut can leave out (`AbsentAtACut`) holding only those that `Drawn` names (`LiveDrawing`). */
+export type DrawnRow<P extends ListPattern, Drawn extends string> = LiveDrawing<
+  DocumentItemOf<P>,
+  Drawn
+>;
+
+/** The census entry of a read at an instant (`INSTANT_READS`): the list route it reads and the
+ *  members of its rows that a cut can leave out and that the views of the read draw, each as the
+ *  path of the member from a row (`question`, `components/ids`), as `LiveDrawing` reads it. */
+export interface InstantRead<P extends ListPatternAtACut = ListPatternAtACut> {
+  readonly drawn: readonly string[];
+  readonly route: P;
+}
 
 /** The members of a list route's page that a whole-list read goes by: its rows (`null` where the
  *  route answers none), the limit the page was answered under, and how many rows the route holds
@@ -69,7 +98,10 @@ export function refusesAsOf(status: number, code: string | undefined): boolean {
  *   at the present, the instant of its read). The first page reads at the present, and every later
  *   page sends the instant its answer named as `as_of`, so every page shows the list as it stood
  *   then. Each row is kept once by its `key` too: a write whose transaction began before the
- *   instant can still reach a later page.
+ *   instant can still reach a later page. A page at the instant that leaves out a member of the
+ *   rows that a view of the read `drawn` (`InstantRead`), or one of the page's own, is no page
+ *   of the read, and the read begins again at the present; a page that leaves out only members
+ *   no view draws is kept.
  * - `after`: the list is a log on a key that a row never changes (the agents list, on its session
  *   id). Each page after the first sends `after` with the last `id` the read holds, and `offset`
  *   0, until a page comes back short: a row that joins or leaves before the position moves no later
@@ -78,20 +110,21 @@ export function refusesAsOf(status: number, code: string | undefined): boolean {
 export type WholeListHow<Row> =
   | { readonly how: "fixed" }
   | { readonly how: "by key"; readonly key: (row: Row) => string }
-  | { readonly how: "instant"; readonly key: (row: Row) => string }
+  | {
+      readonly how: "instant";
+      readonly key: (row: Row) => string;
+      readonly drawn: readonly string[];
+    }
   | { readonly how: "after"; readonly id: (row: Row) => string };
 
-/** How a read of the list route `P` keeps its rows (`WholeListHow`), typed on the route so that a
- *  class the route cannot serve is not one a caller can write: `instant` only for a route whose
- *  query declares `as_of`, which the generated types show, and `after` only for the agents list,
- *  the one log on a key (`/api/v2/agents`, on the session id). `by key` and `instant` carry the
- *  function that gives a row's key, `after` the one that gives its id. */
+/** How a read of the list route `P` that is not at an instant keeps its rows (`WholeListHow`),
+ *  typed on the route so that a class the route cannot serve is not one a caller can write:
+ *  `after` only for the agents list, the one log on a key (`/api/v2/agents`, on the session id).
+ *  `by key` carries the function that gives a row's key, `after` the one that gives its id. A read
+ *  at an instant names its census entry instead (`InstantRead`), which types its rows. */
 export type WholeListReadAs<P extends ListPattern> =
   | { readonly how: "fixed" }
   | { readonly how: "by key"; readonly key: (row: ItemOf<P>) => string }
-  | ("as_of" extends keyof QueryParams<Op<P, "get">>
-      ? { readonly how: "instant"; readonly key: (row: ItemOf<P>) => string }
-      : never)
   | (P extends "/api/v2/agents"
       ? { readonly how: "after"; readonly id: (row: ItemOf<P>) => string }
       : never);
@@ -126,8 +159,8 @@ export interface WholeRead<Page, Row> {
 }
 
 /** How one read of the whole list ended: whole, or why it starts again. `unusable cut` is a later
- *  page at a cut that names a member it leaves out, or that the route refused at a cut: the next
- *  read is at the present, every page. */
+ *  page at a cut that leaves out a member the read's views draw, or that the route refused at a
+ *  cut: the next read is at the present, every page. */
 type Pass<Page, Row> =
   | { readonly kind: "whole"; readonly whole: WholeRead<Page, Row> }
   | { readonly kind: "changed" }
@@ -184,12 +217,39 @@ async function readAfter<Row, Page extends WholePage<Row>>(
   }
 }
 
-/** One read of the whole list from its first page, at an instant when `atAnInstant` and the first
- *  answer names one, else at the present. */
+/** The segments of a JSON Pointer into a page (`/items/0/question`) or of a path from a row
+ *  (`question`): an index names the same members as `*`, which is how the server writes each
+ *  array. */
+function segmentsOf(path: string): string[] {
+  return path
+    .split("/")
+    .filter((segment) => segment !== "")
+    .map((segment) => (/^\d+$/u.test(segment) ? "*" : segment));
+}
+
+/** Whether a page at an instant that names `absent` in `Dispatch-As-Of-Absent` leaves out a
+ *  member the read's views `drawn` (`InstantRead`). A pointer names a member of a row (below
+ *  `/items/<n>`, as `/items/<n>/route_status` names `route_status`), which is drawn when one of
+ *  the paths of `drawn` is that member, is inside it or holds it. A pointer that names a whole
+ *  row, or a member of the page itself (`/items`, `/total`), leaves out what every read goes by,
+ *  and a pointer the page cannot place in a row is read as one of those. */
+export function leavesOutDrawn(absent: readonly string[], drawn: readonly string[]): boolean {
+  const paths = drawn.map(segmentsOf);
+  return absent.some((pointer) => {
+    const [page, , ...member] = segmentsOf(pointer);
+    if (page !== "items" || member.length === 0) return true;
+    return paths.some((path) =>
+      path.slice(0, member.length).every((segment, place) => segment === member[place])
+    );
+  });
+}
+
+/** One read of the whole list from its first page, at an instant when `drawn` is given and the
+ *  first answer names one, else at the present. */
 async function readPass<Row, Page extends WholePage<Row>>(
   readPage: (at: PageAt) => Promise<PageRead<Page>>,
   key: (row: Row) => string,
-  atAnInstant: boolean
+  drawn: readonly string[] | undefined
 ): Promise<Pass<Page, Row>> {
   const items: Row[] = [];
   const kept = new Set<string>();
@@ -206,9 +266,11 @@ async function readPass<Row, Page extends WholePage<Row>>(
       first = page;
       // A route whose first answer names no instant (a release before the header, while one
       // rolls out) is read at the present, by key, for this read.
-      if (atAnInstant && asOf !== null) instant = asOf;
+      if (drawn !== undefined && asOf !== null) instant = asOf;
     } else {
-      if (instant !== undefined && absent.length > 0) return { kind: "unusable cut" };
+      if (instant !== undefined && drawn !== undefined && leavesOutDrawn(absent, drawn)) {
+        return { kind: "unusable cut" };
+      }
       if ((page.total ?? null) !== (first.total ?? null)) return { kind: "changed" };
     }
     const rows = page.items ?? [];
@@ -239,11 +301,12 @@ async function readPass<Row, Page extends WholePage<Row>>(
  *   every later row up one, so a read of a, b, c, d and e at limit 2 keeps a, b, d and e when b
  *   leaves after the first page, and that count equals the last page's total),
  *
- * and, under `instant`, when a later page at the instant names a member it leaves out
- * (`Dispatch-As-Of-Absent`) or the route refuses its `as_of` (`refusesAsOf`): no page may show a
- * row without a member the reader draws, an ask's question among them, so the read takes the whole
- * list again at the present, every page, with no `as_of`. It reads again at most `READS_AGAIN`
- * times, and the read after that which still finds the list changed rejects with
+ * and, under `instant`, when a later page at the instant leaves out a member the read's views draw
+ * (`Dispatch-As-Of-Absent` names it in `drawn`, see `leavesOutDrawn`) or the route refuses its
+ * `as_of` (`refusesAsOf`): no page may show a row without a member the reader draws, an ask's
+ * question among them, so the read takes the whole list again at the present, every page, with no
+ * `as_of`. A page that leaves out only members no view draws is kept. It reads again at most
+ * `READS_AGAIN` times, and the read after that which still finds the list changed rejects with
  * `ListChangedError`.
  */
 export async function readWhole<Row, Page extends WholePage<Row>>(
@@ -252,11 +315,11 @@ export async function readWhole<Row, Page extends WholePage<Row>>(
 ): Promise<WholeRead<Page, Row>> {
   if (how.how === "fixed") return readFixed<Row, Page>(readPage);
   if (how.how === "after") return readAfter<Row, Page>(readPage, how.id);
-  let atAnInstant = how.how === "instant";
+  let drawn = how.how === "instant" ? how.drawn : undefined;
   for (let again = 0; ; again += 1) {
-    const pass = await readPass<Row, Page>(readPage, how.key, atAnInstant);
+    const pass = await readPass<Row, Page>(readPage, how.key, drawn);
     if (pass.kind === "whole") return pass.whole;
-    if (pass.kind === "unusable cut") atAnInstant = false;
+    if (pass.kind === "unusable cut") drawn = undefined;
     if (again === READS_AGAIN) throw new ListChangedError();
   }
 }
