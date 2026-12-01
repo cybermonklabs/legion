@@ -919,7 +919,9 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 	// whether a named project is private, and the channels its owner allows, are Dispatch's and
 	// move no policy version, and the Slack bot token carries no dispatch-project tag, so the
 	// bound above would never reach it. Without it, a project the credential names turning
-	// private, or an owner's change to its list, would never reach a running proxy.
+	// private, or an owner's change to its list, would never reach a running proxy. Its reads of
+	// Dispatch end channelReadReserve before ctx's deadline, so the grant.used row below has its
+	// time while Dispatch does not answer.
 	channels, limited := m.channelLimit(ctx, checked)
 	readAt := time.Now()
 	values := map[string]AirlockSecret{}

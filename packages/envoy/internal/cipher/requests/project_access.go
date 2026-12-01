@@ -300,6 +300,20 @@ func (l *logThrottle) due(key string) bool {
 	return true
 }
 
+// channelReadReserve is what the airlock's release (AirlockValues) keeps of its grant read's bound,
+// wire.ReleaseDeadline (25 seconds, the proxy's grantReads), after channelLimit's reads of
+// Dispatch: the project facts it reads again afresh (collectProjectFacts) and each private
+// project's channels (channelsOf). They come after the release's checks, its store reads and its
+// mints, and end that long before the read's deadline (projectaccess.ReadContext), with no limit
+// of their own, since nothing reads Dispatch after them; a context with no deadline reads as
+// before. A read it ends is one Dispatch did not answer, which limits the token to no channel, as
+// during an outage, and what is left is the one transaction that records the release
+// (auditGrantUsed): it takes the grant's row for share, which can wait on a revoke or an adoption
+// committing, reads that the grant and its enrollment are still live, and writes the grant.used
+// row, without which no value leaves the broker. It takes milliseconds on a database that answers,
+// and the reserve holds it on one that is slow.
+const channelReadReserve = 2 * time.Second
+
 // channelLimit is the channels a grant's credential may post to, and whether it is limited at
 // all. It is limited when the grant holds a project-channels name and one of the projects its
 // credential names is private (policy.Requester.ListsPrivate, read from the unfiltered list). The
@@ -314,7 +328,10 @@ func (l *logThrottle) due(key string) bool {
 // It decides on the release's own facts, which the values' reads since checkRelease have aged,
 // and on its own reads of the channels, so the decision is held to atDecision's bound like any
 // other: facts that aged past it are read again, afresh, and decided on as read, and a limit whose
-// answers aged past it again is the limit to no channel.
+// answers aged past it again is the limit to no channel. Its reads of Dispatch end
+// channelReadReserve before ctx's deadline (projectaccess.ReadContext), and one they cut short is
+// one Dispatch did not answer, the limit to no channel, so the release has its time to record its
+// use.
 func (m *Machine) channelLimit(ctx context.Context, checked grantRelease) ([]string, bool) {
 	names := make([]string, len(checked.granted))
 	for i, g := range checked.granted {
@@ -323,7 +340,9 @@ func (m *Machine) channelLimit(ctx context.Context, checked grantRelease) ([]str
 	if !anyChannelLimited(checked.set, names) {
 		return nil, false
 	}
-	limit, err := atDecision(ctx, m.Projects, func(ctx context.Context, again bool) (channelGrant, time.Time, error) {
+	read, cancel := projectaccess.ReadContext(ctx, 0, channelReadReserve)
+	defer cancel()
+	limit, err := atDecision(read, m.Projects, func(ctx context.Context, again bool) (channelGrant, time.Time, error) {
 		facts := checked.facts
 		if again {
 			var err error

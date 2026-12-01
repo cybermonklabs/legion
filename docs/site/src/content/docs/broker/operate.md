@@ -2476,7 +2476,17 @@ answers within its bound rather than failing at it. On
 check, end 3 seconds after they start or 2 seconds before the route's 8, and so does its wait on
 the issuer's key set for a subject token, which a set the broker cached answers when the issuer
 does not. With the hold check's own ask of at most 3 seconds between them, every read has ended
-6 seconds into the request, and the last 2 are left for the kept answers and the transaction.
+6 seconds into the request, and the last 2 are left for the kept answers and the transaction. On
+`POST /v1/grants/{id}/revoke-by-approver` a revoke's two reads, whether a person the grant does
+not name may see its projects and the approver's member kind, end 2.5 seconds before the route's
+4, the member kind 2 seconds after it starts if that comes first, so neither waits on Dispatch
+past 1.5 seconds into the request and the rest is left for the kept answers and the transaction.
+On `POST /v1/grants/{id}/values` the reads of whether a session that does not hold the grant may
+see its projects end 3 seconds before the route's 25, so that session gets its refusal,
+`403 NOT_YOURS` where the kept answers show it the projects, rather than a failure at the bound.
+The airlock's read of the channels a private project's credential may post to ends 2 seconds
+before its grant read's 25, which leaves the release the time to record its use; a read cut short
+limits the Slack token to no channel, as during an outage of Dispatch.
 
 The airlock's proxy port has no request bound of its own, since a call it carries to a service, a
 streamed answer or a tunnel, runs for as long as the service answers. Its grant reads and its hold
