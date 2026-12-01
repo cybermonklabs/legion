@@ -643,8 +643,10 @@ type server struct {
 	// of the address a request came to (Deps.RequestOrigin): what a command-bar write is performed
 	// through, as its caller, so every check a route makes runs on it exactly as on a request off
 	// the network (going_writes.go). Its requests name their caller on their context and carry no
-	// cookie, so the origin check passes them. register sets it.
-	inProcess http.Handler
+	// cookie, so the origin check passes them. register sets it, and waitBackground clears it
+	// once nothing is left to call it: the table holds every route's handler, each of which holds
+	// the server, so a server some other holder keeps after that wait keeps none of them.
+	inProcess atomic.Pointer[inProcessTable]
 	// goingRuns wakes the agent's waiting claims and renews (going_agent.go): Deps.GoingRuns, or a
 	// signal of the server's own where it is nil.
 	goingRuns *GoingRunSignal
@@ -1051,7 +1053,9 @@ type Background struct {
 // keyed handler is bounded by keyedHandlerLimit, a delivery by the listener client's receipt
 // timeout per recipient, and each reads and writes through the database pool this wait is holding
 // open for it. A short answer is detached work too, which its window bounds alone, so this wait
-// ends each one first (endGoingRunsAtShutdown) rather than wait out that window.
+// ends each one first (endGoingRunsAtShutdown) rather than wait out that window. Last it lets go
+// of the route table the command bar calls in-process (server.inProcess): nothing is left to call
+// it, and a server some other holder keeps after this wait then keeps no route's handler.
 func (s *server) waitBackground() {
 	s.endGoingRunsAtShutdown()
 	s.detached.wait()
@@ -1062,7 +1066,12 @@ func (s *server) waitBackground() {
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
+	s.inProcess.Store(nil)
 }
+
+// inProcessTable is the route table the command bar calls in-process (server.inProcess), behind
+// the cross-site origin check.
+type inProcessTable struct{ http.Handler }
 
 // backgroundWork counts the work a server runs past its requests' clients, and waits for none to
 // be left. Unlike a sync.WaitGroup, work may start while wait is already waiting: a request still
@@ -1207,7 +1216,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 			s.going = going
 		}
 	}
-	s.inProcess = EnforceCookieOrigin(deps.RequestOrigin, mux)
+	s.inProcess.Store(&inProcessTable{EnforceCookieOrigin(deps.RequestOrigin, mux)})
 	s.goingRuns = deps.GoingRuns
 	if s.goingRuns == nil {
 		s.goingRuns = NewGoingRunSignal()

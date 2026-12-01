@@ -41,10 +41,17 @@ type goingInProcess struct {
 
 // goingDoer is the route table called in-process as caller, at origin: the address the person's
 // own request came to (goingBarDoer), or, for the agent's calls, which come from no such address,
-// the canonical origin (Deps.Origins).
+// the canonical origin (Deps.Origins). Once the server's background wait let go of the table
+// (server.waitBackground), each call is answered 503 SHUTTING_DOWN.
 func (s *server) goingDoer(caller resolvedCaller, origin string) GoingDoer {
 	scheme, host, _ := strings.Cut(origin, "://")
-	return goingInProcess{handler: s.inProcess, caller: caller, scheme: scheme, host: host}
+	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, r, apicode.ShuttingDown, "the server is shutting down")
+	})
+	if table := s.inProcess.Load(); table != nil {
+		handler = table
+	}
+	return goingInProcess{handler: handler, caller: caller, scheme: scheme, host: host}
 }
 
 // goingBarDoer is the route table called in-process as the caller of r, the request that read or
