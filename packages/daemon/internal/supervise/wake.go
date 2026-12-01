@@ -856,10 +856,11 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 //
 // The launch takes no turn of the pacing, as an operator's task over a parked launch takes none
 // (runParkedLaunchNow): its place is given up, the turn it would have taken going to the wake
-// behind it, and the daemon is told the launch is let out now (wakeLetOut). Nor is it judged by the
-// workflow start it was raised for: the operator's request is judged by nothing, so the claim's
-// start is cleared (Claim.Start), and neither runWake nor the end of a later wait of the same launch
-// ends it for that start's work.
+// behind it, and the daemon is told the launch is let out now (wakeLetOut).
+//
+// Nor is the launch judged by the workflow start it was raised for: the operator's request is judged
+// by nothing, so the claim's start is cleared (Claim.Start), and neither runWake nor the end of a
+// later wait of the same launch ends it for that start's work.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
 	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != SuspendedByOperator || dropped == nil || m.held != nil {
 		return false, nil

@@ -316,6 +316,21 @@ type StallBackstop struct {
 	Step     StepRecord
 }
 
+// ReviewHeadMoved is a reviewer's process found working at another head than the one its record
+// holds for the issue's pull request now (Deps.ReviewHead): the clone a reviewer works in is made
+// at the head its launch's spec gave it (runtime.SpawnSpec.ReviewHead), on the daemon's host on
+// tmux and by its role-init in a pod, and nothing moves that clone while the process runs. The
+// machine posts it to itself (raiseReviewRelaunch) where a send to the reviewer, or a message the
+// daemon holds for it (ReviewHeadHolds), finds the two heads apart, and the row replaces the
+// process at that head as a stale plugin's is replaced, on the same session: the launch's spec is
+// built again, reading the record's head, and the clone is brought there before the new process
+// starts. Generation is the launch it was raised over, and Head the record's head it read.
+type ReviewHeadMoved struct {
+	Claim      claim.Token
+	Generation uint64
+	Head       string
+}
+
 // TurnPastBound is the controller keeper's word that the project controller's turn has been open
 // longer than its bound (`controller_turn_bound_minutes`, internal/daemon's controllerKeeper,
 // dispatch://INFRA-2045 R2): the daemon ends that launch as its stall backstop ends a stalled turn
@@ -970,6 +985,7 @@ func (Timer) isEvent()                {}
 func (StalePlugin) isEvent()          {}
 func (RecordedDeath) isEvent()        {}
 func (StallBackstop) isEvent()        {}
+func (ReviewHeadMoved) isEvent()      {}
 func (TurnPastBound) isEvent()        {}
 func (PodUpdateOpen) isEvent()        {}
 func (PodUpdateEnded) isEvent()       {}
@@ -1056,6 +1072,7 @@ const (
 	onStalePlugin   eventKind = "stale_plugin"
 	onRecordedDeath eventKind = "recorded_death"
 	onStallBackstop eventKind = "stall_backstop"
+	onReviewHead    eventKind = "review_head_moved"
 	onTurnPastBound eventKind = "turn_past_bound"
 
 	onPodUpdateOpen      eventKind = "pod_update_open"
@@ -1103,6 +1120,8 @@ func kindOf(ev Event) eventKind {
 		return onRecordedDeath
 	case StallBackstop:
 		return onStallBackstop
+	case ReviewHeadMoved:
+		return onReviewHead
 	case TurnPastBound:
 		return onTurnPastBound
 	case PodUpdateOpen:
@@ -1441,11 +1460,9 @@ func fillTable(t *builder) {
 	// what it left of the claim and disarms this timer (endPodPark, after suspended, retire, and
 	// letGo, which a failure makes), so the grant reaches a launching claim alone. Its launch ends
 	// as any launch does: started and launching, failed, or launching again for a retry; or held
-	// by the pause's gate, where the project is paused at the grant (pauseGate); or suspended for
-	// the daemon, where the start the launch is for is of work its issue left during the park
-	// (startLeftWhileParked, startLeft).
+	// by the pause's gate, where the project is paused at the grant (pauseGate).
 	t.row(onPodStartTimer, "the issue pod's gate granted this claim's parked launch its start: ask the runtime for its process now", podStartDue,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateLaunching)
+		[]ClaimState{StateLaunching, StateFailed}, StateLaunching)
 	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a parked launch keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its park",
 		StateQueued, StateLaunchUncertain, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
 		StateSuspended, StateFailed, StateRetired)
@@ -1485,6 +1502,13 @@ func fillTable(t *builder) {
 	t.ignore(onStallBackstop, "the claim is in no turn, so its record names no turn to end",
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.ignore(onStallBackstop, noProcess, gone...)
+
+	// A reviewer's process found working at another head than its record's (ReviewHeadMoved).
+	t.row(onReviewHead, "the reviewer's clone stands at another head than its record's: start its process again at the record's head", relaunchAtReviewHead,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
+	t.ignore(onReviewHead, "the claim is in a turn; the send after that turn asks again", StateWorking)
+	t.ignore(onReviewHead, "a launch is under way or none is made, and the launch that starts its process reads the record's head itself", unready...)
+	t.ignore(onReviewHead, noProcess, gone...)
 
 	// The controller keeper's end of a controller turn open past its bound (dispatch://INFRA-2045
 	// R2), from the one state a turn runs in, to the same destinations as the stall backstop's:
@@ -1678,6 +1702,11 @@ func fillTable(t *builder) {
 	// queue moves to the first, and nothing else changes.
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
 		nil, slices.Concat(live, processless)...)
+
+	// A launch waiting at its issue pod's gate may also end suspended for the daemon at its grant,
+	// where the start the launch is for is of work its issue left during the wait
+	// (launchTries, startLeftWhileParked, startLeft).
+	t.allowEnd(onPodStartTimer, StateLaunching, StateSuspended)
 }
 
 type builder struct{ rules map[key]rule }
@@ -1699,6 +1728,17 @@ func (b *builder) row(kind eventKind, name string, act func(*Machine, context.Co
 	for _, state := range states {
 		b.put(key{state, kind}, rule{name: name, to: to, act: act})
 	}
+}
+
+// allowEnd adds states to the ends the row for (state, kind) may leave the claim in.
+func (b *builder) allowEnd(kind eventKind, state ClaimState, to ...ClaimState) {
+	k := key{state, kind}
+	r, ok := b.rules[k]
+	if !ok || r.act == nil {
+		panic(fmt.Sprintf("supervise: no action row for %s in %s", k.kind, k.state))
+	}
+	r.to = append(slices.Clone(r.to), to...)
+	b.rules[k] = r
 }
 
 func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
