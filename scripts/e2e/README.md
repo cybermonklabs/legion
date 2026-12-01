@@ -58,6 +58,14 @@ Every stage proof marks each process it starts with `LEGION_E2E_RUN=$work` once 
 a person's shell or `tail -f` working under the run's directory is never signalled or waited on.
 A host that runs them needs GNU findutils 4.9 or later (`find -files0-from`, which Ubuntu 24.04 ships and 22.04's 4.8 does not): with an older `find` the port-holder read (`listening_holders`) and the leftovers check (`refuse_leftovers`) exit 2 at every call.
 
+A proof whose item names no plan an owner gives runs each issue on the project's default steps, `planner implementer tester reviewer acceptance:owner`, or, where its driver seeds an issue with no plan rows, on today's line, which has the same steps in the same order.
+So where a sentence below names a planner, the implementer and its pull request, a tester, a reviewer whose review on GitHub decides its round, the architect's acceptance, the implementer's retro or the merge, it names a step of that plan.
+On those steps the architect's one step of its own is the acceptance, whose App is the review App, the architect's own.
+So where a sentence below names the App a role acts as, it holds of those steps.
+There the implementer and the merger act as the implement App, and every other role as the review App.
+Under another plan the owner can do any step itself, told by an `owner-step` notice and reporting it with `complete_step`, and an issue with no pull request is done when its retro ends, with no merge, as [`owner-does-step.sh`](#owner-does-stepsh) proves.
+A step `acceptance` with no key is a fresh agent of the role `acceptance`.
+
 Each item below names a script, then what it proves.
 
 - `stage1-skeleton.sh`
@@ -379,8 +387,9 @@ Each item below names a script, then what it proves.
 - `retro-after-close.sh`
 
   when an issue Legion started closes and its last run had no retro, Legion runs that retro after the close, in the way it runs a production check after a merge (dispatch://INFRA-5602), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with the real Envoy listener beside the Dispatch and GitHub stand-ins and each claim the proof needs played over the daemon's own HTTP routes and worker stream:
-  each retro's agent gets one task after the close, which says the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that a finding goes to the tree's root architect and not to the issue's own architect, and that a requirement another open child of the same parent carries is pending and goes to no one;
+  each worker that does a retro gets one task after the close, which says the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that a finding goes to the tree's root architect and not to the issue's own architect, and that a requirement another open child of the same parent carries is pending and goes to no one;
   it completes with a plan rating, which the daemon takes (200) and records beside the retro's row in `dispatch steps`, whose start and end the proof reads, and the issue's status stays as the close left it, a backward move of it refused;
+  a retro its owner does, that of a child whose owner's plan `tester` has no step of the type implementation, is told the child's own architect after the close as one `owner-step` of the retro, step 0 with its task and its run's count of starts, and never as a task: no claim of the child is launched and no implementer started, the owner's claim is kept, and its `complete_step` of step 0 with a plan rating is taken (200) on the done child;
   a child closed by its architect or by a person, one moved to backlog before its close, a root a person closes after its first phase, one parked in icebox and closed inside its linger and one parked in triage whose linger ended before its close, and a parent whose child started before its own first phase each get the one task, the agent resumed in its kept session, relaunched in a reopened lifecycle or launched for it;
   a retro running at the close keeps its turn and its completion is taken, an issue whose last run had its retro gets no other (its merge, a retro that moved the work back), one Legion never started gets none, and a retro left open when the issue returns to todo ends stopped with no rating;
   the root's retro agent publishes one finding to the root architect's role topic through the real listener, which keeps it and reports the wake that resumes the architect's claim in its kept session, and the resumed session is delivered the finding and receives the daemon's retro wake task
@@ -626,6 +635,14 @@ Each item below names a script, then what it proves.
   `live-at-both-reads` holds a step that another fact ended to the same four things, as a second verdict.
   A deployed Dispatch, the operator's credential, the daemon's JSON log and each agent's transcript, and it starts nothing
 
+- `owner-does-step.sh`
+
+  the owner of an issue does a step of its plan, and a task with no pull request ends with no merge, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, as [`owner-steps.sh`](#owner-stepssh) drives them, with three issues of one project:
+  the owner gives `implementer:owner` with `register_plan`, is told the step as one notice `owner-step` with no claim launched for it, and its `complete_step` of step 1 and then of the retro, with a rating and with the task and the run of the `owner-step` it was told, moves the issue to the retro and to merging;
+  an issue given `tester` runs the tester with its task's text, the tester's pass, naming the commit it tested, tells the owner its retro, and the owner's `complete_step` of the retro ends the issue at done with no merger launched, `dispatch steps --issue <KEY>` printing step 1 `tester` and the owner's retro, and `dispatch plans --project <PROJECT>` its rating;
+  controls: an issue given `implementer` launches a fresh implementer and tells the owner nothing, and the check of the end of a task with no pull request fails on the issue given `tester` while its retro runs, naming the issue standing in retro, and on the first issue, which merges, naming its merger's launch.
+  No GitHub, no cluster
+
 - `owner-steps.sh`
 
   the plan the owner of an issue gives picks which of today's steps run and in which order, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, with five issues of one project:
@@ -633,7 +650,7 @@ Each item below names a script, then what it proves.
   `dispatch steps --issue <KEY>`, run as a person, prints task `a`'s two steps, then the retro and the merge;
   an issue given no plan walks the project's default steps and holds their rows;
   an issue given `implementer reviewer tester` launches its steps in that order and walks them to done;
-  its controls delete an issue's plan rows, during its planner's work and before its gate opens, give a plan with a role nobody defines, which is refused `409 PLAN_REFUSED`, and give the plan `tester implementer`, which is refused `409 PLAN_REFUSED` too.
+  its controls delete an issue's plan rows, during its planner's work and before its gate opens, and give a plan with a role nobody defines, which is refused `409 PLAN_REFUSED`.
   No GitHub, no cluster
 
 - `production-check-look-id.sh`
@@ -4988,7 +5005,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/retro-after-close.sh     # → "retro after close e2e: PASS in <n>s", exit 0
 ```
 
-dispatch://INFRA-5602's live proof (A1 and A2) that an issue Legion started, closed with no retro in its last run, gets that retro after the close, as a merged issue gets its production check after its merge.
+The live proof that an issue Legion started, closed with no retro in its last run, gets that retro after the close, as a merged issue gets its production check after its merge, including the owner's case: where the run's task has no step of the type implementation, its owner does that retro, told as an `owner-step` and reporting with `complete_step`.
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
 The Go toolchain also builds the Envoy listener (`packages/envoy/cmd/listener`), which the driver runs beside the stand-ins.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
@@ -5002,7 +5019,7 @@ The four checks below are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'
 | `prerequisites` | `LEGION_TEST_PG_DSN` is set (the DSN itself is not printed), `go`, `awk` and `python3` are on PATH, the DSN names a loopback host ([`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` reads it, and a host that is not `127.0.0.1`, `localhost` or `::1` ends the run with exit 2 before the driver is built), and a `nats-server` is named or installed |
 | `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
 | `driver` | a test binary of `TestTheRetroRunsAfterTheCloseLive` (`internal/daemon/retro_after_close_live_test.go`, `-tags e2e`) |
-| `proof` | the twenty-one steps below, each printing what it drove and what it read back between its own `== <step>` and `ok <step>` or `FAIL <step> at <assertion>` |
+| `proof` | the twenty-two steps below, each printing what it drove and what it read back between its own `== <step>` and `ok <step>` or `FAIL <step> at <assertion>` |
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and that broker, with an admission cap of 12, and seeds four roots at `admitted` with their design gates approved, so that the boot starts each one's first phase:
 T, the test root whose children the steps close, R2 and R3, which steps 12 and 13 park and close, and R4, whose child's retro step 23 leaves open past R4's linger.
@@ -5013,9 +5030,9 @@ the reviewer ends its turn without completing and approves the pull request with
 and T's architect signs the issue off through its own route (`/legion/v1/signoff`), after a turn of its own, with a grant its registered session bought.
 An architect releases a child through `POST /legion/v1/waves/release` with a grant its registered session bought, and writes `done` on a child as a Dispatch event whose actor is its session.
 A retro's agent that reports its retro completes as "The retro completes" says below, with no handoff record, and ends its turn.
-A step reads `GET /legion/v1/state` for each issue's phase and status, the operator's claim listing for a claim's state, session, session file and the task it holds, the prompts each claim's process was given, the launches the fake runtime was asked for (a `Spawn`, or a `Resume` with the kept session file), from the Dispatch stand-in, the retro rows the daemon wrote (their start, end and result) with the plan rating recorded beside each, and every status the daemon set, and, through SQL, the issue's `run_retros` rows, of which a close that owes no retro adds no retro after a close and leaves none open.
+A step reads `GET /legion/v1/state` for each issue's phase and status, the operator's claim listing for a claim's state, role, session, session file and the task it holds, the prompts each claim's process was given, the launches the fake runtime was asked for (a `Spawn`, or a `Resume` with the kept session file), the notices the daemon published to an owner's role topic (`noticeListener`), from the Dispatch stand-in, the retro rows the daemon wrote (their start, end and result) with the plan rating recorded beside each, and every status the daemon set, and, through SQL, the issue's `run_retros` rows, of which a close that owes no retro adds no retro after a close and leaves none open.
 Each step runs on its own, so a step that fails does not stop the next, and the run exits non-zero if any step failed.
-What a step waits for is bounded at 20 s, but the waits for a linger's end to retire a root's claims (steps 13 and 23), for the daemon to suspend a root architect after a `todo` or a `linger_close` row brought due (steps 21 and 22) and for a tree's cleanup to be reserved (step 23), which are bounded at 60 s, and a step that must see nothing happen (no retro task after a retro, or after a move to backlog) watches `liveSettle` (3 s) for it.
+What a step waits for is bounded at 20 s, but the waits for a linger's end to retire a root's claims (steps 13 and 23), for the daemon to suspend a root architect after a `todo` or a `linger_close` row brought due (steps 21 and 22) and for a tree's cleanup to be reserved (step 23), which are bounded at 60 s, and a step that must see nothing happen (no retro task after a retro, or after a move to backlog, and no second `owner-step` or launch after step 24's close) watches `liveSettle` (3 s) for it.
 A retro's task is read for its prose: the clause that the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that a requirement the retro finds unmet goes to the tree's root architect, naming that architect's role topic, and that a requirement another open child of the same parent carries is pending and goes to no one.
 "The retro completes" in a step is: the retro's agent completes with `plan_rating` and `plan_reason`, the step reads which claim got the task (the implementer's, the role that works the retro phase), the 200 answer, the rating Dispatch's stand-in records with the retro row, and that row's start and its end `passed`.
 
@@ -5034,6 +5051,7 @@ A retro's task is read for its prose: the clause that the issue is closed, that 
 | `retro-task-held-at-close` (18) | another child run to `accepting`, its implementer then in a turn of its own (the driver's agent reports it streaming), T's architect's sign-off, so the retro's task is queued on that claim behind the turn and no turn has taken it, then a person's `done`, then the end of the agent's own turn | the claim holds the retro phase's task unconfirmed when the close comes; after the turn ends that task reaches the agent, its completion with a rating is answered 200 and the row ends `passed` with the rating; no other retro task comes |
 | `todo-ends-retro` (14) | another child closed (one task, its row started), the retro left open, the child set back to `todo` under T blocked by an open issue (so it stands at `admitted`), then closed again | the row ends `stopped` with no rating; after the second close no task, launch or row |
 | `todo-drops-held-task` (19) | another child run into `implementing`, its implementer then in a turn of its own (the driver's agent reports it streaming), a person's `done`, so the task of its retro after the close waits on that claim behind the turn, then the child set back to `todo` under T blocked by an open issue, then the end of the agent's own turn, and a person's `done` again | the retro row starts and the claim holds the retro's task unconfirmed; after the `todo` the row ends `stopped`; once the agent's own turn ends, over `liveSettle`, no retro task reaches it |
+| `owners-retro-after-close` (24) | another child, whose owner's plan `tester` T's architect gives before the daemon records it (version 1 at generation 0, one task a, no step of the type implementation, so the child's own architect, its owner, does its retro: `record.PlaceWorker`); a person's `todo` of it under T, which starts its first step in `testing` beside its own architect, whose claim the driver registers and readies, and its tester's turn on its task; then a person's `done` before its retro | over `liveSettle`, the owner is told exactly one `owner-step` on its role topic: task a's retro, step 0, at its run's count of starts 1, in `retro`, its task saying the issue is closed and naming `complete_step, step 0`; the run's `run_retros` row opens with the owner's claim as its agent, and its retro row starts; from the close on no claim of the child is launched, no claim of the role implementer is listed or was ever launched, and neither the owner nor the tester is given a retro task (nor the owner one naming `handoff_complete`); the owner's claim stays an architect in its session with no suspend or release; the owner's `complete_step` (`POST /legion/v1/steps/complete`) of step 0 with that owner-step's task and run and a plan rating, in a turn of its own, is answered 200; the retro row ends `passed` with the rating, the `run_retros` row ends `passed` by the report, and the child stays `done` |
 | `member-left-open` (20) | a person's `done` on another started child before T's close | one task to its retro agent, its retro row started and not ended; the retro is left open past T's close, so that it is the last open retro of T's tree once steps 11 and 10 have reported |
 | `root-closed` (11, A2) | a person's `done` on T after its first phase, with T's architect live and the Envoy listener on the proof's broker; T's retro agent publishes one finding to T's architect's role topic through the listener (`POST /v1/messages/publish`) | one task to T's retro agent holding the clauses; T's architect suspended by the close with its session file kept; the listener answers 202 kept, reports the `role_message` wake on `notifications.legion.wake`, and the daemon resumes T's architect's claim with that session file (`Resume`); the driver, which plays the resumed session, registers with the listener as the holder of that role (`/v1/interests/subscribe`, `/v1/roles/set`), is delivered the kept finding once and receives the daemon's retro wake task once; T's retro completes |
 | `member-open-at-root-close` (10) | step 3's retro, still unreported after T's close | its agent's claim stands (T's close spared it), and its completion is taken and rated though T's tree lingers |
@@ -5045,8 +5063,9 @@ A retro's task is read for its prose: the clause that the issue is closed, that 
 
 The plan numbers its steps 1 to 14, 17 and 18; it has no steps 15 and 16.
 Steps 19, 21, 22 and 23 are the tester's live probes of the fixes of review rounds 1 to 4, which the architect made steps of the proof (dispatch://INFRA-5602/comment/7295b258-fdf4-4455-b34e-ec40e0cf84b8), and step 20 is step 21's setup.
-The agent that does the retro is the implementer, which `workflow.Engine.retroAgentRole` names.
-The steps run in this order: 1 to 9, 17, 18, 14, 19 and 20, then `root-closed` (11) and `member-open-at-root-close` (10), since the close of T is what step 10 completes the retro after, then 21, once T's own retro and step 3's have ended, so that step 20's is the last open retro of T's tree, then 12, then 22, which needs R2's architect that step 12's finding woke, then 13, then 23.
+The agent that does the retro is the implementer, which the retro's place on the run's walk names (`Walk.RoleAt` of the retro, by `record.PlaceWorker`), in every step but 24: there the task has no step of the type implementation, so its owner, the child's own architect, does it (`record.PlaceWorker`), in the architect's claim, told the retro as an `owner-step` and reporting it with `complete_step`.
+The steps run in this order: 1 to 9, 17, 18, 14, 19, 24 and 20, then `root-closed` (11) and `member-open-at-root-close` (10), since the close of T is what step 10 completes the retro after, then 21, once T's own retro and step 3's have ended, so that step 20's is the last open retro of T's tree, then 12, then 22, which needs R2's architect that step 12's finding woke, then 13, then 23.
+Step 24 needs T in the workflow, since a lingering tree starts no child, so it runs before T's close; its retro ends within the step, so step 20's stays the last open retro of T's tree, but a step 24 that fails before the owner's report leaves its retro open beside step 20's, and step 21 then fails behind it, as in step 24's control below.
 Steps 21 and 23 each end the last open retro after a close of their tree with a `todo`, and a second retro left open on T for step 23 would leave step 21's `todo` ending a retro that is not T's last, so 23 runs on a root of its own, R4, as 12 and 13 run on R2 and R3.
 It is 23 that moves, not 21: step 21 needs the root architect that a finding woke inside its tree's linger, which T has from step 11, while step 23 needs no woken architect and brings its tree's linger to its end, as step 13 does R3's.
 Steps 4, 12 and 13 each park the issue in one of the three statuses a person may park it in, and a person's `done` closes it from there: `backlog` for step 4's child, `icebox` for R2 and `triage` for R3.
@@ -5058,16 +5077,18 @@ Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `intern
 GitHub's REST API is `stepRecordsGitHub`, which holds each pull request the driver opens and merges, and every review of a pull request is the reviewer's own approval, the envelope the driver publishes as the review App's (`legion-review[bot]`) with a Legion footer naming the session the reviewer's claim registered and the head;
 the daemon's notices go to the package's `noticeListener`, and the one real Envoy is the listener built from `packages/envoy/cmd/listener`, which owns the notification stream and which the root's retro agent publishes its finding through;
 and no agent runs: each claim is launched by the package's fake runtime, which provisions each claim's workspace in its own pod, so no host clone is made, and the daemon's timers never fire, so a claim the driver does not play stays launching.
-The four roots, their gates, their lifecycles and their architects' unfinished launches are seeded through the store, as every daemon test seeds its fixture.
+The four roots, their gates, their lifecycles and their architects' unfinished launches are seeded through the store, as every daemon test seeds its fixture, and so is step 24's plan: the Dispatch stand-in serves no plan document for `register_plan` to read, so the driver writes, through the store's plan writer (`record.Store.PutPlan`), the rows `register_plan` records for a child the daemon has not recorded, version 1 at generation 0 given by T's architect, which the child's first step takes.
 The configuration load, the store and its migrations, the HTTP API, the claim supervision, `openWorkflow`, the JetStream consumers and the outbox lanes are the real ones.
-The driver names no production symbol of this change and reads its state through the Dispatch stand-in, the daemon's routes and PostgreSQL, so it builds on `main` with the two test files the next sentence names.
-Against `main`'s code at `ac9e87136eaa`, with only this script, its driver and `internal/daemon/linger_end_test.go` (the `endLinger` the driver calls) copied in and the branch's change of the Dispatch stand-in (`internal/daemon/dispatch_board_test.go`) applied with `git apply`, the proof builds and fails at steps 1, 2, 3, 4, 7, 11, 12, 13, 14, 20 and 23 at the assertion that a retro task came after the close, at step 8 at the answer to the retro's completion (`main` answers it `403 GRANT_REVOKED`: the close retired the claim the grant belonged to), at step 9 at the root architect's role topic in the task, at step 18 at the wait for the task the implementer held at the close (`main` drops it once the issue has left the retro phase), at step 19 at the wait for its retro row's start in Dispatch's step rows (the stand-in holds none), at step 22 at the wait for R2's architect, which step 12's finding was to wake, to stand idle, and at steps 10 and 21, which need what steps 3 and 20 leave, an open retro after a close; steps 5, 6 and 17 pass.
+For steps 1 to 23 the driver names no production symbol that the retro-after-close change added, and reads its state through the Dispatch stand-in, the daemon's routes and PostgreSQL; step 24 names the owner-step types (the `owner-step` notice's `record.NoticeStep`, `api.CompleteStepRequest`, and `record.NameAgents` for the plan rows), so the driver builds only on a tree that holds them.
+Against `main`'s code at `ac9e87136eaa`, with only this script, its driver of steps 1 to 23 and `internal/daemon/linger_end_test.go` (the `endLinger` the driver calls) copied in and the branch's change of the Dispatch stand-in (`internal/daemon/dispatch_board_test.go`) applied with `git apply`, the proof builds and fails at steps 1, 2, 3, 4, 7, 11, 12, 13, 14, 20 and 23 at the assertion that a retro task came after the close, at step 8 at the answer to the retro's completion (`main` answers it `403 GRANT_REVOKED`: the close retired the claim the grant belonged to), at step 9 at the root architect's role topic in the task, at step 18 at the wait for the task the implementer held at the close (`main` drops it once the issue has left the retro phase), at step 19 at the wait for its retro row's start in Dispatch's step rows (the stand-in holds none), at step 22 at the wait for R2's architect, which step 12's finding was to wake, to stand idle, and at steps 10 and 21, which need what steps 3 and 20 leave, an open retro after a close; steps 5, 6 and 17 pass.
 The controls of the fixes of steps 19, 21, 22 and 23 are runs at the heads before those fixes, where each failed; step 20 is step 21's setup and has no fix:
 at `e2f9569832e1`, step 19 at the retro task its implementer was given after the `todo` and step 22 at the wait for R2's `linger_close` row carrying `retrosEnded` (dispatch://INFRA-5602/artifact/tester-probe-control-e2f9569832e1-log);
 at `9c340502e331`, step 21 at T's architect standing idle after the `todo` (dispatch://INFRA-5602/artifact/tester-probe-control-9c340502e331-log);
 and at `0f59918140b7`, step 23 as written, on R4, at R4's tree cleanup not reserved once the close owed the hour after its last retro's end came due (dispatch://INFRA-5602/artifact/control-step23-0f59918140b7-log).
 Step 19's assertion that the task its claim holds is the retro's after the close, and step 22's that R2's row is due one hour after the end it names, each fail at `b58898a3e635` with the daemon's `workflow/retro.go` changed to break what it asserts (dispatch://INFRA-5602/artifact/control-steps-19-22-b58898a3e635-log):
 step 19 at that assertion when the retro task no longer says the issue is closed, and step 22 at that assertion when the row is queued two hours after the end, or at the end itself with the stop's own wait for the hour taken out.
+Step 24's control is a change of the daemon's `workflow/retro.go` on a scratch copy of `packages/daemon` and `packages/envoy` (with the root `go.work`): `retroAtClose` that builds the retro's claim from the role alone (`claim.NewToken` of the issue and the implementer) and reads no owner (`owner: false`), so the owner's retro after the close goes, as a worker's start, to an implementer claim no step of the plan names.
+Step 24 then fails at ``an owner-step told to <the child's architect> after the close of <the child>: not within 20s``, and step 21 behind it (T's architect ``stands idle after the todo ended its tree's last open retro``), the retro step 24 left open standing beside step 20's; every other step passes.
 `RETRO_AFTER_CLOSE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's output.
 
 ## conflict-no-takeover.sh
@@ -6604,6 +6625,75 @@ The stand-in answers every other route `404`, so the daemon's own read of the pu
 The read of the pull request's reviews that applies a review whose webhook never arrived (`readReviews` in `internal/daemon/review_reads.go`) hands the workflow the same review, which records the reviewed commit in the same step when it is the reviewer's own review of the entry that stands: its footer names the entry that the phases row of the reviewer step whose round it is stands at (`review` in `internal/workflow/review.go`); this proof does not drive that read.
 `REVIEW_RANGE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
 
+## owner-does-step.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/owner-does-step.sh     # → "owner does step e2e: PASS in <n>s", exit 0
+```
+
+The live proof that the owner of an issue does a step of its plan, and that a task with no pull request ends with no merge:
+a step whose key is `owner`, and the retro of a task whose retro is the owner's, are told to the owner, the issue's own architect, as one notice `owner-step` and start no claim;
+the owner reports each with `complete_step` (`POST /legion/v1/steps/complete`), naming the task and the run of the `owner-step` it was told;
+and a task whose issue has no pull request is done when its retro ends.
+It runs where [`owner-steps.sh`](#owner-stepssh) runs, with the same inputs and refusals:
+`go`, `git`, `jj` 0.38 or later, `awk`, `bun` (after `bun install` at the checkout's root) and `python3`, and a loopback `LEGION_TEST_PG_DSN` whose role may create and drop Dispatch's database, on a server that offers `pgvector`.
+The broker is the run's own, as for [`child-adoption.sh`](#child-adoptionsh).
+Two runs on a shared devbox under load (load average about 900 on 288 cores) and with a warm Go build cache took 83 s and 249 s: 31 s and 104 s building the driver, and 49 s and 135 s for the proof, whose first 16 s and 7 s build Dispatch.
+The four checks are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s;
+before them the script refuses a host with no `bun` or no `node_modules` (`require_dispatch_cli`), and the `driver` check builds a test binary of `TestOwnerDoesStepLive` (`internal/daemon/owner_does_step_live_test.go`, `-tags e2e`).
+
+The rig is [`owner-steps.sh`](#owner-stepssh)'s (`newOwnerStepsLive`, in `internal/daemon/owner_steps_live_test.go`):
+the real Dispatch server on a database of its own, the whole daemon booted through `run` with `dispatch_url` at it, and three issues of one project of the run's own (`OS<6 hex>`), each created with a spec and seeded at admitted with no design gate and no pull request.
+The owner writes each `plan.md` with the real `dispatch artifact` command in the architect's session and gives it with `register_plan` before the issue's gate opens, and the reader of the steps and the plans is the same CLI as the person who set the project up, with their personal token.
+The owner's pane is the architect's claimant:
+the driver reads what the owner is told where Envoy's listener takes it (the package's `noticeListener`, on the owner's role topic `notifications.role.<architect token>`), and the owner reports as its `complete_step` does, in a turn of its own, with a grant minted for its session, with the task and the run of the `owner-step` it was told, and with the `implement` handoff of its implementer step written to Dispatch under that session.
+The tester of the plan `tester`, a task with no step of the type implementation, passes with the commit it tested, which such a task's report names, since no pull request's head stands for it.
+The check of a step told to the owner counts the launches of the issue's claims before the move into the step, waits for the notice or for a launch after that move, whichever comes first, then watches 3 s for the other:
+an owner's step starts no claim, so a fresh implementer, or the owner's own claim relaunched as the implementer, fails it whether it is launched before the notice or after it.
+The check of a task's end watches 3 s for the launch of the issue's merger before it reads anything else, so a merge started after the retro fails it.
+Each control runs a check over an issue it must fail on, prints `control: FAIL <check> over <KEY>` with what the check said, and fails the run unless the check failed for the reason it names: the launch of `…-implementer` and no `owner-step`, the issue standing in retro, and the launch of the issue's merger.
+
+| check | driven by | read back as | its control, which must fail the check |
+| :--- | :--- | :--- | :--- |
+| `owner-step` | the first issue given `implementer:owner` and its gate opened; with the pull request open on the issue's branch, the owner's `complete_step` of step 1 naming its commit and its `implement` handoff, which the driver posts itself (an agent's `legion` tool fills the commit in); then its `complete_step` of the retro (step 0) with the rating 4 and a reason | one `owner-step` on the owner's topic, of the role `implementer` in implementing, whose task says ` Task: a.`, ` Step 1 of 1: implementer:owner.` and the text of the task's block, and no claim of the issue launched; `200 {}` and the issue in retro; a second `owner-step`, of no role in retro, and no claim launched; `200 {}`, the issue in merging and its merger launched | `control-owner-step`: the third issue given `implementer`, whose step is a fresh implementer's: the daemon launches `…-implementer`, the owner is told no `owner-step`, and the check fails naming both |
+| `tester-alone` | the second issue given `tester` and its gate opened; the tester takes its task and passes, naming the commit it tested; the owner's `complete_step` of the retro with the rating 4 and a reason | the tester's task says ` Task: a.`, ` Step 1 of 1: tester.` and the text of the task's block; the issue in retro, one `owner-step` of no role in retro and no claim launched after the tester's pass; after the owner's report, no merger launched within 3 s, the issue in done, `dispatch steps --issue <KEY>` printing the header `<KEY>: 2 steps in 1 tasks`, step 1 `tester` by `…-tester` and the retro by the owner, `…-architect`, each ended `passed`, the retro's record in Dispatch's read naming the rating and its reason, and `dispatch plans --project <PROJECT>` listing the issue closed, its plan `owner (1 tasks: tester)`, `ratings 4/5` with the reason, and `failed steps 0` | the same check over the second issue while its retro runs, inside this check: it fails saying the issue stands in retro; and `control-tester-alone`: the same check over the first issue, whose task has a pull request, fails naming the launch of its merger |
+
+Two more controls each plant a fault in the code, and the driver must fail on it; each is run by hand, with the line below changed in a checkout of its own and never committed.
+The first, which CI does not run, takes the owner's branch out of `start` in `packages/daemon/internal/workflow/effects.go`, so that the start of an owner's step enters the step's role as a worker's start does, by changing its test to:
+
+```go
+	if false && w.OwnerAt(w.Place) {
+```
+
+A run with that change fails `owner-step` and exits 1, printing after the plan's two lines and the gate's (the task the notice carries cut to `…` here):
+
+```text
+    owner_does_step_live_test.go:90: OS275E1C-1 launched [legion-os275e1c-os275e1c-1-architect as implementer (Resume)] for its step in implementing, and its owner legion-os275e1c-os275e1c-1-architect was told 1 notices owner-step [{Kind:owner-step Role:implementer Phase:implementing Reason:…}]; want the owner told its step and no claim launched for it
+FAIL owner-step (0s)
+owner does step e2e: FAIL at proof after 76s (evidence: <dir>)
+```
+
+The owner is still told its step (the start of every run of the owner's tells it, `startStep` in `internal/workflow/steps.go`), and the owner's own claim is relaunched as the implementer: `owner-step` fails on that launch.
+The second, which CI does not run either, makes the guard of the retro's row into merging in `packages/daemon/internal/workflow/table.go` answer every issue as one with a pull request, so that a task with no pull request waits for a merge, by changing it to:
+
+```go
+func hasPullRequest(s Snapshot) bool { return true }
+```
+
+A run with that change passes `owner-step` and `control-owner-step`, then fails `tester-alone` and exits 1, printing after the lines of the tester's step and of the owner's retro:
+
+```text
+   control: FAIL tester-alone over OS9B9726-2 before its retro ends: OS9B9726-2 stands in retro, want done
+   the owner's complete_step of the retro (step 0, rating 4 "The plan fit the work."): 200 {}
+    owner_does_step_live_test.go:98: OS9B9726-2 launched its merger legion-os9b9726-os9b9726-2-merger [Spawn], and stands in merging; want no merge of a task with no pull request
+FAIL tester-alone (6s)
+owner does step e2e: FAIL at proof after 87s (evidence: <dir>)
+```
+
+What the proof stands in for is what [`owner-steps.sh`](#owner-stepssh) stands in for: GitHub's REST API (`stepRecordsGitHub`, which lists the first issue's pull request from the owner's report of its step on), the Apps' tokens, Envoy's listener and the panes.
+`OWNER_DOES_STEP_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
+
 ## owner-steps.sh
 
 ```sh
@@ -6643,7 +6733,6 @@ The owner writes with the real `dispatch` CLI under bun in the architect's sessi
 | `control-default-rows-deleted` | the third issue, given no plan, with its rows deleted from `plan_steps`, `plan_tasks` and `issue_plans` while its planner works; it walks today's line to done | the check of `walk-default-steps`' rows fails on it, saying its `issue_plans` rows are `[]` | that check passes whatever the store holds |
 | `control-refused` | `register_plan` of a plan whose task `a` names `implementer checker` | `409 PLAN_REFUSED` with the reason `step 2 of task a names the role checker, which neither the deployment nor the plan defines.`, and no plan rows | the route takes a role nobody defines |
 | `control-no-plan-rows` | the fourth issue given the plan `implementer reviewer`, with its rows deleted before its spec is registered | it starts a planner, and the check of `walk-implementer-reviewer` fails on it, naming planning as its first step | that check passes on an issue that walks today's line |
-| `control-tester-first` | `register_plan` of the fifth issue's plan whose task `a` names `tester implementer`, while it stands at admitted | `409 PLAN_REFUSED` with the one reason `step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads. This release of Legion does not carry it out yet.`, and no plan rows | the route takes a step that reads a pull request no step before it opens |
 | `walk-any-order` | the fifth issue given the plan `implementer reviewer tester`, its spec approved and registered; the walk of the plan: the implementer's completion, a person's approving review, the tester's pass, the retro, GitHub's merge | its implementer, its reviewer and its tester first launched in that order, then its merger; `dispatch steps --issue <KEY>` as the person prints the header `<KEY>: 5 steps in 1 tasks`, task `a`'s step 1 implementer, step 2 reviewer and step 3 tester, then the retro and the merge, each ended `passed` with an agent | the walk runs the steps in the order of the default steps rather than the plan's, or the route refuses a plan in another order |
 
 The control a person can run makes `walk-implementer-reviewer` fail with the code changed.
@@ -9041,7 +9130,7 @@ Every entry script that sources this file differs from the others only in what i
 live_daemon_proof LABEL SLUG TEST EVIDENCE [TIMEOUT [DRIVER [STAMP]]]    # the script's last command, or a subshell's, as above
 ```
 
-An entry script whose driver runs this checkout's `dispatch` CLI (`handoff-records.sh`, `left-session-claims.sh`, `step-records.sh`, `plan-ratings.sh`, `agents.sh`, `plan-roles.sh`) calls `require_dispatch_cli` between the two lines above: it refuses a host with no `bun` on PATH or no `node_modules` at the checkout's root with `FAIL prerequisites: …` and exit 1, before the run builds or starts anything, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from and runs the CLI out of.
+An entry script whose driver runs this checkout's `dispatch` CLI (`handoff-records.sh`, `left-session-claims.sh`, `owner-does-step.sh`, `step-records.sh`, `plan-ratings.sh`, `agents.sh`, `plan-roles.sh`) calls `require_dispatch_cli` between the two lines above: it refuses a host with no `bun` on PATH or no `node_modules` at the checkout's root with `FAIL prerequisites: …` and exit 1, before the run builds or starts anything, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from and runs the CLI out of.
 `left-session-claims.sh --base-commit <rev>` calls it inside the subshell of its base run, once `root` names the base tree, so the base run builds Dispatch and the listener from that tree and runs its CLI.
 
 `build_daemon_driver OUT [STAMP]` builds every proof's driver, the daemon package's `-tags e2e` test binary, from `root`'s `packages/daemon` into `OUT` (`go test -c -tags e2e ./internal/daemon`).
@@ -9079,7 +9168,7 @@ The drivers share their Go harness the same way:
 `internal/daemon/live_proof_test.go` (no build tag, so the package's ordinary `go test` builds it too) holds the broker and log variables (`LEGION_E2E_NATS_URL`, `LEGION_E2E_DAEMON_LOG`);
 the configuration the daemon boots with (`newLiveProof` reads `LEGION_E2E_NATS_URL`, skips when it is unset, and builds the workflow configuration around it);
 the stream the daemon's intake consumes;
-the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_test.go` beside it, which holds each issue's status, parent and labels and 404s an issue it does not hold), which the drivers of `handoff-records.sh`, `review-range.sh`, `late-completion.sh`, `step-records.sh`, `plan-ratings.sh`, `owner-steps.sh`, `owner-steps-client.sh`, `agents.sh`, `plan-roles.sh` and `approved-version-news.sh` replace with the real Dispatch server;
+the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_test.go` beside it, which holds each issue's status, parent and labels and 404s an issue it does not hold), which the drivers of `handoff-records.sh`, `review-range.sh`, `late-completion.sh`, `step-records.sh`, `plan-ratings.sh`, `owner-steps.sh`, `owner-steps-client.sh`, `owner-does-step.sh`, `agents.sh`, `plan-roles.sh` and `approved-version-news.sh` replace with the real Dispatch server;
 the store; the seeding of a tree into the next free admission slots (`admit`);
 and the envelope, `processed_events` and notice reads and writes a step makes, the notices read by the issue whose architect they tell (`architectNotices`), and GitHub's merge of a pull request (`publishMergeOf`).
 `register-gate-basis.sh`'s driver takes the two variables alone from that file and runs on the person-handover rig of `internal/daemon/person_handover_scratch_dispatch_test.go` instead, which `newPersonHandoverRigOn` points at the script's broker and checkout.

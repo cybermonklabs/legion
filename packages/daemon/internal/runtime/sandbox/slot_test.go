@@ -248,11 +248,11 @@ func TestASlotWithNoClaimHoldsTheAppOfItsNameOnlyWhereItsNameIsARole(t *testing.
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
 	sandbox := SandboxName(secondImplementer)
 	held := map[slotKey]slotHolder{}
-	if role, err := g.r.slotAppRole(g.ctx, held, sandbox, "implementer-2", ""); err == nil || !strings.Contains(err.Error(), "implementer-2") {
+	if role, err := g.r.slotAppRole(g.ctx, held, sandbox, "", "implementer-2", ""); err == nil || !strings.Contains(err.Error(), "implementer-2") {
 		t.Errorf("the slot implementer-2, in which no stored claim runs, holds the App of %q (err %v), want it refused with an error that names the slot", role, err)
 	}
 	for _, own := range []claim.Role{claim.RoleImplementer, claim.RoleController} {
-		if role, err := g.r.slotAppRole(g.ctx, held, sandbox, claim.Agent(own), ""); err != nil || role != own {
+		if role, err := g.r.slotAppRole(g.ctx, held, sandbox, "", claim.Agent(own), ""); err != nil || role != own {
 			t.Errorf("the slot %s, in which no stored claim runs, holds the App of %q (err %v), want its own name's", own, role, err)
 		}
 	}
@@ -262,7 +262,7 @@ func TestASlotWithNoClaimHoldsTheAppOfItsNameOnlyWhereItsNameIsARole(t *testing.
 	if err != nil {
 		t.Fatalf("runtime.SlotRole of %s: %v", secondImplementer, err)
 	}
-	role, err := g.r.slotAppRole(g.ctx, held, sandbox, "implementer-2", "")
+	role, err := g.r.slotAppRole(g.ctx, held, sandbox, "", "implementer-2", "")
 	if err != nil || role != want {
 		t.Fatalf("the slot implementer-2, in which a claim of the implementer runs, holds the App of %q (err %v), want %q", role, err, want)
 	}

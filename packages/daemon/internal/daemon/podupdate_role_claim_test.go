@@ -360,9 +360,9 @@ func TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt(t *testing.T) {
 	if !slices.Equal(waiters, want) {
 		t.Fatalf("the waits on %s = %+v, want %+v", podUpdatePod, waiters, want)
 	}
-	roles, made := waitersNamed(waiters)
+	roles, _, made := waitersNamed(waiters)
 	for name, words := range map[string]string{
-		"the decline's notice":    podWaitDeclinedWords(podUpdateIssue, podUpdatePod, roles, made, pods.IdleDecline{Reason: pods.DeclineUnpushedWork}, true),
+		"the decline's notice":    podWaitDeclinedWords(podUpdateIssue, podUpdatePod, roles, nil, made, pods.IdleDecline{Reason: pods.DeclineUnpushedWork}, true),
 		"the pause hold's notice": podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, roles, made),
 		"the notice with no idle release": podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, api.ClaimNameInIssue(claim.RoleTester, inChecker),
 			podMade(waitSlot(inChecker, claim.RoleTester), claim.RoleTester, "checker, the slot of the claim's agent")),
@@ -371,7 +371,7 @@ func TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt(t *testing.T) {
 			t.Errorf("%s %q does not say the pod was made without the slot checker, or says the deployment defined it", name, words)
 		}
 	}
-	if words := podWaitDeclinedWords(podUpdateIssue, podUpdatePod, roles, made, pods.IdleDecline{Reason: pods.DeclineUnpushedWork}, true); !strings.Contains(words, "tester, checker of "+podUpdateIssue+" cannot start") ||
+	if words := podWaitDeclinedWords(podUpdateIssue, podUpdatePod, roles, nil, made, pods.IdleDecline{Reason: pods.DeclineUnpushedWork}, true); !strings.Contains(words, "tester, checker of "+podUpdateIssue+" cannot start") ||
 		!strings.Contains(words, "made without checker, the slot of the claim's agent and before the deployment defined checker, the role of its step") {
 		t.Errorf("the decline's notice %q does not name both roles and how the pod was made of each", words)
 	}

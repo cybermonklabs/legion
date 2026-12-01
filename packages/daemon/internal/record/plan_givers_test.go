@@ -89,15 +89,15 @@ func TestTheGiversOfAPlanVersionAreASet(t *testing.T) {
 // A version is its owners' while one of its givers is an architect of the issue's tree now
 // (GivenByOwner), the rule each reader of the plans of an issue's owners holds: a version another
 // tree's architect gave last, which the root's architect gave before, is the root's architect's
-// still, so it is no earlier owner's plan (PlansOfEarlierOwners), and the owners' newest plan
-// (OwnersNewestPlan) reads it. That reader orders the versions by the time each was last given:
-// version 3 at generation 0, given first, is the newest once another owner gives it again after
-// version 5 was given at generation 1.
+// still, so it is no earlier owner's plan (PlansOfEarlierOwners), and the first step of a run at a
+// generation with no plan of its own walks it (ReadFirstPlan). That reader orders the versions by
+// the time each was last given: version 3 at generation 0, given first, is the newest once another
+// owner gives it again after version 5 was given at generation 1.
 //
 // The faults it catches: a version judged by its last giver alone (its control: GivenByOwner
 // reading GivenBy alone, under which the root's version reads as an earlier owner's), and an add
 // that leaves the time of the version's first give (its control: AddPlanGiver writing no
-// given_at, under which the owners' newest plan is version 5 of generation 1).
+// given_at, under which the first plan is version 5 of generation 1).
 func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -123,10 +123,12 @@ func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 		if len(earlier) != 0 {
 			t.Errorf("the plans of earlier owners = %+v, want none: the root's architect gave each", earlier)
 		}
-		newest, err := OwnersNewestPlan(ctx, NewStore(), tx, issue)
+		run := issue
+		run.Generation = 2
+		newest, err := ReadFirstPlan(ctx, NewStore(), tx, run, false)
 		must(t, err)
 		if newest == nil || newest.Version.Generation != 0 || newest.Version.Version != 3 {
-			t.Errorf("the owners' newest plan = %+v, want version 3 of generation 0, given last after version 5", newest)
+			t.Errorf("the first plan of a run at generation 2 = %+v, want version 3 of generation 0, given last after version 5", newest)
 		}
 	})
 }

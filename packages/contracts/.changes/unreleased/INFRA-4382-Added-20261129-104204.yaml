@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    The daemon API schemas read an issue's optional `placeRole`, in the state and in an issue's
+    record, as the daemon API entry 20261129092257 (`place-role`) serves it: the role of the claim
+    that works the place where the issue's task stands, `architect` where the owner does that step.
+    A daemon below that entry serves none.
+time: 2026-11-29T10:42:04Z
+custom:
+    Issue: INFRA-4382

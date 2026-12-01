@@ -188,7 +188,7 @@ func StartLeft(rows []PhaseRow, role claim.Role, entry int64) bool {
 // as a second agent of the role, `implementer-2`), and each run of a step keeps a row of its own
 // (StepTask, StepPlace), so the row read is the row of
 // one of the role's places in the task: its step at at where the step there is the role's; else
-// its latest place before at, the retro, the implementer's (phase.RoleFor), and the merge, the
+// its latest place before at, the retro, the role its agent runs as (PlaceWorker), and the merge, the
 // merger's, standing after every step; else its first place after at, so a read or a write before
 // the role's first step reaches the row of that step, as the one row of a role did; and place 0
 // where the task gives the role no place, so every write of such a role lands on one row. Where
@@ -207,7 +207,7 @@ func PhaseRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, ste
 	if task == "" {
 		return PhaseRowOf(rows, role)
 	}
-	row, _ := StepRowOf(rows, role, task, rolePlace(role, at, steps))
+	row, _ := StepRowOf(rows, role, task, rolePlace(role, task, at, steps))
 	return row
 }
 
@@ -273,19 +273,20 @@ func CompletionRow(rows []PhaseRow, role claim.Role, entry int64, works bool, ta
 	return PhaseRowAt(rows, role, task, at, steps)
 }
 
-// rolePlace is the place (PhaseRow.StepPlace) of the row of role PhaseRowAt reads at at, on a
-// task whose steps are steps: role's place nearest at (NearestPlace) among its steps, the retro,
-// the implementer's (phase.RoleFor), and the merge, the merger's; from 1 for a step, 0 for the
-// retro, the merge and a role the task gives no place. It is also the place of a row of no step
-// (RunPlace).
-func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep) int {
+// rolePlace is the place (PhaseRow.StepPlace) of the row of role PhaseRowAt reads at at, on task,
+// whose steps are steps: role's place nearest at (NearestPlace) among its steps, the retro, the
+// role its agent runs as (PlaceWorker: the role of the task's last step of the type implementation,
+// and the implementer where that step is the owner's or the task has none, so the row read there is
+// the row its entry raises), and the merge, the merger's; from 1 for a step, 0 for the retro, the
+// merge and a role the task gives no place. It is also the place of a row of no step (RunPlace).
+func rolePlace(role claim.Role, task string, at TaskPlace, steps []PlanStep) int {
 	var places []TaskPlace
 	for _, step := range steps {
 		if claim.Role(step.Role) == role {
 			places = append(places, TaskPlace{Kind: PlaceStep, Position: step.Position})
 		}
 	}
-	if role == phase.RoleFor(phase.Retro) {
+	if retro, _ := PlaceWorker(task, TaskPlace{Kind: PlaceRetro}, steps); role == retro.Role {
 		places = append(places, TaskPlace{Kind: PlaceRetro})
 	}
 	if role == phase.RoleFor(phase.Merging) {
@@ -295,14 +296,14 @@ func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep) int {
 	return place.Position
 }
 
-// RunPlace is the place of the step whose run row holds, on a task whose steps are steps standing
+// RunPlace is the place of the step whose run row holds, on task, whose steps are steps, standing
 // at at: the step row ran (PhaseRow.StepPlace), and for a row of no step, one a new generation
 // cleared or the release before wrote, which is its role's one row, its role's place nearest at
 // (rolePlace). The completion route keys a completion of a role at two steps by it (StandsTwice;
 // api's completion route), and the workflow reads the run a report is of by it (Walk.runPlace).
-func RunPlace(row PhaseRow, at TaskPlace, steps []PlanStep) int {
+func RunPlace(row PhaseRow, task string, at TaskPlace, steps []PlanStep) int {
 	if row.StepTask == "" {
-		return rolePlace(row.Role, at, steps)
+		return rolePlace(row.Role, task, at, steps)
 	}
 	return row.StepPlace
 }
@@ -481,8 +482,9 @@ type PhaseReader interface {
 // ReadWorkerClaim is WorkerClaim over issue's phases rows as tx reads them: the claim of the agent
 // that works role's step of issue now, read in the caller's transaction. It is the one reader of
 // that claim for a caller that holds no rows of its own — the engine (Engine.workerClaim), the
-// open phase's worker (workflow.OpenWorker), the operator's routes (internal/api's workerToken) and
-// the outbox's look bound (internal/daemon's lookBoundAfterPause) — so each reads the rows and the
+// open phase's worker a backstop is armed for (workflow.BackstopTargetAt), the operator's routes
+// (internal/api's workerToken) and the outbox's look bound (internal/daemon's
+// lookBoundAfterPause) — so each reads the rows and the
 // rule the same way. A queued row's claim is QueuedClaim's, which reads the worker only for a row
 // that names no claim.
 func ReadWorkerClaim(ctx context.Context, phases PhaseReader, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {

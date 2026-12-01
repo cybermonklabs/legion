@@ -106,6 +106,113 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	}
 }
 
+// The fresh agent of acceptance, a role of Legion's step that is no claim role, launches with the
+// parts Legion composes for it (prompts.Composer.Compose) and names no model, as Legion's other
+// roles do; neither the deployment nor the plan defines it, and it is not refused.
+func TestTheFreshAgentOfAcceptanceLaunchesWithLegionsComposedPrompt(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer}
+	token, err := claim.AgentToken("s1", "S1-2", claim.Agent(claim.RoleAcceptance))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleAcceptance})
+	if err != nil {
+		t.Fatalf("the fresh acceptance agent's spawn spec: %v", err)
+	}
+	want, err := composer.Compose(claim.RoleAcceptance, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(spec.Prompt.RolePromptPaths, want.RolePromptPaths) || spec.Model != "" {
+		t.Errorf("the fresh acceptance agent's role prompt paths and model = %q, %q; want %q and none", spec.Prompt.RolePromptPaths, spec.Model, want.RolePromptPaths)
+	}
+}
+
+// Every agent of a step reads the line of its own pod from Legion's worker part
+// (go/worker-common.md), and the fresh agent of acceptance launches with it: a marker the test
+// plants in that part, as the boot snapshotted it, is in the prompt the launch of a claim of the
+// role acceptance composes (runtime.ComposePrompt). It reads no word of Legion's own texts. The
+// control is the composition of acceptance with no go/worker-common.md, whose prompt holds no
+// marker.
+func TestTheOwnPodLineReachesTheFreshAgentOfAcceptance(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "planted-own-pod-line-marker-7d3e"
+	workerPart := composer.Part("worker-common.md")
+	body, err := os.ReadFile(workerPart)
+	if err != nil {
+		t.Fatalf("read the snapshot's go/worker-common.md: %v", err)
+	}
+	if err := os.WriteFile(workerPart, append(body, []byte("\n"+marker+"\n")...), 0o600); err != nil {
+		t.Fatalf("plant the marker in the snapshot's go/worker-common.md: %v", err)
+	}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer}
+	token, err := claim.AgentToken("s1", "S1-2", claim.Agent(claim.RoleAcceptance))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleAcceptance})
+	if err != nil {
+		t.Fatalf("the fresh acceptance agent's spawn spec: %v", err)
+	}
+	composed, err := runtime.ComposePrompt(spec.Prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(composed, marker) {
+		t.Errorf("the fresh acceptance agent's composed prompt holds no marker planted in go/worker-common.md:\n%s", composed)
+	}
+}
+
+// The fresh agent of acceptance acts as the review App, as Legion's other roles of a review step
+// do (appauth.AppRoleFor): the launch of a claim of the role acceptance asks the review App's
+// identity first and commits as it, and the App the daemon reads for the gh files of that claim's
+// slot (roleApps, which a runtime's bundle of a claim reads, appauth.Bundles) is the review App,
+// with no plan and no deployment defining the role. The control is AppRoleFor with no case of
+// acceptance: the launch is refused, as a role nobody defines is.
+func TestTheFreshAgentOfAcceptanceActsAsTheReviewApp(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository := ghrepo.MustParse("zeta/tools")
+	var asked []appauth.AppRole
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: repository, DefaultBranch: "main"}, nil
+		},
+		identity: func(_ context.Context, app appauth.AppRole, _ claim.Role, _ ghrepo.Repository) (runtime.GitIdentity, error) {
+			asked = append(asked, app)
+			return appIdentities[app], nil
+		}}
+	token, err := claim.AgentToken("s1", "S1-2", claim.Agent(claim.RoleAcceptance))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleAcceptance})
+	if err != nil {
+		t.Fatalf("the fresh acceptance agent's spawn spec: %v", err)
+	}
+	if len(asked) == 0 || asked[0] != appauth.Review {
+		t.Errorf("the launch asked identity for the Apps %q, want the review App first, its own", asked)
+	}
+	if own := appIdentities[appauth.Review]; spec.Env["JJ_USER"] != own.Name || spec.Env["JJ_EMAIL"] != own.Email {
+		t.Errorf("the fresh acceptance agent commits as %q <%s>, want the review App's identity, %q <%s>", spec.Env["JJ_USER"], spec.Env["JJ_EMAIL"], own.Name, own.Email)
+	}
+	if app, err := roleApps(deploymentApps(nil), nil).Of(context.Background(), "S1-2", claim.RoleAcceptance); err != nil || app != appauth.Review {
+		t.Errorf("the App of the fresh acceptance agent's slot = %q, %v; want the review App", app, err)
+	}
+}
+
 // A role an owner's plan defines launches with the plan's prompt, kept as the claim's own copy in
 // the secrets directory (planRolePromptName), between the headless mechanics and Legion's worker
 // part, and with the model the plan gives it. The test plants a marker of its own in Legion's

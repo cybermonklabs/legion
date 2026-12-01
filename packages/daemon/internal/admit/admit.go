@@ -2761,11 +2761,11 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				a.log.Info("admission waits for what this issue waits on", "issue", issue.Key, "blockers", waits)
 				continue
 			}
-			// A candidate that already holds a row, or that stands in a phase keeping none,
-			// takes no slot and so is never held by the cap: a root another tree handed to
-			// Legion carrying the phase it ran there opens its tree at once on the row it
-			// brought, and an answered root resumes its architect on the row it kept through
-			// the wait.
+			// A candidate that already holds a row, or whose promotion leaves it in a phase
+			// keeping none, takes no slot and so is never held by the cap: a root another tree
+			// handed to Legion carrying the phase it ran there opens its tree at once on the row
+			// it brought, an answered root resumes its architect on the row it kept through the
+			// wait, and an issue whose first step is an acceptance starts it on no row.
 			takes := slotFor(candidate)
 			if !capLets(candidate, held, a.cap, bound) {
 				// A full cap gives no further slot below P0, and the scan goes on. This is not the
@@ -2859,15 +2859,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.store.PutSlot(ctx, tx, slot); err != nil {
 					return admitted, released, fmt.Errorf("put admission slot for %s: %w", issue.Key, err)
 				}
-				// The mark of a release for a wait goes with the row's return: an issue holding
-				// a row has its place against the cap back, and a mark left standing would say
-				// it gave that place up (record.Issue.ReleasedForWaitAt). Only an issue that
-				// carries the mark is written, so an ordinary grant costs no statement.
-				if issue.ReleasedForWaitAt != nil {
-					if err := a.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
-						return admitted, released, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
-					}
-				}
 				slots = append(slots, slot)
 				held.Add(issue)
 				a.logSlot(ctx, "taken", issue.Key, held.Total())
@@ -2877,6 +2868,17 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if issue.StartsNow() {
 					a.logOnCommit(ctx, "admission starts a P0 issue outside the cap", "issue", issue.Key,
 						"p0_holders", held.P0, "other_holders", held.Capped, "cap", a.cap, "p0_bound", boundWords(bound))
+				}
+			}
+			// The mark of a release for a wait goes with the wait's end, row or no row: an issue
+			// given its row back has its place against the cap back, one whose first step keeps
+			// no slot (slotFor) needs no place, and a mark left standing would say it still
+			// waits, so the line would offer it as waiting again on every round of this loop and
+			// its first phase never (record.Issue.ReleasedForWaitAt, record.Waiting). Only an
+			// issue that carries the mark is written, so an ordinary grant costs no statement.
+			if issue.ReleasedForWaitAt != nil {
+				if err := a.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
+					return admitted, released, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 				}
 			}
 			switch candidate.Kind {
@@ -2890,12 +2892,18 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				a.logOnCommit(ctx, "admission gives a slot back to an issue whose work came back", "issue", issue.Key, "phase", issue.Phase)
 			case record.LineWaitingOnIssue:
 				// The wait is over — a candidate still waiting never reaches here, the skip
-				// above passes over it — and the row granted above is the whole of this
-				// promotion: nothing of the issue's work ever stopped, so there is nothing to
-				// start again. What its phase needs next, a first phase at admitted among it,
-				// the line offers from the record this grant leaves, the mark cleared, which is
-				// why this round is read again below (record.Waiting).
-				a.logOnCommit(ctx, "admission gives a slot back to an issue whose wait ended", "issue", issue.Key, "phase", issue.Phase)
+				// above passes over it — and the row granted above, where the phase the issue
+				// goes on in keeps one, is the whole of this promotion: nothing of the issue's
+				// work ever stopped, so there is nothing to start again. What its phase needs
+				// next, a first phase at admitted among it, the line offers from the record this
+				// promotion leaves, the mark cleared, which is why this round is read again below
+				// (record.Waiting). Its line says what the promotion wrote: the row given back, as
+				// the release before says it, or the wait's end alone where the phase keeps none.
+				if takes {
+					a.logOnCommit(ctx, "admission gives a slot back to an issue whose wait ended", "issue", issue.Key, "phase", issue.Phase)
+				} else {
+					a.logOnCommit(ctx, "admission ends the wait of an issue whose next phase keeps no slot", "issue", issue.Key, "phase", issue.Phase)
+				}
 				resumed = true
 			case record.LineAnswered:
 				awaiting := issue.Awaiting
@@ -3020,13 +3028,13 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		// A resume, or a tree opened above whose design gate already stands open, releases
 		// members of its own tree that stood at admitted on the snapshot this round read and
-		// would otherwise wait a whole fact for their first phase. An issue whose wait ended
-		// and took its row back is read again for the same reason and with the same reach: the
-		// row is all its own promotion gave it, and what its record needs next — the first
-		// phase of an issue standing at admitted — is the line's to offer, from the record the
-		// grant leaves. The records are read again and the line rebuilt so they are promoted in
-		// this pass; a pass a hold stopped goes no further, since the hold is the answer for
-		// everything behind it too.
+		// would otherwise wait a whole fact for their first phase. An issue whose wait ended is
+		// read again for the same reason and with the same reach: its row back, where its first
+		// step keeps one, is all its own promotion gave it, and what its record needs next — the
+		// first phase of an issue standing at admitted — is the line's to offer, from the record
+		// the promotion leaves. The records are read again and the line rebuilt so they are
+		// promoted in this pass; a pass a hold stopped goes no further, since the hold is the
+		// answer for everything behind it too.
 		if stopped || (!opened && !resumed) {
 			break
 		}
@@ -3053,8 +3061,28 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 
 // reread takes this pass's shared reads again, after the pass has itself written something that
 // makes them stale: the project's live records, the slots, and the facts the line, the release
-// and the repair passes are all judged from.
+// and the repair passes are all judged from (readProject), with the one of them only a reader
+// holding the project's settings can read, the phase each issue whose promotion starts its first
+// step starts in (record.LineFacts.FirstPhases, over the project's default steps and the
+// experiment group each issue was drawn into). Every pass reads through reread, so the grant, its
+// count and the stall measure's free-slot term judge each entry by one fact (slotFor).
 func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
+	issues, slots, facts, err := a.readProject(ctx, tx)
+	if err != nil {
+		return nil, nil, record.LineFacts{}, err
+	}
+	if facts.FirstPhases, err = record.ReadFirstPhases(ctx, tx, a.store, issues, facts.Gates, a.engine.DefaultSteps(), workflow.TakesNoPlan); err != nil {
+		return nil, nil, record.LineFacts{}, fmt.Errorf("read the phase the first step of each issue starts in: %w", err)
+	}
+	return issues, slots, facts, nil
+}
+
+// readProject is the project's live records, the slots, and the project's line facts
+// (record.ReadLineFacts) with no FirstPhases: the reads of a reader that builds no line and grants
+// no slot, the only readers of FirstPhases (record.Waiting, slotFor), so it reads none of the
+// plans FirstPhases is judged from. The gate of entry work (OwesEntryWork) and the arms the state
+// route serves (ArchitectStallArms) read it; every pass reads reread.
+func (a *Admission) readProject(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
 	issues, err := a.store.LiveIssues(ctx, tx, a.project)
 	if err != nil {
 		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission issues: %w", err)
@@ -3069,19 +3097,28 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 
 // slotFor says whether promoting this candidate must take one of the cap's slots for it: it
 // holds none already (record.LineEntry.Holds, which the line sets from the slots it was built
-// from) and its phase keeps one (record.KeepsSlot). The grant and the release read that one
-// predicate, so no pass hands out a row the next pass would take back.
+// from) and the phase its promotion leaves it in keeps one. The grant and the release read one
+// rule of the phase (record.KeepsSlot over record.PhaseKeepsSlot), so no pass hands out a row the
+// next pass would take back.
 //
-// It reads the phase the candidate's record carries rather than the phase its promotion leaves
-// it in, and the two agree wherever this is asked: KeepsSlot refuses accepting, retro and
-// merging (in the default steps, the phases after the review), a phase of done and a Dispatch
-// status out of the workflow, and no promotion moves an issue into or out of any of them. A first
-// phase starts at the phase of the task's first step from a record standing at admitted —
-// planning, implementing or step, each of which keeps a slot, since every tester, reviewer and
-// acceptance step stands after the implementer while the planner and a role of the deployment can
-// stand first (plan.Supported) — an answered root goes from awaiting_person back to admitted, a
-// returning issue keeps the worker phase it stands in, and a root whose tree is opened keeps the
-// phase it ran in the tree it left.
+// That phase is the one the candidate's record carries (record.KeepsSlot), save where the
+// promotion moves the candidate into the first step of its plan: a candidate standing at
+// admitted under an open gate of its tree, whose first phase the promotion starts
+// (record.LineFirstPhase), or whose row it gives back before the same pass starts that phase
+// (record.LineWaitingOnIssue). Such a candidate is judged by the phase that first step runs as,
+// which the line carries (record.LineEntry.StartsIn, read as workflow's planFirstStep settles the
+// plan the step walks, record.ReadFirstPhases): planning on the default steps, which keeps a
+// slot, and accepting where the first step is an acceptance, which keeps none. So a candidate
+// whose first step is an acceptance is started on no row, and the row goes to the candidate
+// behind it in the same pass. Judged by admitted, which keeps one, it would be granted a row that
+// the next pass's release takes back, since it stands in accepting by then.
+//
+// KeepsSlot refuses accepting, retro and merging (in the default steps, the phases after the
+// review), a phase of done and a Dispatch status out of the workflow. An answered root goes from
+// awaiting_person back to admitted on the row it kept through the wait, a returning issue keeps
+// the worker phase it stands in, a root whose tree is opened under a gate that is not open stands
+// at admitted while its architect writes the design, which keeps a row, and a root handed over
+// from another tree keeps the phase it ran in the tree it left.
 //
 // So a root another tree handed over carrying accepting, retro or merging is a candidate this
 // refuses, and its promotion opens its tree while it holds no row. That follows from the rule
@@ -3096,7 +3133,10 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 // record.LineEntry.Holds names). A candidate that takes no slot is promoted whatever the cap:
 // holding it back would bound nothing and would leave its tree closed for no reason.
 func slotFor(entry record.LineEntry) bool {
-	return !entry.Holds && record.KeepsSlot(entry.Issue)
+	if entry.Holds || !record.KeepsSlot(entry.Issue) {
+		return false
+	}
+	return entry.StartsIn == "" || record.PhaseKeepsSlot(entry.StartsIn)
 }
 
 // capLets says whether the cap and the P0 bound let the promotion start entry, given held, the
@@ -3900,9 +3940,9 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			}
 		}
 		// The member's step starts again with the tree, whatever the promotion starts of it: a
-		// phase worker's start above began its run already, and accepting's (whose role is the
-		// architect that owns the member, workflow's acceptingAgent: its own where a start of it
-		// queued above will run), held's (whose hold starts none) and a role workflow.StartFor
+		// phase worker's start above began its run already, and accepting's (whose agent is the
+		// owner of the member's acceptance, its own architect, record.OwnerClaim, which the catch-up
+		// at that architect's launch tells the acceptance), held's (whose hold starts none) and a role workflow.StartFor
 		// finds already started begin it here. The store's run mark decides (workflow's
 		// StartStepRecord): a run still open goes on and gets no second start — the one a start
 		// above began, and the merge step of a member held from merging, which the linger left
@@ -3949,7 +3989,8 @@ const (
 )
 
 // OwesEntryWork is whether the entry sweep's own pass would do anything for the project, read as
-// every admission pass reads the project (reread) and answered by the two selections that pass
+// every admission pass reads the project but its first phases, which only the line reads
+// (readProject), and answered by the two selections that pass
 // itself acts on: a role owed the work of the entry its phases row names (owedEntryRoles), and an
 // arm of the stall reading that holds for a root architect the selection holds (readSlotHolders
 // names the three kinds of root it holds), that no mark has told the controller yet, while a
@@ -3984,7 +4025,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if err != nil || paused {
 		return false, err
 	}
-	issues, slots, facts, err := a.reread(ctx, tx)
+	issues, slots, facts, err := a.readProject(ctx, tx)
 	if err != nil {
 		return false, err
 	}

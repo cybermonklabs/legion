@@ -99,6 +99,15 @@ type launcherSession struct {
 	// pod's update round (Runtime.SlotWaitsForCredential), and relaunch refuses a start of another
 	// App into it (slotAppChanges).
 	credentialWait bool
+	// credentialCheck is whether this launcher's hello said it answers a check of its slot's gh
+	// files (shimwire.LauncherHello.CredentialCheck). A launcher of an image before that frame
+	// says nothing and is sent no check, so Runtime.SlotHoldsCredential answers
+	// runtime.ErrAwaitsPodUpdate. An owner-step or a merge-forward ask of another role's App then
+	// waits for the pod's update round, which that wait opens (Runtime.SlotChecksCredential, the
+	// daemon's ownerCheckDrift), and no write gives the slot that App meanwhile (slotActsAs). One
+	// of the owner's own App is told at once, since the slot held that App from its launch (the
+	// daemon's ownerSlotHolds).
+	credentialCheck bool
 	// readsWorkspace is whether this launcher's hello said it answers the workspace read on its
 	// own connection (shimwire.LauncherHello.ReadsWorkspace). A launcher built before it closes
 	// its connection on that frame, so the daemon asks only one that said so (workspaceReader).
@@ -134,7 +143,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		credentialWait: hello.CredentialWait, readsWorkspace: hello.ReadsWorkspace}
+		credentialWait: hello.CredentialWait, credentialCheck: hello.CredentialCheck, readsWorkspace: hello.ReadsWorkspace}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -188,6 +197,8 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 			s.deliver(value.ID, value)
 		case shimwire.LauncherLeakCheckResult:
 			s.deliver(sliceWaiter(value.ID, value.Index), value)
+		case shimwire.LauncherCredentialCheckResult:
+			s.deliver(value.ID, value)
 		case shimwire.LauncherRestored:
 			s.owner.earlierRestoreReport(s, value)
 		case shimwire.LauncherMemoryKill:
@@ -276,25 +287,57 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	return !session.closed && session.resumesBySession
 }
 
-// credentialWaits is the uid of the pod the launcher of token, a slot's token, connected from, and
-// whether its hello said it starts a child only once the slot's gh files hold the start's
-// credential (launcherSession.credentialWait). It answers "" and true where no launcher of the
-// slot is connected, as for every slot right after a daemon restart, though a pod the release
-// before built may still stand: the launch itself then judges the launcher it reaches, and
-// refuses a start of another App into one that does not wait (relaunch, slotAppChanges).
-func (d *launchers) credentialWaits(token claim.Token) (string, bool) {
+// launcherHello is what the hello of a connected launcher of a slot said of the slot's gh files
+// (helloOf), with the uid of the pod it connected from.
+type launcherHello struct {
+	podUID string
+	// credentialWait is launcherSession.credentialWait: it starts a child only once the slot's gh
+	// files hold the start's credential.
+	credentialWait bool
+	// credentialCheck is launcherSession.credentialCheck: it answers a check of what the slot's gh
+	// files hold.
+	credentialCheck bool
+}
+
+// helloOf is what the hello of the launcher of token, a slot's token, said of the slot's gh files,
+// and false where no launcher of the slot is connected, as for every slot right after a daemon
+// restart, though a pod the release before built may still stand, and where its connection
+// closed. The drift's readers of a slot's launcher read it (slotLauncher, for
+// Runtime.SlotWaitsForCredential and Runtime.SlotChecksCredential), whatever pod it connected
+// from; a write of the slot and its check read the launcher connected from one pod
+// (credentialChecker); and a launch reads the flags of the session it waits for (relaunch's
+// launchers.await). A launcher that connects later is judged by its own hello at the next read.
+func (d *launchers) helloOf(token claim.Token) (launcherHello, bool) {
 	d.mu.Lock()
 	session := d.sessions[token]
 	d.mu.Unlock()
 	if session == nil {
-		return "", true
+		return launcherHello{}, false
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	if session.closed {
-		return "", true
+		return launcherHello{}, false
 	}
-	return session.podUID, session.credentialWait
+	return launcherHello{podUID: session.podUID, credentialWait: session.credentialWait, credentialCheck: session.credentialCheck}, true
+}
+
+// credentialChecker is the launcher of token, a slot's token, connected from the pod podUID, and
+// whether its hello said it answers a check of its slot's gh files (launcherSession.credentialCheck).
+// It answers nil where no launcher of the slot is connected from that pod.
+func (d *launchers) credentialChecker(token claim.Token, podUID string) (*launcherSession, bool) {
+	d.mu.Lock()
+	session := d.sessions[token]
+	d.mu.Unlock()
+	if session == nil {
+		return nil, false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed || session.podUID != podUID {
+		return nil, false
+	}
+	return session, session.credentialCheck
 }
 
 // workspaceReader is a connected, ready launcher session of issue's pod podUID whose hello said it

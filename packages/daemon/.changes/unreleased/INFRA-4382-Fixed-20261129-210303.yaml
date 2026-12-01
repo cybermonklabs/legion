@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    The review of a merge forward that lands past review goes to the agent of the task's reviewer
+    step, the owner where that step is the owner's, and no longer to an architect that the
+    reviewer's row names. An ask or a review whose claim failed or retired before it was told now
+    tells the architect with the new notice `merge-forward-lost`; an ask whose claim was started
+    again before the ask's row ended is sent to the new launch instead, and tells nobody. One claim
+    gets one message for a merge forward, whatever order its messages are sent in.
+time: 2026-11-29T21:03:03Z
+custom:
+    Issue: INFRA-4382

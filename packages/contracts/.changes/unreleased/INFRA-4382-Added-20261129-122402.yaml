@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+    `LegionCompleteStepRequest`, the request of the daemon API entry 20261129114541
+    (`complete-step`), `POST /legion/v1/steps/complete`: the owner's report of a step of its own,
+    naming the step by its place (`step`) and the run by the task and the count of starts its
+    `owner-step` notice names (`task`, `run`), each required, with what that step's completion
+    carries, its `commit` spelled as a head (`legionReviewedCommit`, which the daemon holds to
+    with `400 INVALID_COMMIT`). The daemon answers the same report sent again once it took it
+    `409 HANDOFF_ALREADY_RECORDED` where its run stays open, and `409 OWNER_STEP_NOT_RUNNING` where
+    the report ended its run. The daemon client's `completeStep` posts it.
+time: 2026-11-29T12:24:02Z
+custom:
+    Issue: INFRA-4382

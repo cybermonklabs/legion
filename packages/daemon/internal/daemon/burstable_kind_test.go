@@ -393,6 +393,9 @@ func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.A
 	return nil, nil
 }
 func (firstLaunchStore) Claims(context.Context) ([]supervise.Claim, error) { return nil, nil }
+func (firstLaunchStore) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
 
 // publicCloneTokens is the provisioning token for a public repository, which GitHub never asks
 // git for.

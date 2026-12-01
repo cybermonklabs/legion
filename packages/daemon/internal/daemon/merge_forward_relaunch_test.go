@@ -488,10 +488,12 @@ func TestAMergersAskOwedAgainBeforeItsRowEndsReachesItsNewLaunch(t *testing.T) {
 }
 
 // endHeld is a record.Store that runs before once, inside the transaction that ends an outbox row,
-// after every read that end makes and before it commits: at the first read of an issue in the
-// transaction that finished the row under its lease, which is the last read of a merge-forward
-// ask's end (endMergeForwardAsk, after the claim's, and workflow.MergeForwardAskEnded), or at a
-// plain finish, a row's settle, which reads nothing after it.
+// after the reads that decide what that end sends and before it commits: at the first read of an
+// issue in the transaction that finished the row under its lease, which is the workflow's read of
+// a merge-forward ask's end (endMergeForwardAsk, after the claim's, and
+// workflow.MergeForwardAskEnded), or at a plain finish, a row's settle, which reads nothing after
+// it. Of an ask's end, only the reads that tell the architect that no launch gets the ask come
+// after it: the claim's last read, and where that finds the claim ended, the issue's phase.
 type endHeld struct {
 	record.Store
 	before func()
@@ -536,11 +538,14 @@ func factLockWaitedOn(pool *store.Pool) bool {
 }
 
 // The implementer's claim has failed when the ask's row runs, and is still failed at every read
-// of the executor's, the last of them under the fact lock that holds the row's end. After those
-// reads and before the end commits, the operator's retry relaunches the implementer, and the new
-// launch's ready waits for the lock; applied once the end has committed, the ready finds no row of
-// the ask queued and sends the ask itself, so the new launch is told it once. A ready that read the
-// row before its end landed would leave the ask to a row that never reached the launch.
+// of the executor's that decides the ask's sending, the last of them under the fact lock that
+// holds the row's end. After those reads and before the end commits, the operator's retry
+// relaunches the implementer, and the new launch's ready waits for the lock; applied once the end
+// has committed, the ready finds no row of the ask queued and sends the ask itself, so the new
+// launch is told it once. A ready that read the row before its end landed would leave the ask to a
+// row that never reached the launch. The end's last read of the claim, which decides whether the
+// ask reached no launch, finds the new launch, so the architect is told nothing: an end that told
+// it the ask was lost on the earlier reads would tell it of an ask the new launch is told.
 func TestAReadyThatComesWhileAnAsksRowEndsAtAFailedClaimSendsTheAsk(t *testing.T) {
 	t.Parallel()
 	runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, implementersAsk(), owedAsk)

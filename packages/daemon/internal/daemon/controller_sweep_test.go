@@ -40,6 +40,9 @@ func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]cl
 	return nil, nil
 }
 func (liveTrees) Claims(context.Context) ([]supervise.Claim, error) { return nil, nil }
+func (liveTrees) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
 
 // The orphan sweep is told what knownClaims makes of the daemon's claims, and the Sandbox runtime
 // keeps the controller's Sandbox while a known claim is the controller's or the store holds that

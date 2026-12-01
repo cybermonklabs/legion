@@ -89,6 +89,7 @@ packages/daemon:
       - internal/runtime
       - internal/registry
       - internal/store/storetext
+      - internal/store/plansql
       - internal/testwait
       - internal/notify
       - internal/runtime/shellprefix
@@ -146,6 +147,8 @@ packages/daemon:
       - internal/repocache/fakegcs/cmd/fakegcs
       - internal/subreaper
       - internal/startwalk
+      - internal/notify/publishcapture
+      - internal/notify/publishfixture
     3:
       - internal/workspace                      # 176 s
       - internal/runtime/sandbox                # 156 s

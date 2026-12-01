@@ -133,6 +133,14 @@ var contractComparisonRows = []contractComparisonRow{
 	}},
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
+		comparedIn("internal/api/complete_step.go", "server.completeStep", "c.PluginContract >= PlanRatingContract"),
+	}},
+	// The review commit entry's row (contract_20261129201812_review-commit.go): an owner's sign_off
+	// or request_backward_move that names no commit where its step waited for a merge forward that
+	// landed is refused from a claim at or above the entry, and taken from one below it, which
+	// cannot send the field. The Design's table holds no row of its own for this comparison.
+	{row: "A commit is required", compares: []comparisonSite{
+		comparedIn("internal/api/architect.go", "server.commitRequired", "machine.Claim().PluginContract >= entryNumber(reviewCommitContract)"),
 	}},
 	// The daemon that knows no contract of its own marks no edge (Deps.PluginContract 0), which
 	// is the roll edge's own first term.

@@ -108,7 +108,7 @@ func TestAReroleInAPodBuiltBeforeTheCredentialWaitWaitsForTheRound(t *testing.T)
 			}
 			// The idle release is on, so the pod's release ends the wait and the controller is told
 			// nothing of it (TestAReroleWaitForTheCredentialWithNoIdleReleaseIsToldOnce).
-			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
+			runner := &outbox{log: quietLogger(), now: time.Now, dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
 				trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), idleReleases: true,
 				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
@@ -219,7 +219,7 @@ func TestAReroleWaitForTheCredentialWithNoIdleReleaseIsToldOnce(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
+			runner := &outbox{log: quietLogger(), now: time.Now, dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
 				trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), idleReleases: tc.idleReleases,
 				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
@@ -268,7 +268,7 @@ func TestAReroleWaitForTheCredentialWithNoIdleReleaseIsToldOnce(t *testing.T) {
 				values ($1, $2, $3, 2, now() + interval '1 day', $4)`, string(row.Kind), row.Issue, row.Payload, row.LastError); err != nil {
 				t.Fatalf("store the waiting start row: %v", err)
 			}
-			s := &supervision{cfg: config.Config{Project: issue.Project}, plan: plan{project: "legion"}, log: quietLogger(),
+			s := &supervision{cfg: config.Config{Project: issue.Project}, plan: plan{project: "legion", clock: supervise.RealClock{}}, log: quietLogger(),
 				runtime: sup.deps.Runtime, supervisor: sup}
 			waiting, err := s.startsWaitingForPod(ctx, issue.Key)
 			if err != nil {
@@ -330,7 +330,7 @@ func TestAStartWhoseLaunchItsPodRefusedWaitsForThePod(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: keyed, By: supervise.SuspendedByDaemon, Reason: "its step ended"}); err != nil {
 		t.Fatalf("suspend key a's agent: %v", err)
 	}
-	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
+	runner := &outbox{log: quietLogger(), now: time.Now, dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), idleReleases: true,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil

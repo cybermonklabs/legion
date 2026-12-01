@@ -112,8 +112,12 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 	}
 	t.Cleanup(sup.stop)
 	r := &retroOutboxRig{t: t, ctx: ctx, pool: pool, records: records, st: st, sup: sup, rt: rt, facts: &outboxFactHandler{}}
+	// The runner holds the workflow engine the daemon's attach gives it, which a cancelled release's
+	// resume of a retro's agent reads that retro's walk through (releaseResume, retroClaimRole).
 	r.runner = &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
+		engine: workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger()),
 		handlers: append([]intake.Handler{r.facts}, handlers...),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issues[0].Key, Status: issues[0].Status}}, notices: &outboxPublisher{},
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
@@ -1692,7 +1696,7 @@ func TestACancelsResumeOfTheRootArchitectARetrosFindingWokeResumesIt(t *testing.
 	architect, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased)
 	r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
 	dropped := workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByRelease)
-	resume, err := r.runner.releaseResume(root.Key, root.Tree)(token, claim.RoleArchitect, root.Generation,
+	resume, err := r.runner.releaseResume(root.Key, root.Tree)(r.ctx, nil, token, claim.RoleArchitect, root.Generation,
 		store.DroppedWake{Kind: pods.WakeRoleMessage, Detail: string(token), Task: dropped, RetroWake: true})
 	if err != nil {
 		t.Fatalf("build the cancel's resume of the root architect: %v", err)
@@ -1723,7 +1727,7 @@ func TestACancelsResumeOfTheRootArchitectARetrosFindingWokeResumesIt(t *testing.
 // carrying the run of the retro after the close (store.CancelIssueRelease's retroMarks). The
 // close's start of the retro, queued before the cancel, runs first: it gives the claim the
 // implementer's role, the retro's, resumes it and hands it the retro's task, whose turn starts. The
-// resume then runs and names the retro's role (the outbox's releaseResume, workflow.RetroAgentRole),
+// resume then runs and names the retro's role (the outbox's releaseResume, workflow.Engine.RetroClaimRole),
 // so it finds the claim in the role it names and asks nothing of it: the claim keeps the
 // implementer's role and its turn on the retro. A resume in the reviewer's role would ask the claim
 // to suspend at the end of that turn and give it the reviewer's role, and with it the review App's
@@ -1741,10 +1745,7 @@ func TestACancelledReleasesResumeLeavesTheKeyedRetroAgentInTheRetrosRole(t *test
 	}
 	r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	run := r.openRetroAfterClose(closed, token)
-	resume, err := r.runner.releaseResume(closed.Key, closed.Tree)(token, claim.RoleReviewer, closed.Generation, store.DroppedWake{RetroRun: run})
-	if err != nil {
-		t.Fatalf("build the cancel's resume of %s: %v", token, err)
-	}
+	resume := r.retroResume(closed, token, claim.RoleReviewer, store.DroppedWake{RetroRun: run})
 
 	start := mustOutboxRow(t, closed.Key, record.SuperviseRequest{Op: "start", Tree: closed.Tree, Role: claim.RoleImplementer, Claim: token,
 		Generation: closed.Generation, RetroRun: run, Task: retroTaskLine(closed)}, time.Now())
@@ -1769,6 +1770,48 @@ func TestACancelledReleasesResumeLeavesTheKeyedRetroAgentInTheRetrosRole(t *test
 			token, got.State, got.Role, got.ServingRetro(), run)
 	}
 	relaunchedInItsSession(t, r.rt, token)
+}
+
+// retroResume builds the cancel's resume of token's claim of issue, which held role when the
+// cancel read it, as the cancel does (store.CancelIssueRelease): in a transaction of the rig's pool,
+// through the rig's runner, whose engine names the role of the claim of a retro's agent on its
+// run's walk (workflow.Engine.RetroClaimRole).
+func (r *retroOutboxRig) retroResume(issue record.Issue, token claim.Token, role claim.Role, wake store.DroppedWake) store.IdleReleaseRow {
+	r.t.Helper()
+	var resume store.IdleReleaseRow
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		resume, err = r.runner.releaseResume(issue.Key, issue.Tree)(ctx, tx, token, role, issue.Generation, wake)
+		return err
+	}); err != nil {
+		r.t.Fatalf("build the cancel's resume of %s: %v", token, err)
+	}
+	return resume
+}
+
+// The owner does the retro after the close of a run whose last step of the type implementation was
+// its own (`implementer:owner reviewer`), and an idle release suspended the owner's claim as
+// `released`. The cancel of that release builds the claim's resume with the retro's run
+// (store.CancelIssueRelease's retroMarks), and the resume names the architect, the role the owner's
+// claim keeps through its retro and the one the close's own writes name for it
+// (workflow.Engine.RetroClaimRole). Named by the retro phase alone (phase.RoleFor), the implementer,
+// the resume would give the owner's claim the implementer's role when it runs.
+func TestACancelledReleasesResumeOfTheOwnersRetroKeepsTheArchitectsRole(t *testing.T) {
+	t.Parallel()
+	closed := retroClosedChild()
+	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
+	_, owner := r.claimOfSession(closed, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased, retroArchitectSession)
+	r.seedRetroPlan(closed, owner, "implementer:owner reviewer")
+	run := r.openRetroAfterClose(closed, owner)
+	resume := r.retroResume(closed, owner, claim.RoleArchitect, store.DroppedWake{RetroRun: run})
+	var start record.SuperviseRequest
+	if err := json.Unmarshal(resume.Payload, &start); err != nil {
+		t.Fatalf("decode the cancel's resume %s: %v", resume.Payload, err)
+	}
+	if start.Op != "start" || start.Role != claim.RoleArchitect || start.Claim != owner || start.RetroRun != run {
+		t.Fatalf("the cancel's resume of the owner's claim = %+v, want a start of %s in the architect's role carrying the retro's run %d",
+			start, owner, run)
+	}
 }
 
 // retroWindow is one claim of s26: the implementer of a child standing in its retro, its machine,

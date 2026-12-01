@@ -93,7 +93,18 @@ import (
 // is closed, whichever of the callers above left the issue, and it is a close of the check alone:
 // no Dispatch status, no issue close and no suspension of its own, since the leave decides those
 // for the issue's claims and its pod as for an issue with no check.
+//
+// A close is no merge where the retro's end of a task decided as having no pull request makes it
+// (leaveDecided's noMerge, transition): such a close opens no production check, whatever pull
+// request record the issue holds at the close, since the decision was made when the task's last
+// step passed (retroDecision) and a record put during the retro is no merge of this task.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
+	return e.leaveDecided(ctx, tx, issue, status, false)
+}
+
+// leaveDecided is leave, where noMerge says the close is the retro's end of a task decided as
+// having no pull request, which opens no production check.
+func (e *Engine) leaveDecided(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, noMerge bool) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
@@ -160,6 +171,9 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
 			return err
 		}
+		if noMerge {
+			return nil
+		}
 		return e.openCheckIfMerged(ctx, tx, issue, false)
 	}
 	// The child's retro is decided as it stands, before the leave writes it done.
@@ -177,7 +191,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
+	merged := !noMerge && status == "done" && pr != nil && pr.State == record.PullRequestMerged
 	op := record.SuperviseOp("suspend")
 	if status == "done" {
 		op = "issue_close"

@@ -573,3 +573,24 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 		t.Fatalf("the reviewer's second report = %+v, want %+v", result.Refusal, want)
 	}
 }
+
+// A parent held before its retro is told the role of the agent that does its retro, the role of
+// its task's last step of the type implementation (Walk.RoleAt of the retro), which is the role the
+// held retro starts once the issues beneath it leave (StartHeldRetro). In `coder checker`, coder a
+// role of the deployment of the type implementation, the checker's pass holds the parent for its
+// child, and the retro-held notice names coder. The control is a notice that names the role of the
+// phase retro (phase.RoleFor), the implementer, whose work the hold does not keep.
+func TestARetroHeldNoticeNamesTheRoleOfTheRetrosAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := coderEngine()
+	root := coderCheckerAtStep2(t, pool, true)
+	move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+
+	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
+		t.Fatalf("%s after the checker's pass stands in %s with hold %+v, want held before its retro for its children", root.Key, held.Phase, held.Hold)
+	}
+	if notices := noticesOf(t, pool, root.Key, "retro-held"); len(notices) != 1 || notices[0].Role != "coder" || notices[0].Phase != phase.Retro {
+		t.Fatalf("the retro-held notices = %+v, want one of the retro naming coder, the role of the retro's agent", notices)
+	}
+}

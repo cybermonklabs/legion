@@ -58,6 +58,10 @@ type supervisor struct {
 	// mu, replaces the slice with a longer copy, and the stop's log lines read it without mu, which
 	// Create holds through a store write.
 	all atomic.Pointer[[]*supervise.Machine]
+	// slotChecks is each owner's act that waits on a launcher of its slot that cannot answer a
+	// credential check (slotCheckWaits): the outbox's executors write it, and the update-round
+	// walk reads it for the drift of the owner's pod (ownerCheckDrift).
+	slotChecks slotCheckWaits
 }
 
 // member is one claim's machine, the queue its events wait in, and the issue the claim is of.

@@ -84,6 +84,10 @@ type handoffGitHub struct {
 	bearers        []string
 	// served is each path the stand-in was asked for, relative to the repository.
 	served []string
+	// whileListing, when set, runs once while the list of the open pull requests on the branch is
+	// read, before it is answered: a test about a report whose run ends during the route's read of
+	// GitHub ends it there.
+	whileListing func()
 }
 
 func newHandoffGitHub(t *testing.T) *handoffGitHub {
@@ -115,6 +119,10 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
 		case path == "pulls":
+			if hook := g.whileListing; hook != nil {
+				g.whileListing = nil
+				hook()
+			}
 			if g.pullState != "open" {
 				_, _ = io.WriteString(w, "[]")
 				return
@@ -731,11 +739,13 @@ func TestHandoffCompleteHoldsTheCompletionToTheRecordItNames(t *testing.T) {
 }
 
 // A completion that arrives after the issue has left its role's phase - the reviewer's, once its
-// own request for changes moved the issue to implementing - is of the phase the role left, and the
-// engine records it there for the next phase to read (workflow's leftItsPhase). So the route reads
-// its record back against that phase's word and the claim's session, as it reads a current
-// completion's: a record of another issue or of another phase is refused before the fact and
-// nothing is recorded, and the reviewer's own new review record is recorded on its row.
+// own request for changes on the issue's pull request moved the issue to implementing - is of the
+// phase the role left, and the engine records it there for the next phase to read (workflow's
+// leftItsPhase). So the route reads its record back against that phase's word and the claim's
+// session, as it reads a current completion's: a record of another issue or of another phase is
+// refused before the fact and nothing is recorded, and the reviewer's own new review record is
+// recorded on its row. A review on GitHub decides the round of a pull request, so the reviewer's
+// completion names no verdict and no commit.
 func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -762,6 +772,7 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+			seedPullRequest(t, h, "LEGION-208", headSHA)
 			seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
 			reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 			named := tc.record(h, reviewer)
@@ -793,6 +804,7 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
+	seedPullRequest(t, h, "LEGION-208", "ccddee")
 	seedApproval(t, h, "LEGION-208", "ccddee")
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)

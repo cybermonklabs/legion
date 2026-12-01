@@ -820,12 +820,22 @@ type Issue struct {
 	Key        string      `json:"key"`
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
-	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.StepRole): a role of the deployment or of the
-	// issue's plan, which no
-	// phase names, so the phase alone does not say who works the issue. Absent at every other
-	// phase, whose role the phase names (phase.RoleFor).
+	// StepRole is the role of the issue's running step where the issue stands at step or its hold
+	// took it out of step (record.Issue.StepRole): a role the deployment or the plan defines, which
+	// no phase names. Absent at every other phase, where the step's role is the one the phase
+	// names (phase.RoleFor); who works the issue's place, the owner at a step of its own among
+	// them, is PlaceRole's to say.
 	StepRole string `json:"stepRole,omitempty"`
+	// PlaceRole is the role of the claim that works the place where the issue's task stands
+	// (record.Issue.PlaceRole), read from the issue's plan rows: the architect at a step or a
+	// retro the owner does, the step's own role at any other step, and at any other retro the role
+	// of the task's last step of the type implementation; held with the place while a hold stands.
+	// It says who works an issue where the phase alone names the wrong role: at an owner's step of
+	// the role implementer the phase names the implementer and the architect works it. Absent on an
+	// issue with no plan rows, whose phase names its role, at the merge, before the first step, and
+	// from every issue of the body served a caller below placeRoleContract (shaping.go's
+	// withoutPlaceRole).
+	PlaceRole string `json:"placeRole,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
 	// the slot of the start's claim, which the deployment or the issue's plan names, such as the slot
 	// `implementer-2` of a second agent of one role, or before the deployment defined the role of its

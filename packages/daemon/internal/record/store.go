@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/store/plansql"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -150,13 +151,14 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // issue's claim (RecordClaimLeft), as the JSON it stores, null for none. The four issues.memory_*
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
-// 20261111045636_experiment_assignments. Its last column is no column of issues: it is the role
-// of the step the issue's task stands at, read from the plan rows of the issue's generation
-// (Issue.StepRole), "" where they hold none or the task stands at no step. A run holds one task
-// in this release, so the read finds one row at most.
-const issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, ` +
-	`coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position ` +
-	`where t.issue = issues.key and t.generation = issues.generation and t.running_kind = 'step'), '')`
+// 20261111045636_experiment_assignments. Its last two columns are no columns of issues, each read
+// from the plan rows of the issue's generation by the subqueries the idle view of a pod reads as
+// well (plansql): the role of the step the issue's task stands at (Issue.StepRole), "" where they
+// hold none or the task stands at no step, and the role of the claim that works the task's place
+// (Issue.PlaceRole, the rule of PlaceWorker, which workflow's Walk.PlaceRole reads and a test holds
+// this to). A run holds one task in this release, so each read finds one row at most.
+var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, ` +
+	plansql.StepRole("issues") + `, ` + plansql.PlaceRole("issues")
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
 	issue, err := scanIssue(tx.QueryRow(ctx, "select "+issueColumns+" from issues where key = $1", key))
@@ -167,6 +169,28 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 		return nil, fmt.Errorf("read issue %s: %w", key, err)
 	}
 	return issue, nil
+}
+
+// IssueStanding is Store.IssueStanding: one read of the issue's key, project, phase, status and
+// hold, by its key, as the record with no other field set. The hold is held_from alone, the column
+// whose null is no hold (scanIssue), so the hold it answers carries no reason.
+func (s *Postgres) IssueStanding(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
+	var issue Issue
+	var phaseValue string
+	var heldFrom *string
+	err := tx.QueryRow(ctx, "select key, project, phase, status, held_from from issues where key = $1", key).
+		Scan(&issue.Key, &issue.Project, &phaseValue, &issue.Status, &heldFrom)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the standing of issue %s: %w", key, err)
+	}
+	issue.Phase = phase.Phase(phaseValue)
+	if heldFrom != nil {
+		issue.Hold = &Hold{From: phase.Phase(*heldFrom)}
+	}
+	return &issue, nil
 }
 
 func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
@@ -784,7 +808,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.ToldParent, &issue.MovedAt, &treeStalledToldAt, &releasedForWaitAt,
 		&issue.ViewOf, &childrenWaitStart, &childrenWaitTask, &childrenWaitReason, &childrenWaitSince, &childrenWaitChildren,
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
-		&claimLeft, &issue.StepRole); err != nil {
+		&claimLeft, &issue.StepRole, &issue.PlaceRole); err != nil {
 		return nil, err
 	}
 	// The columns' checks hold both to Dispatch's 0 to 3 or null, each of which DispatchPriority
@@ -1922,7 +1946,7 @@ func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Toke
 
 // releasedTrees runs a release whose common table expressions return, under the name released, the
 // issue of every row it released, and reports the tree each of those issues stands in now, by key:
-// the trees whose architects the release must write a fresh catch-up to (workflow.HandOverKept).
+// the trees whose architects the release must write a fresh catch-up to (workflow.Engine.HandOverKept).
 func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) ([]string, error) {
 	rows, err := tx.Query(ctx, release+`
 		select distinct owner.tree from issues owner
@@ -3480,6 +3504,83 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 	return pending, nil
 }
 
+// ownerStepOfRun is the predicate of an owner-step notice row of an issue for the run a NoticeStep
+// names, over ownerStepOfRunArgs, which OwnerStepPending reads and DropOwnerSteps deletes.
+const ownerStepOfRun = `kind = $1 and issue = $2 and payload->>'kind' = $3
+	and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
+	and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7`
+
+// ownerStepOfRunArgs is the arguments of ownerStepOfRun for issue's owner-step of the run step
+// names.
+func ownerStepOfRunArgs(issue string, step NoticeStep) []any {
+	return []any{string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts}
+}
+
+// OwnerStepPending reads whether issue's outbox still holds an unpublished owner-step of the run
+// step names. A published row is finished and deleted, so any such row is one still to publish. An
+// owner-step of another run of the place, or of another place, is not that telling: the executor
+// finishes it undelivered when it runs (the daemon's ownerStepRuns).
+func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where `+ownerStepOfRun+`)`,
+		ownerStepOfRunArgs(issue, step)...).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
+	}
+	return pending, nil
+}
+
+// SlotWritePending reads whether the outbox still holds a supervise slot_credential row of token
+// with an id below before: a finished row is deleted, so any such row is a write still to run.
+// Every such row is queued under the issue token names (OwnerSlotWriteBack, whose claim is that
+// issue's OwnerClaim), so the read is narrowed to that issue's rows, which the outbox's issue index
+// serves; a token that names no issue has no row.
+func (s *Postgres) SlotWritePending(ctx context.Context, tx pgx.Tx, token claim.Token, before int64) (bool, error) {
+	issue, ok := token.IssueKey()
+	if !ok {
+		return false, nil
+	}
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and id < $3
+		and payload->>'op' = 'slot_credential' and payload->>'claim' = $4)`,
+		string(OutboxKindSupervise), issue, before, string(token)).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s's slot has a write pending before row %d: %w", token, before, err)
+	}
+	return pending, nil
+}
+
+// MarkMergeForwardTold writes told as whom the record's merge-forward ask of issue reached
+// (MergeForward.Told, OwnerTold), where that ask is of head, reached agent and has not landed: an
+// ask a newer one replaced, or one that landed, is left as it is. It writes the jsonb in place,
+// which changes nothing of whether the ask is open or whose it is, so no write of the pull
+// request's record through the workflow is made for it.
+func (s *Postgres) MarkMergeForwardTold(ctx context.Context, tx pgx.Tx, issue, head string, agent claim.Token, told OwnerTold) error {
+	mark, err := json.Marshal(told)
+	if err != nil {
+		return fmt.Errorf("encode whom the merge-forward ask of %s at %s reached: %w", issue, head, err)
+	}
+	tag, err := tx.Exec(ctx, `update pull_requests set merge_forward = jsonb_set(merge_forward, '{told}', $4::jsonb)
+		where issue = $1 and merge_forward->>'head' = $2 and merge_forward->>'agent' = $3 and coalesce(merge_forward->>'landed', '') = ''`,
+		issue, head, string(agent), string(mark))
+	if err != nil {
+		return fmt.Errorf("record whom the merge-forward ask of %s at %s reached: %w", issue, head, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// DropOwnerSteps deletes every owner-step of the run step names that issue's outbox still holds and
+// no runner has leased (a row whose lease_token is set may be publishing, and its finish settles
+// it): the close of an issue whose retro's owner-step reached no session tells the retro after the
+// close in its place (workflow's tellOwnersRetroAgain), and the end of a merge forward a step of
+// the owner's waited for tells that step again with the head it goes on at (workflow's
+// tellWaitingStepAgain), so the owner is told once.
+func (s *Postgres) DropOwnerSteps(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error {
+	if _, err := tx.Exec(ctx, `delete from outbox where `+ownerStepOfRun+` and lease_token = ''`, ownerStepOfRunArgs(issue, step)...); err != nil {
+		return fmt.Errorf("drop the queued owner-steps of %s's %s/%s/%d run %d: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
+	}
+	return nil
+}
+
 func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var pending bool
 	if err := tx.QueryRow(ctx, "select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)",
@@ -3743,12 +3844,15 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 }
 
 // QueuedMergeForwardAsk is Store.QueuedMergeForwardAsk: a delivered or ended row has left the
-// outbox, so any merge-forward row of the ask's step, role and head still there is queued.
-func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error) {
+// outbox, so any merge-forward row of the ask's step and head still there to the claim, or with no
+// claim named to the role, is queued. The claim and the role are one term, as in
+// ControllerNoticePending: an empty claim leaves the claim out, and an empty role then the role.
+func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token, head string) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
-		and payload->>'step' = $3 and payload->>'role' = $4 and payload->>'head' = $5)`,
-		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(role), head).Scan(&queued); err != nil {
+		and payload->>'step' = $3 and payload->>'head' = $4
+		and (($6 = '' and ($5 = '' or payload->>'role' = $5)) or ($6 <> '' and payload->>'claim' = $6)))`,
+		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), head, string(role), string(token)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued merge-forward asks of %s: %w", issue, err)
 	}
 	return queued, nil

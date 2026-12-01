@@ -108,7 +108,9 @@ describe("readInboundCard", () => {
     expect(lineOf(text, read?.words?.line)).toBe('  message: "The review is done: two findings."');
   });
 
-  test("reads no words from a structured message", () => {
+  // A structured message names no words, and the card hands back the object its sender sent, with
+  // the summary the card writes beside it, for a host that reads a notice's fields.
+  test("reads no words from a structured message, and hands back its object", () => {
     const read = readInboundCard(
       card({ source_session: sender, payload: JSON.stringify({ step: 3, done: false }) })
     );
@@ -119,6 +121,8 @@ describe("readInboundCard", () => {
       from: sender,
       note: undefined,
       words: undefined,
+      structured: { step: 3, done: false },
+      summary: "message",
     });
   });
 

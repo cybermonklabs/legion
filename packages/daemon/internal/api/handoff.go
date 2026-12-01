@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -238,30 +240,41 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.check, position.retro))
 		return
 	}
-	// A role the deployment or the issue's plan defines reports its step as a tester does: with the
-	// verdict pass or fail and the commit it read, and with no handoff record (the phase step ends
-	// with none). The rules read the role the grant's claim holds, never the settings or the plan: a
-	// role outside Legion's six is a role of the deployment or of the issue's plan, whichever agent's
-	// claim, named for that role or keyed and on a step of it, holds it.
-	deploymentRole := claim.IsDeploymentRole(grant.Role)
-	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+	// The phase this completion is of is the issue's where the role works it (record.Issue.RoleAt:
+	// the role of the claim that works the task's place, so a role the deployment or the plan
+	// defines is current only at its own step, and at a step or a retro the owner does no worker's
+	// completion is, since that role is the architect), and otherwise the phase the role left in
+	// the task (record.PhaseLeftBy, the workflow's own reading: the retro, for the agent of the
+	// task's retro once the issue stands past it, whichever role it is, and phase.LeftBy for every
+	// other). A report of the retro, current or of a retro the issue has left, is reported as the
+	// implementer reports its retro, by whichever role's agent does it, so a role of the deployment
+	// whose retro report lands after the issue moved on is not asked for a step's verdict. Whether
+	// the role works the phase the issue stands in is read once, here, for the phase this
+	// completion is of and for the entry fence's row below.
+	works := issue.RoleAt(issue.Phase) == grant.Role
+	of := record.PhaseLeftBy(grant.Role, issue.Phase, position.task, position.steps)
+	if works {
+		of = issue.Phase
+	}
+	// What a report of a step carries is one rule, which the owner's complete_step takes too
+	// (stepReportRefusal). The rules read the role the grant's claim holds, never the settings or
+	// the plan: a role outside Legion's six is a role of the deployment or of the issue's plan,
+	// whichever agent's claim, named for that role or keyed and on a step of it, holds it, and
+	// reports its step as a tester does, with the verdict pass or fail and the commit it read, and
+	// its retro, where it does the retro, as the implementer does, with no verdict; the role
+	// acceptance, the fresh agent of acceptance, is such a role. A worker's review step is decided
+	// by the reviews on GitHub, so its report carries no verdict, except on an issue with no pull
+	// request record, where no review on GitHub can decide it. Every report of a step in a task
+	// with no step of the type implementation, where no pull request can be opened, carries its
+	// commit (taskOfNoImplementation).
+	if refusal := stepReportRefusal(grant.Role, of == phase.Retro, position.pullRequest == nil,
+		taskOfNoImplementation(position.task, position.steps), req.Verdict, req.Commit, grant.Issue); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	if grant.Role == claim.RoleTester && req.Verdict != "pass" && req.Verdict != "fail" {
-		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
-		return
-	}
-	if deploymentRole && req.Verdict != "pass" && req.Verdict != "fail" {
-		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", grant.Role))
-		return
-	}
-	if grant.Role != claim.RoleTester && !deploymentRole && req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester, a role of the deployment or a role of the issue's plan reports a verdict")
-		return
-	}
-	// The step a failed step's task returns to is named by a fail alone, the tester's or a role's of
-	// the deployment or of the issue's plan (returnToRefusal), refused here on every other completion before anything is
-	// read or recorded.
+	// The step a failed step's task returns to is named by a fail alone, of a report that carries a
+	// verdict (stepReportRefusal, returnToRefusal), refused here on every other completion before
+	// anything is read or recorded.
 	if refusal := returnToRefusal(req, req.Verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", issue.Phase, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -298,10 +311,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
 		return
 	}
-	// Whether the role works the phase the issue stands in is read once (record.Issue.RoleAt: at
-	// step, the role of the running step, so a role the deployment defines works only its own step),
-	// for the entry fence's row and for the phase this completion is of below.
-	works := issue.RoleAt(issue.Phase) == grant.Role
+	// Whether the role works the phase the issue stands in was read once above (works, by
+	// record.Issue.RoleAt: at step, the role of the running step, so a role the deployment defines
+	// works only its own step, and at a step or a retro the owner does, no worker's role works it).
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
 	// workflow judges the same rule again on the row its own transaction reads. The row is the run
@@ -331,19 +343,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// The phase this completion is of is the issue's where the role works it, the phase the role
-	// left otherwise (phase.LeftBy), and the issue's for the architect, which leaves none. The
-	// record a phase with a handoff ends with is read back and
-	// held to the completion before anything is recorded: always when the role works the issue's
+	// The record a phase with a handoff ends with is read back and held to the completion before
+	// anything is recorded, of the phase this completion is of (above), which for the architect,
+	// which leaves no phase, is the issue's: always when the role works the issue's
 	// phase, and for a phase it left only when the completion names one. A completion of a left
 	// phase that names none is the engine's to decide (workflow's leftItsPhase), which answers
 	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
 	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
 	// phase that names one is refused.
-	of := phase.LeftBy(grant.Role, issue.Phase)
-	if works {
-		of = issue.Phase
-	}
 	if of == "" {
 		of = issue.Phase
 	}
@@ -451,22 +458,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// is: the first completion the workflow took is what stands, so a retry that rates again is
 	// answered already received and the first rating stands, and a completion the workflow
 	// refused for its rating leaves the key unspent, so the same completion, corrected, applies.
-	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim,
+	if !s.reportTaken(w, r, eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim,
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit,
 		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
-		ReturnTo: returnTo, Entry: entry})
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
-		return
-	}
-	if result.Duplicate {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
-			"the %s completion of phase %s (pass %d through it) %s was already received; this call changed nothing",
-			grant.Role, issue.Phase, pass, received))
-		return
-	}
-	if result.Refusal != nil {
-		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
+		ReturnTo: returnTo, Entry: entry},
+		fmt.Sprintf("the %s completion of phase %s (pass %d through it) %s", grant.Role, issue.Phase, pass, received)) {
 		return
 	}
 	// The completion is recorded and its transaction committed, so the daemon's read of the issue's
@@ -477,6 +473,68 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
+}
+
+// stepReportRefusal is the one rule of what a report of a step carries, which both reports of a
+// step take: a worker's completion (answerCompletion) and the owner's report of a step of its own
+// (completeStep). role is the role of the place the report ends, the step's role or the role of
+// the retro; retro is whether that place is the retro; reviewByVerdict is whether no review on
+// GitHub decides a reviewer's step there: an issue with no pull request record, in any state, and
+// the owner's step; noImplementation is whether the issue's task has no step of the type
+// implementation (taskOfNoImplementation), where no pull request can be opened; issue names it in
+// a sentence. It is nil where the report carries what its place asks, and each refusal is a 400
+// its caller writes before anything is read further or recorded:
+//
+//   - MISSING_FIELD commit: the implementer, the merger and a role of the deployment report the
+//     commit they stand on or read, and so does every step that reports a verdict but the tester's:
+//     a step of the type review records the commit it read. In a task with no step of the type
+//     implementation the tester and the planner report theirs too, so the step after them, an
+//     owner's review step or a fresh agent of acceptance among them, has a commit to read
+//     (workflow's ownersReadCommit): the default steps and every plan with an implementer keep
+//     the rule before, so a default planner, which reports before any pull request exists, is taken
+//     with no commit.
+//   - VERDICT_ROLE_FORBIDDEN on the retro: a retro passes or fails nothing, so its report sends its
+//     commit and the rating of the plan and no verdict.
+//   - TESTER_VERDICT_REQUIRED: the tester reports pass or fail.
+//   - STEP_VERDICT_REQUIRED: a role claim.IsDeploymentRole names (a role of the deployment or of the
+//     plan, and the role acceptance) reports pass or fail, and so does a reviewer where no review
+//     on GitHub decides its step: on an issue with no pull request record, where none can exist,
+//     and in the owner's step, which no review on GitHub ends (workflow's settleRound).
+//   - VERDICT_ROLE_FORBIDDEN: any other report names no verdict.
+func stepReportRefusal(role claim.Role, retro, reviewByVerdict, noImplementation bool, verdict, commit, issue string) *intake.Refusal {
+	deploymentRole := claim.IsDeploymentRole(role)
+	verdictStep := !retro && (deploymentRole || role == claim.RoleReviewer && reviewByVerdict)
+	readsAhead := !retro && noImplementation && (role == claim.RoleTester || role == claim.RolePlanner)
+	if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole || verdictStep || readsAhead) && strings.TrimSpace(commit) == "" {
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "MISSING_FIELD", Message: "commit is required"}
+	}
+	if retro {
+		if verdict != "" {
+			return &intake.Refusal{Status: http.StatusBadRequest, Code: "VERDICT_ROLE_FORBIDDEN", Message: fmt.Sprintf(
+				"the retro of %s reports no verdict: send its commit and the rating of the plan without one; nothing was recorded", issue)}
+		}
+		return nil
+	}
+	passOrFail := verdict == "pass" || verdict == "fail"
+	switch {
+	case role == claim.RoleTester && !passOrFail:
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "TESTER_VERDICT_REQUIRED", Message: "tester verdict must be pass or fail"}
+	case verdictStep && !passOrFail:
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "STEP_VERDICT_REQUIRED", Message: fmt.Sprintf(
+			"a step of the role %s reports the verdict pass or fail; nothing was recorded", role)}
+	case role != claim.RoleTester && !verdictStep && verdict != "":
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "VERDICT_ROLE_FORBIDDEN", Message: "only a tester, a role of the deployment or of the plan, " +
+			"the role acceptance, a reviewer of an issue with no pull request, and the owner in a review step report a verdict"}
+	}
+	return nil
+}
+
+// taskOfNoImplementation says whether task, an issue's task on its plan rows steps ("" for an issue
+// with no plan rows, which walks the default steps), has no step of the type implementation: no
+// step of it opens a pull request, so every report of its steps carries the commit it stands on
+// or read (stepReportRefusal).
+func taskOfNoImplementation(task string, steps []record.PlanStep) bool {
+	return task != "" && !slices.ContainsFunc(steps, func(step record.PlanStep) bool { return step.Type == plan.TypeImplementation })
 }
 
 // completionWho is who completed, as a completion's key names it (answerCompletion): the grant's
@@ -491,11 +549,10 @@ func completionWho(grant credential.Grant) string {
 }
 
 // returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion
-// names none or names one it may. failsAStep is whether the completion fails a step (the verdict
-// fail of a tester or of a role of the deployment or of the issue's plan, the roles
-// VERDICT_ROLE_FORBIDDEN leaves a verdict to), and what names the completion in a refusal. Every
-// refusal is a 400 its caller
-// writes before anything is recorded, so the same completion sent again, corrected, is taken:
+// names none or names one it may. failsAStep is whether the completion fails a step: a report of a
+// step whose verdict is fail, which only a place whose role gives a verdict reports
+// (stepReportRefusal), and what names the completion in a refusal. Every refusal is a 400 its
+// caller writes before anything is recorded, so the same completion sent again, corrected, is taken:
 //
 //   - INVALID_RETURN_TO: returnTo below 1, which names no step of a task.
 //   - RETURN_TO_NEEDS_FAIL: a completion that fails no step names returnTo: a pass, another role's
@@ -740,8 +797,7 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // (workflow's HANDOFF_NOT_NEW). It returns false when it wrote the answer. Its mint and its read
 // count as handoffPullRequestCaller's (githubrate.WithCaller).
 func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest, eventID string) bool {
-	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
-	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
+	applied, err := intake.Applied(githubrate.WithCaller(r.Context(), handoffPullRequestCaller), s.pool, "api", []string{eventID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
@@ -750,9 +806,32 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	if applied[eventID] {
 		return true
 	}
+	opened, read, ok := s.openPullRequestRead(w, r, issue, recorded)
+	if !ok || opened == nil {
+		return ok
+	}
+	if _, err := s.apply(githubrate.WithCaller(r.Context(), handoffPullRequestCaller), "github", read, *opened); err != nil {
+		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", opened.Number)
+		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the open pull request read from GitHub; this completion changed nothing")
+		return false
+	}
+	return true
+}
+
+// openPullRequestRead is implementationPullRequest's read of GitHub, with what it found and did
+// not apply: the intake.PullRequestOpened its webhook would have carried and the id it is applied
+// under (intake.OpenedRead), nil where nothing is to be recorded (the record holds that pull
+// request open, the read failed, or none is open and a merge recorded lets the completion go on),
+// and ok false where it wrote the answer (HANDOFF_NO_PULL_REQUEST, no GitHub token source).
+// A worker's completion applies the opened fact before the completion (implementationPullRequest);
+// the owner's report carries it on its completion (intake.HandoffComplete.Opened), which the
+// workflow records in the completion's own transaction, where it takes the completion and never
+// where it refuses it (completeStep).
+func (s *server) openPullRequestRead(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest) (*intake.PullRequestOpened, string, bool) {
+	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
-		return false
+		return nil, "", false
 	}
 	branch := claim.IssueBranch(issue.Key)
 	logUnread := func(err error) {
@@ -766,7 +845,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	recordedRepo, err := ghrepo.Parse("the GitHub repository of "+issue.Key, issue.GitHubRepo)
 	if err != nil {
 		logUnread(err)
-		return true
+		return nil, "", true
 	}
 	// This read is GitHub's own, so it is minted for and addressed at the repository GitHub holds
 	// the recorded one under now (ghrepo.Renames.Serving, whose doc says why both halves are
@@ -777,7 +856,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
 		logUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
-		return true
+		return nil, "", true
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}
 	// The owner this asks under is the resolved repository's, and it has to be: the read is the
@@ -789,7 +868,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	pull, found, err := github.OpenPullRequestOn(ctx, repository.Owner(), branch)
 	if err != nil {
 		logUnread(err)
-		return true
+		return nil, "", true
 	}
 	if !found {
 		// This read is GitHub's own answer on an open pull request, so of the states that let the
@@ -797,25 +876,20 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		// record holding the pull request open is one GitHub closed or merged since the daemon last
 		// heard, and the completion waits for whichever of the two the daemon records next.
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
-			return true
+			return nil, "", true
 		}
 		message := fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
 		if recorded != nil && recorded.State == record.PullRequestClosed {
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
 		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
-		return false
+		return nil, "", false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
-		return true
+		return nil, "", true
 	}
 	fact, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
-	if _, err := s.apply(ctx, "github", read, fact); err != nil {
-		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", pull.Number)
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the open pull request read from GitHub; this completion changed nothing")
-		return false
-	}
-	return true
+	return &fact, read, true
 }
 
 // handoffPullRequestCaller is the caller kind of implementationPullRequest's GitHub calls, which
@@ -936,19 +1010,9 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	eventID := fmt.Sprintf("check:%s:%s:%d:%s", grant.Issue, check.ID(), check.Looks, req.Verdict)
-	result, err := s.apply(r.Context(), "api", eventID, intake.CheckReport{Issue: grant.Issue, Claim: grant.Claim, Look: check.Looks,
-		OpenedAt: check.OpenedAt, Verdict: req.Verdict, Summary: req.Summary, WakeAt: req.WakeAt})
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
-		return
-	}
-	if result.Duplicate {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
-			"the %s report on look %d of %s's production check was already received; this call changed nothing", req.Verdict, check.Looks, grant.Issue))
-		return
-	}
-	if result.Refusal != nil {
-		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
+	if !s.reportTaken(w, r, eventID, intake.CheckReport{Issue: grant.Issue, Claim: grant.Claim, Look: check.Looks,
+		OpenedAt: check.OpenedAt, Verdict: req.Verdict, Summary: req.Summary, WakeAt: req.WakeAt},
+		fmt.Sprintf("the %s report on look %d of %s's production check", req.Verdict, check.Looks, grant.Issue)) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
@@ -1031,10 +1095,8 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	what := fmt.Sprintf("this report of the retro after the close of %s run %d", grant.Issue, run)
-	if req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "RETRO_VERDICT_UNEXPECTED", fmt.Sprintf(
-			"%s names verdict %q, and a retro gives none: it rates the plan in planRating and planReason; send it again without the verdict, and nothing was recorded",
-			what, req.Verdict))
+	if refusal := retroVerdictRefusal(what, req.Verdict); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
 	if req.WakeAt != nil {
@@ -1042,14 +1104,7 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 			"%s names wakeAt, which belongs to the pending report of a production check's look and to nothing else; send it again without a time, and nothing was recorded", what))
 		return
 	}
-	if refusal := returnToRefusal(req, false, what); refusal != nil {
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
-	}
-	rating, refusal := planRatingOf(req)
-	if refusal == nil && rating == nil {
-		refusal = intake.PlanRatingRequired(what)
-	}
+	rating, refusal := retroRatingOf(req, what)
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -1064,22 +1119,44 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 			"%s names a handoff record, and a retro ends with none: send it again without handoffId and handoffVersion; this completion changed nothing", what))
 		return
 	}
-	result, err := s.apply(r.Context(), "api", fmt.Sprintf("retro-after-close:%s:%d", grant.Issue, run), intake.RetroReport{Issue: grant.Issue,
-		Claim: grant.Claim, Generation: run, PlanRating: *rating})
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
-		return
-	}
-	if result.Duplicate {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
-			"the report of the retro after the close of %s run %d was already received; this call changed nothing", grant.Issue, run))
-		return
-	}
-	if result.Refusal != nil {
-		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
+	if !s.reportTaken(w, r, retroAfterCloseEvent(grant.Issue, run), intake.RetroReport{Issue: grant.Issue,
+		Claim: grant.Claim, Generation: run, PlanRating: *rating},
+		fmt.Sprintf("the report of the retro after the close of %s run %d", grant.Issue, run)) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+}
+
+// retroAfterCloseEvent is the event the report of the retro after the close of key's run is
+// applied under, the worker's (retroReport) and the owner's (ownersRetroReport) alike, so a report
+// of that retro sent again by either is answered HANDOFF_ALREADY_RECORDED.
+func retroAfterCloseEvent(key string, run uint64) string {
+	return fmt.Sprintf("retro-after-close:%s:%d", key, run)
+}
+
+// retroVerdictRefusal is RETRO_VERDICT_UNEXPECTED for a report of the retro after a close (what)
+// that names a verdict, which no retro gives, and nil for one that names none.
+func retroVerdictRefusal(what, verdict string) *intake.Refusal {
+	if verdict == "" {
+		return nil
+	}
+	return &intake.Refusal{Status: http.StatusBadRequest, Code: "RETRO_VERDICT_UNEXPECTED", Message: fmt.Sprintf(
+		"%s names verdict %q, and a retro gives none: it rates the plan in planRating and planReason; send it again without the verdict, and nothing was recorded",
+		what, verdict)}
+}
+
+// retroRatingOf is the rating a report of the retro after a close (what) carries, or its refusal: a
+// returnTo, since that retro moves the issue nowhere (returnToRefusal), a rating or a reason of the
+// wrong form (planRatingOf), or no rating, which that report requires (PLAN_RATING_REQUIRED).
+func retroRatingOf(req HandoffCompleteRequest, what string) (*record.PlanRating, *intake.Refusal) {
+	if refusal := returnToRefusal(req, false, what); refusal != nil {
+		return nil, refusal
+	}
+	rating, refusal := planRatingOf(req)
+	if refusal == nil && rating == nil {
+		refusal = intake.PlanRatingRequired(what)
+	}
+	return rating, refusal
 }
 
 // retroNotOpen is why a report of the retro after the close of key's run is refused, retro being

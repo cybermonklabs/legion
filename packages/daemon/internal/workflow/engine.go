@@ -67,6 +67,12 @@ type Config struct {
 	Steps          []record.DesignStep
 	ReviewRoundCap int
 	Linger         time.Duration
+	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
+	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
+	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
+	// in an engine built without it, judges every owner whose report explains no wait silent at
+	// the fire.
+	WorkerSilence time.Duration
 	// ProductionCheckBound is how long a closed issue's production check waits for its deploy
 	// before its last look (config.Config.ProductionCheckBound, `production_check_hours`): the
 	// check's bound_at is its open plus this. Zero takes the shipped 14 days.
@@ -410,6 +416,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.booted(ctx, tx, fact)
 	case intake.CutoverMergerRepair:
 		return e.cutoverMergerRepair(ctx, tx, fact)
+	case intake.OwnersAcceptanceRepair:
+		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.CheckReport:
 		return e.checkReported(ctx, tx, fact)
 	case intake.CheckLookEnded:
@@ -1161,10 +1169,12 @@ func returnToOf(issue record.Issue, w Walk, fact intake.HandoffComplete, reporte
 	return record.TaskPlace{}, refused("RETURN_REFUSED", why).Refusal
 }
 
-// recordStepReview writes the commit a completion of a step of the type review that runs as step
-// read onto the role's phases row (record.PhaseRow.ReviewedHead), so the task of the step's next
-// run names it (namingTheReviewRound), as the reviewer's next round names the commit its own
-// review read. The row is the row of the step the completion is of (phaseRow), and the commit is
+// recordStepReview writes the commit a completion of a step of the type review read onto the
+// role's phases row (record.PhaseRow.ReviewedHead), in whatever phase the step runs as — a role's
+// step at step, the fresh agent of acceptance in accepting, a reviewer's verdict in reviewing — so
+// the task of the step's next run names it (namingTheReviewRound), as the reviewer's next round
+// names the commit its own review read. The row is the row of the step the completion is of
+// (phaseRow), and the commit is
 // written onto the agent's other rows too (shareReviewedHead), as the reviewer's review is; the
 // clear of a generation empties it with the reviewer's (record.Store.ClearGeneration). It writes
 // only where stepCommitStays gives no reason, and otherwise logs that reason: the commit stays
@@ -1217,6 +1227,67 @@ func stepCommitStays(fact intake.HandoffComplete, row record.PhaseRow) string {
 	return ""
 }
 
+// completionOf is the phase a completion of role on issue is of, and whether it is current: the
+// work of the place issue's task stands at now. For a run with plan rows it is current exactly
+// where the task runs at its place now (record.RunsAt: it runs, and issue stands in the phase that
+// place derives) and role is the role that works the place (Walk.RoleAt: a step's role, a role the
+// deployment defines at step among them, and at the retro the role of the agent that does it,
+// record.PlaceWorker); otherwise it is of the phase role left in the task (record.PhaseLeftBy: the
+// retro, for the retro's agent once the issue stands past it, whichever role it is, and
+// phase.LeftBy for every other). A run with no plan rows judges by the phase alone (phase.Of),
+// since its roles each work one phase of today's line.
+func completionOf(issue record.Issue, w Walk, role claim.Role) (phase.Phase, bool) {
+	if !w.Stored {
+		reported := phase.Of(role, issue.Phase)
+		return reported, reported == issue.Phase
+	}
+	if record.RunsAt(issue, w.State, w.Place, w.Steps) && role == w.RoleAt(w.Place) {
+		return issue.Phase, true
+	}
+	return record.PhaseLeftBy(role, issue.Phase, w.Task, w.Steps), false
+}
+
+// judgedReport is the phase fact, a completion on issue whose walk is w, is of and whether it is
+// current, or the refusal of a report of a step that is not the owner's to make or does not run.
+// A report that names a step (intake.HandoffComplete.Step, which only complete_step sets) from a
+// claim that is not the owner's is refused NOT_THE_OWNER, as the route refuses it before this
+// lock. The owner's report, a completion whose claim is the owner's (record.IsOwnerClaim), the
+// issue's own architect, from which alone the route complete_step takes a report and applies it
+// with the step it names, is judged by whether that step runs with the owner as its agent
+// (ownerStepRefusal), never by the claim the step's row names: it is current exactly where it
+// runs, read here, in the fact's own transaction, whatever the route read before it. An issue
+// whose key makes no claim token has no owner, so no claim reports as one there. Every other
+// completion is judged by completionOf: of the phase its role works where the task runs at its
+// place and the role works it (a role the deployment defines at the running step alone, and at the
+// retro the role of the retro's agent), and of the phase that role left in the task otherwise.
+func judgedReport(issue record.Issue, w Walk, fact intake.HandoffComplete) (phase.Phase, bool, *intake.Refusal) {
+	owners := record.IsOwnerClaim(issue, fact.Claim)
+	if fact.Step != 0 && !owners {
+		owner, _ := record.OwnerClaim(issue)
+		return "", false, &intake.Refusal{Status: 403, Code: "NOT_THE_OWNER", Message: record.NotTheOwner(issue.Key, owner, fact.Claim)}
+	}
+	if owners {
+		if refusal := ownerStepRefusal(issue, w, fact.Step); refusal != nil {
+			return "", false, refusal
+		}
+		return issue.Phase, true, nil
+	}
+	reported, current := completionOf(issue, w, fact.Role)
+	return reported, current, nil
+}
+
+// ownerStepRefusal is the refusal of the owner's report of step (from 1, and 0 for the retro) of
+// issue's task on w, nil where that step runs now and its agent is the owner (record.OwnerStepRuns,
+// the rule the route complete_step reads too, and the sentence it writes as well, naming where the
+// task stands and who works that place).
+func ownerStepRefusal(issue record.Issue, w Walk, step int) *intake.Refusal {
+	refusal, runs := record.OwnerStepRuns(issue, w.Task, w.Stored, w.State, step, w.Place, w.Steps)
+	if runs {
+		return nil
+	}
+	return refused("OWNER_STEP_NOT_RUNNING", refusal).Refusal
+}
+
 func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -1230,10 +1301,12 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return refused("HANDOFF_STALE_GENERATION", fmt.Sprintf("%s is on generation %d and this completion is generation %d's; the run it reports is over",
 			issue.Key, issue.Generation, fact.Generation)), nil
 	}
-	// phase.RoleFor(accepting) is the architect, which accepts with sign_off: no completion of its own
-	// moves an issue, so an architect's is refused before the phase gate would pass it.
+	// An architect's own completion moves no issue: it accepts with sign_off where the acceptance is
+	// its own, and reports a step of its own with complete_step, which the route applies as the
+	// completion of that step's role under its claim (api's complete_step), so a completion of the
+	// role architect is refused before the phase gate would pass it.
 	if fact.Role == claim.RoleArchitect {
-		return refused("ACCEPTANCE_IS_SIGN_OFF", fmt.Sprintf("the architect accepts %s with sign_off, not handoff_complete; this completion changed nothing", issue.Key)), nil
+		return refused("ACCEPTANCE_IS_SIGN_OFF", fmt.Sprintf("an architect accepts %s with sign_off where the acceptance is its own, and reports a step of its own with complete_step, not handoff_complete; this completion changed nothing", issue.Key)), nil
 	}
 	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
 	// on, so a reviewer's own request for changes starts the implementer before the reviewer's
@@ -1241,21 +1314,22 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// and the handoff it names is the report of the run of its step the move ended
 	// (reportEndedStep).
 	//
-	// reported is the phase this completion is of (phase.Of): the issue's own, or, for a role the
-	// issue has moved on without, the phase that role has left, which pastCompletion answers. At
-	// step, a completion is current only from the role of the running step (Issue.StepIsOf): two
-	// steps of roles the deployment defines both run as step, and the other's report is of a step
-	// the task has left.
+	// reported is the phase this completion is of, and current whether it is the work of the place
+	// the issue's task stands at (judgedReport): the owner's report where the step it names runs and
+	// the owner does it; else the issue's own phase, or, for a role the issue has moved on without,
+	// the phase that role has left, which pastCompletion answers.
 	//
 	// row is the role's row of the run this completion is of (Walk.completionRow), read once here
 	// and judged, written and reported on below: for a current completion the row where the task
 	// stands, and for a role that has left its phase the row of the entry it serves, so a role that
 	// stands at two steps reports the step whose run it was, whichever place the task returned to.
-	reported := phase.Of(fact.Role, issue.Phase)
-	current := reported == issue.Phase && issue.StepIsOf(fact.Role)
 	w, err := e.walk(ctx, tx, *issue)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	reported, current, notTheOwners := judgedReport(*issue, w, fact)
+	if notTheOwners != nil {
+		return intake.Result{Refusal: notTheOwners}, nil
 	}
 	rows, err := e.store.Phases(ctx, tx, fact.Issue)
 	if err != nil {
@@ -1308,8 +1382,12 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// here before the fence, as the completion route refuses it before its own where the role
 	// works the issue's phase (api's answerCompletion), since the fence's HANDOFF_STALE_ENTRY
 	// would promise it the task of an entry its claim never served.
+	// The owner's report is no completion of a claim beside the step's: it is judged by the step it
+	// names and its agent (judgedReport), so neither check of the report's claim against the row's
+	// is asked of it.
+	owners := record.IsOwnerClaim(*issue, fact.Claim)
 	served := record.ServedClaim(rows, fact.Role, fact.Entry)
-	if refusal := intake.StepsWorkerFence(issue.Key, fact.Role, fact.Claim, served, row); refusal != nil {
+	if refusal := intake.StepsWorkerFence(issue.Key, fact.Role, fact.Claim, served, row); refusal != nil && !owners {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
 	// The route judged the entry this completion is of on its own read of the role's row, before
@@ -1330,8 +1408,17 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// entry its own claim served, for EntryFence to answer, and EntryFence refuses nothing on a row
 	// that stands at entry 0. So a row that names its agent and stands at entry 0 still refuses a
 	// completion from any other claim here.
-	if refusal := intake.StepsWorkerFence(issue.Key, fact.Role, fact.Claim, "", row); refusal != nil {
+	if refusal := intake.StepsWorkerFence(issue.Key, fact.Role, fact.Claim, "", row); refusal != nil && !owners {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
+	}
+	// The owner's report of a step of its own that waits for a merge forward asked of the owner is
+	// refused while that ask is open, recording nothing and leaving the report unspent: the owner's
+	// slot holds the implement App until the ask ends, and the step is told again then
+	// (ownersStepWaits, tellWaitingStepAgain).
+	if owners && current {
+		if refusal := ownersStepWaits(*issue, w, pr, fact.Claim, string(actCompleteStep)); refusal != nil {
+			return intake.Result{Refusal: refusal, Unspent: true}, nil
+		}
 	}
 	// A completion of the phase the issue stands in that is at the head a merge forward replaced
 	// reports code the pull request no longer stands on, and one that names no head once such a
@@ -1342,7 +1429,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// completion can make again, since the review a landed merge forward asks of the reviewer is
 	// made with none (record.MergeForwardReview).
 	if current {
-		refusal, fenced, err := e.mergedForwardRefusalOf(ctx, tx, *issue, fact.Role, reported, fact.Commit, pr)
+		refusal, fenced, err := e.mergedForwardRefusalOf(ctx, tx, *issue, fact.Role, fact.Claim, reported, fact.Commit, pr)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -1372,6 +1459,35 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// nothing and leaves the fact unspent, so the same completion, corrected, applies under its key.
 	if refusal := planRatingRefusal(fact, current && issue.Phase == phase.Retro, reported); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
+	}
+	// A reviewer's verdict ends its step only where no review on GitHub decides it, which the route
+	// judged on a read it took before this lock (api's stepReportRefusal). It is judged again here,
+	// on the pull request this transaction read and before anything is written
+	// (reviewersVerdictRefusal), and its refusal leaves the fact unspent.
+	if refusal := reviewersVerdictRefusal(*issue, w, pr, fact, current); refusal != nil {
+		return intake.Result{Refusal: refusal, Unspent: true}, nil
+	}
+	// The owner's report of an implementer step of its own carries the open pull request the
+	// route read from GitHub (intake.HandoffComplete.Opened), which is recorded here, in the
+	// completion's own transaction and past every refusal above, as its webhook would record it
+	// (pullRequestOpened): a report refused because its run ended during the route's read, or after
+	// it and before this transaction, records none.
+	if fact.Opened != nil {
+		if _, err := e.pullRequestOpened(ctx, tx, *fact.Opened); err != nil {
+			return intake.Result{}, err
+		}
+		if pr, err = e.store.PullRequestRow(ctx, tx, fact.Issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	// The pass of the fresh agent of acceptance is the step's sign-off (accept), refused while an
+	// issue beneath this one is still in the workflow, as the owner's sign-off is (signOffRefusal).
+	// It is judged before anything is written, and leaves the fact unspent, so the same report
+	// applies once the issues beneath have left.
+	if current && issue.Phase == phase.Accepting && fact.Verdict == "pass" {
+		if refusal, err := e.signOffRefusal(ctx, tx, *issue, w); err != nil || refusal != nil {
+			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
+		}
 	}
 	// The round as the completion found it is what a notice is deduped against (settleRound): a
 	// round already stuck at this head before the completion was told then, and the completion
@@ -1412,22 +1528,39 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerTesterPassed, record.TaskPlace{}, row, pr, "")
 		}
 	case phase.Reviewing:
+		// A verdict ends a review step that no review on GitHub decides: the reviewer of an issue
+		// with no pull request record, and a review step the owner does, which has no round for a
+		// review to settle (reviewRound). The route takes a verdict from exactly those (api's
+		// stepReportRefusal), and a reviewer's verdict over a pull request recorded since the route
+		// read was refused above (reviewersVerdictRefusal). The step keeps the commit its completion
+		// read, as a review step of the deployment keeps it (recordStepReview), and its fail goes
+		// back to the step its returnTo names, or to the one its plan reads. A completion with no
+		// verdict leaves the round to the reviews on GitHub.
+		if fact.Verdict == "pass" || fact.Verdict == "fail" {
+			return intake.Result{}, e.endByVerdict(ctx, tx, *issue, w, row, pr, fact, returnTo, TriggerReviewRejected, func() error {
+				return e.transition(ctx, tx, *issue, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
+			})
+		}
 		_, err := e.settleRound(ctx, tx, *issue, row, pr, found, byCompletion)
 		return intake.Result{}, err
+	case phase.Accepting:
+		// A completion current at accepting is the fresh agent of acceptance's (Walk.RoleAt names
+		// that role at a step of acceptance no owner does): the architect's own is refused above
+		// (ACCEPTANCE_IS_SIGN_OFF), and the owner accepts with sign_off and request_backward_move.
+		// It ends its step by its verdict, keeping the commit it read (recordStepReview): its pass
+		// is the sign-off's own move (accept), and its fail returns the work as a review's request
+		// for changes does, to the step its returnTo names or to the one its plan reads.
+		return intake.Result{}, e.endByVerdict(ctx, tx, *issue, w, row, pr, fact, returnTo, TriggerReviewRejected, func() error {
+			return e.accept(ctx, tx, *issue, w, pr)
+		})
 	case phase.Step:
 		// A role the deployment defines reports pass or fail and writes no handoff record; its fail
 		// goes back to the step its returnTo names, or to the one its plan reads (returnTarget). A
 		// step of the type review keeps the commit its completion read first, before the move
 		// raises any entry (recordStepReview).
-		if err := e.recordStepReview(ctx, tx, w, row, fact); err != nil {
-			return intake.Result{}, err
-		}
-		switch fact.Verdict {
-		case "fail":
-			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerStepFailed, returnTo, row, pr, "")
-		case "pass":
-			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerStepPassed, record.TaskPlace{}, row, pr, "")
-		}
+		return intake.Result{}, e.endByVerdict(ctx, tx, *issue, w, row, pr, fact, returnTo, TriggerStepFailed, func() error {
+			return e.transition(ctx, tx, *issue, TriggerStepPassed, record.TaskPlace{}, row, pr, "")
+		})
 	case phase.Retro:
 		// The completion that ends the retro carries the rating its agent gave the plan, which
 		// planRatingRefusal above took on no other completion, and a plugin before the rating
@@ -1438,6 +1571,48 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, e.rateRetro(ctx, tx, *issue, *fact.PlanRating)
 	}
 	return intake.Result{}, nil
+}
+
+// endByVerdict ends the step issue stands at by the verdict of fact, a current completion of it
+// whose phases row is row, on w, the walk of the issue's run as handoff read it: the step keeps the
+// commit its completion read first, before the move raises any entry (recordStepReview); then a
+// fail returns the work by failed, to the step returnTo names or to the one its plan reads
+// (returnTarget), and a pass makes pass, the move the step's phase makes on it. A completion with
+// neither verdict moves nothing. A review step that no review on GitHub decides (the owner's, and a
+// reviewer's of an issue with no pull request record), the fresh agent of acceptance and a step of
+// a role the deployment defines all end so.
+func (e *Engine) endByVerdict(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, row record.PhaseRow, pr *record.PullRequest, fact intake.HandoffComplete,
+	returnTo record.TaskPlace, failed TriggerKind, pass func() error) error {
+	if err := e.recordStepReview(ctx, tx, w, row, fact); err != nil {
+		return err
+	}
+	switch fact.Verdict {
+	case "fail":
+		return e.transition(ctx, tx, issue, failed, returnTo, row, pr, "")
+	case "pass":
+		return pass()
+	}
+	return nil
+}
+
+// reviewersVerdictRefusal is the refusal of fact, a completion of issue on w, where it is a
+// reviewer's pass or fail of the step the task stands at in reviewing (current) and a review on
+// GitHub decides that step: a step no owner does (Walk.OwnerAt) on an issue that has a pull
+// request record, pr. The route takes a reviewer's verdict only where it read no such record
+// (api's stepReportRefusal), on a read before the fact's lock, and a verdict taken on that read
+// alone, over a record written since, would move the issue on with no review on GitHub, past
+// settleRound. It answers the route's own status and code, 400 VERDICT_ROLE_FORBIDDEN, and names
+// the pull request; handoff writes nothing and leaves the fact unspent. It is nil for every other
+// completion: one with no verdict, one of the owner's step, one of an issue with no pull request
+// record, and one of a phase the role has left, which moves nothing.
+func reviewersVerdictRefusal(issue record.Issue, w Walk, pr *record.PullRequest, fact intake.HandoffComplete, current bool) *intake.Refusal {
+	if !current || issue.Phase != phase.Reviewing || fact.Verdict != "pass" && fact.Verdict != "fail" || pr == nil || w.OwnerAt(w.Place) {
+		return nil
+	}
+	return &intake.Refusal{Status: 400, Code: "VERDICT_ROLE_FORBIDDEN", Message: fmt.Sprintf(
+		"%s has pull request %s#%d on record, so the review on GitHub decides its review step and the reviewer reports no verdict there; this completion changed nothing. "+
+			"Submit your review of the pull request on GitHub, then complete again without a verdict",
+		issue.Key, pr.Repo, pr.Number)}
 }
 
 // claimFailed holds the issue whose phase worker's claim failed — a budget ran out — and tells the
@@ -1471,10 +1646,13 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // failed claim no longer holds its role, until the child's architect runs again: the daemon starts
 // it again at the child's next phase start (start), and so do a re-admission of the tree while the
 // child stands in a phase (admit's startMidPhaseMembers), an operator's retry and the retry of an
-// architect above it through the agent door (api's retryAgent). The worker-died names the failure,
-// as a finished role's does, so the architect above it reads why the child's architect stopped; no
-// controller copy goes with it, since an architect inside the tree is left to act on it. A child
-// that left the workflow or a member of a lingering tree tells nobody, as below.
+// architect above it through the agent door (api's retryAgent). At the child's acceptance, which
+// is that architect's own step and which no phase start follows while the child waits, the daemon
+// starts it again at once, in this transaction, each time it fails (restartFailedOwner). The
+// worker-died names the failure, as a finished role's does, so the architect above it reads why the
+// child's architect stopped, and its reason says what the daemon does next; no controller copy goes
+// with it, since an architect inside the tree is left to act on it. A child that left the workflow
+// or a member of a lingering tree tells nobody, as below.
 //
 // A phase role that finished its phase stays live until its issue closes, so its claim can fail
 // while another role works the issue's phase, or while the issue waits on a person: the architect
@@ -1511,26 +1689,68 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	// An owner that failed at its acceptance is told the acceptance again at the ready of the
+	// launch that follows, whatever session that launch resumes (forgetOwnerTold).
+	if fact.Role == claim.RoleArchitect {
+		if err := e.forgetOwnerTold(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
 		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
 		if issue.Phase == phase.Done {
-			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+			// A done root whose retro after its close is its owner's keeps that owner's claim
+			// for it, so its failure starts it again and tells the controller, as at a step of its
+			// own in the workflow.
+			_, _, _, owns, err := e.ownersRetroAfterClose(ctx, tx, *issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if !owns {
+				return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+			}
+		}
+		// A root's own architect is the owner of the root's acceptance as a child's is of the
+		// child's, so its failure there starts it again at once, each time, and the controller is
+		// told each time, with the failure's cause and how it stops the owner.
+		if noStartOfItsOwn(fact) == "" {
+			restart, err := e.restartFailedOwner(ctx, tx, *issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			died.Reason += rootRestartSentence(*issue, restart)
 		}
 		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, died)
 	}
 	if fact.Role == claim.RoleArchitect {
+		// A child out of the workflow tells nobody, unless the retro after its close is its
+		// owner's, whose claim the close kept: that owner is started again and the architect
+		// above told, as at a step of its own in the workflow (restartFailedOwner).
 		if !record.InWorkflow(*issue) {
-			return intake.Result{}, nil
-		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+			if _, _, _, owns, err := e.ownersRetroAfterClose(ctx, tx, *issue); err != nil || !owns {
+				return intake.Result{}, err
+			}
+		} else if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
 		}
-		again := noStartOfItsOwn(fact)
-		if again == "" {
-			again = fmt.Sprintf("the daemon starts it again at %s's next phase start", issue.Key)
+		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
+		if again := noStartOfItsOwn(fact); again != "" {
+			failed.Reason = fmt.Sprintf("%s's own architect failed; its notices come to you until it runs again, and %s", issue.Key, again)
+			return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 		}
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact),
-			Reason: fmt.Sprintf("%s's own architect failed; its notices come to you until it runs again, and %s", issue.Key, again)})
+		restart, err := e.restartFailedOwner(ctx, tx, *issue)
+		switch {
+		case err != nil:
+			return intake.Result{}, err
+		case restart == ownerStopped:
+			// The architect above stopped the child's task at its acceptance (stop_task), which is
+			// how it stops an owner that fails at each start: a later failure starts nothing and
+			// tells nothing.
+			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
+			return intake.Result{}, nil
+		}
+		failed.Reason = childRestartReason(*issue, restart)
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 	}
 	// The failure of the role an open check records ends the look of its closed issue's production
 	// check, as its bound would, and counts it a failed look, so the next look is named a backoff
@@ -3133,7 +3353,287 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 			"%s is a claim of the %s of %s, and %s works its step: only that claim's move sends the step back; this move changed nothing",
 			fact.By, fact.Requester, issue.Key, row.Claim)).Refusal, Unspent: true}, nil
 	}
+	// An owner's step is reported and ended by the owner alone: while the issue stands at a step of
+	// its owner's that is not an acceptance (record.Issue.OwnersPlace), an architect's move back is
+	// taken from the owner's own claim (record.OwnerClaim) and refused, unspent, from any other, an
+	// architect above the issue among them, recording nothing. An architect above keeps its
+	// sign_off and request_backward_move in accepting, and stop_task.
+	if fact.Requester == claim.RoleArchitect && issue.Phase != phase.Accepting && issue.OwnersPlace() {
+		if owner, err := record.OwnerClaim(*issue); err != nil || fact.By != owner {
+			return intake.Result{Refusal: refused("BACKWARD_REFUSED", fmt.Sprintf(
+				"%s stands at a step of its owner's in %s, which only its own architect, %s, moves back; the move of %s changed nothing. "+
+					"An architect above it moves it back in accepting, or stops its task with stop_task",
+				issue.Key, issue.Phase, owner, fact.By)).Refusal, Unspent: true}, nil
+		}
+	}
+	// The owner's move of a step of its own that waits for a merge forward asked of it is refused
+	// while the ask is open (ownersStepWaits), and the commit it names is judged by the merge
+	// forwards the record holds (ownersCommitAt), each before anything is written. A worker's own
+	// move of a review step that ends by its verdict, the fresh agent of acceptance's and a reviewer's
+	// with no pull request record, records the commit it read by the same rule (reviewedCommitAt),
+	// at the head a merge forward asked in the phase the issue stands in landed (landedHere).
+	var end reviewEnd
+	switch {
+	case fact.Requester == claim.RoleArchitect:
+		owners, stop, ok := ownersEnd(*issue, w, pr, fact.By, fact.Commit, fact.Direct, fact.CommitRequired, actBackwardMove, "fail", fact.Reason)
+		if !ok {
+			return stop, nil
+		}
+		end = owners
+	case endsByWorkersVerdict(*issue, w, pr):
+		end = reviewEnd{named: fact.Commit, required: fact.CommitRequired, act: string(actBackwardMove), direct: true, worker: true}
+		commit, refusal := reviewedCommitAt(*issue, fact.Requester, pr, fact.By, fact.Commit, end, landedHere(*issue, pr))
+		if refusal != nil {
+			return intake.Result{Refusal: refusal}, nil
+		}
+		end.commit = commit
+	}
+	if refusal, err := e.recordOwnersReview(ctx, tx, *issue, w, end); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
+	}
 	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerBackward, target, row, pr, fact.Reason)
+}
+
+// reviewEnd is an end of a review step whose agent ends it by its own word, as recordOwnersReview
+// records the commit that end read: the owner's sign_off, request_backward_move or complete_step
+// at a review step of its own, and a worker's request_backward_move at a review step that ends by
+// its verdict (endsByWorkersVerdict). The zero reviewEnd is an end of no such step.
+type reviewEnd struct {
+	// commit is the commit the end records whatever its step's one source holds: the commit the
+	// owner's report by complete_step names, and, where a merge forward landed while the step ran,
+	// the commit a direct end names, or the head the pull request stands at for a caller below the
+	// contract that added `commit` (reviewedCommitAt). "" where the one source decides.
+	commit string
+	// named is the `commit` a direct sign_off or request_backward_move names, "" for none: it is
+	// recorded where the one source holds no commit, and ignored where it holds one.
+	named string
+	// required says the caller's claim records a plugin contract at or above the daemon API entry
+	// that added `commit` (intake.SignOff.CommitRequired): an end that names no commit where the
+	// one source holds none is refused OWNER_COMMIT_REQUIRED for such a caller alone, and taken
+	// from a caller below that entry, which cannot send the field, recording nothing.
+	required bool
+	// act is the call that ends the step, as a refusal names it.
+	act string
+	// direct says the end is a sign_off or a request_backward_move, whose commit is optional, and not
+	// the owner's report by complete_step, which names it wherever the step stands.
+	direct bool
+	// owner says the caller is the owner (record.OwnerClaim), which can also end its step by
+	// complete_step; an architect above signs off and moves back but reports no step of the owner's.
+	owner bool
+	// worker says the end is a worker's own move of a review step that ends by its verdict.
+	worker bool
+	// verdict and summary are the owner's report by complete_step, the pass or the fail of its
+	// acceptance, which the end writes on the step's phases row beside its commit, so a later step
+	// reads that report (reportsBefore).
+	verdict, summary string
+}
+
+// ownersEnd is the end of the owner's review step issue stands at on w that an architect's call
+// by by makes (reviewEnd), the one block of both such calls (backward, signOff): the owner's report
+// by complete_step, or, where direct, the architect's own directAct (request_backward_move,
+// sign_off), whose commit is optional. The report writes verdict and summary on the step's row
+// (reviewEnd.verdict), and a direct call names its commit there instead (reviewEnd.named). ok is
+// false where the call is refused, stop its result, which records nothing: while a merge forward
+// asked of the owner is open and the step waits for it, unspent (ownersStepWaits), and for a
+// commit the merge forwards the record holds refuse (ownersCommitAt).
+func ownersEnd(issue record.Issue, w Walk, pr *record.PullRequest, by claim.Token, commit string, direct, required bool, directAct architectAct,
+	verdict, summary string) (end reviewEnd, stop intake.Result, ok bool) {
+	act := string(actCompleteStep)
+	if direct {
+		act = string(directAct)
+	}
+	if waits := ownersStepWaits(issue, w, pr, by, act); waits != nil {
+		return reviewEnd{}, intake.Result{Refusal: waits, Unspent: true}, false
+	}
+	end = reviewEnd{required: required, act: act, direct: direct, owner: record.IsOwnerClaim(issue, by)}
+	if direct {
+		end.named = commit
+	} else {
+		end.verdict, end.summary = verdict, summary
+	}
+	recorded, refusal := ownersCommitAt(issue, w, pr, by, commit, end)
+	if refusal != nil {
+		return reviewEnd{}, intake.Result{Refusal: refusal}, false
+	}
+	end.commit = recorded
+	return end, intake.Result{}, true
+}
+
+// recordOwnersReview writes the commit an end of a review step whose agent ends it by its own word
+// read, end (reviewEnd), onto the row of that step where issue's task stands on w, the walk of its
+// run, as both the step's reviewed commit (record.PhaseRow.ReviewedHead), which the next run of
+// that step is told (namingTheReviewRound), and the commit its report carries
+// (record.PhaseRow.HandoffCommit), which the step after it reads (ownersReadCommit, accept), as a
+// review step's completion keeps the commit it read (recordStepReview). The step is one of the
+// owner's, a run with no plan rows' acceptance among them, or, for a worker's end, the fresh agent
+// of acceptance's or a reviewer's with no pull request record (endsByWorkersVerdict).
+//
+// The commit is end.commit where the caller names one that stands whatever the step's task gave
+// (the owner's report by complete_step, a landing's rule). Else it is the one source: the commit
+// the step's task gave the agent to read, the commit the nearest step before its place reported,
+// the HandoffCommit its phases row holds (ownersReadCommit), with a pull request record as with
+// none, never the pull request's head at the move, which a push after the agent read may have
+// moved. Where that source holds none, as at a review step no step holding a commit precedes, the
+// commit a direct call names (end.named) is recorded, and a call that names none is refused 409
+// OWNER_COMMIT_REQUIRED, naming the field, where the caller's contract obliges it to name one
+// (end.required), and records nothing; a call from a caller below that contract is taken, recording
+// nothing. The commit is recorded only where it is spelled as a head is (reviewround.IsHead), as a
+// review step's completion records its own (stepCommitStays): the commit is named in the tasks of
+// the step's next run and of the step after it, and a commit of another spelling names no head
+// there. Such a commit is logged and not written, and the row keeps the commit it held. The write
+// runs in the transaction of the move, before its transition, so the row still holds the commit the
+// agent read. The owner's report by complete_step also writes its verdict and its summary on the
+// row (end.verdict). A place that is no such step, and a step of another type, write nothing.
+func (e *Engine) recordOwnersReview(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, end reviewEnd) (*intake.Refusal, error) {
+	step, ok := standingStep(w, issue)
+	if !ok || !step.owner && !end.worker || step.typ != plan.TypeReview || step.place.Kind != record.PlaceStep {
+		return nil, nil
+	}
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	commit := end.commit
+	if commit == "" {
+		commit = ownersReadCommit(w, rows, step.place.Place)
+	}
+	if commit == "" {
+		commit = end.named
+	}
+	if commit == "" {
+		if end.required {
+			return emptySourceRefusal(issue, step, end), nil
+		}
+		return nil, nil
+	}
+	row := phaseRowAmong(rows, issue, w, claim.Role(step.role))
+	if reviewround.IsHead(commit) {
+		row.ReviewedHead, row.HandoffCommit = commit, commit
+	} else {
+		e.logOnCommit(ctx, "workflow: a review step's end moves no reviewed commit: its commit is not spelled as a head is", "issue", issue.Key,
+			"task", step.place.Task, "step", step.place.Place, "act", end.act, "commit", commit)
+		if end.verdict == "" {
+			return nil, nil
+		}
+	}
+	if end.verdict != "" {
+		row.Verdict, row.Summary = end.verdict, end.summary
+	}
+	return nil, e.store.PutPhase(ctx, tx, row)
+}
+
+// emptySourceRefusal is the 409 OWNER_COMMIT_REQUIRED of end, an end of step on issue that names
+// no commit where no step before it holds one (recordOwnersReview): it changed nothing, and it says
+// how each caller the step allows names the commit it read, in `commit`, and, for the owner, by
+// complete_step, and for a worker by handoff_complete with the verdict fail.
+func emptySourceRefusal(issue record.Issue, step standing, end reviewEnd) *intake.Refusal {
+	how := fmt.Sprintf("Send %s again naming in `commit` the commit you read, 40 lower-case hexadecimal characters.", end.act)
+	switch {
+	case end.worker:
+		how = fmt.Sprintf("Send %s again naming in `commit` the commit you reviewed, 40 lower-case hexadecimal characters, or end the step with handoff_complete with the verdict fail, which names its commit.", end.act)
+	case end.owner:
+		how += " As the owner you can also end the step with complete_step, which names its commit."
+	}
+	return &intake.Refusal{Status: 409, Code: "OWNER_COMMIT_REQUIRED", Message: fmt.Sprintf(
+		"%s: no step before step %d of task %s holds a commit for it to read, and this %s names no commit, so it changed nothing. %s",
+		issue.Key, step.place.Place, step.place.Task, end.act, how)}
+}
+
+// endsByWorkersVerdict says whether the step issue stands at on w is a review step whose worker
+// ends it by its own verdict, since no review on GitHub decides it: the fresh agent of acceptance
+// (Walk.RoleAt answers the role acceptance, a step `acceptance` no owner does), and the reviewer of
+// an issue with no pull request record, pr nil. Its worker's direct move records the commit it
+// read (recordOwnersReview), as its verdict's completion does (recordStepReview).
+func endsByWorkersVerdict(issue record.Issue, w Walk, pr *record.PullRequest) bool {
+	step, ok := standingStep(w, issue)
+	if !ok || step.owner || step.typ != plan.TypeReview {
+		return false
+	}
+	switch issue.RoleAt(step.at) {
+	case claim.RoleAcceptance:
+		return true
+	case claim.RoleReviewer:
+		return pr == nil
+	}
+	return false
+}
+
+// reviewedCommitAt is the commit an end of the review step issue stands at, whose role is role,
+// records as that step's reviewed commit whatever the step's one source holds (recordOwnersReview,
+// where "" records the commit the step's task gave its agent to read), or the refusal of the end,
+// which records nothing. It is the one rule of both such ends: the owner's end of a review step of
+// its own (ownersCommitAt) and a worker's own request_backward_move of a review step that ends by
+// its verdict (backward, endsByWorkersVerdict), told apart by end.worker, which the refusal's
+// words read. by is the claim that ends the step and commit the commit the end names; end is the
+// end as its caller built it before the commit is judged, whose direct, required, worker and act
+// this reads (reviewEnd); landed is the head a merge forward landed while the step ran, "" for
+// none, as the caller read it for its step (waitedLanding for the owner's, landedHere for a
+// worker's).
+//
+//   - A commit that names the head a merge forward of the record replaced is refused as every
+//     completion at a replaced head is (mergedForwardRefusal, HANDOFF_HEAD_MERGED_FORWARD), its
+//     message naming the head that merge landed and the head the pull request stands at now: the
+//     caller read code the issue no longer stands on.
+//   - Where a merge forward landed while the step ran (landed), the commit the end names is the
+//     one recorded: only the caller knows which head it read, since an end sent at the replaced
+//     head before the landing's notice reached its agent reaches the daemon after it. An end that
+//     names none is refused OWNER_COMMIT_REQUIRED where required, and taken from a caller below
+//     the field's contract, which cannot send it, recording the head the pull request stands at.
+//   - Elsewhere the report's commit is the one recorded, and a direct end records the step's one
+//     source, the commit it names only where that source holds none (recordOwnersReview,
+//     reviewEnd.named).
+func reviewedCommitAt(issue record.Issue, role claim.Role, pr *record.PullRequest, by claim.Token, commit string, end reviewEnd, landed string,
+) (string, *intake.Refusal) {
+	if commit != "" {
+		if fence, fenced := mergedForwardRefusal(issue, role, by, issue.Phase, commit, pr); fenced {
+			if end.direct {
+				fence.Act = end.act
+			}
+			return "", fence.Result().Refusal
+		}
+	}
+	switch {
+	case landed == "" && end.direct:
+		return "", nil
+	case landed == "" || commit != "":
+		return commit, nil
+	case end.direct && end.required:
+		stood, how := "waited for it", "the head you read, head "+landed+" as the daemon told you this step again."
+		if end.worker {
+			stood, how = "ran", "the head you reviewed, head "+landed+", or end the step with handoff_complete with the verdict fail."
+		}
+		return "", &intake.Refusal{Status: 409, Code: "OWNER_COMMIT_REQUIRED", Message: fmt.Sprintf(
+			"%s: a merge of %s forward landed on pull request #%d at head %s while your step of %s %s, and this %s names no commit, so it changed nothing."+
+				" Send it again naming in `commit` %s",
+			issue.Key, pr.MergeForward.Base, pr.Number, landed, issue.Phase, stood, end.act, how)}
+	}
+	return pr.HeadSHA, nil
+}
+
+// landedHere is the head a merge forward of pr asked in the phase issue stands in landed at
+// (landingOf), "" where none did: from that landing on, the step there reviews the landed head.
+func landedHere(issue record.Issue, pr *record.PullRequest) string {
+	if pr == nil || pr.MergeForward == nil || pr.MergeForward.Phase != issue.Phase {
+		return ""
+	}
+	return landingOf(pr.MergeForward.Head, pr)
+}
+
+// ownersReadCommit is the commit the task of the owner's review step at place (from 1) on w gave
+// the owner to read: the HandoffCommit of the nearest step before it whose phases row among rows
+// holds one, "" where none does.
+func ownersReadCommit(w Walk, rows []record.PhaseRow, place int) string {
+	task := ""
+	if w.Stored {
+		task = w.Task
+	}
+	for n := min(place-1, len(w.Steps)); n >= 1; n-- {
+		at := record.TaskPlace{Kind: record.PlaceStep, Position: n}
+		if row := record.PhaseRowAt(rows, claim.Role(w.Steps[n-1].Role), task, at, w.Steps); row.HandoffCommit != "" {
+			return row.HandoffCommit
+		}
+	}
+	return ""
 }
 
 // staleBackwardMove is the 409 BACKWARD_REFUSED refusal of requester's move of issue back from p,
@@ -3220,11 +3720,13 @@ const (
 	ownTreeChildMover     = "A child that runs as a tree of its own is moved by its own architect or a person."
 )
 
-// architectAct is an act a hold on an issue refuses, named as the request that makes it names it:
-// the sign-off (signOff) and the close of a root (closeRoot), which an acceptance hold refuses
+// architectAct is an architect's act, named as the request that makes it names it: the sign-off
+// (signOff) and the close of a root (closeRoot), which an acceptance hold refuses
 // (acceptanceHold.refusal), and the move back (backward, an architect's or a worker's) and the
 // owner's stop of a task (taskStopped), which a parent's wait on its children refuses with the
-// sign-off (waitingRefusal).
+// sign-off (waitingRefusal); and the owner's report of its step (complete_step), which with the
+// sign-off and the move back ends the owner's review step, as that end's refusals name it
+// (ownersEnd).
 type architectAct string
 
 const (
@@ -3232,6 +3734,7 @@ const (
 	actCloseRoot    architectAct = "close_root"
 	actBackwardMove architectAct = "request_backward_move"
 	actStopTask     architectAct = "stop_task"
+	actCompleteStep architectAct = "complete_step"
 )
 
 // holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the
@@ -3378,11 +3881,13 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 
 // signOff is the architect's acceptance of the step before it: it moves the issue from accepting
 // to the task's next step, or to retro where the acceptance is the task's last step (the default
-// steps), and starts that step's role told the report of the step the owner accepted: the handoff
-// on the phases row of that step, its role's row at that step's place (phaseRow), with the pull
-// request. An issue with no plan rows walks today's line, where that step is the review, so its
-// retro is told the review's handoff, as the approval told it before acceptance existed. Outside
-// accepting it changes nothing and says so.
+// steps), and starts that step's role told the report of the step the owner accepted (accept).
+// Outside accepting it changes nothing and says so, and so it does where the acceptance the task
+// stands at is not the owner's own step (record.Issue.OwnersPlace): a step `acceptance` with no
+// key is the fresh agent of acceptance's, which ends it by its own verdict (handoff), so a
+// sign-off there would end another agent's step before its reading arrives
+// (SIGNOFF_NOT_THE_OWNERS). An issue with no plan rows, and a step `acceptance:owner`, are the
+// owner's.
 //
 // It is refused while any issue beneath the one being accepted is still in the workflow
 // (OpenBeneath), with SIGNOFF_CHILD_IN_WORKFLOW naming them, since a parent is accepted only once
@@ -3423,38 +3928,95 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if issue.Phase != phase.Accepting {
 		return refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)), nil
 	}
-	held, err := e.acceptanceHeld(ctx, tx, *issue)
-	if err != nil {
-		return intake.Result{}, err
-	}
 	w, err := e.walk(ctx, tx, *issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if held.code != "" {
-		refusal, _ := held.refusal(actSignOff, issue.Key, heldAcceptanceBack(w))
-		return refusal, nil
+	if !issue.OwnersPlace() {
+		return refused("SIGNOFF_NOT_THE_OWNERS", record.SignOffNotTheOwners(*issue, w.Task, w.Place, w.Steps)), nil
 	}
-	accepted, err := acceptedRoleOn(*issue, w)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
-	if err != nil {
-		return intake.Result{}, err
+	if refusal, err := e.signOffRefusal(ctx, tx, *issue, w); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
 	}
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerSignOff, record.TaskPlace{}, report, pr, "")
+	// The owner's acceptance that waits for a merge forward asked of it is signed off by nothing
+	// while the ask is open (ownersStepWaits), and the commit a sign-off names is judged by the
+	// merge forwards the record holds (ownersCommitAt): a pass prepared at the head a landing
+	// replaced is refused, and after a landing the sign-off names the head it read.
+	end, stop, ok := ownersEnd(*issue, w, pr, fact.By, fact.Commit, fact.Direct, fact.CommitRequired, actSignOff, "pass", fact.Summary)
+	if !ok {
+		return stop, nil
+	}
+	if refusal, err := e.recordOwnersReview(ctx, tx, *issue, w, end); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
+	}
+	return intake.Result{}, e.accept(ctx, tx, *issue, w, pr)
 }
 
-// acceptedRoleOn is the role of the step the owner's acceptance of issue accepts on w, the walk of
-// its run: the step before the acceptance's place on the task of w, by place and never by type, so
-// the step after the sign-off reads the report the owner read. Of two acceptance steps, the place
-// is the one nearest where the task stands (record.NearestPlace). An issue with no plan rows walks
-// today's line on today's steps (todaysWalk), where the review stands before accepting.
+// signOffRefusal is why issue, standing in accepting on w, the walk of its run, is not accepted
+// now, nil where it is: the first of the three holds on its acceptance that holds it
+// (acceptanceHeld, acceptanceHolds). The owner's sign-off and the pass of the fresh agent of
+// acceptance are both judged by it (signOff, handoff), before either writes anything.
+func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (*intake.Refusal, error) {
+	held, err := e.acceptanceHeld(ctx, tx, issue)
+	if err != nil || held.code == "" {
+		return nil, err
+	}
+	refusal, _ := held.refusal(actSignOff, issue.Key, heldAcceptanceBack(w))
+	return refusal.Refusal, nil
+}
+
+// accept is the move of an accepted step, issue standing in accepting on w, the walk of its run:
+// on to the task's next step, or to the retro, told the report of the step the acceptance
+// accepted (acceptedRoleOn) with pr, the pull request its caller read (nil where it has none), and
+// told no report where no step stands before the acceptance, since none ran. The report handed on
+// to a next step names the commit the acceptance read where the acceptance's own row holds one
+// (HandoffCommit: the owner's end of its review step writes it, recordOwnersReview, and so does the
+// fresh agent's completion, handoff), in place of the commit of the step before it, with a pull
+// request record as with none, and keeps that step's record line: the step after an acceptance is
+// told the commit the acceptance read. The retro, after an acceptance that is its task's last step,
+// is told that report with the commit of the step before the acceptance, or none where that step
+// holds none: its `Handoff commit:` names only a commit of the record its `Handoff:` line names,
+// and the next run of a review step reads the acceptance's commit from the acceptance's row. The
+// owner's sign-off and the fresh agent of acceptance's pass both move by it, past signOffRefusal.
+func (e *Engine) accept(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest) error {
+	accepted, err := acceptedRoleOn(issue, w)
+	if err != nil {
+		return err
+	}
+	// onward is an acceptance with a step after it on its task; the step after the task's last one
+	// is the retro.
+	step, stands := standingStep(w, issue)
+	onward := stands && step.place.Place < len(w.Steps)
+	var report record.PhaseRow
+	if accepted != "" || onward {
+		rows, err := e.store.Phases(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if accepted != "" {
+			report = phaseRowAmong(rows, issue, w, accepted)
+		}
+		if onward {
+			if acceptance := phaseRowAmong(rows, issue, w, claim.Role(step.role)); acceptance.HandoffCommit != "" {
+				report.HandoffCommit = acceptance.HandoffCommit
+			}
+		}
+	}
+	return e.transition(ctx, tx, issue, TriggerSignOff, record.TaskPlace{}, report, pr, "")
+}
+
+// acceptedRoleOn is the role of the step the acceptance of issue accepts on w, the walk of its run,
+// the owner's or the fresh agent's: the step before the acceptance's place on the task of w, by
+// place and never by type, so the step after the acceptance reads the report the acceptance read.
+// Of two acceptance steps, the place is the one nearest where the task stands
+// (record.NearestPlace). An acceptance that is its task's first step accepts the work its task text
+// names and no step's report, so it answers "": its pass moves on with no report to hand on. An
+// issue with no plan rows walks today's line on today's steps (todaysWalk), where the review stands
+// before accepting.
 func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 	var accepting []record.TaskPlace
 	for at, p := range w.Line {
@@ -3463,8 +4025,11 @@ func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 		}
 	}
 	place, ok := record.NearestPlace(accepting, w.Place)
-	if !ok || place.Kind != record.PlaceStep || place.Position < 2 {
-		return "", fmt.Errorf("sign off %s: task %s of its line %v has no step before its acceptance", issue.Key, w.Task, w.Line)
+	if !ok || place.Kind != record.PlaceStep || place.Position < 1 || place.Position > len(w.Steps) {
+		return "", fmt.Errorf("sign off %s: task %s of its line %v stands at no step of acceptance", issue.Key, w.Task, w.Line)
+	}
+	if place.Position == 1 {
+		return "", nil
 	}
 	return claim.Role(w.Steps[place.Position-2].Role), nil
 }
@@ -3479,7 +4044,14 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// ended is the role whose step this move ends, read once before the task moves
 	// (Walk.endingRole): a role the deployment defines at step is named by its own role.
 	ended := w.endingRole(issue.Phase)
-	snapshot := Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
+	snapshot := Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr), HasPullRequest: pr != nil}
+	// The end of the retro moves by the merge's decision: whether the issue had a pull request
+	// record when its task's last step passed, for the run that pass names (retroDecision).
+	if issue.Phase == phase.Retro && trigger == TriggerRetroCompleted {
+		if snapshot.HasPullRequest, err = e.retroDecision(ctx, tx, issue, w, pr); err != nil {
+			return err
+		}
+	}
 	row, ok := w.row(issue.Phase, trigger, target, snapshot)
 	// A failed step of a task with plan rows that names no step to return to returns its work to
 	// the step its plan reads, or its task stops where no step before it can take the work
@@ -3559,9 +4131,11 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	// The fail of a step of the type review that runs as step and whose agent is not the owner
-	// counts a review round too (Walk.reviewFails).
-	if trigger == TriggerReviewRejected || trigger == TriggerStepFailed && w.reviewFails() {
+	// A review's request for changes counts a review round, and so does the fail of a step of the
+	// type review that runs as step (Walk.reviewFails), each only where the step's agent is not the
+	// owner, whose own step reviews nothing another agent wrote: the owner's fail of its review step
+	// counts none. An issue with no plan rows has no owner's review step.
+	if trigger == TriggerReviewRejected && !w.OwnerAt(w.Place) || trigger == TriggerStepFailed && w.reviewFails() {
 		if err := e.recordRound(ctx, tx, issue, w.Task, pr, open); err != nil {
 			return err
 		}
@@ -3572,6 +4146,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// awaiting_children is what follows the step, not how it ended (holdForChildren).
 	if len(open) > 0 {
 		return e.holdForChildren(ctx, tx, issue, w, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended)
+	}
+	// The pass of the task's last step stores the merge's decision on the issue, whether it moves
+	// the issue into its retro or into the hold before it, below (storeMergeDecision).
+	if passesLastStep(trigger, row.To) {
+		if err := e.storeMergeDecision(ctx, tx, issue, w, pr); err != nil {
+			return err
+		}
 	}
 	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
 	// pass or by a move back out of merging, and while any of the three holds on its acceptance
@@ -3648,7 +4229,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// phase starts (start): the phase's worker, and for accepting, whose role is the architect, a
 	// child's failed architect started again and the accepting step.
 	if mergedAlready {
-		if err := e.startStandingStep(ctx, tx, issue, w); err != nil {
+		if err := e.startStandingStep(ctx, tx, issue, w, nil); err != nil {
 			return err
 		}
 	} else if err := e.start(ctx, tx, issue, w, starting, func(at Standing) string {
@@ -3682,8 +4263,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if mergedAlready {
 		return e.closeMergedTelling(ctx, tx, issue, pr)
 	}
+	// The retro's end of a task decided as having no pull request has no merge, so its close opens
+	// no production check, whatever pull request record the issue holds at the close (leaveDecided).
 	if row.To == phase.Done {
-		return e.leave(ctx, tx, issue, "done")
+		return e.leaveDecided(ctx, tx, issue, "done", row.From == phase.Retro && !snapshot.HasPullRequest)
 	}
 	return nil
 }
@@ -4191,10 +4774,17 @@ func (e *Engine) phaseRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return record.PhaseRow{}, err
 	}
+	return phaseRowAmong(rows, issue, w, role), nil
+}
+
+// phaseRowAmong is phaseRowOn's row of role among rows, issue's phases rows as the caller read
+// them in tx, for a caller that reads the rows of more than one role, or reads them already, with
+// no write of them between (recordOwnersReview, accept).
+func phaseRowAmong(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) record.PhaseRow {
 	task, at := w.rowRead(record.StandsAt(issue))
 	row := record.PhaseRowAt(rows, role, task, at, w.Steps)
 	row.Issue, row.Role = issue.Key, role
-	return row, nil
+	return row
 }
 
 // workerClaim is the claim of the agent that works role's step of issue now, read from the issue's

@@ -64,6 +64,9 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
+	if err := e.pullRequestWritten(ctx, tx, recorded, pr); err != nil {
+		return err
+	}
 	if recorded != nil && !pullRequestNews(*recorded, pr) {
 		return nil
 	}

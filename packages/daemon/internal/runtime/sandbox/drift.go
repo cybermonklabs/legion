@@ -1013,25 +1013,52 @@ func (r *Runtime) PodLacksRole(issue string, name claim.Role) (string, bool) {
 }
 
 // SlotWaitsForCredential satisfies runtime.IssuePodRoles: the uid of the issue's pod whose
-// launcher of slot is connected and said in its hello no credential wait (launchers.credentialWaits),
-// and false; "" and true where that launcher waits, or where no launcher of the slot is connected.
-// The launchers are held by the claim of their slot (LauncherResolver), so the token of the agent
-// slot names is the key. It refuses a slot no claim token of the issue carries (claim.AgentToken),
-// and a project no token spells: no launcher serves such a slot, and an answer that it waits would
-// let a re-role into it start with no credential wait. It reads the launchers this runtime
-// accepted and makes no API call.
+// launcher of slot is connected and said in its hello no credential wait (slotLauncher), and
+// false; "" and true where that launcher waits, or where no launcher of the slot is connected. A
+// slot slotLauncher refuses is the error: an answer that it waits would let a re-role into it
+// start with no credential wait.
 func (r *Runtime) SlotWaitsForCredential(issue string, slot claim.Agent) (string, bool, error) {
-	project, err := claim.ProjectToken(r.project)
+	hello, connected, err := r.slotLauncher(issue, slot)
 	if err != nil {
 		return "", false, fmt.Errorf("the credential wait of the slot %s of %s: %w", slot, issue, err)
+	}
+	if !connected || hello.credentialWait {
+		return "", true, nil
+	}
+	return hello.podUID, false, nil
+}
+
+var _ runtime.SlotCredentialChecks = (*Runtime)(nil)
+
+// SlotChecksCredential satisfies runtime.SlotCredentialChecks: the uid of the issue's pod whose
+// launcher of slot is connected and said in its hello it answers no credential check
+// (slotLauncher), and false; "" and true where that launcher answers one, or where no launcher of
+// the slot is connected. A slot slotLauncher refuses is the error.
+func (r *Runtime) SlotChecksCredential(issue string, slot claim.Agent) (string, bool, error) {
+	hello, connected, err := r.slotLauncher(issue, slot)
+	if err != nil {
+		return "", false, fmt.Errorf("the credential check of the slot %s of %s: %w", slot, issue, err)
+	}
+	if !connected || hello.credentialCheck {
+		return "", true, nil
+	}
+	return hello.podUID, false, nil
+}
+
+// slotLauncher is what the connected launcher of slot of issue said in its hello (launchers.helloOf),
+// and false where no launcher of the slot is connected. The launchers are held by the claim of
+// their slot (LauncherResolver), so the token of the agent slot names is the key. It refuses a
+// slot no claim token of the issue carries (claim.AgentToken), and a project no token spells: no
+// launcher serves such a slot. It reads the launchers this runtime accepted and makes no API call.
+func (r *Runtime) slotLauncher(issue string, slot claim.Agent) (launcherHello, bool, error) {
+	project, err := claim.ProjectToken(r.project)
+	if err != nil {
+		return launcherHello{}, false, err
 	}
 	token, err := issuePod{}.claimToken(project, issue, slot)
 	if err != nil {
-		return "", false, fmt.Errorf("the credential wait of the slot %s of %s: %w", slot, issue, err)
+		return launcherHello{}, false, err
 	}
-	pod, waits := r.launchers.credentialWaits(token)
-	if waits {
-		return "", true, nil
-	}
-	return pod, false, nil
+	hello, connected := r.launchers.helloOf(token)
+	return hello, connected, nil
 }

@@ -968,9 +968,10 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 }
 
 // ReadClaim is the claim of token with its pending delivery, read as Claims reads each claim at a
-// daemon start (claimSelect, scanClaim), and false with no error where no row holds token: the
-// read a machine makes after a claim write the store refused, to build itself again over the row
-// the store holds (supervise.Store.ReadClaim).
+// daemon start (claimSelect, scanClaim), a retired one included, and false with no error where no
+// row holds token: the read a machine makes after a claim write the store refused, to build itself
+// again over the row the store holds (supervise.Store.ReadClaim), and the Sandbox runtime's read of
+// the one claim whose slot it writes (sandbox.Store.ReadClaim).
 func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	c, found, err := s.claimWhere(ctx, "c.token = $1", string(token))
 	if err != nil {

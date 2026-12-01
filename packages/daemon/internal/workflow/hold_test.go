@@ -1001,11 +1001,12 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 	t.Parallel()
 	const root = "LEGION-208"
 	for _, tc := range []struct {
-		name  string
-		key   string
-		at    phase.Phase
-		child bool
-		want  []record.OutboxPayload
+		name     string
+		key      string
+		at       phase.Phase
+		child    bool
+		failures int
+		want     []record.OutboxPayload
 	}{
 		{
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
@@ -1017,7 +1018,21 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 		{
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
-				Reason: "LEGION-209's own architect failed; its notices come to you until it runs again, and the daemon starts it again at LEGION-209's next phase start"}},
+				Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
+					"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"}},
+		},
+		{
+			// The second failure finds the start the first queued still queued, and its notice says
+			// how to stop the owner as the first's does.
+			name: "a child's sub-architect that fails again while its start is queued", key: "LEGION-209", at: phase.Accepting, child: true, failures: 2,
+			want: []record.OutboxPayload{
+				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
+					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
+						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
+				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
+					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: a start of it is queued already, and its notices come to you until it runs again. " +
+						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1035,9 +1050,11 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 					Parent: &parent, Project: "LEGION", Title: "child", Phase: tc.at, Generation: 1, Status: "needs_review", Rank: "V"})
 			}
 
-			if _, err := intake.ApplyFact(ctx, pool, "supervise", "architect-failed", intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-				t.Fatalf("ApplyFact the architect's failed claim: %v", err)
+			for n := 0; n < max(tc.failures, 1); n++ {
+				if _, err := intake.ApplyFact(ctx, pool, "supervise", "architect-failed-"+strconv.Itoa(n), intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect},
+					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+					t.Fatalf("ApplyFact the architect's failed claim %d: %v", n, err)
+				}
 			}
 
 			var gotPhase phase.Phase

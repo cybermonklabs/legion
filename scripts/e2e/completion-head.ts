@@ -55,7 +55,7 @@ const report = paneHandoffReport(
 );
 
 try {
-  console.log(JSON.stringify(await report(phase as LegionPhase, role as LegionRole)));
+  console.log(JSON.stringify(await report.at(phase as LegionPhase, role as LegionRole)));
 } catch (error) {
   console.error(`completion-head: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);

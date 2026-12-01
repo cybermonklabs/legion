@@ -23,6 +23,7 @@ import {
   LegionChildRequest,
   LegionClaimRequest,
   LegionCompactResponse,
+  LegionCompleteStepRequest,
   LegionControllerCredentialResponse,
   LegionControllerGrantRequest,
   LegionControllerRegisterResponse,
@@ -271,6 +272,11 @@ const schemas: Record<string, z.ZodType> = {
   // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
   "plan-register.json": LegionPlanRegisterResponse,
   "task-stop.json": LegionEmptyResponse,
+  // The owner's report of a step of its own (the complete-step entry): the empty answer of a fact
+  // route, and the refusal of a report that lacks its task or its run.
+  "step-complete.json": LegionEmptyResponse,
+  "step-complete-missing-task.json": LegionErrorResponse,
+  "step-complete-missing-run.json": LegionErrorResponse,
   // The project pause (contract 178), each written from what the route itself answers
   // (internal/api's TestPauseRouteGoldens): the pause a pause began, the pause a resume ended
   // with how many held rows it let out, and every refusal. A blank reason is the plain refusal;
@@ -2486,6 +2492,31 @@ test("a backward move may name its issue", () => {
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, issue: "" }).success).toBeFalse();
 });
 
+// The daemon API entry 20261129201812 (review-commit): sign_off and request_backward_move take an
+// optional `commit`, the head the caller read, 40 lower-case hexadecimal characters, and a commit
+// of any other shape is refused, as the daemon refuses it (`INVALID_COMMIT`).
+test("sign_off and request_backward_move take an optional commit spelled as a head", () => {
+  const head = "c0ffee".padEnd(40, "0");
+  const malformed = ["", head.slice(1), head.toUpperCase(), `${head}0`, "g".repeat(40), 40];
+  const move = {
+    grantId: "grant-208",
+    to: "implementing",
+    reason: "the proof is thin",
+    issue: "LEGION-208",
+  };
+  expect(LegionPhaseBackwardRequest.safeParse(move).success).toBeTrue();
+  expect(LegionPhaseBackwardRequest.safeParse({ ...move, commit: head }).success).toBeTrue();
+  for (const commit of malformed) {
+    expect(LegionPhaseBackwardRequest.safeParse({ ...move, commit }).success).toBeFalse();
+  }
+  const signOff = { grantId: "grant-208", issue: "LEGION-208" };
+  expect(LegionSignOffRequest.safeParse(signOff).success).toBeTrue();
+  expect(LegionSignOffRequest.safeParse({ ...signOff, commit: head }).success).toBeTrue();
+  for (const commit of malformed) {
+    expect(LegionSignOffRequest.safeParse({ ...signOff, commit }).success).toBeFalse();
+  }
+});
+
 // Check c4: every schema the module exports whose name does not end in `Response` is a body the
 // plugin sends or a part of one, and each refuses a body carrying a key it does not name — at its
 // own level and at every object below it. The roster is derived from the module's exports, so a
@@ -2637,6 +2668,19 @@ test("every request the plugin sends parses and names its required fields", () =
     ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
     [
+      "step complete",
+      LegionCompleteStepRequest,
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        step: 1,
+        task: "a",
+        run: 1,
+        summary: "The suite passes.",
+        verdict: "pass",
+      },
+    ],
+    [
       "root close",
       LegionRootCloseRequest,
       { grantId: "grant-208", issue: "LEGION-208", reason: "no change" },
@@ -2689,6 +2733,81 @@ test("every request the plugin sends parses and names its required fields", () =
     expect(
       schema.safeParse(missing).success,
       `${name} refuses a missing required field`
+    ).toBeFalse();
+  }
+});
+
+// The owner's report names its grant, its issue, the step by its place, the run by its task and its
+// count of starts as the step's owner-step notice names them, and its summary, each required; step
+// 0 is the retro, which reports the rating of the plan and no verdict, and run 0 a run the upgrade
+// opened with no count, a place or a run below 0 names nothing, and what the report adds is a
+// completion's, under its rules: the verdict pass or fail, returnTo with a fail alone, the rating of
+// the plan with its reason, and the commit as GitHub spells a head, 40 lower-case hexadecimal
+// characters.
+test("the owner's report of its step names its grant, issue, step, task, run and summary", () => {
+  const report = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    step: 2,
+    task: "a",
+    run: 2,
+    summary: "A requirement is unmet.",
+    verdict: "fail",
+    commit: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    returnTo: 1,
+  };
+  expect(LegionCompleteStepRequest.safeParse(report).success).toBeTrue();
+  for (const fields of [
+    ["grantId"],
+    ["issue"],
+    ["step"],
+    ["task"],
+    ["run"],
+    ["task", "run"],
+    ["summary"],
+  ]) {
+    const missing: Record<string, unknown> = { ...report };
+    for (const field of fields) delete missing[field];
+    expect(
+      LegionCompleteStepRequest.safeParse(missing).success,
+      `${fields.join(" and ")} is required`
+    ).toBeFalse();
+  }
+  const uncounted = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    step: 5,
+    task: "default",
+    run: 0,
+    summary: "It does what the issue asks.",
+    verdict: "pass",
+    commit: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  };
+  expect(LegionCompleteStepRequest.safeParse(uncounted).success).toBeTrue();
+  const retro = {
+    ...report,
+    step: 0,
+    verdict: undefined,
+    returnTo: undefined,
+    planRating: 4,
+    planReason: "The steps fit the work.",
+  };
+  expect(LegionCompleteStepRequest.safeParse(retro).success).toBeTrue();
+  for (const refused of [
+    { ...report, step: -1 },
+    { ...report, step: 1.5 },
+    { ...report, run: -1 },
+    { ...report, task: "" },
+    { ...report, verdict: "pending" },
+    { ...report, verdict: "pass" },
+    { ...uncounted, planRating: 4 },
+    { ...report, commit: "4b825dc642cb" },
+    { ...report, commit: "4B825DC642CB6EB9A060E54BF8D69288FBEE4904" },
+    { ...report, commit: "" },
+  ]) {
+    expect(
+      LegionCompleteStepRequest.safeParse(refused).success,
+      JSON.stringify(refused)
     ).toBeFalse();
   }
 });
@@ -3700,7 +3819,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand eight entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand nine entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the roles of a deployment's, entry
@@ -3715,9 +3834,10 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // issue without its `otherClaims` (`withoutStrandedTokens`, `withoutClaimTokens`); the start-wait
   // token's, entry 20261126055536's (`startWaitTokenContract`), which serves each issue's
   // `startWaitsForPod` as the roles of its starts (`withoutStartWaitTokens`), a list the band of
-  // the deployment roles' entry already leaves off; and the claim-left entry's
+  // the deployment roles' entry already leaves off; the claim-left entry's
   // (dispatch://INFRA-3144), entry 20261127202231's, which serves each issue without its
-  // `claimLeft` (`withoutClaimLeft`).
+  // `claimLeft` (`withoutClaimLeft`); and the place-role entry's, entry 20261129092257's
+  // (`placeRoleContract`), which serves each issue without its `placeRole` (`withoutPlaceRole`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -3770,8 +3890,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
       // added (the daemon's `withoutResolvedPriority`), a caller below the repository correction's
-      // entry without the four it added, and a caller below the claim-left entry without its
-      // `claimLeft` (the daemon's `withoutClaimLeft`).
+      // entry without the four it added, a caller below the claim-left entry without its
+      // `claimLeft` (the daemon's `withoutClaimLeft`), and a caller below the place-role entry
+      // without its `placeRole` (the daemon's `withoutPlaceRole`).
       const {
         podHold: _podHold,
         priority: _priority,
@@ -3782,6 +3903,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangePending: _repoChangePending,
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
+        placeRole: _placeRole,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };

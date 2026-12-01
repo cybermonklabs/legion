@@ -174,6 +174,13 @@ func (t Token) IssueKey() (string, bool) {
 	return strings.ToUpper(match[2]) + "-" + match[3], true
 }
 
+// IsArchitect says whether t is the claim of an issue's architect: a claim of an issue's agent
+// (Cut) whose agent is the architect, the one agent of an issue the role architect names.
+func (t Token) IsArchitect() bool {
+	_, agent, ok := t.Cut()
+	return ok && agent == Agent(RoleArchitect)
+}
+
 // agentMatch is t's match of agentToken, its groups by their numbers there, and nil for a token
 // that does not match or that ends in the controller's name, the tokens Cut and IssueKey refuse.
 func (t Token) agentMatch() []string {

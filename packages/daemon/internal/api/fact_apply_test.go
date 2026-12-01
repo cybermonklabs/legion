@@ -186,6 +186,21 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return r.h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
 			}}}
 		}},
+		"POST /legion/v1/steps/complete": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
+			// The owner's report of its own tester step ends the step whose run it is the agent of,
+			// naming the task and the run the fixture started, and the commit it tested: `tester:owner`
+			// holds no step of the type implementation, so the report carries its commit
+			// (stepReportRefusal's MISSING_FIELD otherwise).
+			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
+			seedOwnerPlan(t, r.h, "LEGION-208", "tester:owner", stepAt(1))
+			owner := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
+			r.runs(t, "LEGION-208", record.StepPlace{Task: "a", Kind: "step", Place: 1}, owner.token)
+			written := owner.writeHandoff("test", 1)
+			return []agentRequest{{owner.token, func() *httptest.ResponseRecorder {
+				return completeStep(r.h, map[string]any{"grantId": owner.grant(t), "issue": "LEGION-208", "step": 1, "task": "a", "run": 1,
+					"summary": "tests pass", "verdict": "pass", "handoffId": written, "handoffVersion": 1, "commit": headSHA})
+			}}}
+		}},
 		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/phase/retry": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			// A failure of the architect's claim holds an issue in accepting, whose role is the

@@ -1343,6 +1343,23 @@ type HandoffComplete struct {
 	// reviewed commit. 0 where the claim serves no entry, which is judged by neither and moves no
 	// commit.
 	Entry int64
+	// Step is the place the owner reports on the owner's report of a step or a retro of its own
+	// (api's complete_step), which names it: the step's place, from 1, and 0 for the owner's retro.
+	// The workflow takes such a report only from the owner (record.OwnerClaim, NOT_THE_OWNER) and
+	// only while the issue's task stands at that place and its agent there is the owner, read in the
+	// fact's own transaction (OWNER_STEP_NOT_RUNNING). It is 0 on a worker's completion too, which
+	// names no place: a report of the owner's claim is judged as the owner's whatever its Step
+	// (workflow's judgedReport), and a report of another claim that names a step is refused
+	// NOT_THE_OWNER.
+	Step int
+	// Opened is the open pull request the route read from GitHub for the owner's report of an
+	// implementer step of its own (api's openPullRequestRead), as its webhook would have
+	// carried it (OpenedRead), where the record did not hold it open; nil otherwise, on every
+	// worker's completion, and on a fact recorded before the owner's report carried it. The
+	// workflow records it in the completion's own transaction, where it takes the completion and
+	// never where it refuses it, so a report refused because its run ended during the read, or after
+	// it, records no pull request.
+	Opened *PullRequestOpened
 }
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
@@ -1381,6 +1398,29 @@ type BackwardMove struct {
 	// that stands (record.Store.OpenStep), which a worker's turn behind its entry can match. 0 for
 	// the architect's move and for a claim that serves no entry, which nothing of an entry judges.
 	PhaseEntry int64
+	// Commit is the commit the owner's review read, on the owner's fail of its acceptance by
+	// complete_step (api's ownersAcceptance), which names it: the workflow records it as the
+	// step's reviewed commit, which the step's next run is told (workflow's recordOwnersReview).
+	// On the architect's own request_backward_move (Direct), and on a phase worker's, it is the
+	// optional `commit` the call names, 40 lower-case hexadecimal characters as the route checks
+	// it, "" for none: the workflow records it where no step before the step that moves back holds
+	// a commit for it to read, or where a merge forward landed while that step ran, at an owner's
+	// review step and at a review step a worker ends by its verdict (the fresh agent of
+	// acceptance, a reviewer with no pull request record).
+	Commit string
+	// Direct says the move is the architect's own request_backward_move (api's phaseBackward), not
+	// the owner's report by complete_step: its Commit is read only where the step's own source holds
+	// no commit or where its step waited for a merge forward that landed (workflow's
+	// ownersCommitAt), and any commit it names is held to the heads the record's merge forwards
+	// replaced. false on a phase worker's move and on the owner's report, whose Commit is read
+	// wherever its step stands.
+	Direct bool
+	// CommitRequired says the caller's claim records a plugin contract at or above the daemon API
+	// entry that added `commit` (api's reviewCommitContract), so a move that names no commit where
+	// its review step's own source holds none, or where it waited for a merge forward that landed,
+	// is refused OWNER_COMMIT_REQUIRED; a caller below it cannot send the field, and its move is
+	// taken as the release before took it.
+	CommitRequired bool
 }
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
@@ -1440,15 +1480,27 @@ type RestartPhase struct {
 
 func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 
-// SignOff records the architect's post-production-check approval: the claim of the architect, and
-// the issue's generation and the run of the step it stood in (record.Store.OpenStep, the run of
-// accepting) as the route read them (api's signOff), which the workflow judges again under the
-// fact lock (ArchitectRequest, EnteredRequest).
+// SignOff records the owner's acceptance in accepting (`sign_off`, or the owner's pass of its
+// acceptance by complete_step): the claim of the architect, and the issue's generation and the run
+// of the step it stood in (record.Store.OpenStep, the run of accepting) as the route read them
+// (api's signOff, or the run the owner's report named, api's ownersAcceptance), which the workflow
+// judges again under the fact lock (ArchitectRequest, EnteredRequest). Commit is the commit the
+// owner's review read, which the owner's report names, and the optional `commit` sign_off names
+// ("" for none). Direct and CommitRequired are BackwardMove's, for sign_off (api's signOff): its
+// Commit is recorded where no step before the acceptance holds a commit for it to read, or where
+// the acceptance waited for a merge forward that landed, and a caller on the contract that added
+// the field names one there (workflow's ownersCommitAt, recordOwnersReview). Summary is the owner's
+// report's summary, which the workflow writes on the acceptance's phases row with the verdict pass
+// beside its commit, so a later step reads that report (workflow's reportsBefore); "" on sign_off.
 type SignOff struct {
-	Issue      string
-	By         claim.Token
-	Generation uint64
-	Entry      record.StepEntry
+	Issue          string
+	By             claim.Token
+	Generation     uint64
+	Entry          record.StepEntry
+	Commit         string
+	Direct         bool
+	CommitRequired bool
+	Summary        string
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
@@ -2060,6 +2112,17 @@ func (DaemonBooted) namedIssue() (string, bool) { return "", false }
 type CutoverMergerRepair struct{}
 
 func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
+
+// OwnersAcceptanceRepair is the repair, at each boot after its DaemonBooted, of the owners'
+// acceptances that a release before this one left with no owner at work: an acceptance whose open
+// run that release started under the architect above the issue, and an owner whose claim failed at
+// its acceptance with no start of it queued, since that release told the architect above and
+// started nothing (workflow's ownersAcceptanceRepair). It is never decoded from an event. The
+// daemon applies it under an id of the boot (`owners-acceptance-repair:<project>:<boot>`) and
+// retries it until it lands; a second apply finds nothing more to repair.
+type OwnersAcceptanceRepair struct{}
+
+func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 
 // CheckReport is the checking role's report on one look of its closed issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),

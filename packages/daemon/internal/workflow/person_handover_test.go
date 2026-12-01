@@ -530,3 +530,46 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 		})
 	}
 }
+
+// A person's approval of a parked root's spec hands nothing back to Legion where the root carries
+// no label legion. A rollback of the release whose owner does a step of any role takes that label
+// off each issue it parks (docs/kubernetes.md, "Park each issue whose plan the release before
+// refuses"), so that an approval processed after the label came off does not admit the root again
+// under the release before, which runs this same path: it hands a parked root over on a person's
+// approval only while the root carries the label. A root closed as done keeps its label, since
+// Dispatch refuses a label edit on a closed issue, and its approval hands nothing over either,
+// since done is no parked status. Each row is the root recorded as the rollback leaves it, its tree
+// lingering: the approval queues no todo write and leaves the root's record at its generation,
+// phase and status.
+func TestAnApprovalOfAParkedRootWithoutItsLabelHandsNothingOver(t *testing.T) {
+	t.Parallel()
+	unlabelledRoot := lingeringRoot("backlog")
+	unlabelledRoot.HandedOver = false
+	unlabelled := parkedRootView("backlog")
+	unlabelled.Labels, unlabelled.HandedOver = nil, false
+	for _, tc := range []struct {
+		name string
+		root record.Issue
+		view *dispatch.Issue
+	}{
+		{"a root at backlog whose label was taken off", unlabelledRoot, unlabelled},
+		{"a root closed as done that keeps its label", lingeringRoot("done"), parkedRootView("done")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedIssue(t, pool, tc.root)
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+
+			apply("approval", approvalOf(askPerson, tc.view))
+
+			if writes := statusWrites(t, pool, "LEGION-208"); len(writes) != 0 {
+				t.Fatalf("status writes = %#v, want none: the approval hands the root over", writes)
+			}
+			if got := storedIssue(t, pool, "LEGION-208"); got.Generation != tc.root.Generation || got.Phase != tc.root.Phase || got.Status != tc.root.Status {
+				t.Fatalf("the root stands at generation %d, %s, %s after the approval, want it as it stood: generation %d, %s, %s",
+					got.Generation, got.Phase, got.Status, tc.root.Generation, tc.root.Phase, tc.root.Status)
+			}
+		})
+	}
+}

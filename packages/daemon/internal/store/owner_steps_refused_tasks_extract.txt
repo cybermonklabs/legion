@@ -1,0 +1,162 @@
+# A copy of the four statements docs/kubernetes.md gives under "Rolling back the release whose
+# owner does a step of any role", in its part "Park each issue whose plan the release before
+# refuses, before its image is pinned": the content of the fenced block that holds `-- 4. The
+# check, on this release's database: each line that still holds the rollback, with the clauses
+# that select it.`, in the guide's own bytes and none of the prose around it. No migration header
+# carries that block, since no migration of the release before parks an issue, so the guide is
+# where an operator reads it and this file is its copy. Its statements, in their order: the list
+# of each task the release before refuses, one line for each reason; the acts, a move to backlog
+# or the label legion taken off, children first; the unpublished count, run on Dispatch's
+# database; and the check, with the clauses that select each line it prints.
+#
+# This package's owner_steps_refused_tasks_test.go runs the list, the acts and the check over the
+# plans of two projects, and the unpublished count over a fake of Dispatch's events;
+# packages/envoy/internal/dispatch/outbox's
+# TestTheRollbacksUnpublishedCountReadsOnlyWhatTheOutboxPublishes runs the unpublished count over
+# Dispatch's own store; and packages/daemon/internal/textcheck's
+# TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock holds this copy to the guide's fenced block.
+# The tests that run it read no text outside their packages, so an edit to the guide alone starts
+# the text-check run rather than every Go lane. So this file is changed only when that block
+# changes, in the same commit as the guide.
+#
+# The lines that open with # are this header, the one blank line under them ends it, and every
+# line after that blank line is the block's own bytes, to the end of the file.
+
+-- 1. The list, on this release's database: each task the release before refuses, one line for each reason.
+with listed as (
+  select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, v.given_at, v.given_by, v.earlier_givers,
+    (select min(s.position) from plan_steps s where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task) and s.role = 'implementer') as implementer_at
+  from plan_tasks t
+  join issue_plans v on (v.issue, v.generation) = (t.issue, t.generation)
+    and v.version = (select max(n.version) from issue_plans n where (n.issue, n.generation) = (t.issue, t.generation))
+  where split_part(t.issue, '-', 1) = '<PROJECT>'
+    and (t.state <> 'done' or v.source = 'owner')
+), reasons as (
+  select issue, generation, task, null::integer as step, 'no step implementer' as reason from listed where implementer_at is null
+  union all
+  select l.issue, l.generation, l.task, s.position, r.reason
+  from listed l
+  join plan_steps s on (s.issue, s.generation, s.task) = (l.issue, l.generation, l.task)
+  cross join lateral (values
+    (s.agent_key = 'owner' and s.role <> 'acceptance', s.role || ':owner, the key owner on a role but acceptance'),
+    (s.role = 'acceptance' and s.agent_key = '', 'acceptance with no key'),
+    (s.role = 'acceptance' and s.agent_key not in ('', 'owner'), 'acceptance:' || s.agent_key || ', a key on acceptance but owner'),
+    (s.role in ('tester', 'reviewer', 'acceptance') and s.position < coalesce(l.implementer_at, s.position + 1), s.role || ' with no step implementer before it'),
+    (s.role <> 'implementer' and s.type = 'implementation' and s.position > l.implementer_at, s.role || ' of the type implementation after the step implementer')
+  ) as r (hit, reason)
+  where r.hit
+)
+select l.issue, l.task, l.state,
+  case l.running_kind when '' then 'none' when 'step' then 'step ' || l.position else l.running_kind end as place,
+  coalesce(i.phase, 'not recorded') as phase, coalesce(i.status, '') as status, r.step, r.reason,
+  l.generation, i.generation as own_generation, l.given_at, l.given_by, l.earlier_givers,
+  coalesce((select string_agg(e.plan, ' ' order by e.experiment) from experiment_assignments e where e.issue_key = l.issue and e.plan <> ''), '') as experiment_plan
+from reasons r
+join listed l on (l.issue, l.generation, l.task) = (r.issue, r.generation, r.task)
+left join issues i on i.key = l.issue
+order by l.issue, l.generation, l.task, r.step nulls first, r.reason;
+
+-- 2. The acts, on this release's database: each move to backlog and each label taken off, children first.
+with recursive listed as (
+  select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, v.given_at, v.given_by, v.earlier_givers,
+    (select min(s.position) from plan_steps s where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task) and s.role = 'implementer') as implementer_at
+  from plan_tasks t
+  join issue_plans v on (v.issue, v.generation) = (t.issue, t.generation)
+    and v.version = (select max(n.version) from issue_plans n where (n.issue, n.generation) = (t.issue, t.generation))
+  where split_part(t.issue, '-', 1) = '<PROJECT>'
+    and (t.state <> 'done' or v.source = 'owner')
+), reasons as (
+  select issue, generation, task, null::integer as step, 'no step implementer' as reason from listed where implementer_at is null
+  union all
+  select l.issue, l.generation, l.task, s.position, r.reason
+  from listed l
+  join plan_steps s on (s.issue, s.generation, s.task) = (l.issue, l.generation, l.task)
+  cross join lateral (values
+    (s.agent_key = 'owner' and s.role <> 'acceptance', s.role || ':owner, the key owner on a role but acceptance'),
+    (s.role = 'acceptance' and s.agent_key = '', 'acceptance with no key'),
+    (s.role = 'acceptance' and s.agent_key not in ('', 'owner'), 'acceptance:' || s.agent_key || ', a key on acceptance but owner'),
+    (s.role in ('tester', 'reviewer', 'acceptance') and s.position < coalesce(l.implementer_at, s.position + 1), s.role || ' with no step implementer before it'),
+    (s.role <> 'implementer' and s.type = 'implementation' and s.position > l.implementer_at, s.role || ' of the type implementation after the step implementer')
+  ) as r (hit, reason)
+  where r.hit
+), reads as (
+  select d.key, d.status, d.label, d.parent from jsonb_to_recordset('<DISPATCH_READS>'::jsonb) as d (key text, status text, label boolean, parent text)
+), beneath (key, depth) as (
+  select distinct issue, 0 from reasons
+  union
+  select d.key, b.depth + 1 from beneath b join reads d on d.parent = b.key
+)
+select row_number() over (order by max(b.depth) desc, b.key, x.position) as seq, b.key as issue, x.act
+from beneath b
+join reads d on d.key = b.key
+cross join lateral (values
+  (1, 'move to backlog', d.status not in ('triage', 'backlog', 'icebox', 'done')),
+  (2, 'take the label legion off', d.label and d.status <> 'done' and (d.status not in ('triage', 'backlog', 'icebox', 'done') or b.key in (select issue from reasons)))
+) as x (position, act, due)
+where split_part(b.key, '-', 1) = '<PROJECT>' and x.due
+group by b.key, x.position, x.act
+order by seq;
+
+-- 3. The unpublished count, on Dispatch's database: the project's events that wait to be published.
+select count(*) as unpublished
+from events e
+where e.published_at is null
+  and (e.payload ->> 'pending') is distinct from 'true'
+  and (split_part(e.issue_key, '-', 1) = '<PROJECT>'
+    or e.artifact_id in (select a.id from artifacts a where a.project_key = '<PROJECT>' and a.issue_key is null and a.slug = 'merge-holds-md'));
+
+-- 4. The check, on this release's database: each line that still holds the rollback, with the clauses that select it.
+with listed as (
+  select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, v.given_at, v.given_by, v.earlier_givers,
+    (select min(s.position) from plan_steps s where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task) and s.role = 'implementer') as implementer_at
+  from plan_tasks t
+  join issue_plans v on (v.issue, v.generation) = (t.issue, t.generation)
+    and v.version = (select max(n.version) from issue_plans n where (n.issue, n.generation) = (t.issue, t.generation))
+  where split_part(t.issue, '-', 1) = '<PROJECT>'
+    and (t.state <> 'done' or v.source = 'owner')
+), reasons as (
+  select issue, generation, task, null::integer as step, 'no step implementer' as reason from listed where implementer_at is null
+  union all
+  select l.issue, l.generation, l.task, s.position, r.reason
+  from listed l
+  join plan_steps s on (s.issue, s.generation, s.task) = (l.issue, l.generation, l.task)
+  cross join lateral (values
+    (s.agent_key = 'owner' and s.role <> 'acceptance', s.role || ':owner, the key owner on a role but acceptance'),
+    (s.role = 'acceptance' and s.agent_key = '', 'acceptance with no key'),
+    (s.role = 'acceptance' and s.agent_key not in ('', 'owner'), 'acceptance:' || s.agent_key || ', a key on acceptance but owner'),
+    (s.role in ('tester', 'reviewer', 'acceptance') and s.position < coalesce(l.implementer_at, s.position + 1), s.role || ' with no step implementer before it'),
+    (s.role <> 'implementer' and s.type = 'implementation' and s.position > l.implementer_at, s.role || ' of the type implementation after the step implementer')
+  ) as r (hit, reason)
+  where r.hit
+), reads as (
+  select d.key, d.status, d.label, d.parent from jsonb_to_recordset('<DISPATCH_READS>'::jsonb) as d (key text, status text, label boolean, parent text)
+), intake as (
+  select (p.unpublished > 0 or p.num_pending > 0 or p.num_ack_pending > 0 or p.give_ups > 0 or p.store <> 'none') as pending
+  from jsonb_to_record('<INTAKE_PENDING>'::jsonb) as p (unpublished integer, num_pending integer, num_ack_pending integer, give_ups integer, store text)
+), retros as (
+  select o.issue, o.generation from run_retros o
+  where split_part(o.issue, '-', 1) = '<PROJECT>' and o.opened_at is not null and o.ended_at is null
+), lines as (
+  select r.issue, r.generation, r.task, r.step, r.reason, true as listed from reasons r
+  union all
+  select o.issue, o.generation, null, null, null, false from retros o where o.issue not in (select issue from reasons)
+  union all
+  select null, null, null, null, null, false where not exists (select 1 from reasons)
+), judged as (
+  select l.issue, l.generation, l.task, l.step, l.reason, array_remove(array[
+    case when l.listed and i.status not in ('triage', 'backlog', 'icebox', 'done') and i.phase <> 'done' then 'in_workflow' end,
+    case when l.listed and i.status not in ('triage', 'backlog', 'icebox', 'done') then 'record_status' end,
+    case when l.listed and d.status not in ('triage', 'backlog', 'icebox', 'done') then 'status' end,
+    case when l.listed and d.label and d.status <> 'done' then 'label' end,
+    case when l.listed and d.key is null then 'missing_key' end,
+    case when l.issue in (select issue from retros) then 'open_retro' end,
+    case when l.listed and exists (select 1 from outbox w where w.kind = 'dispatch_status' and w.issue = l.issue) then 'queued_write' end,
+    case when (select pending from intake) then 'intake_pending' end
+  ], null) as selected_by
+  from lines l
+  left join issues i on i.key = l.issue
+  left join reads d on d.key = l.issue
+)
+select issue, generation, task, step, reason, selected_by from judged
+where cardinality(selected_by) > 0
+order by issue nulls last, generation, task, step nulls first, reason;

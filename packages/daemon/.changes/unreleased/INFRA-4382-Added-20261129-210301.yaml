@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+    Daemon API contract entry 20261129201812 (review-commit): `POST /legion/v1/signoff` and
+    `POST /legion/v1/phase/backward` take an optional `commit`, the head the caller read, 40
+    lower-case hexadecimal characters; any other shape answers `400 INVALID_COMMIT`. Where the
+    owner's review step or acceptance waited for a merge forward that landed, the owner's own
+    `sign_off` or `request_backward_move` records the commit it names as the step's reviewed
+    commit, which the step's next run names (`Last reviewed commit:`). There, a commit that names
+    the head the merge replaced answers `409 HANDOFF_HEAD_MERGED_FORWARD`, naming the landed head,
+    and a call that names no commit answers `409 OWNER_COMMIT_REQUIRED` from a claim whose plugin
+    contract is at or above the entry; the same call from an older claim is taken and records the
+    pull request's head. While a merge forward asked of the owner is open, the owner's
+    `complete_step`, `sign_off` and `request_backward_move` of a step of its own told before the ask
+    answer `409 OWNER_STEP_WAITS_FOR_MERGE_FORWARD`. None of these refusals records anything.
+time: 2026-11-29T21:03:01Z
+custom:
+    Issue: INFRA-4382

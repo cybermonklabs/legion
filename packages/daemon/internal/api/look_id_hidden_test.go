@@ -656,6 +656,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/phase/backward":               {notRead: "moves an issue backward to an earlier phase and answers an empty object or refusal"},
 		"POST /legion/v1/phase/retry":                  {notRead: "retries a held phase and answers an empty object or refusal"},
 		"POST /legion/v1/signoff":                      {notRead: "records an architect's sign-off and answers an empty object or refusal"},
+		"POST /legion/v1/steps/complete":               {notRead: "records the owner's report of a step of its own and answers an empty object or refusal"},
 		"POST /legion/v1/roots/close":                  {notRead: "closes a root issue and answers an empty object or refusal"},
 		"POST /legion/v1/children/park":                {notRead: "removed route that always refuses with a static message"},
 		"POST /legion/v1/children/rerun":               {notRead: "re-enters a done child issue and answers an empty object or refusal"},

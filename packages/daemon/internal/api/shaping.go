@@ -2384,6 +2384,17 @@ func withoutClaimLeft(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
+// withoutPlaceRole is the issue as a caller below placeRoleContract reads it: with no `placeRole`,
+// the one key that entry added. A plugin of an older release reads an issue as a strict object and
+// refuses the whole state over a key it does not know. The key is `omitempty`, so "" takes it off,
+// and the band reports a move only for an issue that carries it. Issue is a value, so the state the
+// source answered is left as it was.
+func withoutPlaceRole(issue Issue) (Issue, bool) {
+	moved := issue.PlaceRole != ""
+	issue.PlaceRole = ""
+	return issue, moved
+}
+
 // withoutResumePauses is records with no resume carrying `pause`, the one key pauseContract added
 // to the release records. The key is `omitempty` and absent from a wake no pause held, so records
 // whose resumes carry none are returned as they are, with no copy made. Otherwise the resumes are

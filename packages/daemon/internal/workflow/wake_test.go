@@ -737,7 +737,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 
 // R5: an architect gets no backstop. OpenRoleAt is OpenRoleOf of an issue at a phase whose running
 // step's role is given. It is the role whose live worker claim has a phase reminder and whose
-// claim a release or pause's stop may arm a backstop for (OpenWorker), which each then asks
+// claim a release or pause's stop may arm a backstop for (BackstopTargetAt), which each then asks
 // getsBackstop about (internal/daemon). It answers none for a phase the architect works and none
 // for a phase no role works, and at step the running step's role. Admitted and accepting are the
 // two the architect works (phase.RoleFor); a settlement of an issue in accepting wakes the
@@ -1114,5 +1114,81 @@ func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
 				t.Fatalf("a role message to the implementer was queued = %t, want %t (role messages to %v)", told, tc.told, roleMessageTokens(t, rig.pool))
 			}
 		})
+	}
+}
+
+// newOwnerWakeRig is the rig with LEGION-208 at step 1 of `implementer:owner tester`, the owner's
+// own step, which the gate's opening started, and the owner's released claim serving no run. It
+// answers the rig and the owner's claim.
+func newOwnerWakeRig(t *testing.T) (wakeRig, claim.Token) {
+	t.Helper()
+	rig := newWakeRig(t)
+	owner := wakeToken(t, claim.RoleArchitect)
+	setWakeIssuePhase(t, rig.pool, phase.Admitted)
+	seedTreeLifecycle(t, rig.pool, "LEGION-208")
+	seedStepsPlan(t, rig.pool, "LEGION-208", wakeIssueGeneration, "implementer:owner", "tester")
+	move(t, rig.pool, rig.engine, "LEGION-208", TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	if _, err := rig.pool.Exec(context.Background(), `update claims set serving_generation = 0 where token = $1`, string(owner)); err != nil {
+		t.Fatalf("leave the owner's claim serving no run: %v", err)
+	}
+	return rig, owner
+}
+
+// At the owner's own place, a step of the key owner is the owner's work, so a settlement on the
+// head of the issue's pull request wakes the owner's released claim, the issue's own architect,
+// with the settlement's task, as it wakes a released worker at a worker's step. That claim serves
+// no run here, as a child's architect started with no task serves none: an architect is told its
+// steps by notices, which no delivery of a run carries, and the owner is the issue's by rule
+// whatever run its claim served last. The woken owner is told no role message of the settlement
+// that woke it. The control is a wake that reads the worker of the open phase alone (OpenRoleOf),
+// which names none at the owner's place and so wakes nobody.
+func TestASettlementWakesTheReleasedOwnerAtItsOwnStep(t *testing.T) {
+	t.Parallel()
+	rig, owner := newOwnerWakeRig(t)
+	assertWalksAt(t, rig.pool, rig.engine, "LEGION-208", phase.Implementing, stepPlace(1))
+
+	rig.apply("settled", settlement("head1", "build"))
+
+	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeChecks, "head1", "build")
+	if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 1 || starts[0].Claim != owner {
+		t.Fatalf("the settlement's starts = %+v, want the one wake naming the owner's claim %s", starts, owner)
+	}
+	if told := roleMessageTokens(t, rig.pool); slices.Contains(told, string(owner)) {
+		t.Fatalf("the settlement's role messages = %v, want none to the owner %s: its wake task names the settlement", told, owner)
+	}
+}
+
+// At the owner's own place, the backstop a release arms for the owner at its own step
+// (internal/daemon's armBackstops) brings the owner back when it comes due, for a step that waits
+// on something no CI settlement reports, a deploy say. Once the first owner-step of the open run
+// is published (gone from the outbox) and none is queued, the backstop of the role architect wakes
+// the owner's released claim (record.OwnerClaim), whatever run its claim served last, with the
+// backstop's task, and tells the owner its step again through the one writer of the notice
+// (tellOwner): exactly one owner-step of that run, its task the task the step's start told it,
+// line for line.
+//
+// The control is a fire that wakes the owner and tells it nothing: no owner-step is queued.
+func TestTheBackstopWakesTheReleasedOwnerAtItsOwnStep(t *testing.T) {
+	t.Parallel()
+	rig, owner := newOwnerWakeRig(t)
+	first := noticesOf(t, rig.pool, "LEGION-208", record.OwnerStepNotice)
+	if len(first) != 1 {
+		t.Fatalf("the gate's opening told %+v, want one owner-step", first)
+	}
+	if _, err := rig.pool.Exec(context.Background(), `delete from outbox where kind = 'notice' and issue = 'LEGION-208'`); err != nil {
+		t.Fatalf("publish the first owner-step: %v", err)
+	}
+	rig.apply("backstop", armBackstop(t, rig.pool, owner, claim.RoleArchitect, wakeAt.Add(-time.Minute)))
+
+	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeBackstop)
+	if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 1 || starts[0].Claim != owner {
+		t.Fatalf("the backstop's starts = %+v, want the one wake naming the owner's claim %s", starts, owner)
+	}
+	told := noticesOf(t, rig.pool, "LEGION-208", record.OwnerStepNotice)
+	if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != *first[0].OwnerStep {
+		t.Fatalf("the backstop told %+v, want exactly one owner-step of the open run %+v", told, first[0].OwnerStep)
+	}
+	if told[0].Reason != first[0].Reason {
+		t.Fatalf("the backstop's owner-step holds %q, want the task the step's start told, line for line: %q", told[0].Reason, first[0].Reason)
 	}
 }

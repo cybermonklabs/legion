@@ -39,11 +39,12 @@ type FreshSessionResponse struct {
 	//
 	// It is absent wherever the claim came back started, or with its start under way, and
 	// holding whatever it owes, and wherever no phase restart was due — a claim that still owes
-	// a task, and an architect, work no phase start. `read_state` shows how a start under way
-	// ended. The answer carries the sentence because the state records none of it: a reader of
-	// the claim sees the state it is in, and nothing of what this request asked for and did not
-	// get. A caller below claimStartContract reads the second and third as the daemon answered
-	// them before (answersAsBefore).
+	// a task, and an architect at no place of its own as its issue's owner (a step or a retro it
+	// does itself), whose work no phase restart hands it. `read_state` shows how a start under
+	// way ended. The answer carries the sentence because the state records none of it: a reader
+	// of the claim sees the state it is in, and nothing of what this request asked for and did
+	// not get. A caller below claimStartContract reads the second and third as the daemon
+	// answered them before (answersAsBefore).
 	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
 }
 
@@ -481,16 +482,19 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	// restart the start of a stopped claim runs (restartWorkedPhase): the resume above starts
 	// the agent and nothing more, so without it a tester waiting on CI, or a worker an idle
 	// release suspended, comes back in a new session with nothing to do. A claim that still
-	// owes a task keeps it — the resume sends that one — and an architect is never started
-	// through a phase at all. The daemon's own delivery of a relaunch's record is no task it
-	// owes (supervise.HoldsTask), so a claim holding that alone is read as owing nothing, and
-	// the phase's task takes its place (supervise's queue). Nor is a task of news of the approved
-	// design alone (supervise.HoldsWork): the phase's task is restarted beside it, and waits behind
-	// it until a turn has taken it. Nor is the task of a production check look whose look no longer
-	// holds (owesTask): a tester or implementer whose issue runs again can come back holding only
-	// that task, which its send drops, so its phase is restarted as for a claim holding nothing.
-	// A phase's task that waits for the issue's admission slot is named, since the claim runs and
-	// the work does not reach it until then (slotWait.runs).
+	// owes a task keeps it — the resume sends that one. An architect's phase is restarted only
+	// where it is its issue's owner at a place of its own (ownersOwnPlace: a step it does, its
+	// acceptance among them, or its retro). That restart starts no run. It tells the architect its
+	// step again in one more owner-step, where none of the step's open run is still queued. The
+	// daemon's own delivery of a relaunch's record is no task it owes (supervise.HoldsTask), so a
+	// claim holding that alone is read as owing nothing, and the phase's task takes its place
+	// (supervise's queue). Nor is a task of news of the approved design alone (supervise.HoldsWork):
+	// the phase's task is restarted beside it, and waits behind it until a turn has taken it. Nor is
+	// the task of a production check look whose look no longer holds (owesTask): a tester or
+	// implementer whose issue runs again can come back holding only that task, which its send drops,
+	// so its phase is restarted as for a claim holding nothing. A phase's task that waits for the
+	// issue's admission slot is named, since the claim runs and the work does not reach it until then
+	// (slotWait.runs).
 	status = http.StatusOK
 	if underWay {
 		status = http.StatusAccepted

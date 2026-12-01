@@ -244,11 +244,14 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 // — and tells it to carry that phase on: the run whose handoff began the phase is over, and a start
 // with no task leaves the resumed agent holding its old transcript with nothing asked of it.
 //
-// A child in accepting waits on the architect that owns it, here the tree's, which the promotion
-// starts, so no task is queued for it; its branch row is, because every member past admitted gets
-// one. No child here holds a claim row, the durable record that a role has run, so no role of any
-// of them is brought back by a task-less start — and such a start, which these effects leave out,
-// would not be counted here anyway.
+// A child in accepting with no plan rows stands at its owner's step, the default steps'
+// acceptance:owner, whose agent is its own architect (record.OwnerClaim): the promotion starts no
+// worker of it, and its start of the member's step (workflow's StartStepRecord) tells the owner the
+// step as every start of an owner's step does, with one owner-step of the acceptance's run that
+// carries the phase's resume task. Its branch row is queued too, because every member past admitted
+// gets one. No child here holds a claim row, the durable record that a role has run, so no role of
+// any of them is brought back by a task-less start — and such a start, which these effects leave
+// out, would not be counted here anyway.
 //
 // The testing child's start waits for its issue's admission slot and the retro child's does not:
 // retro keeps no slot (record.KeepsSlot), so the mark the start carries is the phase the start
@@ -285,6 +288,9 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 			Claim: keyedToken(t, "LEGION-211", "implementer"), Generation: 1, Phase: phase.Retro,
 			Task: "Working copy: branch legion/LEGION-211.\nContinue retro child. Issue: LEGION-211. Phase: retro. Resume the existing phase work.", Entry: 1, ResumeTask: true}},
 		{kind: record.OutboxKindIssueBranch, issue: "LEGION-212", payload: record.IssueBranch{Generation: 1}},
+		{kind: record.OutboxKindNotice, issue: "LEGION-212", payload: record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleAcceptance, Phase: phase.Accepting,
+			Reason:    "Working copy: branch legion/LEGION-212.\nContinue accepting child. Issue: LEGION-212. Phase: accepting. Resume the existing phase work.",
+			OwnerStep: &record.NoticeStep{Task: "default", Kind: record.PlaceStep, Place: 5, Starts: 1}}},
 	})
 }
 

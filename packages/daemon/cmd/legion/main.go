@@ -1509,7 +1509,10 @@ type entryBehind struct {
 // dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, which
 // phase.RoleFor names the architect's phase, is named for nothing. At step the role is the one
 // that runs the issue's step, which the state names (api.Issue.StepRole) and no phase does, and
-// so is the role of an issue held from step, which carries no number as every held issue does. An
+// so is the role of an issue held from step, which carries no number as every held issue does.
+// Where the state names who works the issue's place (api.Issue.PlaceRole), that role is read: at
+// a step the owner does it is the architect, whose own claim the step's entry is not, so such an
+// issue is named for nothing. An
 // issue whose current phase names no role at all carries neither number and is never named for
 // them: the projection writes them only where a role works the issue's phase, and that is the role
 // this reads back for the line.
@@ -1520,6 +1523,9 @@ func entriesBehind(issues map[string]api.Issue) []entryBehind {
 		role := phase.RoleFor(issue.Phase)
 		if issue.Phase == phase.Step || issue.Phase == phase.Held && issue.HeldFrom == string(phase.Step) {
 			role = legionclaim.Role(issue.StepRole)
+		}
+		if issue.PlaceRole != "" {
+			role = legionclaim.Role(issue.PlaceRole)
 		}
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
 			if len(issue.ArchitectStalls) == 0 {

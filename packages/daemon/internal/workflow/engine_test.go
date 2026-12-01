@@ -304,7 +304,8 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		}
 		return gotPhase == string(phase.Accepting) && status == "needs_review"
 	})
-	assertOutboxKinds(t, pool, []string{"notice"})
+	// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 	mu.Lock()
 	defer mu.Unlock()
 	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
@@ -606,10 +607,14 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func() intake.Fact {
 				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
 			},
-			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice"},
+			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,
+			// The issue has its pull request, so the end of its retro moves it to merging
+			// (retroDecision).
+			setup: func(t *testing.T, pool *pgxpool.Pool) { putPullRequest(t, pool, "LEGION-208", record.PullRequestOpen) },
 			fact: func() intake.Fact {
 				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "claim", Commit: "retro"}
 			},

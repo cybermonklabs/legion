@@ -41,6 +41,7 @@ func TestEveryRoleComposesItsKindsCommonPart(t *testing.T) {
 		claim.RoleTester:      false,
 		claim.RoleReviewer:    false,
 		claim.RoleMerger:      false,
+		claim.RoleAcceptance:  false,
 	}
 	// row is one composition of the inventory: its name, whether it is an owner's prompt, and the
 	// call that composes it.

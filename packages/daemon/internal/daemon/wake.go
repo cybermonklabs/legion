@@ -90,8 +90,11 @@ func (w *workflowRuntime) listenerLive(ctx context.Context) bool {
 }
 
 // tickWakes fires the backstops that came due and warns about the resumes that are stuck, on the
-// daemon's own period. It runs only where release runs: with no idle period and no store there is
-// no released pod to wake and no resume to measure.
+// daemon's own period (wakeTick). It runs only where release runs: with no idle period and no
+// store there is no released pod to wake and no resume to measure. Its first tick after the boot
+// also arms the backstop of each owner that a release before released at its acceptance with none
+// (armMissedOwnerBackstops). The repair of the owners' acceptances runs at the boot, where release
+// runs and where it does not (runBooted).
 func (w *workflowRuntime) tickWakes(ctx context.Context) {
 	if w.idlePeriod <= 0 || w.idleStore == nil {
 		return
@@ -102,16 +105,27 @@ func (w *workflowRuntime) tickWakes(ctx context.Context) {
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	first := true
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			now := w.clockNow().UTC()
-			w.fireDueBackstops(ctx, now)
-			w.warnStuckResumes(ctx, now)
+			w.wakeTick(ctx, w.clockNow().UTC(), first)
+			first = false
 		}
 	}
+}
+
+// wakeTick is one tick of tickWakes at now: on the first tick after the boot, the arm of the
+// backstops a release before left out (armMissedOwnerBackstops), then the backstops that came due
+// and the resumes that are stuck.
+func (w *workflowRuntime) wakeTick(ctx context.Context, now time.Time, first bool) {
+	if first {
+		w.armMissedOwnerBackstops(ctx, now)
+	}
+	w.fireDueBackstops(ctx, now)
+	w.warnStuckResumes(ctx, now)
 }
 
 // fireDueBackstops applies one PodBackstopDue fact per backstop of the project due at or before
@@ -617,17 +631,21 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 		"issue", issue, "role", role, "detail", detail)
 }
 
-// armBackstops arms the backstop of a release that completed: backstop_minutes from now, for the
-// worker of the pod's open phase, the claim the record gives the step of the open phase's role
-// (workflow.OpenWorker, read in a transaction of its own; workflow.OpenRoleOf, which at step is
-// the role of the running step, read with the issue), where that claim stands released and gets
-// one (getsBackstop, told that phase and that role). Two claims of one issue can hold one role
-// (record.WorkerClaim), and a claim of the role that works no step gets none. An architect gets
-// none — nothing of its own is due, and a sub-architect woken for nothing would hold a pod open for
-// the backstop period — and neither does an issue whose phase no role works. The row records now as
-// its arm time, the instant its due time is computed from: the backstop of an issue the daemon
-// records as waiting on another issue is measured from it (workflow.WaitSilenceBound,
-// fireDueBackstops).
+// armBackstops arms the backstop of a release that completed: backstop_minutes from now, for one
+// released claim the workflow names (workflow.BackstopTargetAt, read in a transaction of its own):
+// at the owner's own place (record.Issue.OwnersPlace: a step of the key owner of any role, the
+// owner's retro, or an acceptance the owner does) the owner, the issue's own architect
+// (armOwnerBackstop), which may wait there on something no CI settlement reports, armed whatever
+// run it served last; at any other place the worker of the pod's open phase, the claim the record
+// gives the step of the open phase's role (workflow.OpenRoleOf, which at step is the role of the
+// running step, read with the issue, and record.WorkerClaim), where that claim stands released and
+// gets one (getsBackstop, told that phase and that role). Two claims of one issue can hold one
+// role (record.WorkerClaim), and a claim of the role that works no step gets none. An architect
+// off its own place gets none — nothing of its own is due, and a sub-architect woken for nothing
+// would hold a pod open for the backstop period — and neither does an issue whose phase no role
+// works. The row records now as its arm time, the instant its due time is computed from: the
+// backstop of an issue the daemon records as waiting on another issue is measured from it
+// (workflow.WaitSilenceBound, fireDueBackstops).
 //
 // A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of
@@ -667,18 +685,28 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	if r.backstop <= 0 {
 		return nil
 	}
+	var role claim.Role
 	var worker claim.Token
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		worker, err = workflow.OpenWorker(ctx, r.records, tx, r.project, issue)
+		if role, worker, err = workflow.BackstopTargetAt(ctx, r.records, tx, r.project, issue); err != nil || role != "" {
+			return err
+		}
+		// An issue out of the workflow, whose phase no role works, keeps the owner's claim for the
+		// retro after its close where the owner does it, and that claim gets the owner's backstop.
+		if worker, err = workflow.RetroBackstopTarget(ctx, r.records, tx, issue); err == nil && worker != "" {
+			role = claim.RoleArchitect
+		}
 		return err
 	}); err != nil {
-		return fmt.Errorf("the open phase's worker of %s: %w", issue.Key, err)
+		return fmt.Errorf("the claim a backstop of %s is armed for: %w", issue.Key, err)
 	}
-	if worker == "" {
+	if role == "" || worker == "" {
 		return nil
 	}
-	role := workflow.OpenRoleOf(issue)
+	if role == claim.RoleArchitect {
+		return r.armOwnerBackstop(ctx, issue.Key, worker)
+	}
 	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue.Key)
 	if err != nil {
 		return err
@@ -710,19 +738,9 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 				"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
 			return nil
 		}
-		if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue.Key, worker); err != nil || open {
-			if open {
-				r.log.Info("wake: the release of an issue's pod arms no backstop: a wake is already bringing its open phase's role back",
-					"issue", issue.Key, "role", role)
-			}
-			return err
-		}
-		armed := r.now().UTC()
-		due := armed.Add(r.backstop)
-		r.log.Info("wake: the release of an issue's pod arms its open phase's backstop",
-			"issue", issue.Key, "role", role, "claim", worker, "due", due.Format(time.RFC3339))
-		return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue.Key,
-			Claim: worker, Role: role, ArmedAt: armed, DueAt: due})
+		return r.armReleasedBackstop(ctx, issue.Key, worker, role,
+			"wake: the release of an issue's pod arms no backstop: a wake is already bringing its open phase's role back",
+			"wake: the release of an issue's pod arms its open phase's backstop")
 	}
 	return nil
 }
@@ -873,7 +891,8 @@ func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, st
 // backstop alone: another claim of the pod, of another role or of the same one, may be waiting on
 // a deploy with nothing but its own backstop to bring it back. An issue's close and a tree's
 // close name no claim (forgetIdleRelease), and drop every backstop of the issue, since the issue's
-// work is over. The claim's own suspension source is re-stamped by the machine (supervise's
+// work is over, but the owner's where its retro after the close is open (keptRetroOwner). The
+// claim's own suspension source is re-stamped by the machine (supervise's
 // suspendedAgain), which is what takes it out of every released-claim read; this drops what is
 // left behind in the record.
 //
@@ -898,8 +917,19 @@ func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.
 // issue's work, which is the one event of every caller, so a change to the idle release here must
 // keep the delete of the disks' record. A linger and a park keep both, because their issue comes
 // back. A runner with no tree store does nothing, as takeOverRelease says.
+//
+// The work of an issue whose retro after its close is its owner's is not over for that owner, whose
+// claim the close kept for the retro (workflow's spareRetroAgent): the backstop of that claim stays,
+// so the release of its pod before or after the close still brings it back to the retro, and every
+// other backstop of the issue goes (keptRetroOwner).
 func (r *outbox) forgetIdleRelease(ctx context.Context, issue string) {
-	r.takeOverRelease(ctx, issue, "")
+	if kept := r.keptRetroOwner(ctx, issue); kept != "" && r.trees != nil {
+		if err := r.trees.CancelPodBackstopsBut(ctx, r.project, issue, kept); err != nil {
+			r.log.Warn("wake: could not forget the wakes of a pod another path took over", "issue", issue, "kept", kept, "error", err)
+		}
+	} else {
+		r.takeOverRelease(ctx, issue, "")
+	}
 	if r.trees == nil {
 		return
 	}

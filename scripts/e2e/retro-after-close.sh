@@ -2,15 +2,18 @@
 # The live proof that when an issue Legion started closes and its last run had no retro, Legion
 # runs that retro after the close, in the way it runs a production check after a merge, and that
 # the retro of an open issue whose pull request merged sends its findings to the root architect
-# the same way (INFRA-5602, A1 and A2).
+# the same way, including the owner's case: a retro its owner does is told the owner as an
+# owner-step.
 #
-# The proof runs twenty-one steps against one booted Go daemon (`legion start`'s `run`) over a real
+# The proof runs twenty-two steps against one booted Go daemon (`legion start`'s `run`) over a real
 # PostgreSQL and a native `nats-server`, with `liveDispatch` (the whole-daemon proofs' Dispatch
 # stand-in), `noticeListener` and, for the findings of steps 11 and 12, the real Envoy listener
 # (`cmd/listener`) running beside it on the proof's broker. The daemon boots with four roots: T,
 # whose children the steps close, and R2, R3 and R4, which steps 12, 13 and 23 close. The steps
 # run in this order, each with its number (the plan has no steps 15 and 16; steps 19 to 23 are the
-# tester's live probes of the fixes of review rounds 1 to 4):
+# tester's live probes of the fixes of review rounds 1 to 4; step 24 proves that a retro its owner
+# does is told to the owner as an owner-step and reported with complete_step, whose failure leaves
+# its retro open so step 21 then fails behind it):
 #   1. grandchild-closed: C's architect closes started grandchild G -> one retro task to G's
 #      retro agent holding every R2 clause and naming T's architect (not C's), completed with a
 #      plan rating; G stays done.
@@ -39,6 +42,12 @@
 #  19. todo-drops-held-task: another child closed done while its implementer runs a turn of its
 #      own (the retro's task waits on the claim), then set back to todo (row ends stopped) -> once
 #      its turn ends the agent gets no retro task.
+#  24. owners-retro-after-close: another child, whose owner's plan `tester` T's architect gave
+#      before the daemon recorded it (no step of the type implementation, so the child's own
+#      architect, its owner, does its retro), started in testing and closed done before its retro
+#      -> exactly one owner-step of the retro (step 0, task a, its run's count of starts) to the
+#      owner, no claim launched, no implementer, no worker's start task, the owner's claim kept;
+#      the owner's complete_step of step 0 with a plan rating taken 200; the child stays done.
 #  20. member-left-open: another child closed done -> one retro task, its retro left open past
 #      T's close for step 21.
 #  11. root-closed: once all children close, T starts its own first phase and a person closes T ->

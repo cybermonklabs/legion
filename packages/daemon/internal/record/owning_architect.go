@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,6 +14,50 @@ import (
 // (OwningIssue). It fails when that issue's key, or project, makes no claim token.
 func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) (claim.Token, error) {
 	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs), claim.RoleArchitect)
+}
+
+// OwnerClaim is the claim of the owner of issue's acceptance by rule: the architect of issue
+// itself, whatever architect runs now. The start record of the acceptance names it, and the
+// notice owner-step reaches it and no architect above it (the daemon's noticeArchitect), so a
+// child's acceptance waits for the child's own architect while that claim does not hold its role.
+// An architect above keeps sign_off and request_backward_move on the issue in accepting.
+func OwnerClaim(issue Issue) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", fmt.Errorf("the owner of %s: %w", issue.Key, err)
+	}
+	token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return "", fmt.Errorf("the owner of %s: %w", issue.Key, err)
+	}
+	return token, nil
+}
+
+// IsOwnerClaim says whether token is the claim of the owner of issue's task (OwnerClaim): the one
+// test of the owner's claim. It is false for an issue whose key or project makes no claim token,
+// which has no owner's claim; OwnerClaim never answers "" without an error, so an empty token is
+// never the owner's.
+func IsOwnerClaim(issue Issue, token claim.Token) bool {
+	owner, err := OwnerClaim(issue)
+	return err == nil && owner == token
+}
+
+// OwnersOpenRetro is the open retro after issue's close (Store.OpenRetroOfIssue) where its agent,
+// the claim the close kept for it, is the owner of issue's task (OwnerClaim), read in tx: nil where
+// issue has no open retro after its close or another claim does it. err is the read's, or
+// OwnerClaim's for an issue whose key or project makes no claim token. It is the one rule of the
+// owner's open retro after the close, which the daemon's ActsAs reads the plan rows of that
+// retro's run by (internal/daemon's ownersRetroSteps).
+func OwnersOpenRetro(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (*RunRetro, error) {
+	open, err := store.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil || open == nil {
+		return nil, err
+	}
+	owner, err := OwnerClaim(issue)
+	if err != nil || open.Agent != owner {
+		return nil, err
+	}
+	return open, nil
 }
 
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts

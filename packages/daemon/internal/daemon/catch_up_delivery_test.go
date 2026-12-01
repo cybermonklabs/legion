@@ -41,7 +41,9 @@ func newCatchUpDelivery(t *testing.T) *catchUpDelivery {
 	publisher := &hookPublisher{}
 	return &catchUpDelivery{pool: pool, records: records, publisher: publisher, now: now,
 		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-			supervisor: sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: func() time.Time { return now }}}
+			supervisor: sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: func() time.Time { return now },
+			engine: workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+				Clock: func() time.Time { return now }}, quietLogger())}}
 }
 
 // write runs one write against the record between the queueing and the delivery.

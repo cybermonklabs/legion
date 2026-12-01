@@ -1021,6 +1021,83 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			}
 		}})
 	}
+	// The retro after a close names the agent record.PlaceWorker names on the run that owes it.
+	// Where that agent is the owner, the close tells it the retro as one owner-step and keeps its
+	// claim, and the owner's rated report, the fact complete_step builds from that owner-step's
+	// fields, is taken on the done issue. Each row runs a plan the daemon takes, `tester` or
+	// `implementer:x reviewer implementer:y`, and gives it before the run's first step as
+	// register_plan's fact records it, through the store's plan writer (planned, whose file says why
+	// not through the route).
+	for _, child := range []bool{true, false} {
+		tree := "a root"
+		if child {
+			tree = "a child"
+		}
+		rows = append(rows,
+			row{"the owner's retro of the plan tester, " + tree + " closed before its retro", func(t *testing.T) {
+				r := newRetroRig(t)
+				key, run := r.planned(t, child, "tester")
+				mark := r.mark(t)
+				r.closeOf(t, key)
+				assertOwnersRetroAfterClose(t, r, key, run, 1, mark)
+				assertOwnersReportTaken(t, r, key, run)
+			}},
+			row{"the owner's retro of the plan tester told by an owner-step still queued, " + tree + " closed in it", func(t *testing.T) {
+				r := newRetroRig(t)
+				key, run := r.planned(t, child, "tester")
+				seedPhase(t, r.pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim", HandoffCommit: stepHead, Verdict: "pass",
+					StepTask: "a", StepPlace: 1})
+				move(t, r.pool, r.engine, key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+				issueStandsIn(t, r.pool, key, phase.Retro)
+				if queued := ownerStepsSince(t, r, key, 0); len(queued) != 1 || queued[0].Phase != phase.Retro {
+					t.Fatalf("the owner-steps of %s in its retro = %+v, want the one its move into the retro queued", key, queued)
+				}
+				mark := r.mark(t)
+				r.closeOf(t, key)
+				assertOwnersRetroAfterClose(t, r, key, run, 1, mark)
+				assertOwnersReportTaken(t, r, key, run)
+			}},
+		)
+	}
+	rows = append(rows,
+		row{"two agents of one role, implementer:x reviewer implementer:y, a child closed before its retro", func(t *testing.T) {
+			r := newRetroRig(t)
+			key, run := r.planned(t, true, "implementer:x", "reviewer", "implementer:y")
+			y := placeWorkerClaim(t, r, key, run, retroOfTask)
+			if x := placeWorkerClaim(t, r, key, run, stepPlace(1)); x == y {
+				t.Fatalf("x and y of %s are one claim %s: this case proves nothing", key, x)
+			}
+			mark := r.mark(t)
+			r.closeOf(t, key)
+			start := assertOneRetroStart(t, r.pool, key, run, mark)
+			if start.Claim != y || start.Agent != "key:y" {
+				t.Fatalf("the start of %s's retro after its close names the claim %s, agent %s; want y's claim %s, the one record.PlaceWorker names", key,
+					start.Claim, start.Agent, y)
+			}
+			for _, request := range supervisesSince(t, r.pool, key, mark) {
+				if request.Claim == y && request.Op != "start" {
+					t.Fatalf("the close of %s queued %+v for y's claim, want it kept for the retro", key, request)
+				}
+			}
+			if row, found := runRetroOf(t, r.pool, key, run); !found || !row.open() || row.agent != string(y) {
+				t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open by y's claim %s", key, run, row, found, y)
+			}
+		}},
+		row{"a child closed at generation 4, its plan implementer tester registered and not started, while generation 3's plan tester owes its retro", func(t *testing.T) {
+			r := newRetroRig(t)
+			key, run := r.planned(t, true, "tester")
+			r.person(t, key, "backlog")
+			r.person(t, key, "todo")
+			if child := issueRecord(t, r.pool, key); child.Phase != phase.Admitted || child.Generation != 4 {
+				t.Fatalf("the child set back to todo = %+v, want run 2 (generation 4) at admitted", child)
+			}
+			seedStepsPlan(t, r.pool, key, 4, "implementer", "tester")
+			mark := r.mark(t)
+			r.closeOf(t, key)
+			assertOwnersRetroAfterClose(t, r, key, run, 1, mark)
+			assertOwnersReportTaken(t, r, key, run)
+		}},
+	)
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

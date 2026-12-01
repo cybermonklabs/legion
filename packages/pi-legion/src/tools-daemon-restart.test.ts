@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
+import { renderInbound } from "@legion/envoy-client/delivery";
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -145,6 +146,7 @@ function toolFor(
   clock: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> },
   tree = role === "architect" ? "LEGION-207" : "LEGION-208"
 ) {
+  const reported = { handoffId: HANDOFF_ID, handoffVersion: 1, commit: COMMIT };
   return createLegionTool({
     pi,
     daemon: () => client,
@@ -162,7 +164,11 @@ function toolFor(
       throw new Error("no controller grant expected");
     },
     onUpdateAnswered: () => undefined,
-    handoffReport: async () => ({ handoffId: HANDOFF_ID, handoffVersion: 1, commit: COMMIT }),
+    handoffReport: {
+      at: async () => reported,
+      left: async () => reported,
+      standing: async () => reported,
+    },
     branchHead: async () => "",
     dispatch: async () => {
       throw new Error("no Dispatch read expected");
@@ -456,4 +462,197 @@ test("a daemon that stays down past the ten-minute budget fails the call with th
   expect(clock.waits.reduce((sum, wait) => sum + wait, 0)).toBe(10 * 60_000);
   expect(Math.max(...clock.waits)).toBe(30_000);
   expect(updates).toHaveLength(1);
+});
+
+/** The commit the owner's implementer step stands on when it reports, and the one its workspace
+ * stands on once it moved before the retry: the retried report names the first. */
+const AT_CALL = "3333333333333333333333333333333333333333";
+const MOVED_ON = "4444444444444444444444444444444444444444";
+
+/** An `owner-step` notice of step 1 of task a, run 2, at implementing, as the session is shown it:
+ * the card pi-envoy hands the host for the daemon's publish to the architect's role topic. */
+function ownerStepShown() {
+  const content = renderInbound(
+    JSON.stringify({
+      event_id: "owner-step-a-1-2",
+      source: "agent",
+      source_event_id: "agent.owner-step-a-1-2",
+      topic: "notifications.role.legion-omp-legion-208-architect",
+      dedupe_key: "outbox:2",
+      issued_at: Date.parse("2026-11-29T08:00:00Z"),
+      payload_summary: "owner-step on LEGION-208",
+      payload: JSON.stringify({
+        kind: "owner-step",
+        role: "implementer",
+        phase: "implementing",
+        reason: "Build the widget.",
+        ownerStep: { task: "a", kind: "step", place: 1, starts: 2 },
+      }),
+    }),
+    "ses_208"
+  ).content;
+  return {
+    type: "custom_message",
+    customType: "envoy-message",
+    content,
+    display: true,
+    timestamp: "2026-11-29T08:00:00.000Z",
+  };
+}
+
+/** The daemon after its restart, answering the grant and the owner's report from the goldens and
+ * keeping each report's body. */
+function reportingDaemon() {
+  const reports: unknown[] = [];
+  const answered: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      const route = new URL(request.url).pathname;
+      answered.push(route);
+      const fixture = {
+        "/legion/v1/grants": "grant.json",
+        "/legion/v1/issues/LEGION-208/record": "issue-record.json",
+        "/legion/v1/steps/complete": "step-complete.json",
+      }[route];
+      if (fixture === undefined) return new Response("no route", { status: 404 });
+      if (route === "/legion/v1/steps/complete") reports.push(await request.json());
+      return new Response(daemonFixture(fixture), {
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+  });
+  stops.push(() => server.stop(true));
+  return { url: `http://127.0.0.1:${server.port}`, reports, answered };
+}
+
+/** A fetch to the daemon at `live` that sends the first request `failing` picks to `down`, where
+ * it fails as it does while the daemon restarts, and every other to `live`; `moved` says whether
+ * that failure happened, after which the owner's workspace stands on MOVED_ON. */
+function outage(live: string, down: string, failing: (url: string) => boolean) {
+  let failed = false;
+  const fetchFn = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (!failed && failing(url)) {
+      failed = true;
+      return fetch(url.replace(live, down), init);
+    }
+    return fetch(url, init);
+  }) as typeof fetch;
+  return {
+    client: createLegionDaemonClient(live, { pluginContract: CONTRACT, fetch: fetchFn }),
+    moved: () => failed,
+  };
+}
+
+/** The architect's tool over client, shown the owner-step of step 1, whose workspace stands on
+ * AT_CALL until `moved` says the daemon's outage happened, and on MOVED_ON from then on. */
+function ownersTool(
+  client: LegionDaemonClient,
+  moved: () => boolean,
+  clock: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> }
+) {
+  const shown = ownerStepShown();
+  const tool = createLegionTool({
+    pi,
+    daemon: () => client,
+    session: () => ({
+      kind: "architect",
+      role: "architect",
+      sessionID: "ses_208",
+      tree: "LEGION-208",
+      issue: "LEGION-208",
+      secret: CLAIM_SECRET,
+      claimToken: "legion-omp-legion-208-architect",
+      generation: 1,
+    }),
+    controllerGrant: async () => {
+      throw new Error("no controller grant expected");
+    },
+    onUpdateAnswered: () => undefined,
+    handoffReport: {
+      at: async () => ({
+        handoffId: HANDOFF_ID,
+        handoffVersion: 1,
+        commit: moved() ? MOVED_ON : AT_CALL,
+      }),
+      left: async (role) => {
+        throw new Error(`no report of a phase the ${role} left expected`);
+      },
+      standing: async () => {
+        throw new Error("no read of the commit the workspace stands on expected");
+      },
+    },
+    branchHead: async () => "",
+    dispatch: async () => {
+      throw new Error("no Dispatch read expected");
+    },
+    restartClock: { now: clock.now, sleep: clock.sleep },
+  });
+  const shownContext: SessionContext = {
+    ...context,
+    sessionManager: {
+      ...context.sessionManager,
+      getBranch: () => [shown],
+      getEntries: () => [shown],
+    },
+  };
+  return { tool, shownContext };
+}
+
+const OWNERS_REPORT = {
+  grantId: "grant-208",
+  issue: "LEGION-208",
+  step: 1,
+  task: "a",
+  run: 2,
+  summary: "Built the widget.",
+  commit: AT_CALL,
+  handoffId: HANDOFF_ID,
+  handoffVersion: 1,
+};
+
+// The owner's complete_step of its implementer step is built once, at the call: its run, from the
+// owner-step it was shown, and its record and commit, read from the workspace before any read of
+// the daemon. A retry while the daemon restarts renews only its grant, so the report it sends
+// again carries the original task and run, and the commit the workspace stood on at the call
+// though the workspace moved since, as does a call whose first read of the daemon failed.
+test("complete_step's retry after the daemon restarts carries the report it built at the call", async () => {
+  // The first report goes to a daemon that closes the connection before answering: it does not
+  // land, the workspace moves, and the retry sends the same report under a fresh grant.
+  const live = reportingDaemon();
+  const dropped = outage(live.url, await closingOrigin(), (url) =>
+    url.endsWith("/legion/v1/steps/complete")
+  );
+  const owners = ownersTool(dropped.client, dropped.moved, virtualClock());
+  const result = await owners.tool.execute(
+    "",
+    { op: "complete_step", issue: "LEGION-208", step: 1, summary: "Built the widget." },
+    undefined,
+    undefined,
+    owners.shownContext
+  );
+  expect(result.isError).toBeUndefined();
+  expect(dropped.moved()).toBeTrue();
+  expect(live.reports).toEqual([{ ...OWNERS_REPORT, grantId: expect.any(String) }]);
+  expect(live.answered.filter((route) => route === "/legion/v1/grants")).toHaveLength(2);
+
+  // The first read of the daemon is refused while it restarts, before any report could be built
+  // from it; the workspace moves before the retry, which still sends the commit read at the call.
+  const later = reportingDaemon();
+  const refused = outage(later.url, refusingOrigin(), () => true);
+  const quiet = virtualClock();
+  const owner = ownersTool(refused.client, refused.moved, quiet);
+  const retried = await owner.tool.execute(
+    "",
+    { op: "complete_step", issue: "LEGION-208", step: 1, summary: "Built the widget." },
+    undefined,
+    undefined,
+    owner.shownContext
+  );
+  expect(retried.isError).toBeUndefined();
+  expect(refused.moved()).toBeTrue();
+  expect(later.reports).toEqual([{ ...OWNERS_REPORT, grantId: expect.any(String) }]);
+  expect(quiet.waits).toEqual([500]);
 });

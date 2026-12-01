@@ -433,6 +433,19 @@ func (s *fakeStore) Claims(context.Context) ([]supervise.Claim, error) {
 	return slices.Clone(s.claims), nil
 }
 
+// ReadClaim is token's claim among the stored claims, a retired one included, as Claims gives
+// them, and false where none is token's, as the store answers.
+func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.claims {
+		if c.Token == token {
+			return c, true, nil
+		}
+	}
+	return supervise.Claim{}, false, nil
+}
+
 // admit records token's claim as stored and unretired, as the supervisor writes it before its
 // launch begins (supervise.Machine.launchAfter).
 func (s *fakeStore) admit(token claim.Token) {
@@ -641,10 +654,19 @@ type rig struct {
 	// release before, which starts a child at once. Unset, each says it waits, as a launcher of
 	// this release does.
 	noCredentialWait bool
+	// noCredentialCheck has every fake launcher's hello say nothing of answering a credential check
+	// (shimwire.LauncherHello.CredentialCheck, withoutCredentialCheck): a launcher of an image before
+	// the check, which the runtime writes no act's App to (slotActsAs). Unset, each says it checks,
+	// as a launcher of this release does, unless it says nothing of the credential wait either, and
+	// it answers each check that the slot's gh files hold the token, as a kubelet that synced does.
+	noCredentialCheck bool
 	// holdStart, when set, is what every fake launcher waits on, or the rig's end, before it
 	// answers a start it has recorded: a start the launcher is still waiting on, as a real
 	// launcher waits for its slot's gh files to hold the start's credential. Guarded by commandsMu.
 	holdStart chan struct{}
+	// failStart, when set, is the error every fake launcher answers a start with, once holdStart
+	// lets it answer: a start the launcher refuses. Guarded by commandsMu.
+	failStart string
 	// readsWorkspace is what every fake launcher's hello says of reading the issue workspace
 	// (shimwire.LauncherHello.ReadsWorkspace, withWorkspaceRead), and workspaceAnswer is what each
 	// such launcher answers a workspace-work request with, its ID set to the request's.
@@ -759,6 +781,12 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 // withoutCredentialWait has every fake launcher's hello say nothing of waiting for a start's
 // credential, as a launcher of the release before says nothing.
 func withoutCredentialWait() rigOption { return func(g *rig, _ *Options) { g.noCredentialWait = true } }
+
+// withoutCredentialCheck has every fake launcher's hello say nothing of answering a credential
+// check, as a launcher of an image before the check says nothing.
+func withoutCredentialCheck() rigOption {
+	return func(g *rig, _ *Options) { g.noCredentialCheck = true }
+}
 
 // withWorkspaceRead has every fake launcher's hello say it reads the issue workspace, and answer
 // each workspace-work request with answer, as a launcher of this release answers the daemon's read
@@ -1672,8 +1700,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		CredentialWait: !g.noCredentialWait,
-		ReadsWorkspace: g.readsWorkspace,
+		CredentialWait:  !g.noCredentialWait,
+		CredentialCheck: !g.noCredentialWait && !g.noCredentialCheck,
+		ReadsWorkspace:  g.readsWorkspace,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -1708,7 +1737,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop:
-				if _, start := frame.(shimwire.LauncherStart); start {
+				if start, isStart := frame.(shimwire.LauncherStart); isStart {
 					g.commandsMu.Lock()
 					hold := g.holdStart
 					g.commandsMu.Unlock()
@@ -1718,6 +1747,13 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 						case <-g.ctx.Done():
 							return
 						}
+					}
+					g.commandsMu.Lock()
+					refusal := g.failStart
+					g.commandsMu.Unlock()
+					if refusal != "" {
+						_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: refusal})
+						continue
 					}
 				}
 				if _, stop := frame.(shimwire.LauncherStop); stop && g.heldStops != nil {
@@ -1746,6 +1782,8 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				answer := g.workspaceAnswer
 				answer.ID = command.ID
 				_ = writer.WriteFrame(answer)
+			case shimwire.LauncherCredentialCheck:
+				_ = writer.WriteFrame(shimwire.LauncherCredentialCheckResult{ID: command.ID, OK: true})
 			}
 		}
 	}()

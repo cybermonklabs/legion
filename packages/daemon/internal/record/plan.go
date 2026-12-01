@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -100,12 +101,18 @@ func (v PlanVersion) Givers() []claim.Token {
 // GivenByOwner says whether a giver of version (PlanVersion.Givers) is an architect of issue's tree
 // now, as store reads the tree (ArchitectOfTree): the one rule by which a version is its owners'.
 // A default plan has no giver and is nobody's. Each reader of an owner's plans judges by it through
-// the store its caller hands (GivenByEarlierOwners, OwnersNewestPlan, PlansOfEarlierOwners,
+// the store its caller hands (GivenByEarlierOwners, ReadFirstPlan, PlansOfEarlierOwners,
 // PlansOfOwners), so the workflow, which hands its own store, judges a give of a plan and the first
 // step of a run by the one tree the routes read too.
 func GivenByOwner(ctx context.Context, store Store, tx pgx.Tx, version PlanVersion, issue Issue) (bool, error) {
+	return givenByOwner(version, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
+}
+
+// givenByOwner is the rule of GivenByOwner, with members the records of issue's tree, read only
+// where a giver is not the tree root's architect (architectOfTree).
+func givenByOwner(version PlanVersion, issue Issue, members func() ([]Issue, error)) (bool, error) {
 	for _, giver := range version.Givers() {
-		owner, err := ArchitectOfTree(ctx, store, tx, giver, issue)
+		owner, err := architectOfTree(giver, issue, members)
 		if err != nil || owner {
 			return owner, err
 		}
@@ -293,22 +300,25 @@ func (s PlanStep) PlanAgent() plan.Agent {
 
 // AgentName is the name of the step's agent, the last part of its claim token, by the one rule
 // every reader of a stored step names it by (plan.StoredAgentName), and the one reader of Agent:
-// none for a step of the key owner, since its agent is the tree's architect, whose token names the
-// tree and no name on the issue, and the stored name otherwise.
+// none for a step of the key owner, since its agent is the owner of the task, the issue's own
+// architect (OwnerClaim), whose token names the issue and no name of an agent, and the stored name
+// otherwise.
 func (s PlanStep) AgentName() claim.Agent {
 	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
 
-// StepToken is the claim token of the agent of step, a step of issue, whose tree is tree, in
-// project (already a claim.ProjectToken): the one rule of a step's token, which the workflow writes
-// when the step starts and a launch's addressing names. A step of the key owner is the tree's
-// architect's, whose token names the tree and no name on the issue; every other step's is the token
-// of its agent's name (AgentName), so the steps of one key are one claim.
-func StepToken(project, issue, tree string, step PlanStep) (claim.Token, error) {
-	if step.PlanAgent().Owner() {
-		return claim.NewToken(project, tree, claim.RoleArchitect)
+// StepToken is the claim token of worker, who works a place of a task of issue whose plan rows are
+// steps (PlaceWorker), in project (already a claim.ProjectToken): the one rule of a worker's token,
+// which the workflow writes when the place's run starts (workflow's stepToken) and a launch's
+// addressing names for each step (internal/daemon's stepWorkersOf). A place the owner works is the
+// owner's, the issue's own architect by rule (OwnerClaim), whose token names the issue and no name
+// of an agent; every other place's is the token of its agent's name (Worker.Name), so the steps of
+// one key are one claim. A worker whose agent has no name has no token.
+func StepToken(project, issue string, worker Worker, steps []PlanStep) (claim.Token, error) {
+	if worker.Owner() {
+		return claim.NewToken(project, issue, claim.RoleArchitect)
 	}
-	return claim.AgentToken(project, issue, step.AgentName())
+	return claim.AgentToken(project, issue, worker.Name(steps))
 }
 
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
@@ -786,7 +796,7 @@ const inForce = `source = 'owner' and issue = $1
 // issue, and each copy a carry wrote to a later generation (CarryPlan) among them, in the order
 // they were given (PlanVersion.GivenAt, the first give of the giver the store added last), and of
 // two given at one moment the earlier generation's first. A default plan is nobody's, so none is
-// among them. It judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge
+// among them. It judges no giver: ReadFirstPlan, PlansOfEarlierOwners and PlansOfOwners judge
 // each version through the store their caller hands (GivenByOwner).
 func (s *Postgres) PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error) {
 	rows, err := tx.Query(ctx, "select "+planVersionColumns+` from issue_plans where `+inForce+`
@@ -799,29 +809,6 @@ func (s *Postgres) PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([
 		return nil, fmt.Errorf("read the plans in force of %s: %w", issue, err)
 	}
 	return given, nil
-}
-
-// OwnersNewestPlan is the newest plan in force that an owner of issue gave, of any generation
-// (Store.PlansInForce), generation 0 among them, which holds a plan given before the daemon
-// recorded the issue: the latest given of which a giver is an architect of the issue's tree now,
-// as store reads the tree (GivenByOwner), and of two given at one moment the later generation's.
-// nil where no owner gave a plan that is in force. The versions are read, and their rows closed,
-// before each giver is judged, since a transaction runs one statement at a time.
-func OwnersNewestPlan(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (*StoredPlan, error) {
-	given, err := store.PlansInForce(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	for _, version := range slices.Backward(given) {
-		owner, err := GivenByOwner(ctx, store, tx, version, issue)
-		if err != nil {
-			return nil, fmt.Errorf("read the newest plan an owner gave for %s: %w", issue.Key, err)
-		}
-		if owner {
-			return store.Plan(ctx, tx, issue.Key, version.Generation)
-		}
-	}
-	return nil, nil
 }
 
 // PlansOfEarlierOwners is each plan in force of issue (Store.PlansInForce) that only earlier owners
@@ -861,6 +848,201 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 		}
 	}
 	return plans, nil
+}
+
+// PlanInForce is the version in force of one generation of an issue's plan (PlanVersion, the
+// highest version there, whatever its source) and the role of the first step of its task, "" where
+// the task names none: what the phase the issue's run starts in is judged from before its first
+// step settles the plan (ReadFirstPhases).
+type PlanInForce struct {
+	Version   PlanVersion
+	FirstRole string
+}
+
+// FirstStepsInForce is the version in force of each generation of each issue of keys, whatever its
+// source, with the role of its task's first step, in one read: each issue's in the order
+// FirstPlan judges them, the latest given first and, of two given at one moment, the later
+// generation's. A generation with no plan rows is none of them. A plan of this release holds one
+// task (StoredPlan.Task), so the first step of the first task by id is the first step of the task
+// its run walks. It is apart from PlansInForce, which reads one issue's owners' versions alone,
+// because admission judges every issue that starts its first step on each pass (ReadFirstPhases).
+func (s *Postgres) FirstStepsInForce(ctx context.Context, tx pgx.Tx, keys []string) ([]PlanInForce, error) {
+	describe := fmt.Sprintf("read the first steps of the plans in force of %d issues", len(keys))
+	rows, err := tx.Query(ctx, "select "+planVersionColumns+`,
+		coalesce((select s.role from plan_steps s where s.issue = v.issue and s.generation = v.generation
+			order by s.task, s.position limit 1), '')
+		from issue_plans v
+		where v.issue = any($1) and v.version = (select max(newest.version) from issue_plans newest
+			where newest.issue = v.issue and newest.generation = v.generation)
+		order by v.issue, v.given_at desc, v.generation desc`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	plans, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PlanInForce, error) {
+		var inForce PlanInForce
+		version, err := scanPlanVersion(scanThen{row: row, after: []any{&inForce.FirstRole}})
+		inForce.Version = version
+		return inForce, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return plans, nil
+}
+
+// FirstPlan is the plan the first step of a run of an issue at generation walks, chosen from
+// inForce, the version in force of each generation of the issue's plan, whatever its source, the
+// latest given first and, of two given at one moment, the later generation's (FirstStepsInForce's
+// order): the one rule of that choice, which the step itself takes (workflow's planFirstStep) and
+// admission reads before the step settles the plan (ReadFirstPhases), so neither can grant what
+// the other takes back. ok is false where the run takes the project's default steps.
+//
+// A plan that only earlier owners gave is passed over: an owner's version (PlanSourceOwner) of
+// which no giver is an architect of the issue's tree now, which byOwner judges (GivenByOwner,
+// GivenByEarlierOwners). An issue whose experiment group runs the project's default steps
+// (takesNoPlan) takes no plan an owner gave, so only its own generation's plan of another source
+// stands, else the default steps. Any other issue takes the plan in force of its own generation,
+// else the newest plan in force an owner of the issue gave, of any generation, else the default
+// steps. byOwner is asked only of an owner's version that can change the answer:
+// the own generation's, and, where that one is not taken, each other one in order until an owner's
+// is found, none of them where the issue takes no plan an owner gave.
+func FirstPlan(inForce []PlanInForce, generation uint64, takesNoPlan bool, byOwner func(PlanVersion) (bool, error)) (PlanInForce, bool, error) {
+	taken := func(version PlanVersion) (bool, error) {
+		if version.Source != PlanSourceOwner {
+			return true, nil
+		}
+		if takesNoPlan {
+			return false, nil
+		}
+		return byOwner(version)
+	}
+	if own := slices.IndexFunc(inForce, func(in PlanInForce) bool { return in.Version.Generation == generation }); own >= 0 {
+		takes, err := taken(inForce[own].Version)
+		if err != nil || takes {
+			return inForce[own], takes, err
+		}
+	}
+	if takesNoPlan {
+		return PlanInForce{}, false, nil
+	}
+	for _, in := range inForce {
+		if in.Version.Generation == generation || in.Version.Source != PlanSourceOwner {
+			continue
+		}
+		owner, err := byOwner(in.Version)
+		if err != nil || owner {
+			return in, owner, err
+		}
+	}
+	return PlanInForce{}, false, nil
+}
+
+// ReadFirstPlan is the plan the first step of a run of issue at its generation walks, read in tx:
+// FirstPlan over the issue's plans in force (Store.FirstStepsInForce), an owner's version judged by
+// GivenByOwner, the one reading of that plan, which the step takes (workflow's planFirstStep) and a
+// stop of a task before that step names the tasks of (workflow's taskStopped). nil where the run
+// takes the project's default steps. takesNoPlan is whether the issue's experiment group runs the
+// default steps, which this package cannot read.
+func ReadFirstPlan(ctx context.Context, store Store, tx pgx.Tx, issue Issue, takesNoPlan bool) (*StoredPlan, error) {
+	inForce, err := store.FirstStepsInForce(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	taken, takes, err := FirstPlan(inForce, issue.Generation, takesNoPlan, func(version PlanVersion) (bool, error) {
+		return GivenByOwner(ctx, store, tx, version, issue)
+	})
+	if err != nil || !takes {
+		return nil, err
+	}
+	return store.Plan(ctx, tx, issue.Key, taken.Version.Generation)
+}
+
+// ReadFirstPhases is the phase the run of each issue of issues starts in, by key, for each issue
+// whose promotion moves it into the first step of its plan: one standing at admitted in the
+// workflow under its tree's open design gate (gates, by root key, as LineFacts.Gates holds them),
+// whose first phase the waiting line offers (LineFirstPhase) or whose row it gives back first, in
+// the same pass (LineWaitingOnIssue). Every other issue has no entry: a root at admitted under a
+// gate that is not open is its architect writing the design, and its promotion leaves it there.
+//
+// The phase is the one the first step of the plan that step walks runs as, the first of its line
+// (plan.Line), read before the step settles the plan, by the one rule the step settles it by
+// (FirstPlan), else the first phase of defaults, the project's default steps. The caller passes
+// defaults and takesNoPlan, over the issue's assignments, because this package holds no project's
+// settings.
+//
+// It is one read for every issue (Store.FirstStepsInForce), with one read of their assignments,
+// and none where no issue stands so: the line is judged on every fact, and three reads for each
+// child waiting for a slot would cost a round trip apiece on each of them. Each giver is judged as
+// the first step judges it (GivenByOwner), over one read of each tree's members (Store.TreeIssues),
+// and only for an owner's version that can change the answer (FirstPlan).
+func ReadFirstPhases(ctx context.Context, tx pgx.Tx, store Store, issues []Issue, gates map[string]TreeGate, defaults []plan.Step,
+	takesNoPlan func([]Assignment) bool,
+) (map[string]phase.Phase, error) {
+	starting := make(map[string]Issue)
+	for _, issue := range issues {
+		if issue.Phase == phase.Admitted && InWorkflow(issue) && gates[issue.Tree].Open() {
+			starting[issue.Key] = issue
+		}
+	}
+	if len(starting) == 0 {
+		return nil, nil
+	}
+	keys := slices.Sorted(maps.Keys(starting))
+	plans, err := store.FirstStepsInForce(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := store.AssignmentsFor(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	byIssue := make(map[string][]PlanInForce)
+	for _, inForce := range plans {
+		byIssue[inForce.Version.Issue] = append(byIssue[inForce.Version.Issue], inForce)
+	}
+	trees := make(map[string][]Issue)
+	members := func(tree string) ([]Issue, error) {
+		if read, ok := trees[tree]; ok {
+			return read, nil
+		}
+		read, err := store.TreeIssues(ctx, tx, tree)
+		if err == nil {
+			trees[tree] = read
+		}
+		return read, err
+	}
+	byDefault := phase.Retro
+	if len(defaults) > 0 {
+		byDefault = firstOfLine(defaults[0].Role)
+	}
+	phases := make(map[string]phase.Phase, len(starting))
+	for _, key := range keys {
+		issue := starting[key]
+		taken, ok, err := FirstPlan(byIssue[key], issue.Generation, takesNoPlan(groups[key]), func(version PlanVersion) (bool, error) {
+			owner, err := givenByOwner(version, issue, func() ([]Issue, error) { return members(issue.Tree) })
+			if err != nil {
+				return false, fmt.Errorf("judge the giver of the plan of %s at generation %d: %w", issue.Key, version.Generation, err)
+			}
+			return owner, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		phases[key] = byDefault
+		if ok {
+			phases[key] = firstOfLine(taken.FirstRole)
+		}
+	}
+	return phases, nil
+}
+
+// firstOfLine is the first phase of the line of a task whose first step names role (plan.Line):
+// the phase that step runs as (plan.RunsAs), or the retro of a task that names no step, role "".
+func firstOfLine(role string) phase.Phase {
+	if role == "" {
+		return phase.Retro
+	}
+	return plan.RunsAs(role)
 }
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its

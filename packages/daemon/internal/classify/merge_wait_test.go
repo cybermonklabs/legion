@@ -100,6 +100,43 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 	}
 }
 
+// A review step the owner of the task does (`reviewer:owner`, where the claim that works the place
+// is the architect: record.Issue.OwnersPlace) has no round for GitHub's merge state to settle: it
+// ends by the owner's own report, and workflow's reviewRound answers no round there. A qualifying
+// review on GitHub still writes its decision on the reviewer's row, so an approval can stand on a
+// head GitHub will not merge from; the round waits on no answer all the same, so the state shows no
+// mergeWait for it and the engine owes no read of GitHub's merge state for it. The same approval at
+// a review step another agent does, with plan rows or with none, waits for GitHub's merge state.
+//
+// The control: RoundWaitsOnMergeState without its owner's case waits at `reviewer:owner`.
+func TestNoRoundWaitsOnTheMergeStateAtAReviewStepTheOwnerDoes(t *testing.T) {
+	t.Parallel()
+	const issue, head = "LEGION-208", "h2"
+	approval := record.PhaseRow{Issue: issue, Role: claim.RoleReviewer,
+		Decision: &record.ReviewDecision{State: "approved", Head: head}}
+	blocked := &record.PullRequest{Issue: issue, Number: 42, HeadSHA: head,
+		State: record.PullRequestOpen, MergeState: record.MergeStateBlocked}
+	reviewing := func(placeRole claim.Role) record.Issue {
+		return record.Issue{Key: issue, Tree: issue, Phase: phase.Reviewing, StepRole: claim.RoleReviewer, PlaceRole: placeRole}
+	}
+	for _, tc := range []struct {
+		name  string
+		issue record.Issue
+		want  bool
+	}{
+		{"reviewer:owner", reviewing(claim.RoleArchitect), false},
+		{"reviewer with no key", reviewing(claim.RoleReviewer), true},
+		{"reviewing with no plan rows", record.Issue{Key: issue, Tree: issue, Phase: phase.Reviewing}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := RoundWaitsOnMergeState(tc.issue, approval, blocked); got != tc.want {
+				t.Fatalf("RoundWaitsOnMergeState at %s with an approval of a blocked head = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
 // MergeOutcomeOf tells the round that waits quietly from the one whose architect and reviewer are
 // told, and names what holds a told head: a head with no answer the round can decide on, or a
 // check of it still running, waits quietly, for the read or the settlement that is on its way; a

@@ -2,7 +2,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -311,6 +315,283 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 					t.Errorf("%s keeps the hold reason %q, want it cleared to a plain hold", h.key, *reason)
 				case !cleared && (reason == nil || *reason != string(h.reason.Reason)):
 					t.Errorf("%s holds the reason %v after the way back, want %q kept", h.key, reason, h.reason.Reason)
+				}
+			}
+		})
+	}
+}
+
+// ownerStepsOfAnyRoleExtract is this package's copy of the statements docs/kubernetes.md gives
+// under "Rolling back the release whose owner does a step of any role", which goes back to the
+// release that holds the owner's acceptance (ownerDoesAStepExtract is the way back below that
+// one). No migration header carries those statements, so the guide is where an operator reads
+// them, and internal/textcheck's TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock holds this
+// copy to the guide's block. This file reads the copy alone, so the guide stays out of this
+// package's CI filter.
+const ownerStepsOfAnyRoleExtract = "owner_steps_way_back_extract.txt"
+
+// ownerStepsOfAnyRoleWayBack is the block ownerStepsOfAnyRoleExtract carries, with <PROJECT> for
+// the project that rolls back: every byte under the blank line that ends the file's `#` header. A
+// copy with no blank line under its header, or with nothing under it, stops the test by name.
+func ownerStepsOfAnyRoleWayBack(t *testing.T) string {
+	t.Helper()
+	text, err := os.ReadFile(ownerStepsOfAnyRoleExtract)
+	if err != nil {
+		t.Fatalf("read %s: %v", ownerStepsOfAnyRoleExtract, err)
+	}
+	body := string(text)
+	for strings.HasPrefix(body, "#") {
+		_, body, _ = strings.Cut(body, "\n")
+	}
+	body, ended := strings.CutPrefix(body, "\n")
+	if !ended {
+		t.Fatalf("%s carries no blank line under its `#` header: that line is what ends the header, and every byte under it is the block", ownerStepsOfAnyRoleExtract)
+	}
+	if block := strings.TrimRight(body, "\n"); block != "" {
+		return block
+	}
+	t.Fatalf("%s carries nothing under its header: its copy of the guide's block is gone", ownerStepsOfAnyRoleExtract)
+	return ""
+}
+
+// noticeKindsBeforeOwnerStepsOfAnyRole is the release before the one whose owner does a step of
+// any role's list of notice kinds (its validNoticeKinds): every notice kind that release decodes,
+// owner-step among them, without merge-forward-lost.
+// controllerKindsBeforeOwnerStepsOfAnyRole is its list of controller-only notice kinds,
+// superviseOpsBeforeOwnerStepsOfAnyRole its list of supervise ops (without slot_credential), and
+// mergeForwardFieldsBeforeOwnerStepsOfAnyRole the JSON keys of its MergeForwardMessage (without
+// covers). They are copies because that release's code is not in the tree.
+var (
+	noticeKindsBeforeOwnerStepsOfAnyRole = []record.NoticeKind{
+		"phase-finished", "worker-died", "worker-stalled", "worker-silent", "worker-background-stalled", "held",
+		"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
+		"design-approved", "design-changes-requested", "carried-gate-opened",
+		"basis-ended", "basis-changes-requested", "resting-root",
+		"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
+		"catch-up", "checks-red", "review-stuck", "status-reasserted", record.VolumeNearFullNotice,
+		"session-lost", "session-forgotten", "session-store-fault", "merge-holds-changed", record.ProviderErrorsNotice,
+		record.ClaimWriteRefusedNotice,
+		"task-stopped", "plan-not-taken", "retro-held",
+		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice,
+		record.HookPromptUndeliveredNotice,
+		record.OwnerStepNotice,
+	}
+	controllerKindsBeforeOwnerStepsOfAnyRole = []record.NoticeKind{
+		record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice, record.ParkedDecisionNotice,
+		record.UpdateStalledNotice, record.TreeStalledNotice, record.ArchitectStalledNotice, record.PodWaitHeldNotice,
+		record.MemoryGuardKillNotice, record.ProjectPausedNotice, record.ProjectResumedNotice, record.IntakeGaveUpNotice,
+	}
+	superviseOpsBeforeOwnerStepsOfAnyRole = []record.SuperviseOp{
+		"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop",
+	}
+	mergeForwardFieldsBeforeOwnerStepsOfAnyRole = []string{
+		"role", "claim", "step", "head", "landed", "base", "phase", "pullRequest", "why", "sentLaunch", "worker", "oneAgent",
+	}
+)
+
+// refusedBeforeOwnerStepsOfAnyRole is why the release before the one whose owner does a step of
+// any role refuses row, "" where it takes it. That release holds the owner's acceptance, so it
+// decodes and delivers the notice owner-step. It checks each notice kind, controller notice kind,
+// supervise op and merge-forward JSON field against its own lists above (strict decoding,
+// DisallowUnknownFields), and outside phase.Step requires a merge-forward hold or landed row's
+// role to equal phase.RoleFor(phase). It fails a row outside those rules at every attempt.
+func refusedBeforeOwnerStepsOfAnyRole(t *testing.T, row record.OutboxRow) string {
+	t.Helper()
+	switch value := decodedRow(t, row).(type) {
+	case record.SuperviseRequest:
+		if !slices.Contains(superviseOpsBeforeOwnerStepsOfAnyRole, value.Op) {
+			return fmt.Sprintf("unknown supervise operation %q", value.Op)
+		}
+	case record.Notice:
+		if !slices.Contains(noticeKindsBeforeOwnerStepsOfAnyRole, value.Kind) {
+			return fmt.Sprintf("unknown notice kind %q", value.Kind)
+		}
+	case record.ControllerNotice:
+		if !slices.Contains(noticeKindsBeforeOwnerStepsOfAnyRole, value.Kind) &&
+			!slices.Contains(controllerKindsBeforeOwnerStepsOfAnyRole, value.Kind) {
+			return fmt.Sprintf("unknown controller notice kind %q", value.Kind)
+		}
+	case record.MergeForwardMessage:
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(row.Payload, &fields); err != nil {
+			t.Fatalf("read the fields of row %d: %v", row.ID, err)
+		}
+		for key := range fields {
+			if !slices.Contains(mergeForwardFieldsBeforeOwnerStepsOfAnyRole, key) {
+				return fmt.Sprintf("json: unknown field %q", key)
+			}
+		}
+		if (value.Step == record.MergeForwardHold || value.Step == record.MergeForwardLanded) && value.Phase != phase.Step {
+			if worker := phase.RoleFor(value.Phase); worker != value.Role {
+				return fmt.Sprintf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to %q, not %q",
+					value.Step, value.Phase, worker, value.Role)
+			}
+		}
+	}
+	return ""
+}
+
+// The operator's statements of the release whose owner does a step of any role
+// (ownerStepsOfAnyRoleWayBack) leave the project whose daemon rolls back only queued rows the
+// release before reads: they delete its writes of the owner's slot back to its own App
+// (slot_credential), its notices of a merge-forward message that did not reach its agent
+// (merge-forward-lost), and its merge-forward hold and landed rows of the role acceptance, which
+// the release before refuses because phase.RoleFor(accepting) is architect rather than acceptance;
+// and they take the key covers off each merge-forward message that carries
+// it and keep the row: the review that covers the landed and the owner's ask that covers the hold
+// stay queued without the key, and the release before then sends each as it sends a review or an
+// ask of its own. They keep its owner-step rows, which the release before, the one that holds the
+// owner's acceptance, reads and delivers: a queued owner-step of a default acceptance survives
+// them and decodes as that release decodes it. Another project's rows stand as they are, and so
+// does every row the release before reads, of either project: an owner-step, a task-stopped
+// notice, a phase-finished notice, a suspend and an ask that covers nothing. The rows are queued
+// for LEGION, which rolls back, and OTHER, which does not, and the block runs as the guide gives it
+// (ownerStepsOfAnyRoleExtract), as one exec, with <PROJECT> LEGION. Then each row of LEGION left
+// takes the release before's decode, and each row left, of either project, takes this release's
+// decode, which the roll forward reads, with the payload it was queued with, less the key covers
+// on a row of LEGION.
+//
+// Two controls. Before the block, the release before's decode refuses each row of what this
+// release adds and takes each other row, so the test sees the rows the statements exist for. And
+// the same block with its project predicate taken off deletes or changes OTHER's rows too.
+//
+// What this cannot show is the earlier daemon running: its binary is not here, so its decode is
+// the hand-written stand-in above (refusedBeforeOwnerStepsOfAnyRole).
+func TestTheOwnerDoesAStepWayBackLeavesItsProjectOnlyRowsTheReleaseBeforeReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	queuedAt := time.Date(2026, 11, 29, 3, 0, 0, 0, time.UTC)
+	// does is what the block does to a row of the project that rolls back.
+	type does int
+	const (
+		keepsIt does = iota
+		deletesIt
+		// stripsCovers keeps the row and takes the key covers off its payload.
+		stripsCovers
+	)
+	type queued struct {
+		name    string
+		payload record.OutboxPayload
+		does    does
+	}
+	rowsOf := func(project string) []queued {
+		key, tree := project+"-208", project+"-208"
+		token := func(role claim.Role) claim.Token {
+			token, err := claim.NewToken(strings.ToLower(project), key, role)
+			if err != nil {
+				t.Fatalf("the token of %s's %s: %v", key, role, err)
+			}
+			return token
+		}
+		return []queued{
+			{name: "the write-back of the owner's slot", does: deletesIt, payload: record.SuperviseRequest{Op: "slot_credential", Tree: tree,
+				Role: claim.RoleArchitect, Claim: token(claim.RoleArchitect), Generation: 1}},
+			{name: "a queued owner-step of a default acceptance", payload: record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleAcceptance,
+				Phase: phase.Accepting, Reason: "Continue root. Issue: " + key + ". Phase: accepting.",
+				OwnerStep: &record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}}},
+			{name: "a task-stopped notice", payload: record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing,
+				StoppedBy: token(claim.RoleArchitect), Reason: "task a of " + key + " was stopped by its owner"}},
+			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
+			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
+			{name: "a merge-forward-lost notice", does: deletesIt, payload: record.Notice{Kind: record.MergeForwardLostNotice, Role: claim.RoleImplementer,
+				Phase: phase.Testing, Reason: "the merge-forward ask of head c0de did not reach the implementer: its claim has retired"}},
+			{name: "a review that covers the landed", does: stripsCovers, payload: record.MergeForwardMessage{Role: claim.RoleReviewer,
+				Claim: token(claim.RoleReviewer), Step: record.MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Testing,
+				PullRequest: 42, Covers: record.MergeForwardLanded}},
+			{name: "the owner's ask that covers the hold", does: stripsCovers, payload: record.MergeForwardMessage{Role: claim.RoleImplementer,
+				Claim: token(claim.RoleArchitect), Step: record.MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Reviewing, PullRequest: 42,
+				Why: record.ConflictCheckNotGreen, Covers: record.MergeForwardHold}},
+			{name: "an ask that covers nothing", payload: record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: token(claim.RoleImplementer),
+				Step: record.MergeForwardAsk, Head: "beef", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen}},
+			{name: "an owner's landed of acceptance", does: deletesIt, payload: record.MergeForwardMessage{Role: claim.RoleAcceptance,
+				Claim: token(claim.RoleArchitect), Step: record.MergeForwardLanded, Head: "c0de", Landed: "d00d", Base: "main",
+				Phase: phase.Accepting, PullRequest: 42}},
+			{name: "an acceptance hold", does: deletesIt, payload: record.MergeForwardMessage{Role: claim.RoleAcceptance,
+				Claim: token(claim.RoleArchitect), Step: record.MergeForwardHold, Head: "c0de", Base: "main",
+				Phase: phase.Accepting, PullRequest: 42, Why: record.ConflictCheckNotGreen}},
+		}
+	}
+	scoped := ownerStepsOfAnyRoleWayBack(t)
+	unscoped := strings.ReplaceAll(scoped, ownerStepsProjectPredicate, "")
+	for _, tc := range []struct {
+		name  string
+		block string
+		// otherKept says whether OTHER's rows stand as they were queued after the block.
+		otherKept bool
+	}{
+		{name: "control: the block without its project predicate deletes the other project's rows too", block: unscoped},
+		{name: "the block leaves the project that rolls back only rows the release before reads", block: scoped, otherKept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !tc.otherKept && unscoped == scoped {
+				t.Fatalf("the block of %s holds no %q to take off: no statement of it names the project that rolls back", ownerStepsOfAnyRoleExtract,
+					ownerStepsProjectPredicate)
+			}
+			store := emptyStore(t)
+			if _, err := store.Migrate(ctx); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			type queuedRow struct {
+				project string
+				queued
+				id int64
+			}
+			var rows []queuedRow
+			for _, project := range []string{"LEGION", "OTHER"} {
+				for _, q := range rowsOf(project) {
+					row, err := record.NewOutboxRow(project+"-208", q.payload, queuedAt)
+					if err != nil {
+						t.Fatalf("queue %s of %s: %v", q.name, project, err)
+					}
+					var id int64
+					if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+						values ($1, $2, $3, 0, $4, '') returning id`, string(row.Kind), row.Issue, row.Payload, row.NextAt).Scan(&id); err != nil {
+						t.Fatalf("insert %s of %s: %v", q.name, project, err)
+					}
+					row.ID = id
+					if refused := refusedBeforeOwnerStepsOfAnyRole(t, row); (refused != "") != (q.does != keepsIt) {
+						t.Fatalf("the release before's decode of %s of %s refuses it with %q; the control wants it to refuse the rows of what this release adds alone, "+
+							"or this test cannot see the rows the statements exist for", q.name, project, refused)
+					}
+					rows = append(rows, queuedRow{project: project, queued: q, id: id})
+				}
+			}
+
+			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatalf("run the statements %s gives: %v", ownerStepsOfAnyRoleExtract, err)
+			}
+
+			for _, q := range rows {
+				rolledBack := q.project == "LEGION" || !tc.otherKept
+				var kind string
+				var payload []byte
+				err := store.Pool().QueryRow(ctx, `select kind, payload from outbox where id = $1`, q.id).Scan(&kind, &payload)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("read row %d: %v", q.id, err)
+				}
+				stands, gone := err == nil, rolledBack && q.does == deletesIt
+				if stands == gone {
+					t.Errorf("after the block %s of %s (row %d) stands: %t, want %t", q.name, q.project, q.id, stands, !gone)
+				}
+				if !stands || gone {
+					continue
+				}
+				row := record.OutboxRow{ID: q.id, Kind: record.OutboxKind(kind), Issue: q.project + "-208", Payload: payload}
+				want := q.payload
+				if message, ok := want.(record.MergeForwardMessage); ok && rolledBack && q.does == stripsCovers {
+					message.Covers = ""
+					want = message
+				}
+				queuedAs, err := record.NewOutboxRow(row.Issue, want, queuedAt)
+				if err != nil {
+					t.Fatalf("queue %+v of %s: %v", want, row.Issue, err)
+				}
+				if !reflect.DeepEqual(decodedRow(t, row), decodedRow(t, queuedAs)) {
+					t.Errorf("after the block %s of %s (row %d) holds %s, want the payload %+v", q.name, q.project, q.id, payload, want)
+				}
+				if refused := refusedBeforeOwnerStepsOfAnyRole(t, row); rolledBack && refused != "" {
+					t.Errorf("after the block the release before refuses %s of %s (row %d) with %q, want it read", q.name, q.project, q.id, refused)
 				}
 			}
 		})

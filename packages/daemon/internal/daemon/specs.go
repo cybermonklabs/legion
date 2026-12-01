@@ -514,18 +514,21 @@ type stepWorker struct {
 }
 
 // stepWorkersOf is each step of p, by task and place, with the claim of its agent
-// (record.StepToken): the token of the name of the step's agent, which every step of a task with
-// stored plan rows holds, its default steps included, and for a step of the key owner, whose agent
-// is the tree's architect and has no name on the issue, that architect's token. A nil plan has no
-// step.
-func stepWorkersOf(project, issue, tree string, p *record.StoredPlan) ([]stepWorker, error) {
+// (record.StepToken of the step's worker, record.PlaceWorker): the token of the name of the step's
+// agent, which every step of a task with stored plan rows holds, its default steps included, and
+// for a step of the key owner, whose agent has no name on the issue, the token of the issue's own
+// architect, the owner by rule. A nil plan has no step.
+func stepWorkersOf(project, issue string, p *record.StoredPlan) ([]stepWorker, error) {
 	if p == nil {
 		return nil, nil
 	}
 	var workers []stepWorker
 	for _, task := range slices.Sorted(maps.Keys(p.Steps)) {
-		for _, step := range p.Steps[task] {
-			token, err := record.StepToken(project, issue, tree, step)
+		steps := p.Steps[task]
+		for _, step := range steps {
+			// Each step is one of steps, so PlaceWorker finds it.
+			worker, _ := record.PlaceWorker(task, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, steps)
+			token, err := record.StepToken(project, issue, worker, steps)
 			if err != nil {
 				return nil, fmt.Errorf("the agent of step %d of task %s of %s: %w", step.Position, task, issue, err)
 			}
@@ -550,7 +553,7 @@ func (w *workflowRuntime) stepWorkers(ctx context.Context, project string, c sup
 		if err != nil {
 			return err
 		}
-		workers, err = stepWorkersOf(project, issue.Key, issue.Tree, p)
+		workers, err = stepWorkersOf(project, issue.Key, p)
 		return err
 	}); err != nil {
 		return nil, fmt.Errorf("read the step agents of %s: %w", c.Token, err)

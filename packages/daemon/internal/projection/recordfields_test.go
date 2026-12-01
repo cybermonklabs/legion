@@ -203,7 +203,9 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	// the admission line — which is no part of the issue record — puts nothing of its own on the
 	// view, and under a root of its own tree, so the hold's reason is served: the reason is
 	// suppressed by its tree's linger, not by its own. Its hold took it out of step, so the role
-	// of its running step, which no phase names, is served beside the phase the hold left.
+	// of its running step, which no phase names, is served beside the phase the hold left. The
+	// owner works that step (`checker:owner`), so the role of its place is the architect, apart
+	// from the step's role: a view that served the one for the other fails.
 	issue := record.Issue{
 		Key: held, Tree: root, Project: "OTHER", Title: "the held child", Parent: &parent,
 		Phase: phase.AwaitingPerson, Generation: 3, Status: "in_progress", Rank: "00042", Priority: record.P1,
@@ -219,7 +221,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			Ask: "9a8fd348-55d5-4d72-a793-3cd037f75f13", Since: record.EventMark{Seq: 12, At: projectedAt.Add(-time.Hour)},
 			AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
 		},
-		HandoutSeq: 88, DeclaredSeq: 89, DeclaredAt: declaredAt, StepRole: "checker",
+		HandoutSeq: 88, DeclaredSeq: 89, DeclaredAt: declaredAt, StepRole: "checker", PlaceRole: claim.RoleArchitect,
 		// A person's claim a release left. Its instant is in a zone other than UTC, so the view's
 		// `at` is held to the UTC the projection writes it in.
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
@@ -406,7 +408,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"key": issue.Key, "tree": issue.Tree, "phase": issue.Phase,
 			"generation": issue.Generation, "status": issue.Status,
 			"lingerUntil": issue.LingerUntil,
-			"holdReason":  issue.Hold.Reason, "heldFrom": issue.Hold.From, "stepRole": issue.StepRole,
+			"holdReason":  issue.Hold.Reason, "heldFrom": issue.Hold.From, "stepRole": issue.StepRole, "placeRole": issue.PlaceRole,
 			"repo": issue.Repo, "defaultBranch": issue.DefaultBranch,
 			"repoBefore": issue.RepoCorrection.Before, "repoCorrectedAt": issue.RepoCorrection.At,
 			"repoChangePending": issue.RepoChange.Pending, "repoChangeReason": issue.RepoChange.Reason,

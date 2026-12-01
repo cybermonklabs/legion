@@ -51,10 +51,13 @@ func (r *outbox) mergeHoldsChanged(ctx context.Context, row record.OutboxRow, pa
 		r.log.Info("outbox merge holds change finished undelivered: the issue left merging", append(attributes, "why", left)...)
 		return nil
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: issue, token: token, role: claim.RoleMerger,
+	delivered, err := r.deliverHeld(ctx, row, heldMessage{issue: issue, token: token, role: claim.RoleMerger,
 		what: "the merge holds change of " + row.Issue, message: payload.Message(row.Issue), attributes: attributes,
-		claimEnded: "outbox merge holds change finished undelivered: the merger's claim has failed or retired",
-		delivered:  "outbox merge holds change delivered to the merger"})
+		delivered: "outbox merge holds change delivered to the merger"})
+	if err == nil && delivered.ended != "" {
+		r.log.Info("outbox merge holds change finished undelivered: the merger's claim has failed or retired", append(attributes, "state", delivered.ended)...)
+	}
+	return err
 }
 
 // mergingNow reads, in one transaction, the issue a merge holds change row is for and why the

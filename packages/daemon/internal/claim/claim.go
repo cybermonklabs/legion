@@ -39,3 +39,8 @@ const RoleSubOwner Role = "sub-owner"
 // none of Roles, and NewToken never builds a token of it; its one token is ControllerToken. The
 // daemon holds such a claim only when it launches the controller itself (`controller: daemon`).
 const RoleController Role = "controller"
+
+// RoleAcceptance is the role of the step `acceptance` (plan.RunsAs gives it accepting), a role of
+// Legion's that is none of Roles: a step `acceptance:owner` is the owner's, whose claim keeps the
+// architect's role, and the owner-step that tells it names this role.
+const RoleAcceptance Role = "acceptance"

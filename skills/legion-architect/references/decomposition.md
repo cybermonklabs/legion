@@ -21,7 +21,8 @@ A release refused with a code below writes nothing: release the rest again witho
 - `ISSUE_NOT_OWNED`: the move is another architect's, so send it to the architect above you.
 
 - `CHILD_UNDER_ACCEPTED_PARENT`: the daemon has already accepted an ancestor's head, the head its task's last step passed.
-  Release again once it has closed, unless it is the tree's root.
+  Only the agent of that ancestor's phase moves it back (`request_backward_move`): the retro's (you, at yours) or the merger.
+  Else release again once it has closed, unless it is the tree's root.
 
 ## Creating children
 
@@ -45,12 +46,13 @@ A release refused with a code below writes nothing: release the rest again witho
 
 - Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.
 
-- As a child's own architect, in the turn you file its children, send one `envoy_publish` to each agent that has run and holds its plan: each planner step's agent, else each implementer step's, at `notifications.role.<token>` (below).
+- As a child's own architect, in the turn you file its children, send one `envoy_publish` to each agent that has run and holds its plan: each planner step's agent, else each implementer step's, else its first step's where that step is not yours, at `notifications.role.<token>` (below).
   The message names each child you filed, with its key and repository, and says that the plan now covers only this issue's own part and the join with those children's work.
   Send it even when you also stop the task or give a later plan: each such agent keeps its session and what it read of the whole issue.
 
-- Every child names the running system its criteria are proven on (the command, service or page its implementer proves them on and a tester step drives) and the repository skill that drives it;
-  building a missing path is this tree's work.
+- Every child names the running system its criteria are proven on, and the repository skill that drives it.
+  That system is the command, service or page its implementation step proves them on and a tester step drives, where it has them.
+  Building a missing path is this tree's work.
 
 - Where the project has architecture components, give each child a `check` for the update of `.dispatch/architecture/<id>.md` of each component its pull request changes.
 
@@ -59,6 +61,7 @@ A release refused with a code below writes nothing: release the rest again witho
   Under `Production check: off`, write none.
 
 - A role token (`legion-acme-legion-41-architect`) comes from your addressing line or `roleToken` (`@legion/contracts`): never type one.
+  A step keyed `owner` is the issue's own architect's, and `dispatch steps --issue <KEY>` gives each step run's `agent` token.
 
 ## Reviewing a child's spec
 
@@ -105,8 +108,8 @@ A project's components are the `.dispatch/architecture/` files Dispatch imports 
 - They exist: attach the root before you decompose, so every child inherits them:
   `dispatch issue-update --issue <root> --components-json '{"mode":"explicit","ids":[…]}'`.
 
-- They do not: the root's first pull request writes `.dispatch/architecture/<id>.md` for each planned component (front matter `title`, `parent`, `depends_on`, `external`;
+- They do not: the root's pull request (else a child's) writes `.dispatch/architecture/<id>.md` for each planned component (front matter `title`, `parent`, `depends_on`, `external`;
   no `paths`) in the repository that holds it, with an id no other source uses.
-  Leave the root on `inherit` until it merges (an earlier attach answers `400 COMPONENTS_INPUT`), then run `dispatch architecture-sync --project <KEY>` and attach.
+  Leave the root on `inherit` until that pull request merges (an earlier attach answers `400 COMPONENTS_INPUT`), then run `dispatch architecture-sync --project <KEY>` and attach.
 
 - Give a child its own `--components-json` only for a narrower set, and `{"mode":"none","reason":"…"}` when it changes no code a component describes.

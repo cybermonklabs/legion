@@ -37,3 +37,13 @@ the body written earlier may not cover every path the pull request now changes, 
    ```
 
 When the write is refused, or the check it feeds fails, report it to the architect with the command and its output.
+
+## Merge and review
+
+Read this before starting retro.
+
+Retro commits nothing and pushes nothing of its own: the merger merges the branch's head, and a push would put a commit above the head the last worker step passed.
+A merge forward that the daemon's merge-forward message asks of you is no part of retro (`skill://legion-worker/references/conflicts-and-rewrites.md`, *The daemon's ask*).
+Outside a forward merge of the base, no Legion check compares the head that merges with a review's head.
+Where the task has a reviewer step, Legion asks the reviewer to read a merge forward it asked for.
+Whether another push after a review needs a new review is the repository's own rule.

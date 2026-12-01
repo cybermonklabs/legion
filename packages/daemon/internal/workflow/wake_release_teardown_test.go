@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -100,7 +102,7 @@ func TestAWakeTakenBeforeTheTeardownLeavesTheRoleInOneTrueState(t *testing.T) {
 			t.Fatalf("the teardown with the architect working = %s for %s, want it cancelled for %s: a role works in the pod",
 				decision.Act, decision.Cause, store.ReleaseCauseOvertaken)
 		}
-		resume := func(token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
+		resume := func(_ context.Context, _ pgx.Tx, token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
 				Role: role, Claim: token, Generation: generation}, time.Now())
 			if err != nil {

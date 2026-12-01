@@ -115,6 +115,10 @@ export interface HandoffReportInput {
   readonly latestHandoff: LatestHandoff;
   /** PATH's jj by default, the one the pane's own shell runs. */
   readonly jj?: JjRunner;
+  /** The commit the workspace stood on when the call began, `@-`, read before any read of the
+   * daemon (legion-phase-ops' `stepReport`, for the implementer): the report takes it wherever it
+   * reports or checks `@-`, and reads `@-` itself where it is not given. */
+  readonly standing?: string;
 }
 
 /** The handoff a file-backed phase ends with, by the phase's word, and the role that works it:
@@ -177,24 +181,52 @@ export function paneLatestHandoff(
   };
 }
 
-/** What a completion by `role` reports in the pane while the issue stands at `phase`
- * (`findHandoffReport` with the pane's environment `env` and its Dispatch,
- * `paneLatestHandoff(file, env, cwd, session, userAgent)`), as each harness's `legion` tool asks
- * it. */
+/** The reads of what a completion reports in a pane, the hook each harness's `legion` tool hands
+ * the phase ops (`handoffReporter`). */
+export interface HandoffReporter {
+  /** What a completion by `role` reports while the issue stands at `phase` (`findHandoffReport`),
+   * given the commit the workspace stood on when the call began where the caller read it first
+   * (`HandoffReportInput.standing`). */
+  readonly at: (
+    phase: LegionPhase,
+    role: LegionStepRole,
+    standing?: string
+  ) => Promise<HandoffReport>;
+  /** What a completion by `role` reports of its own phase once the issue has left it, wherever
+   * the issue stands (`leftPhaseReport`). */
+  readonly left: (role: LegionStepRole) => Promise<HandoffReport>;
+  /** The commit the workspace stands on, `@-`, alone (`standingReport`). */
+  readonly standing: () => Promise<HandoffReport>;
+}
+
+/** What the reads of a `HandoffReporter` read in a pane: its environment, its Dispatch and its jj
+ * (PATH's jj where none is given). */
+export type PaneReads = Pick<HandoffReportInput, "env" | "latestHandoff" | "jj">;
+
+/** The reads of what a completion reports in the pane `pane` (`HandoffReporter`). */
+export function handoffReporter(pane: PaneReads): HandoffReporter {
+  return {
+    at: (phase, role, standing) =>
+      findHandoffReport({ ...pane, phase, role, ...(standing === undefined ? {} : { standing }) }),
+    left: (role) => leftPhaseReport({ ...pane, role }),
+    standing: () => standingReport(pane.env, pane.jj ?? pathJj, undefined),
+  };
+}
+
+/** The reads of what a completion reports in the pane (`handoffReporter`) with the pane's
+ * environment `env` and its Dispatch, `paneLatestHandoff(file, env, cwd, session, userAgent)`, as
+ * each harness's `legion` tool asks them. */
 export function paneHandoffReport(
   file: SessionConfigFile,
   env: NodeJS.ProcessEnv,
   cwd: string,
   session: string,
   userAgent: string
-): (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport> {
-  return (phase, role) =>
-    findHandoffReport({
-      phase,
-      role,
-      env,
-      latestHandoff: paneLatestHandoff(file, env, cwd, session, userAgent),
-    });
+): HandoffReporter {
+  return handoffReporter({
+    env,
+    latestHandoff: paneLatestHandoff(file, env, cwd, session, userAgent),
+  });
 }
 
 /** A variable the pane's jj is run with, or an error naming what the caller cannot do without it
@@ -277,9 +309,11 @@ export async function findPushedBranchHead(input: {
  * merger each work one phase, which is the answer wherever the issue stands; the implementer
  * works implementing and retro, and has left retro once the issue stands past it in the
  * workflow's order (`phase.MovesBack(at, retro)`, which merging alone answers) and implementing
- * anywhere else; the architect leaves no phase, so its answer is the issue's; and a role of the
- * deployment works `step` (`phase.LeftBy`), which ends with no handoff record, so its completion
- * reports the commit the workspace stands on.
+ * anywhere else; the architect leaves no phase, so its answer is the issue's; and every other role,
+ * a role of the deployment or of the plan, works `step` (`phase.LeftBy`), which ends with no
+ * handoff record, so its completion reports the commit the workspace stands on. The role
+ * acceptance works `step` too, but its report is empty: `findHandoffReport` returns it before it
+ * reads this.
  */
 function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   switch (role) {
@@ -301,55 +335,166 @@ function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   }
 }
 
-/** The report of a completion that names no record: the commit the workspace stands on, `@-`. */
-async function standingReport(env: NodeJS.ProcessEnv, jj: JjRunner): Promise<HandoffReport> {
+/** `pending`'s value, or its throw, read whenever the caller asks: the read is settled now, and its
+ * failure is thrown only where its value is used. */
+async function settled<T>(pending: Promise<T>): Promise<() => T> {
+  try {
+    const value = await pending;
+    return () => value;
+  } catch (error) {
+    return () => {
+      throw error;
+    };
+  }
+}
+
+/**
+ * The report a step's `handoff_complete` by `role` on `issue` sends, read through `report` (the
+ * pane's reads, `handoffReporter`) at the call, before any read of the daemon, and handed to each
+ * attempt by the phase the issue's record names then (legion-phase-ops' `stepReport`): a handoff
+ * record written again, or a working copy that moved, while the daemon restarts changes nothing a
+ * retry sends. A read's throw is thrown where an attempt sends its report.
+ *
+ * Every role but the implementer reports the same wherever the issue stands, but in its own
+ * file-backed phase with no record of it: the newest record of that phase with the head it names,
+ * or, for a role with no such phase, the commit the workspace stands on. So its report is read as
+ * the report of the phase it left (`HandoffReporter.left`), and an attempt that finds the issue in
+ * the role's own file-backed phase, where the call found no record, is refused naming the record to
+ * write, as `findHandoffReport` refuses it there; in a phase the role left, that report is the
+ * commit the workspace stood on, by the module doc's left-phase rule.
+ *
+ * The implementer's report is of implementing or of its retro by the issue's phase, and takes the
+ * commit its workspace stands on in both, so that commit is read at the call
+ * (`HandoffReporter.standing`), and the report of the phase the first attempt finds is built on it
+ * (`HandoffReportInput.standing`), which every later attempt sends: only the choice of the
+ * implement record or none waits for the phase. A read at the call that fails refuses nothing by
+ * itself: a report that uses no `@-`, as a late completion of implementing that sends its record's
+ * head is, goes as it is, and one that uses `@-` reads it then and throws that read's failure.
+ */
+export async function reportAtCall(
+  report: HandoffReporter,
+  role: LegionStepRole,
+  issue: string
+): Promise<(at: LegionPhase) => Promise<HandoffReport>> {
+  if (role === "implementer") {
+    const standing = await report.standing().then(
+      (found) => found.commit,
+      () => undefined
+    );
+    let built: Promise<HandoffReport> | undefined;
+    return (at) => {
+      built ??= report.at(at, role, standing);
+      return built;
+    };
+  }
+  const read = await settled(report.left(role));
+  return async (at) => {
+    const found = read();
+    const own = FILE_BACKED[at];
+    if (own?.role === role && found.handoffId === undefined) {
+      throw new Error(missingRecord(issue, own.word));
+    }
+    return found;
+  };
+}
+
+/** The refusal of a completion of a file-backed phase its role works with no record of it. */
+function missingRecord(issue: string, word: string): string {
+  return `${issue} has no ${word} handoff in Dispatch: write it with \`dispatch handoff-write --issue ${issue} --phase ${word} --body-file <file>\`, then complete again`;
+}
+
+/** The report of a completion that names no record: the commit the workspace stands on, `@-`, or
+ * the one it stood on when the call began where the caller read it then (`standing`). */
+async function standingReport(
+  env: NodeJS.ProcessEnv,
+  jj: JjRunner,
+  standing: string | undefined
+): Promise<HandoffReport> {
+  if (standing !== undefined) return { commit: standing };
   return { commit: await jj(STANDING, requiredVariable(env, "LEGION_WORKSPACE", FOR_HANDOFF)) };
 }
 
-/** What a completion by `role` reports while the issue stands at `phase`: the report of the phase
- * the completion is of (`completedPhase`). */
-export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
-  const { role, env } = input;
-  const jj = input.jj ?? pathJj;
-  const of = completedPhase(role, input.phase);
-  const handoff = FILE_BACKED[of];
-  if (handoff === undefined || handoff.role !== role) return standingReport(env, jj);
-  // Whether the role works the issue's phase; a phase it left is the module doc's left-phase rule.
-  const works = of === input.phase;
-  const { issue, bookmark } = issueBranch(env, FOR_HANDOFF);
-  let record: LatestHandoffRecord;
+/** The newest record of the phase `word` of `issue` (`HandoffReportInput.latestHandoff`), or
+ * undefined where Dispatch has none (its `404 HANDOFF_NOT_FOUND`); any other failure of the read
+ * throws, naming Dispatch's answer. */
+async function newestRecord(
+  latestHandoff: LatestHandoff,
+  issue: string,
+  word: string
+): Promise<LatestHandoffRecord | undefined> {
   try {
-    record = await input.latestHandoff(issue, handoff.word);
+    return await latestHandoff(issue, word);
   } catch (error) {
     if (
       error instanceof DispatchServiceError &&
       error.fromDispatch &&
       error.code === "HANDOFF_NOT_FOUND"
     ) {
-      // A left phase with no record sends `@-` alone (the module doc's left-phase rule).
-      if (!works) return standingReport(env, jj);
-      throw new Error(
-        `${issue} has no ${handoff.word} handoff in Dispatch: write it with \`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`, then complete again`
-      );
+      return undefined;
     }
     const answer =
       error instanceof DispatchServiceError && error.fromDispatch
         ? `${error.status} ${error.code}: ${error.message}`
         : messageFor(error);
     throw new Error(
-      `handoff_complete could not read ${issue}'s newest ${handoff.word} handoff from Dispatch: ${answer}; complete again once Dispatch answers`
+      `handoff_complete could not read ${issue}'s newest ${word} handoff from Dispatch: ${answer}; complete again once Dispatch answers`
     );
   }
+}
+
+/** What a completion by `input.role` reports of `handoff`, the role's own file-backed phase, once
+ * the issue has left it (the module doc's left-phase rule): the newest record of the phase with the
+ * head it names; that record alone where it names no readable head, but for the implementer, whose
+ * report is `@-` alone then; and `@-` alone where the phase has no record. */
+async function leftRecordReport(
+  input: Omit<HandoffReportInput, "phase">,
+  handoff: { readonly word: string },
+  jj: JjRunner
+): Promise<HandoffReport> {
+  const { issue } = issueBranch(input.env, FOR_HANDOFF);
+  const record = await newestRecord(input.latestHandoff, issue, handoff.word);
+  if (record === undefined) return standingReport(input.env, jj, input.standing);
+  const head = recordHead(record.body);
+  const report = { handoffId: record.id, handoffVersion: record.version };
+  if (head !== undefined) return { commit: head, ...report };
+  if (input.role !== "implementer") return report;
+  return standingReport(input.env, jj, input.standing);
+}
+
+/** What a completion by `input.role` reports of its own phase once the issue has left it,
+ * wherever the issue stands, as `findHandoffReport` reports it at a phase the role left: the report
+ * of its file-backed phase (`FILE_BACKED`, `leftRecordReport`), the commit the workspace stands on
+ * for a role with none, and nothing for the fresh agent of acceptance. */
+async function leftPhaseReport(input: Omit<HandoffReportInput, "phase">): Promise<HandoffReport> {
+  if (input.role === "acceptance") return {};
+  const jj = input.jj ?? pathJj;
+  const handoff = Object.values(FILE_BACKED).find((own) => own?.role === input.role);
+  if (handoff === undefined) return standingReport(input.env, jj, input.standing);
+  return leftRecordReport(input, handoff, jj);
+}
+
+/** What a completion by `role` reports while the issue stands at `phase`: the report of the phase
+ * the completion is of (`completedPhase`). The fresh agent of the role `acceptance` names the
+ * commit it reviewed itself, in `handoff_complete`'s `commit`, and writes no handoff record, so its
+ * report reads neither Dispatch nor the workspace, which can move between its review and its call:
+ * it is empty. */
+export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
+  const { role, env, standing } = input;
+  if (role === "acceptance") return {};
+  const jj = input.jj ?? pathJj;
+  const of = completedPhase(role, input.phase);
+  const handoff = FILE_BACKED[of];
+  if (handoff === undefined || handoff.role !== role) return standingReport(env, jj, standing);
+  // A phase the role left is the module doc's left-phase rule.
+  if (of !== input.phase) return leftRecordReport(input, handoff, jj);
+  const { issue, bookmark } = issueBranch(env, FOR_HANDOFF);
+  const record = await newestRecord(input.latestHandoff, issue, handoff.word);
+  if (record === undefined) throw new Error(missingRecord(issue, handoff.word));
   const report = { handoffId: record.id, handoffVersion: record.version };
   const head = recordHead(record.body);
-  // A left phase's record goes as it stands, and an implementer's left record that names no
-  // readable head goes as `@-` alone (the module doc's left-phase rule). Only the implementer's
-  // round, while the issue stands in implementing, runs the workspace checks.
-  if (role !== "implementer" || !works) {
-    if (head !== undefined) return { commit: head, ...report };
-    if (role !== "implementer") return report;
-    return standingReport(env, jj);
-  }
+  // In the phase it works, a role's record goes as it stands. Only the implementer's round, while
+  // the issue stands in implementing, runs the workspace checks.
+  if (role !== "implementer") return head === undefined ? report : { commit: head, ...report };
 
   // In implementing, the implementer's round is the commit its workspace stands on, `@-`:
   // `legion/<issue>@origin` must carry that commit, at the branch's tip or behind it, and the
@@ -361,7 +506,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     );
   }
   const workspace = requiredVariable(env, "LEGION_WORKSPACE", FOR_HANDOFF);
-  const stands = await jj(STANDING, workspace);
+  const stands = standing ?? (await jj(STANDING, workspace));
   // The branch's tip at origin when `@-` is on it, and nothing when it is not. A round that forgot
   // its push and wrote its record against the branch's tip at origin is refused here, and told of
   // its record too: once `@-` is pushed, a record naming that older tip names a commit the round's

@@ -30,10 +30,11 @@ import (
 // numbers, and its worker is not named for the numbers at all. An issue that is not its tree's
 // root is named for its numbers where they differ, as every role a phase worker works is.
 //
-// The role is the one the issue's current phase names (phase.RoleFor), and at step the role of
-// the running step, which the state names (api.Issue.StepRole): an issue whose phase names no
-// role carries neither number, so the line never names one, and neither does an issue held from
-// step, which names its step's role and carries no number.
+// The role is the one that works the issue's place where the state names it (api.Issue.PlaceRole),
+// the architect at a step the owner does, else the one the issue's current phase names
+// (phase.RoleFor), and at step the role of the running step (api.Issue.StepRole): an issue whose
+// phase names no role carries neither number, so the line never names one, and neither does an
+// issue held from step, which names its step's role and carries no number.
 func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	now := time.Now().UTC()
@@ -43,13 +44,17 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 	// LEGION-208's implementer, LEGION-210's reviewer and LEGION-212's checker, the role of its
 	// running step, are behind the entry their rows name, LEGION-209's tester holds the work its
 	// row names, and LEGION-211 and LEGION-213, held from step, are held, a phase that names no
-	// role and carries neither number.
+	// role and carries neither number. LEGION-214 and LEGION-215 stand at a step the owner does
+	// (placeRole architect), an implementer step and a checker step: their entry is the step's row's
+	// and no claim is given one, and the architect who works them is named for no numbers.
 	workers := `"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":2},` +
 		`"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"testing","status":"testing","workers":{},"phaseEntry":2,"givenEntry":2},` +
 		`"LEGION-210":{"key":"LEGION-210","generation":2,"phase":"reviewing","status":"needs_review","workers":{},"phaseEntry":5,"givenEntry":4},` +
 		`"LEGION-211":{"key":"LEGION-211","generation":1,"phase":"held","status":"in_progress","workers":{}},` +
 		`"LEGION-212":{"key":"LEGION-212","generation":1,"phase":"step","stepRole":"checker","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":1},` +
-		`"LEGION-213":{"key":"LEGION-213","generation":1,"phase":"held","heldFrom":"step","stepRole":"checker","status":"in_progress","workers":{}}`
+		`"LEGION-213":{"key":"LEGION-213","generation":1,"phase":"held","heldFrom":"step","stepRole":"checker","status":"in_progress","workers":{}},` +
+		`"LEGION-214":{"key":"LEGION-214","generation":1,"phase":"implementing","placeRole":"architect","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":0},` +
+		`"LEGION-215":{"key":"LEGION-215","generation":1,"phase":"step","stepRole":"checker","placeRole":"architect","status":"in_progress","workers":{},"phaseEntry":2,"givenEntry":0}`
 	// A root whose transition raised an entry the daemon has still to deliver, which reads as
 	// behind and is no failure. Beside it three roots whose fields alone look like each arm — a
 	// task queued twenty minutes ago that no turn confirmed, a failed architect claim, two hours at

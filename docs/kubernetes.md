@@ -16,7 +16,7 @@ Its runtime's section below is kept for reference until someone removes it (LEGI
 
 ## Worker image
 
-Every Legion agent process under `runtime: kubernetes` — architect, planner, implementer, tester, reviewer, merger, and each role of the deployment's `roles`
+Every Legion agent process under `runtime: kubernetes` — architect, planner, implementer, tester, reviewer, merger, the fresh agent of `acceptance`, and each role of the deployment's `roles`
 — runs from one image, `ghcr.io/cybermonklabs/legion-worker` (public), on Oh My Pi or, for a phase worker `worker_backends` puts on `claude`, on Claude Code.
 It carries:
 
@@ -28,6 +28,7 @@ It carries:
   It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
   It embeds Legion's role prompts (`packages/daemon/internal/prompts/roles`:
   Legion's phase workers compose `core/<role>.md`, `mechanics/headless.md`, and the per-role residue, and a role of the deployment composes `mechanics/headless.md`, its own `prompt_file` and the daemon's `worker-common.md`;
+  the role `acceptance`, the fresh agent of a plan step `acceptance` with no key, composes `core/common.md`, its own `acceptance.md` in place of a core, `mechanics/headless.md`, and the daemon's `acceptance.md` and `worker-common.md`;
   merger composes headless plus its residue; root architect, controller, and sub-architect prompts remain single-file).
   The daemon snapshots its own into its state directory before a pane can read them and inlines that snapshot into each pod it runs, and `legion probe-image`, given no `--role-references`, resolves the task agents and skills named by the prompts the image's own `legion` embeds (`packages/daemon/cmd/legion/probe_image.go`);
 
@@ -1780,16 +1781,20 @@ The daemon never probes a host Oh My Pi for this: pods run the image's build, no
 Under the Go coordinator, `runtime: kubernetes` runs every issue as one Agent Sandbox:
 an `agents.x-k8s.io` `Sandbox` (kubernetes-sigs/agent-sandbox, LEGION-206) named for the issue, `legion-<project>-<issue>`, whose one pod runs under gVisor on the cluster's general nodes, or in a GKE Sandbox microVM where `runtime.kubernetes.sandbox` puts the issue there ([Pods in microVMs](#pods-in-microvms)).
 The pod holds one init container, `workspace-init`, and one container, `roles`, whose PID 1 is one `legion launcher`, a supervisor with no workflow policy that runs every agent of the issue, each in a slot named for it, whatever role its claim holds
-— `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` or a role of the deployment's `roles`:
+— `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `acceptance`, the fresh agent of a plan step `acceptance` with no key, or a role of the deployment's `roles`:
 it holds one connection to the daemon's worker stream per slot, each authenticated with that slot's own token, and starts or stops the slot's `legion worker-shim` and Oh My Pi when the daemon tells it to, each generation in Linux namespaces of its own.
 Every role of the issue shares the issue's checkout, the pod's own disk it sits on, the temporary directory every role's agent is told (`TMPDIR=/legion/scratch/tmp`, one directory of the issue's scratch, below) and the pod's network, and every one of their sessions is a row in the session database rather than a file any of them holds;
 each slot of the pod keeps its own home, config home, `/tmp`, `/var/tmp`, `/run/lock` and `/dev/shm` mounts, state directory, agent-secrets key, GitHub App credential and launch credentials, and a slot is named for the agent that runs in it, so a keyed agent keeps its slot and its state directory across the roles of its steps.
-A slot's Secret holds its launcher token, projected under that slot's own directory of the container and bound to the pod's uid, which no agent's process sees, and the two gh files its `gh` and `git` read an App token from, the App of the role its process was launched as ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod));
+A slot's Secret holds its launcher token, projected under that slot's own directory of the container and bound to the pod's uid, which no agent's process sees, and the two gh files its `gh` and `git` read an App token from, the App of the role its process was launched as, or, while the architect in it acts as another role, of that role ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod));
 the daemon accepts a launcher connection only for that slot, that pod and that token.
 Each generation's boot token and launch credentials (the Envoy and Dispatch bearers, a spec's secrets) travel in the authenticated start command, and the launcher writes them owner-only and exclusively into a fresh `g<generation>` directory of its slot's memory-backed private directory, removing anything already there without following it, and removes that directory when the generation ends:
-a generation's launch credentials never wait on the kubelet to refresh a Secret, and no credential is in an argv, an environment value, a log or an error; only a start into a pod the daemon kept waits, for the slot's gh files to hold the credential of the App of its step's role.
-That wait lasts no longer than the bound the start command names, which is what remains of the daemon's own wait on the start before its stop grace, and a stop of the start's generation ends it at once, so the start answers its refusal while the daemon still waits and the stop finds no child.
-From just before the daemon writes the slot's credential for such a start until the start is answered, the gh refresher writes nothing into that slot, so the files come to hold the very token whose digest the start names; the refresher's next tick after the start writes a newer token as usual.
+a generation's launch credentials never wait on the kubelet to refresh a Secret, and no credential is in an argv, an environment value, a log or an error; only a start into a pod the daemon kept, each `owner-step` notice of a step or a retro the architect does itself, and each merge-forward message to the architect but the hold, wait for the slot's gh files to hold the credential of the App of the role the step, the retro or the message's act is done as (`ownerSlotFor` in `daemon/owner_slot.go`): for an App other than the architect's own the daemon first has the runtime write the slot, for the App the runtime judges the slot acts as on each read of the slot's Secret it writes (that role's, unless the act has ended since), writes nothing for the architect's own App, which the end of each earlier act as another role writes back, and tells at once a step or a message of the architect's own App in a pod whose launcher is too old to say what its slot holds.
+The daemon asks the slot's launcher what its gh files hold with a `launcher_credential_check` frame, which the launcher answers from one read of the file; a launcher of an image before that frame says nothing of it in its hello and is sent none.
+A start's wait lasts no longer than the bound the start command names, which is what remains of the daemon's own wait on the start before its stop grace, and a stop of the start's generation ends it at once, so the start answers its refusal while the daemon still waits and the stop finds no child.
+That bound is never less than two minutes from the daemon's write of the slot (`secretProjectionBound`, `packages/daemon/internal/runtime/sandbox/ghcredential.go`), since the start bound, `worker_boot_timeout_seconds`, does not follow the kubelet: Kubernetes documents a Secret volume's update as taking up to the kubelet's sync period (`syncFrequency`, one minute by default) plus its Secret cache's propagation (a watch by default), and the kubelet's pod workers start each periodic sync up to half a period late, so a default kubelet takes up to 90 s and the watch's delay; where the start bound has less left, the daemon waits on the start that long too.
+A start whose bound ends first is refused, and its launch fails and is charged as a launch failure; the next launch, after its backoff, names the same token (the daemon serves its cached lease until 20 minutes before it expires), so the files that the kubelet has projected since hold it and the start goes on at once.
+A cluster whose kubelets sync less often than every minute, or read Secrets through a cache with a time to live (`configMapAndSecretChangeDetectionStrategy: Cache`), can take longer than two minutes, and such a start can fail once more; GKE's node system configuration exposes neither field.
+From just before the daemon writes the slot's credential for such a start until that start ends, answered, failed or cut short, neither the gh refresher nor the write for a step or a retro of the architect writes into that slot, so the files come to hold the very token whose digest the start names; the refresher's next tick after the start writes a newer token as usual, and the step's or the retro's notice waits, with no clock, and has the slot written again, for the App the daemon judges then, once the start ends, however it ends.
 The agent of a slot sees only that slot's private directory, inside its namespaces, so it can read its own generation's credentials, as a pane can; it cannot read another slot's.
 The generation's system prompt travels the same way: the daemon composes it (the role's prompt parts, its addressing, the deployment's `instructions` and each arm's) and sends it in that start command, the launcher writes it as `system-prompt.md` into the same `g<generation>` directory, and the agent's one `--append-system-prompt` (Claude Code's `--append-system-prompt-file`) names that file.
 No argument grows with the prompt, so a prompt longer than the 131,072 bytes Linux allows one argument (`MAX_ARG_STRLEN`) launches, and no other slot's process can read or change the file, since it is in this slot's private directory alone.
@@ -3046,6 +3051,364 @@ The rollback loses two things:
 - The `claimLeft` entries.
   The release before serves no `claimLeft`, and after the roll-forward no issue has an entry until a release leaves a claim again.
 
+#### Rolling back below the release whose owner does a step
+
+This release tells the owner of an acceptance its step as a notice of its own, `owner-step`.
+The owner is the issue's own architect (`record.OwnerClaim`): the move into `accepting` queues one `owner-step` to it, a parent's return from `awaiting_children` to its acceptance queues one, and the daemon queues one again when no turn of the owner heard the step: after each catch-up of the owner, at a launch or at a hand-over, at the periodic pass over an owner silent past `worker_silence_minutes`, at the fire of the backstop that the release of the owner's pod arms, and at the boot's repair of an acceptance the release before left with no owner at work.
+Its migration `20261128211638_step_owner_told` adds `step_starts.owner_told_launch` and `step_starts.owner_told_session`, 0 and the empty string on every row it finds: whom the last `owner-step` of each run reached.
+It also adds `step_starts.owner_notice_ended_at`, null on every row it finds: the moment the last `owner-step` of each run ended, told or finished undelivered, from which the owner's silence runs.
+
+The release before this one decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields`), and its list of notice kinds has no `owner-step`.
+It refuses a queued `owner-step` row at every attempt, and that row retries for ever on its issue's lane.
+So a rollback deletes those rows of the project that rolls back while that project's daemon is stopped.
+Stop the daemon of the project that rolls back, then run the statement below in one `psql` session (`psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`), with `<PROJECT>` the key of that project.
+It deletes the queued `owner-step` rows of that project and no row of another project:
+
+```sql
+delete from outbox where kind = 'notice' and payload->>'kind' = 'owner-step' and split_part(issue, '-', 1) = '<PROJECT>';
+```
+
+Where every daemon of the database rolls back, stop each of them and run the way back in the header of `20261128211638_step_owner_told.up.sql` too, the same way.
+A daemon of this release reads and writes the three columns, so the drop waits until none runs:
+
+```sql
+begin;
+alter table step_starts drop column if exists owner_told_launch, drop column if exists owner_told_session, drop column if exists owner_notice_ended_at;
+delete from schema_version where version = 20261128211638;
+commit;
+```
+
+Where a daemon of another project stays on this release, leave the columns and the version row as they are: the release before names none of the three columns, and its inserts take their defaults.
+Then start the release before.
+
+The rollback loses two things:
+
+- The deleted notices.
+  The release before tells the owner its acceptance as the reviewer's `phase-finished`, and its catch-up names each acceptance that waits.
+
+- The marks of whom an `owner-step` reached, and of when the last one ended.
+  After the roll-forward the next launch of each owner at an acceptance that waits tells it the acceptance once more, and the owner's silence runs from its last step alone until a notice of the run ends again.
+
+#### Rolling back the release whose owner does a step of any role
+
+This release lets the owner of an issue's task, the issue's own architect, do a step of its plan of any role, and its retro.
+Name it by its contract entry rather than by its number: it is the release whose `packages/daemon/internal/api` holds the entry `contract_20261129114541_complete-step.go`, of the route `POST /legion/v1/steps/complete`.
+The release before it is the one that holds the owner's acceptance of the section above, whose `owner-step` notices it reads and delivers.
+
+**Park each issue whose plan the release before refuses, before its image is pinned.**
+This release takes five shapes of a task that the release before refuses, as an owner gives its plan (`Supported` and `stepReasons` in that release's `plan/validate.go`) and as its loader checks a project's `default_steps` (`checkDefaultSteps` in that release's `config/roles.go`).
+They are a step of the key `owner` on a role but `acceptance`, such as `implementer:owner`; `acceptance` with no key, which this release runs as a fresh agent of the role `acceptance`, or with a key but `owner`; a task with no step `implementer`, which opens no pull request and is done when its retro ends; a step of `tester`, `reviewer` or `acceptance` with no step `implementer` before it; and a step whose role is of the type `implementation` after the step `implementer`.
+The release before checks a plan only as an owner gives it, and it walks a plan its rows already hold as the rows say, so it runs such a task wrongly.
+Its retro of a task with no step `implementer` moves the issue on to `merging` alone, which only the merge of a pull request ends, so the task waits there for a pull request nobody opens.
+It holds no route for the owner's report of its step or its retro (`POST /legion/v1/steps/complete`), and it builds the claim of a retro from the retro's role alone, so the start of the retro of an agent a key names finishes without acting.
+
+First, where `legion.yaml` gives a project `default_steps` of these shapes, change them to steps the release before takes, before you pin its image.
+Its loader refuses the file whole, with `projects.<KEY>.default_steps:` and each reason, so a daemon of that release on the file does not start.
+
+Then park the project's issues that hold such a task, by the four statements below, in this order: the list, the acts, the unpublished count, and the check.
+Run the list, the acts and the check in a `psql` session on this release's database ([Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand)), and the unpublished count on Dispatch's database, each with `<PROJECT>` the key of the project whose daemon rolls back.
+The list reads the plan rows and the issues, and changes nothing.
+It lists, for that project alone, every task of every version in force (the highest version of its generation, an owner's or the project's default steps), of every generation, whose plan the release before refuses and that is not `done`, and each `done` task of a version an owner gave, which a new run of its issue takes again: a `rerun_child` of a child, or a person's `todo` on a root.
+It judges no version newest.
+The release before picks the version a new run takes by its generation, by when it was given, by its givers against the issue's tree now and by the issue's experiment group (`OwnersNewestPlan`, `PlansInForce` and `GivenByOwner` in `record/plan.go`, `planFirstStep` in `workflow/plan.go`), and a copy of that choice in SQL leaves out a task for each rule it misses.
+So the list names every such task, with the facts each of those rules reads, and leaves none out for a group or a giver.
+Each line is one reason the release before refuses the task for:
+
+- `issue`, `task` and `state`, and `place`, where the task stands: its step, `retro`, `merge`, or `none` before its first step.
+
+- `phase` and `status`, the issue's phase and Dispatch status in the daemon's record: `not recorded` and empty for an issue the daemon has not recorded, whose plans wait at generation 0.
+
+- `step`, the place of the step the reason names, empty for a reason of the whole task, and `reason`.
+
+- `generation`, the generation of the task's version, and `own_generation`, the issue's own, empty for an issue the daemon has not recorded.
+
+- `given_at`, `given_by`, the giver the store added last, and `earlier_givers`, each giver of the same version before it, empty for the default steps.
+
+- `experiment_plan`, the word of the issue's experiment group that sets how it is done (`experiment_assignments.plan`), empty for an issue of no such group.
+
+Then read in Dispatch each issue that holds a listed line and each issue beneath one, of any project, with `dispatch read --issue <KEY>`, and fill `<DISPATCH_READS>` of the acts and of the check with what each read gives: a JSON array of one object for each issue, `{"key": "<KEY>", "status": "<status>", "label": <whether the label legion is on>, "parent": "<parent key, or empty for a root>"}`.
+A listed issue whose key the array lacks is one the check selects.
+
+The acts give, from the list and those reads, each act to carry out, in their order (`seq`), children before their parents: a move to `backlog`, or the label `legion` taken off.
+Carry out each row yourself in Dispatch, as a person: the move by your status write, which the daemon takes, and the label by your label edit.
+Leave the label of an issue whose move Dispatch refused as it stands.
+The acts move to `backlog` every issue of the project that holds a listed line and whose status is not `triage`, `backlog`, `icebox` or `done`, whatever its phase, recorded or not, and each issue of the project beneath such an issue whose status is not one of those four, listed or not.
+Under the release before, an issue out of the workflow starts nothing, copies no plan and walks nothing (`record.InWorkflow`).
+A child goes first, since a Dispatch whose parent-status rule is on (`DISPATCH_PARENT_STATUS_RULE`) refuses a parent's `backlog` while a child of it is open.
+An issue already at `triage`, `backlog` or `icebox` is not moved, so the roll-forward sets no `todo` on it, and the status of its parent is that parent's own.
+The acts give no act to an issue of another project: where a moved issue has an open child of another project, Dispatch refuses its `backlog` (`409`), and the rollback waits, its line selected by the check, until that child is no longer open by its own project's act.
+The acts take the label `legion` off each issue they move and each issue that holds a listed line at `triage`, `backlog` or `icebox`, beside its move, in either order, since admission records the status of a recorded issue whatever its label (`applyObservation` in `admit/admit.go`).
+Without the label, an issue is none of Legion's to admit or hand back: a person's approval of its spec no longer hands it back to Legion under the release before, which hands over a parked root on that approval while it carries the label (`personHandover` in `workflow/gate.go`), and the project's controller takes no issue at `triage` whose label was taken off.
+A `done` issue keeps its label, since Dispatch refuses a label edit on a closed issue (`409 ISSUE_CLOSED`), and the release before hands over no root closed as `done` on an approval.
+Until the roll-forward, nobody writes `todo` or `done` on an issue that holds a listed line, a `done` one among them, or runs it again with `rerun_child`: a later `done` under the release before opens the retro after a close of a run whose plan it refuses (`retroAtClose` in `workflow/retro.go`).
+
+Every retro still open ends before the earlier image is pinned, whatever its agent and whatever its issue's phase or status, the retro after the close of a `done` issue among them: by its agent's report, the owner's rated `complete_step` or a worker's `handoff_complete`, or at its bound, 24 hours after its start (`RetroAfterCloseBound`).
+Each status write the daemon still holds queued for an issue that holds a listed line, such as the `todo` that a person's approval of a parked root's spec queued while its label was on (`record.PersonHandoverStatusRow`), is delivered by this release's daemon, which writes nothing where the label is gone; where it moved the issue, move that issue back to `backlog`.
+
+After the acts and before the daemon stops, read whether the project's intake has drained, and fill `<INTAKE_PENDING>` of the check with the five values: `{"unpublished": <count>, "num_pending": <count>, "num_ack_pending": <count>, "give_ups": <count>, "store": "<none, message or failed>"}`.
+An event the daemon has not taken can still put an issue back in the workflow under the release before, a person's `todo` between two parks, or the queued `todo` of a child the daemon never recorded, which it admits under a live parent without reading the child's label.
+
+- `unpublished`: the unpublished count, run on Dispatch's database, counts the project's events that Dispatch's outbox still publishes, those of its issues and those of the project's merge-holds document, which the daemon consumes, those awaiting a retry among them, but no pending subscription command, which is never published (the outbox's own read, `outbox/batch_read.go` in `packages/envoy/internal/dispatch`).
+  An event committed and not yet published reaches no count of the consumer.
+
+- `num_pending` and `num_ack_pending`: the counts of the project's Dispatch consumer, `legion-go-<PROJECT>-dispatch` on the stream `ENVOY_NOTIFICATIONS`, as `nats consumer info ENVOY_NOTIFICATIONS legion-go-<PROJECT>-dispatch --json` gives them, with its delivered stream sequence, `delivered.stream_seq`.
+
+- `store`: where both counts are 0, the stream's first stored message after that sequence on each of the consumer's two subjects, `notifications.dispatch.issue.>` and `notifications.dispatch.document.<PROJECT>.merge-holds-md.>`, as the daemon reads it itself (`ReconcilePosition` in `intake/consume.go`): `nats request '$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS' '{"seq": <delivered + 1>, "next_by_subj": "<subject>"}'`.
+  A stored message is counted by neither count until the stream's own goroutine raises the consumer's pending count.
+  Fill `message` where either answer holds a message, `none` where both answer `no message found` (code 404), `failed` where a request answers anything else or nothing, and `none` where either count is above 0.
+
+- `give_ups`: the project's open give-ups, the intake line of `read_state`, which is the sum of `open` over `intakeGiveUps.consumers` of `GET /legion/v1/state`.
+
+The check selects each line that still holds the rollback back, and prints with it `selected_by`, each clause that selects it:
+
+- `in_workflow`: a listed line of a recorded issue still in the workflow (`record.InWorkflow` over its `issues` row): its status in the daemon's record is not `triage`, `backlog`, `icebox` or `done`, and its phase is short of `done`.
+
+- `record_status`: a listed line of a recorded issue whose status in the daemon's record is not `triage`, `backlog`, `icebox` or `done`, whatever its phase, such as a child the daemon put back at `todo` with its phase `done` when its tree returned.
+
+- `status`, `label` and `missing_key`: a listed line whose read in `<DISPATCH_READS>` gives a status other than `triage`, `backlog`, `icebox` or `done`, or the label `legion` on an issue that is not `done`, or whose key the array lacks.
+
+- `open_retro`: an open retro after a close of the project (`run_retros`), whatever its agent and whatever its issue's phase or status, on each listed line of its issue, and on a line of its own for an issue that holds no listed line.
+
+- `queued_write`: a status write queued for the issue of a listed line (an outbox row of the kind `dispatch_status`).
+
+- `intake_pending`: an intake not drained, a value of `<INTAKE_PENDING>` above 0 or a store read other than `none`, on every line, and on a line of its own where the list gives no line.
+
+Act on each line by its clauses, read again, and run the check again, until it selects nothing.
+Then stop the project's daemon and every other daemon on the database, and run the check once more with the same values: it must select nothing.
+A line it selects is a plan given, a status taken or a retro opened since the last run: start this release's daemon again, act on it, and repeat.
+Nobody writes `todo` on an issue that holds a listed line until the roll-forward.
+
+```sql
+-- 1. The list, on this release's database: each task the release before refuses, one line for each reason.
+with listed as (
+  select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, v.given_at, v.given_by, v.earlier_givers,
+    (select min(s.position) from plan_steps s where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task) and s.role = 'implementer') as implementer_at
+  from plan_tasks t
+  join issue_plans v on (v.issue, v.generation) = (t.issue, t.generation)
+    and v.version = (select max(n.version) from issue_plans n where (n.issue, n.generation) = (t.issue, t.generation))
+  where split_part(t.issue, '-', 1) = '<PROJECT>'
+    and (t.state <> 'done' or v.source = 'owner')
+), reasons as (
+  select issue, generation, task, null::integer as step, 'no step implementer' as reason from listed where implementer_at is null
+  union all
+  select l.issue, l.generation, l.task, s.position, r.reason
+  from listed l
+  join plan_steps s on (s.issue, s.generation, s.task) = (l.issue, l.generation, l.task)
+  cross join lateral (values
+    (s.agent_key = 'owner' and s.role <> 'acceptance', s.role || ':owner, the key owner on a role but acceptance'),
+    (s.role = 'acceptance' and s.agent_key = '', 'acceptance with no key'),
+    (s.role = 'acceptance' and s.agent_key not in ('', 'owner'), 'acceptance:' || s.agent_key || ', a key on acceptance but owner'),
+    (s.role in ('tester', 'reviewer', 'acceptance') and s.position < coalesce(l.implementer_at, s.position + 1), s.role || ' with no step implementer before it'),
+    (s.role <> 'implementer' and s.type = 'implementation' and s.position > l.implementer_at, s.role || ' of the type implementation after the step implementer')
+  ) as r (hit, reason)
+  where r.hit
+)
+select l.issue, l.task, l.state,
+  case l.running_kind when '' then 'none' when 'step' then 'step ' || l.position else l.running_kind end as place,
+  coalesce(i.phase, 'not recorded') as phase, coalesce(i.status, '') as status, r.step, r.reason,
+  l.generation, i.generation as own_generation, l.given_at, l.given_by, l.earlier_givers,
+  coalesce((select string_agg(e.plan, ' ' order by e.experiment) from experiment_assignments e where e.issue_key = l.issue and e.plan <> ''), '') as experiment_plan
+from reasons r
+join listed l on (l.issue, l.generation, l.task) = (r.issue, r.generation, r.task)
+left join issues i on i.key = l.issue
+order by l.issue, l.generation, l.task, r.step nulls first, r.reason;
+
+-- 2. The acts, on this release's database: each move to backlog and each label taken off, children first.
+with recursive listed as (
+  select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, v.given_at, v.given_by, v.earlier_givers,
+    (select min(s.position) from plan_steps s where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task) and s.role = 'implementer') as implementer_at
+  from plan_tasks t
+  join issue_plans v on (v.issue, v.generation) = (t.issue, t.generation)
+    and v.version = (select max(n.version) from issue_plans n where (n.issue, n.generation) = (t.issue, t.generation))
+  where split_part(t.issue, '-', 1) = '<PROJECT>'
+    and (t.state <> 'done' or v.source = 'owner')
+), reasons as (
+  select issue, generation, task, null::integer as step, 'no step implementer' as reason from listed where implementer_at is null
+  union all
+  select l.issue, l.generation, l.task, s.position, r.reason
+  from listed l
+  join plan_steps s on (s.issue, s.generation, s.task) = (l.issue, l.generation, l.task)
+  cross join lateral (values
+    (s.agent_key = 'owner' and s.role <> 'acceptance', s.role || ':owner, the key owner on a role but acceptance'),
+    (s.role = 'acceptance' and s.agent_key = '', 'acceptance with no key'),
+    (s.role = 'acceptance' and s.agent_key not in ('', 'owner'), 'acceptance:' || s.agent_key || ', a key on acceptance but owner'),
+    (s.role in ('tester', 'reviewer', 'acceptance') and s.position < coalesce(l.implementer_at, s.position + 1), s.role || ' with no step implementer before it'),
+    (s.role <> 'implementer' and s.type = 'implementation' and s.position > l.implementer_at, s.role || ' of the type implementation after the step implementer')
+  ) as r (hit, reason)
+  where r.hit
+), reads as (
+  select d.key, d.status, d.label, d.parent from jsonb_to_recordset('<DISPATCH_READS>'::jsonb) as d (key text, status text, label boolean, parent text)
+), beneath (key, depth) as (
+  select distinct issue, 0 from reasons
+  union
+  select d.key, b.depth + 1 from beneath b join reads d on d.parent = b.key
+)
+select row_number() over (order by max(b.depth) desc, b.key, x.position) as seq, b.key as issue, x.act
+from beneath b
+join reads d on d.key = b.key
+cross join lateral (values
+  (1, 'move to backlog', d.status not in ('triage', 'backlog', 'icebox', 'done')),
+  (2, 'take the label legion off', d.label and d.status <> 'done' and (d.status not in ('triage', 'backlog', 'icebox', 'done') or b.key in (select issue from reasons)))
+) as x (position, act, due)
+where split_part(b.key, '-', 1) = '<PROJECT>' and x.due
+group by b.key, x.position, x.act
+order by seq;
+
+-- 3. The unpublished count, on Dispatch's database: the project's events that wait to be published.
+select count(*) as unpublished
+from events e
+where e.published_at is null
+  and (e.payload ->> 'pending') is distinct from 'true'
+  and (split_part(e.issue_key, '-', 1) = '<PROJECT>'
+    or e.artifact_id in (select a.id from artifacts a where a.project_key = '<PROJECT>' and a.issue_key is null and a.slug = 'merge-holds-md'));
+
+-- 4. The check, on this release's database: each line that still holds the rollback, with the clauses that select it.
+with listed as (
+  select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, v.given_at, v.given_by, v.earlier_givers,
+    (select min(s.position) from plan_steps s where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task) and s.role = 'implementer') as implementer_at
+  from plan_tasks t
+  join issue_plans v on (v.issue, v.generation) = (t.issue, t.generation)
+    and v.version = (select max(n.version) from issue_plans n where (n.issue, n.generation) = (t.issue, t.generation))
+  where split_part(t.issue, '-', 1) = '<PROJECT>'
+    and (t.state <> 'done' or v.source = 'owner')
+), reasons as (
+  select issue, generation, task, null::integer as step, 'no step implementer' as reason from listed where implementer_at is null
+  union all
+  select l.issue, l.generation, l.task, s.position, r.reason
+  from listed l
+  join plan_steps s on (s.issue, s.generation, s.task) = (l.issue, l.generation, l.task)
+  cross join lateral (values
+    (s.agent_key = 'owner' and s.role <> 'acceptance', s.role || ':owner, the key owner on a role but acceptance'),
+    (s.role = 'acceptance' and s.agent_key = '', 'acceptance with no key'),
+    (s.role = 'acceptance' and s.agent_key not in ('', 'owner'), 'acceptance:' || s.agent_key || ', a key on acceptance but owner'),
+    (s.role in ('tester', 'reviewer', 'acceptance') and s.position < coalesce(l.implementer_at, s.position + 1), s.role || ' with no step implementer before it'),
+    (s.role <> 'implementer' and s.type = 'implementation' and s.position > l.implementer_at, s.role || ' of the type implementation after the step implementer')
+  ) as r (hit, reason)
+  where r.hit
+), reads as (
+  select d.key, d.status, d.label, d.parent from jsonb_to_recordset('<DISPATCH_READS>'::jsonb) as d (key text, status text, label boolean, parent text)
+), intake as (
+  select (p.unpublished > 0 or p.num_pending > 0 or p.num_ack_pending > 0 or p.give_ups > 0 or p.store <> 'none') as pending
+  from jsonb_to_record('<INTAKE_PENDING>'::jsonb) as p (unpublished integer, num_pending integer, num_ack_pending integer, give_ups integer, store text)
+), retros as (
+  select o.issue, o.generation from run_retros o
+  where split_part(o.issue, '-', 1) = '<PROJECT>' and o.opened_at is not null and o.ended_at is null
+), lines as (
+  select r.issue, r.generation, r.task, r.step, r.reason, true as listed from reasons r
+  union all
+  select o.issue, o.generation, null, null, null, false from retros o where o.issue not in (select issue from reasons)
+  union all
+  select null, null, null, null, null, false where not exists (select 1 from reasons)
+), judged as (
+  select l.issue, l.generation, l.task, l.step, l.reason, array_remove(array[
+    case when l.listed and i.status not in ('triage', 'backlog', 'icebox', 'done') and i.phase <> 'done' then 'in_workflow' end,
+    case when l.listed and i.status not in ('triage', 'backlog', 'icebox', 'done') then 'record_status' end,
+    case when l.listed and d.status not in ('triage', 'backlog', 'icebox', 'done') then 'status' end,
+    case when l.listed and d.label and d.status <> 'done' then 'label' end,
+    case when l.listed and d.key is null then 'missing_key' end,
+    case when l.issue in (select issue from retros) then 'open_retro' end,
+    case when l.listed and exists (select 1 from outbox w where w.kind = 'dispatch_status' and w.issue = l.issue) then 'queued_write' end,
+    case when (select pending from intake) then 'intake_pending' end
+  ], null) as selected_by
+  from lines l
+  left join issues i on i.key = l.issue
+  left join reads d on d.key = l.issue
+)
+select issue, generation, task, step, reason, selected_by from judged
+where cardinality(selected_by) > 0
+order by issue nulls last, generation, task, step nulls first, reason;
+```
+
+After the roll-forward, the one act on each moved issue is a person's `todo` in Dispatch, whatever its place in its tree, with the label `legion` set again first, so that no `todo` stands without it: a `todo` without the label does not admit a root again.
+Write them in tree order, a parent before its children, since a Dispatch whose parent-status rule is on refuses a child's `todo` under a parent at `backlog`.
+A moved child whose parent was not moved takes its `todo` at once, since that parent stood open before the rollback.
+Where that parent was moved to `backlog` since, by its own owner or project, Dispatch refuses the child's `todo` (`409`): the child stays on your list, and its `todo` is written again once that parent is open again, which this procedure leaves to that parent's owner and changes no other project for.
+Set the label again, with no `todo`, on each issue whose label came off without a move.
+That takes a root the daemon never recorded that stands at `triage` into Legion at that write, since admission queues its `todo` on a person's label, as the same label put on that root before the rollback would have; to leave such a root out, leave its label off and tell its owner.
+The `todo` starts the issue again from the first step of its plan, which is the one cost of this procedure.
+The daemon takes a person's `todo` in every place, and its own admission decides when the issue runs:
+
+- A root, or a child under a parent at work, runs again in its tree.
+
+- A child under an accepted ancestor, one in `retro` or `merging`, or held from either, and not held for its children (`record.Accepted`), is held at `admitted` until that ancestor closes.
+
+- A child under a parent held before its retro for its children runs at once, since that parent may wait for it.
+
+- A child of a tree whose root closed, which lingers, is admitted as a root of its own.
+  Where its plan's only giver was an architect of that tree, its first step passes that plan over and runs the project's default steps, its own architect told once in a `plan-not-taken` notice, so its new owner gives the plan again before that step if it wants it.
+
+- A child the daemon never recorded is recorded by that `todo` under its tree, where its parent is recorded, and runs as the others in its place do.
+  Under a parent the daemon never recorded either, the `todo` with the label records it as a root of its own, which takes no slot while a live ancestor holds it and starts once that tree closes, without waiting for its parent.
+
+- An issue left at `icebox` or at `triage`, its label set again with no `todo`, stays as it stood, to resume when a person moves it and its parent.
+
+In a rollback past several releases, run these steps first, before the way back of the release whose owner does a step (the section above) and the ways back of the older releases below: the statements read the plan rows, which the way back of the release whose owner's plan picks the steps drops.
+Once the check's last run selects nothing, clear the queued rows that the release before cannot decode, below.
+
+This release adds what that release cannot read:
+
+- The supervise op `slot_credential`: the write of the owner's slot back to the App of its own role, queued at the end of each step or retro of the owner's that its slot did as another role's App (`endStep` in `workflow/steps.go`, and `endOffWalk` in `workflow/run_end.go`, which queues one at the end of every run of the owner's that ends off its walk), and at the end of each merge forward asked of the owner, which its slot did as the implement App (`mergeForwardWriteBack` in `workflow/owner_merge_forward.go`).
+  It brings the owner's slot back to its own App, unless the owner already does another act of another App, whose App the slot then holds.
+
+- The notice kind `merge-forward-lost`: an ask or a review of a merge forward that did not reach its agent, another agent than the owner, because that agent's claim failed or retired, told to the issue's architect (`mergeForwardLost` in `daemon/merge_forward.go`).
+
+- The field `covers` of a merge-forward message: the step of the message it stands in for where one claim holds the recipients of both, the ask covering the hold and the review the landed (`addressMergeForward` in `workflow/merge_forward.go`, and `askOwnerAgain` in `workflow/owner_merge_forward.go` through `MergeForward.Ask` in `record/record.go`).
+
+- A merge-forward `hold` or `landed` row of the role `acceptance`, queued while an issue stands in `accepting` for `acceptance:owner` or for a fresh `acceptance` agent: outside `step`, the release before holds each `hold` and `landed` row to `phase.RoleFor(phase)`, which answers `architect` for `accepting`, so it refuses the row on every attempt.
+
+The release before decodes an outbox payload strictly (`validSuperviseOp` and `validNoticeKinds` in `record/outbox.go`, each field of a merge-forward payload with `DisallowUnknownFields`, and its hold/landed role rule), so such a row still queued when its image is pinned can never be decoded.
+A `slot_credential` row fails every read of the runs of its claim's role on its issue (`RoleRuns` in `record/store.go`), each admission pass of its issue among them.
+A `merge-forward-lost` row fails `GET /legion/v1/state` for the whole project once its first attempt failed, by the chain the `volume-near-full` row below sets out (`WaitingNotices` in `record/store.go`, `pacedCatchUps` in `daemon/daemon.go`).
+A merge-forward row that carries `covers`, and a merge-forward `hold` or `landed` row of the role `acceptance`, are refused at every attempt, and each such row retries for ever on its issue's lane.
+No migration of the release before deletes or changes these rows, so the statements below are the operator's.
+They keep every `owner-step` row: the release before reads and delivers it, so a queued `owner-step` of an acceptance survives the rollback and reaches its owner there.
+They delete each `acceptance` merge-forward `hold` or `landed` row, and keep every other merge-forward row, taking `covers` off each one that carries it.
+Run them with the daemon of the project that rolls back stopped, before the earlier image is pinned, in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session ([Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand)), with `<PROJECT>` the key of that project.
+They delete or change rows of that project alone:
+
+```sql
+delete from outbox where kind = 'supervise' and payload->>'op' = 'slot_credential' and split_part(issue, '-', 1) = '<PROJECT>';
+delete from outbox where kind = 'notice' and payload->>'kind' = 'merge-forward-lost' and split_part(issue, '-', 1) = '<PROJECT>';
+delete from outbox where kind = 'merge_forward' and payload->>'step' in ('hold', 'landed') and payload->>'role' = 'acceptance' and split_part(issue, '-', 1) = '<PROJECT>';
+update outbox set payload = payload - 'covers' where kind = 'merge_forward' and payload ? 'covers' and split_part(issue, '-', 1) = '<PROJECT>';
+```
+
+The fields `agent` and `told` that this release writes on a pull request's merge-forward record (`pull_requests.merge_forward`) need no statement: the release before reads that record leniently and drops the two when it writes the record again.
+Then start the release before.
+The rollback loses:
+
+- Each deleted `slot_credential` row, a write the release before makes anyway: its refresh writes every slot for the App of its claim's own role within a minute.
+
+- Each deleted `merge-forward-lost` row, an ask or a review that did not reach its agent, which the architect is never told of.
+  The release before tells it of no such message either: it ends the message undelivered with a log line alone.
+
+- Each deleted merge-forward `hold` or `landed` row of the role `acceptance`.
+  The release before never queues a merge-forward hold or landed for `accepting`, where its `checks-red` notice tells the architect of a conflict instead; an owner or acceptance agent waiting on a deleted `landed` message is not told the new head by that row.
+
+- What `covers` added to each merge-forward row that carried it.
+  The row stays without the key, and the release before sends it as it sends an ask or a review of its own, to the claim the row names.
+  So the ask or the review that the pull request's record says was asked is still sent: the merger does not wait for an approval nobody was asked for, and the merge forward is not left unasked at that head, which the release before asks again only where its record holds no ask.
+  The message it stood in for was never queued, so the ask no longer tells its agent that it also works the step the issue stands at, to write nothing else in the workspace until the merge is pushed and then go on with that step at the head the merge leaves, and the review no longer tells its agent to go on with that step at the new head.
+
+This release's migration `20261129221754_last_step_pull_request` adds five columns to `issues`, which decide where a task's retro ends.
+`last_step_pull_request` is whether the issue had a pull request record, in any state, when the last step of its task passed, and `last_step_task`, `last_step_kind`, `last_step_place` and `last_step_starts` are the run of that step it was written at: the step's key in `step_starts` and its count of starts there (`record.LastStepPass`).
+The pass of the last step writes all five, whether it moves the issue into its retro or into the hold before it, where a parent waits for the issues beneath it (`storeMergeDecision` in `workflow/merge_decision.go`); a merger's move back out of `merging` and the start of a held retro write none.
+The migration writes them once, for each issue whose task's last step had passed at the upgrade, an issue in `retro` or `merging` or held from either, from the pull request record the issue holds at the upgrade, so a record that changed between the pass and the upgrade is read as the upgrade finds it; an issue whose plan rows hold more than one task at its generation gets no value.
+The end of the retro reads the value only while the issue's current task has the task id the value names and that task's last step the same kind, place and count of starts (`retroDecision` in `workflow/merge_decision.go`).
+With a pull request then, the issue moves to `merging`; with none, it is done, with no merge and no production check, whatever pull request record it holds at that end (`leaveDecided` in `workflow/linger.go`).
+Where no value is stored, or the run is another, the pull request record at the end of the retro decides the same way.
+The release before moves every end of a retro to `merging`, which only the merge of a pull request ends.
+On the default steps the implementer's step moves on only with an open or merged pull request, so this changes one case there: an issue whose pull request record is gone when the decision is read, as a rename collision deletes one (`RenameIssueRepository` in `record/rename.go`), is done at the end of its retro, where the release before leaves it in `merging`.
+
+The release before names none of the five columns in any statement, so its writes of an issue leave them as they stand, and they take no statement at the rollback.
+The roll forward runs no migration twice (`versionRecorded` in `internal/store/store.go`), so it finds the values written before the rollback.
+A value whose last step the release before started again names an older count of starts, and a value whose task it replaced with a task of another id names that older task, so neither is read, and the end of that retro decides by the pull request record then (`internal/store`'s `TestAValueIsReadOnlyForTheRunThatWroteIt`).
+
+**Every daemon sharing the database moves together.**
+Several projects' daemons can share one database ([Daemon-launched controller](#daemon-launched-controller), step 3), and `issues` is one table for all of them: the migration fills the values of every project's issues, not only those of the project whose daemon ran it, and it runs once for the database.
+A daemon left on the release before passes its project's last steps without writing the value, so once that daemon moves to this release, the end of each such retro is decided by the pull request record at that end, not at the pass.
+Upgrade, and roll back, every daemon of one database in the same change.
+
 #### Rolling back the broker release that holds a pod's grants to the daemon that enrolled it
 
 This release's broker migration `0037_pod_carry_launcher` rewrites, once, the `carry_principal` of every pod enrollment that carries the pod's account alone and that a token login which proved an account enrolled: to the pair of that account and the login's account, `account:<pod account> launched-by account:<login account>` (`exchange.PodLaunchPrincipal`).
@@ -3330,8 +3693,9 @@ A claim left running would go on in its step's role under the earlier release, b
 once suspended, the earlier release starts the step's own worker, and resumes the moved claim only in its token's role.
 Leave the agent of such a retro running, or resume it with `legion claims resume --operator-token-file <file> --claim <token>` where it was suspended:
 it works the retro in its token's role, and a suspended claim works no turn to report the retro in, so the retro would end at its bound with no rating.
-Before this block, run the ways back of the three newest migrations, newest first: `20261129080003_claim_launched_definition.up.sql`, `20261129080002_merge_forward_own.up.sql` and `20261129080001_plan_roles.up.sql`.
+Before this block, run the ways back of the plan roles' three migrations, newest first: `20261129080003_claim_launched_definition.up.sql`, `20261129080002_merge_forward_own.up.sql` and `20261129080001_plan_roles.up.sql`; the one migration newer than them, `20261129221754_last_step_pull_request.up.sql`, carries a way back that changes nothing.
 Then run the way back of `20261129060709_plan_step_leave_session_dropped.up.sql`, which adds `plan_steps.leave_session` again, at the empty string, and deletes its version row, so that the roll-forward drops the column again once the plan step agent's migration has added it.
+Then run the rollback of `20261128211638_step_owner_told.up.sql` ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)): its section's per-project delete of queued `owner-step` rows, and then, where every daemon of the database rolls back, its header's way back, which drops the three `step_starts` columns and deletes its version row.
 Then run the way back of `20261128190001_claim_session_agent.up.sql`, which removes `claims.session_agent`.
 Then run the way back of `20261128180707_phase_step_key.up.sql` before dropping either `step_task` or `step_place`.
 That way back keeps each role's highest entry, restores `(issue, role)` as the primary key of `phases`, and deletes the migration's version row.
@@ -3539,7 +3903,7 @@ where i.phase <> 'done' and t.state not in ('done', 'stopped', 'left')
 ```
 
 At the rollback, with this release's daemon stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it takes the key `agent` off each queued `supervise` row and leaves every other key, drops the function `claim_agent_from_steps` and the column, and deletes the migration's version row, so the roll-forward's `Migrate` adds the column and the function again and records the agents again.
-Before it, run the ways back of any newer migration in descending version order — the plan roles' three newest migrations (`20261129080003_claim_launched_definition.up.sql`, `20261129080002_merge_forward_own.up.sql` and `20261129080001_plan_roles.up.sql`), then `20261129060709_plan_step_leave_session_dropped.up.sql`, the newer migration that drops `plan_steps.leave_session`, which adds the column again at the empty string (a release before that migration names it in each read and write of a plan) and deletes that migration's version row.
+Before it, run the ways back of any newer migration in descending version order (the newest, `20261129221754_last_step_pull_request.up.sql`, carries one that changes nothing) — the plan roles' three migrations (`20261129080003_claim_launched_definition.up.sql`, `20261129080002_merge_forward_own.up.sql` and `20261129080001_plan_roles.up.sql`), then `20261129060709_plan_step_leave_session_dropped.up.sql`, the newer migration that drops `plan_steps.leave_session`, which adds the column again at the empty string (a release before that migration names it in each read and write of a plan) and deletes that migration's version row, then `20261128211638_step_owner_told.up.sql` ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)): its section's per-project delete of queued `owner-step` rows, and then, where every daemon of the database rolls back, its header's way back, which drops the three `step_starts` columns and deletes its version row.
 Run those rollbacks first and this migration's next, then each older migration's rollback in descending version order, starting with [Rolling back the release that keys a phases row by its step](#rolling-back-the-release-that-keys-a-phases-row-by-its-step).
 `20261129060709` first carried each session the earlier release wrote for a default step's agent to leave, where the agent took a name a key's agent held, into the claim's `session_agent` and the queued start's `agent`, which this migration's way back removes, so a start it carried that is still queued at the rollback resumes the session its claim holds under the earlier release.
 What the way back costs is the record of each claim's agent and each stripped start's agent: the earlier release resumes the session a claim holds for whichever step's agent it starts next, and after the roll-forward a claim records only the agent its latest kept start or the plan's rows give it, or none, so the next start of that agent, or of any agent where it records none, resumes the session it holds and records that agent.
@@ -4311,7 +4675,7 @@ That pod is kept in memory only, so after a restart the first sweep can end such
 A launcher of an image before the credential wait is drift of the same sort: the image drains, and every role in the launcher's slot keeps working as the App it started as, so the old launcher alone opens no round; but a start that gives the slot's claim another role waits on its row (`reroleWaitsForCredential`), and that wait opens the round at once (`waitingStartDrift`, `runtime.DriftCredentialWait`).
 That round's reasons carry no breaking mark, so it asks each role to push and replaces the pod only where the read of the workspace finds nothing that origin does not hold; where the read finds such work or fails, the round keeps the pod.
 A decline of the pod on record — that keep, the idle release's own decline, or a left pod's close, which write the issue's one row — holds the round back only where its read came after the oldest start or claim that waits on the pod began to wait, a start that waits for its slot's credential as much as one the pod lacks a name of; a decline read before every such wait began opens the round, whose own read keeps the pod again or replaces it (`podKeepStands`, `waitBegan`).
-While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (the idle release's rule for its own decline), and the project's controller is told once what each waiting claim waits on and what ends the wait (a `pod-wait-held` notice: the start's fence tells it by its row, the sweep tells it for each waiting claim, by its token).
+While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (the idle release's rule for its own decline), and the project's controller is told once what each waiting claim waits on and what ends the wait (a `pod-wait-held` notice: the start's fence tells it by its row, the sweep tells it for each waiting claim, by its token, and for each act told to an issue's owner that waits on a launcher with no credential check, by the owner's token).
 A hold of the pod by a project's pause that has ended, which stands because no role of the pod is live, holds the round back too, and the sweep tells the controller of each waiting claim once (`tellPauseHeldWait`).
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
 a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
@@ -4741,6 +5105,8 @@ A rollback of a store that the release that lets a message wake go ahead of the 
 A rollback of a store that #5285's release migrated runs the way back of the line above first, since #5285's release carries the release that lets a message wake go ahead and `20261125163328_message_wake_pacing` is the newest of the three migrations, then the ways back in the headers of `20261125023100_pod_replacements.up.sql` and `20261125023041_idle_release_declines_told_pod.up.sql`, newest first ([Rolling back the release that keeps no saved workspace](#rolling-back-the-release-that-keeps-no-saved-workspace)), which delete those two versions' rows, and then the steps of the line for the release that backs a production check off, since #5285's release carries that release too.
 A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back here, the next line's among them.
 A rollback of a store that the release that releases a left session's claim migrated runs the way back in the header of `20261127193428_claim_left.up.sql` first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, drops `issues.claim_left` and deletes that version's row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
+A rollback of a store that the release whose owner does a step migrated runs the statement of [Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step) for each project that rolls back, with that project's daemon stopped, which deletes the queued `owner-step` notices of that project; where every daemon of the database rolls back, it then runs the way back in the header of `20261128211638_step_owner_told.up.sql`, which drops `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at` and deletes that version's row.
+`20261129221754_last_step_pull_request.up.sql`, of the release whose owner does a step of any role, carries a way back that changes nothing, since the release before names none of the five columns it adds to `issues` and the roll forward finds them as they stood ([Rolling back the release whose owner does a step of any role](#rolling-back-the-release-whose-owner-does-a-step-of-any-role)).
 `20261120210000_issue_release_committed.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its column in place and the release before writes none of it (the migration's header).
 `20261126001514_pod_release_give_ups.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its table in place and the release before names it in no statement (the migration's header).
 #4194's release still adds one statement to such a rollback, which changes no schema version: it strips the `wakeDetail` key from each queued start, which the earlier release refuses, after #4194's daemon stops and before the earlier image starts ([Rolling back idle release](#rolling-back-idle-release)).
@@ -4907,8 +5273,8 @@ Run its header's rollback after that of 20261129060709_plan_step_leave_session_d
 Before the drop it carries each such leave into what this release reads: a claim whose session a step's row holds to leave records the key that held the name as its session's agent (`claims.session_agent`), and each queued `supervise` start that carries `leaveSession` and names no `agent` names the agent of its step, so that agent's start begins a session of its own, as the release before's leave did.
 It then takes the key `leaveSession` off each queued `supervise` row that carries it.
 A daemon of the release before it names that column in each read and write of a plan, and refuses the key `agent` on a queued start, so every project's daemon on the database moves past it together.
-A rollback past it runs the way back its header gives after the plan roles' three newest migrations and before any older one, 20261128190001_claim_session_agent's among them: it adds the column again, at the empty string, and deletes its version row ([Rolling back the release that records the agent of a claim's session](#rolling-back-the-release-that-records-the-agent-of-a-claims-session)).
-The three newest migrations are the plan roles' release's, 20261129080001 to 20261129080003, so a rollback past that release runs their ways back first, newest first: 20261129080003, then 20261129080002, then 20261129080001, then 20261129060709, and then the earlier ones.
+A rollback past it runs the way back its header gives after the plan roles' three migrations and before any older one, 20261128190001_claim_session_agent's among them: it adds the column again, at the empty string, and deletes its version row ([Rolling back the release that records the agent of a claim's session](#rolling-back-the-release-that-records-the-agent-of-a-claims-session)).
+Above it stand the plan roles' release's three migrations, 20261129080001 to 20261129080003, and 20261129221754_last_step_pull_request, whose way back changes nothing, so a rollback past the plan roles' release runs their three ways back first, newest first: 20261129080003, then 20261129080002, then 20261129080001, then 20261129060709, and then the earlier ones.
 20261129080001_plan_roles adds the table `plan_roles`, the roles an owner's plan defines, and touches none of the six, so the block holds over it;
 a rollback past it runs that migration's own way back too, `drop table if exists plan_roles;` and `delete from schema_version where version = 20261129080001;` in one transaction (its header carries the whole block), so that the roll-forward creates the table again empty, and a rollback that also goes past the issue plans' tables runs it first, since the table's foreign key stands on `issue_plans`.
 That way back takes away every role a plan defines.
@@ -4952,6 +5318,8 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261127171352_production_check_look_id, of dispatch://INFRA-3518, adds `production_checks.look_id`, `production_checks.look_id_look`, `production_checks.look_id_opened_at`, `production_checks.opened_generation` and `pending_task_deliveries.look_id`, null on every row it finds, and touches none of the six, so the block holds over it and leaves the five columns standing, which the earlier release names in no statement; a rollback to a release before it takes the steps of its own section first, with every daemon of the database stopped: [Rolling back the release whose look report gives its look id](#rolling-back-the-release-whose-look-report-gives-its-look-id) says what that section's block does and why, and the migration's own header carries that block.
 20261127193428_claim_left, of dispatch://INFRA-3144, adds `issues.claim_left`, null on every issue it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, a key the release before refuses as one it does not know, drops the column and deletes its version row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
 20261127224354_observed_step_role, of dispatch://INFRA-4333, adds `issues.observed_step_role`, the role of the running step an issue's last write served, filled from the plan rows of each issue at `step` or held from it, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, which drops the column and deletes its version row, with every daemon of the database stopped: `issues` holds the rows of every project that shares the database, and a daemon of this release still running for another project would fail every write of an issue once the column is gone.
+20261128211638_step_owner_told adds `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at`, 0, the empty string and null on every row it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the statement of its own section for each project that rolls back, which deletes the queued `owner-step` notices the release before refuses as a kind it does not know, and then the way back in its own header with every daemon of the database stopped, which drops the three columns and deletes its version row ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)).
+20261129221754_last_step_pull_request adds `issues.last_step_pull_request`, `issues.last_step_task`, `issues.last_step_kind`, `issues.last_step_place` and `issues.last_step_starts`, fills them for each issue whose task's last step had passed, but one whose plan rows hold more than one task, and touches none of the six, so the block holds over it; its way back changes nothing, since the release before names none of the five columns ([Rolling back the release whose owner does a step of any role](#rolling-back-the-release-whose-owner-does-a-step-of-any-role)).
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:
@@ -5992,7 +6360,11 @@ Oh My Pi's own model configuration (a profile overlay such as `deploy/kubernetes
 a fresh role's, a resumed one's and a replaced pod's alike, since a relaunch may come up in a new pod, whose filesystem outside its volumes is new.
 It is one command for every role; a shell command is `[/bin/sh, -c, '<command>']`.
 It runs as the role's user (uid 1000), in the container's working directory (the issue's workspace, or the controller's `/legion`), with the environment Oh My Pi gets:
-the role's gh files and the git credential entries ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), so a `git clone` of a repository the role's App is installed on is answered with the role's own token when the pod's gh holds a directory for the repository's owner, which in an issue pod is an owner both role Apps are installed on.
+the role's gh files and the git credential entries ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)).
+So git answers a clone from GitHub with the token of the App those files hold.
+That is the role's own App, but while the architect acts as another role it is that role's App ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)).
+A clone gets that token where the App is installed on the repository and the pod's gh holds a directory for the repository's owner.
+In an issue pod, that is an owner both role Apps are installed on.
 It runs after the install a stale-plugin relaunch makes ([Contract discipline](#contract-discipline)), with stdin from `/dev/null` and its stdout on stderr, so neither touches the RPC stream the shim and Oh My Pi share.
 Its output is in the `roles` container's log on lines prefixed `<slot>: `, the name of the claim's agent (`kubectl logs <pod> -c roles | grep '^<slot>: '`), and in the controller's pod in the `controller` container's log.
 Oh My Pi starts only once it exits 0.
@@ -6001,7 +6373,7 @@ the daemon reads the role as gone, charges a launch failure, and retries until t
 Its run counts against the launch's registration deadline (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, 360 s by default) and adds to every start's time.
 The container's filesystem keeps what an earlier start in the same pod wrote, so a command that installs something should succeed when it is already there.
 
-**A role's `setup` may install an Oh My Pi plugin marketplace from GitHub, with the role's own App token.**
+**A role's `setup` may install an Oh My Pi plugin marketplace from GitHub, with the token of the App its gh files hold.**
 `omp plugin marketplace add` clones into a temporary directory and renames it into place.
 On the role's home overlay, gVisor marks a renamed directory opaque by writing the extended attribute `trusted.overlay.opaque`.
 A task in the role's nested user namespace may not write that attribute, and gVisor panicked when that write was refused, which ended the pod's whole sandbox:
@@ -7431,15 +7803,15 @@ On such a volume a provision is not always the issue's first: `workspace-init` k
 `workspace-init` and the `roles` container mount the disk at `/legion`.
 The clone is under `/legion/repos/github.com/<owner>/<repo>`, and every container mounts the issue
 volume at `/legion`.
-Each slot's Secret, `<sandbox>-<slot>-boot`, holds that slot's launcher token and the gh bundle of the App of the role its process was launched as (at the pod's build, a slot no claim is launched in holds the App of the role of its own name, and the slot of an agent of the plan whose name no role has, such as `implementer-2`, the App of the role of that agent's first step; an agent whose first step's role neither the deployment nor the issue's plan defines gets no slot, and a stored claim of such a role, which can never start, leaves its slot built as one no claim runs in, so neither fails the build):
+Each slot's Secret, `<sandbox>-<slot>-boot`, holds that slot's launcher token and the gh bundle of the App of the role its process was launched as, or, while the architect in it acts as another role, of that role (below; at the pod's build, a slot no claim is launched in holds the App of the role of its own name, and the slot of an agent of the plan whose name no role has, such as `implementer-2`, the App of the role of that agent's first step; an agent whose first step's role neither the deployment nor the issue's plan defines gets no slot, and a stored claim of such a role, which can never start, leaves its slot built as one no claim runs in, so neither fails the build):
 for every directory of the bundle, `github-hosts-<dir>`, gh's `hosts.yml` carrying a GitHub App installation token under user `x-access-token`, and `github-config-<dir>`, a `config.yml` of `version: "1"`, then `github-renames`, the configured renames the bundle's root holds as `renames.txt`, and `github-default`, the directory the issue's repository routes to.
 A directory names a GitHub owner, and the bundle holds no repository directory.
 The bundle holds one directory per owner the role's App is installed on, one more per owner a configured rename moved a repository away from while the project serves the name it moved to, and one for the issue's recorded owner, less every directory GitHub refuses the role's App a lease for: an owner whose installation GitHub answers for as not installed, suspended, granted none of the permissions a lease asks for, or refusing those permissions is left out of that role's bundle, said once on the daemon's stderr, where the directory of the role's own repository refused fails its launch instead.
 A directory is named for its owner's login, lowercased, and takes every login GitHub serves an account under: up to 39 letters, digits, hyphens and underscores, beginning with a letter or digit, so a managed user's login, which ends in `_<shortcode>` (`mona-cat_octo`), names one too.
 So the login of every owner a repository can be configured or recorded under is a directory's name, the issue's own owner among them.
 A login GitHub lists that is no such name is left out the same way: no lease is asked for it, it is said once on the daemon's stderr naming it, and only where it is the owner a controller's bundle is asked for does it fail the bundle instead.
-Every directory's token is the App's the role acts as on the issue: the implement App's for the implementer, the merger and a role of the issue's plan of the type implementation, the App its `github_app` names for a role of the deployment that the issue's plan does not define, and the review App's for every other role, `acceptance` and each other role of a plan among them.
-Each one is the installation lease of the owner its directory is named for, minted at the role's own permissions — the implement App's write set, the review App's review set.
+Every directory's token is the App's of the role the slot acts as on the issue: the implement App's for the implementer, the merger and a role of the issue's plan of the type implementation, the App its `github_app` names for a role of the deployment that the issue's plan does not define, the review App's for every other role, `acceptance` and each other role of a plan among them, and in the architect's slot, while it acts as another role, that role's App.
+Each one is the installation lease of the owner its directory is named for, minted at the permissions of the App the slot acts as — the implement App's write set, the review App's review set.
 No directory holds a reading lease of another owner, and each token reaches every repository its own installation holds.
 A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches.
 In an issue pod a role sees only the directories every role of the pod holds, as the projection below says.
@@ -7447,6 +7819,11 @@ In an issue pod a role sees only the directories every role of the pod holds, as
 Which repository the issue names decides that default and nothing else.
 The one directory minted on another owner's installation is the one a configured rename adds: it holds the lease of the owner whose installation serves the moved repository.
 Each mint asks for what the App's installation on that owner is granted of the set it names, so a permission the account has not approved — such as one added to the App after the account installed it, until the account approves it — is left out of the request and said once in a warn record of the daemon's log, naming the App, the owner, the permission and the access asked and granted, rather than costing the role the whole bundle.
+
+The architect acts as another role at a step of its own plan, as the step's role, and at its retro where the task's last implementation step is its own, as that step's role, the retro after its issue's close among them, whose plan is the one of the run that owes that retro.
+It acts as the implementer as well while a merge forward asked of it runs, whatever step it works then (`ownerSlotRole` in `daemon/acts_as.go`).
+Everywhere else, and always while the issue is held, the architect's slot holds its own App, the review App.
+The end of each of these acts queues the write of the architect's own App back into its slot (`slot_credential`), which writes nothing where another act of the architect's of another App already runs, and each notice to the architect queued after that write waits for it.
 
 The `roles` container mounts each slot `<s>`'s own volumes under its directory of `/var/run/legion/roles`, a slot being a role or the name of an agent of the plan that no role has, such as `implementer-2`:
 `/var/run/legion/roles/<s>/launcher` (volume `launcher-<s>`, read-only:
@@ -9754,12 +10131,13 @@ The sweep reads each issue's plan once, skips this reason if the read fails, and
 A start requiring the missing slot waits for the update round or an idle release to replace the pod.
 
 Each reason the sweep reads is of one kind, and each kind is declared once, as one that drains or one that breaks, with its reason beside the declaration (`DriftDeclarations`, `packages/daemon/internal/runtime/drift.go`).
-A kind drains where the pod's roles can keep working under it, since the old pod keeps what it was made with: the image, the reservation, the operator's volumes and mounts, the disk size, the sandbox, a role's overlays, the leak check digest the pod records (a role started in the kept pod is told that digest), a GitHub owner the daemon newly serves and the pod lacks, every drift of the exchange identity under which no launch into the pod is refused (`exchange_identity_served`), the roles the pod was built with where the deployment has defined a role since (`roles`: every role the pod was built with keeps working in it), and a slot whose launcher was built before the credential wait (`credential_wait`: every role in the slot keeps working as the App it started as).
+A kind drains where the pod's roles can keep working under it, since the old pod keeps what it was made with: the image, the reservation, the operator's volumes and mounts, the disk size, the sandbox, a role's overlays, the leak check digest the pod records (a role started in the kept pod is told that digest), a GitHub owner the daemon newly serves and the pod lacks, every drift of the exchange identity under which no launch into the pod is refused (`exchange_identity_served`), the roles the pod was built with where the deployment has defined a role since (`roles`: every role the pod was built with keeps working in it), a slot whose launcher was built before the credential wait (`credential_wait`: every role in the slot keeps working as the App it started as), and a slot whose launcher was built before the credential check (`credential_check`: every role in the slot keeps working as the App it started as).
 A kind breaks where a role can lose a credential or a store it writes, or cannot work at all: the ServiceAccount, the secrets broker's enrollment, the exchange identity where a launch into the pod is refused until its round replaces it (`exchange_identity`), the session store, the two gh layouts from before contract 152 (a repository directory in the gh volume, and a Secret projection with no pairs file), a role of the pod that acts as no GitHub App (`gh_apps`: nobody can say which owner directories its gh volume should hold), and the repository the pod was built from where the issue's record has moved to another (`repository`, which the daemon decides itself).
 A recorded shape that cannot be read breaks, and so does a pod below the floor ([Contract discipline](#contract-discipline)); a kind no declaration names breaks too.
-Two kinds that drain are also declared as ones a start waits on (`StartWaits`).
+Three kinds that drain are also declared as ones a start waits on (`StartWaits`).
 The first is `roles`: a claim whose slot or step's role the pod was built without cannot start in it, and its start waits on its row (`roleWaitsForItsPod`), and a launch of it with no row writes nothing and waits, charged nothing, with the pod named on its claim by the claim's own locator (`runtime.AwaitsPodUpdate`).
 The second is `credential_wait`: a launcher of an image before the credential wait starts a child at once, as the App its slot's gh files hold, so a start that gives the slot's claim another role waits on its row (`reroleWaitsForCredential`), and a launch of that claim in the new role writes nothing and leaves the claim suspended until another pod stands (`runtime.PodRefusal`).
+The third is `credential_check`: a launcher of an image before the credential check cannot say what its slot's gh files hold, so an act told to the issue's owner as a role of another App than its own (a step, its retro of its own implementation step, or a merge forward asked of it) waits on its outbox row, and while such a row waits the daemon adds a `credential_check` reason for the pod, so the round opens at once (`ownerCheckDrift`).
 The daemon adds a reason of each kind for each such start itself, as it adds `repository` (`waitingStartDrift`): of `roles` where the runtime still says the issue's pod lacks the slot of the claim the start reaches or the role of its step, and of `credential_wait` where the daemon supervises that claim, a retired one included, since the outbox's start re-roles any claim it finds, and the runtime still says the pod's launcher of its slot does not wait for a start's credential (`SlotWaitsForCredential`).
 The claim a start reaches is the one its row names, else the claim of the worker on its role's step (`record.WorkerClaim`), as the outbox's start reaches it.
 A pod whose drift holds only kinds that drain and that no start waits on opens no round, whatever its age and however many daemon restarts pass, and no key bounds that age:

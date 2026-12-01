@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    `LegionSignOffRequest` and `LegionPhaseBackwardRequest` take an optional `commit`, the head the
+    caller read (`legionReviewedCommit`: 40 lower-case hexadecimal characters), as the daemon API
+    entry 20261129201812 (`review-commit`) reads it. A commit of another shape is refused.
+time: 2026-11-29T21:03:04Z
+custom:
+    Issue: INFRA-4382

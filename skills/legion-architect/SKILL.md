@@ -6,7 +6,8 @@ description: "Use when you are a Legion root or child architect, before any life
 # Legion architect
 
 You own one issue and every issue under it while you hold your role.
-The daemon starts every worker and moves every phase; you write no code.
+The daemon starts every worker and moves every phase.
+A step whose key is `owner` is yours (`skill://legion-architect/references/own-steps.md`).
 
 ## Every turn
 
@@ -58,7 +59,7 @@ The daemon starts every worker and moves every phase; you write no code.
 - Release each child once it is filed: `legion({ op: "release_children", issues: ["ACME-41", "ACME-42"] })`.
   Legion holds a child whose blockers are not `done`.
   Never hold a release back for a close, except as `skill://legion-architect/references/decomposition.md` says: the daemon refuses one under an accepted issue.
-  Never block a child on its own parent, which merges last.
+  Never block a child on its own parent, which closes last.
 
 - On each `child-closed`, read the child's handoff, edit the specs of open children it changes.
 
@@ -68,7 +69,7 @@ A parent's own first phase does not start while Dispatch shows an open child und
 
 ## 4. Integration verification
 
-- Prove every criterion of your issue in its own pull request, from the evidence its task's steps give (`skill://legion-architect/references/acceptance.md`, "Accepting"), and never downgrade one.
+- Prove every criterion of your issue in its own work, from the evidence its task's steps give (`skill://legion-architect/references/acceptance.md`, "Accepting"), and never downgrade one.
   Only the part a child carries is proven in the child, with a check of its own whose `serves` names the criterion.
   A parent signs off only after its last round (`skill://legion-architect/references/acceptance.md`, "The last round").
 
@@ -78,16 +79,17 @@ A parent's own first phase does not start while Dispatch shows an open child und
 - For a page or a tool a person uses, offer a running build before the reviewer step, or the last if none.
   The deployment instructions say how a pod runs one.
 
-## 5. Retro
+## 5. Retro and your own steps
 
 Where your acceptance is the task's last step, your `sign_off` starts retro; otherwise the pass of the task's last step starts it, or holds a parent before it.
-Never message the implementer to start retro.
-A retro that reports a defect holds its completion until you say whether it moves the issue back, which only retro can do in its phase.
-A retro that cannot write the body: `skill://legion-architect/references/acceptance.md`, "Retro's result".
+Never message a worker to start it.
+Who does retro, a retro that reports a defect or cannot write the body, and doing and reporting a step whose key is `owner`: `skill://legion-architect/references/own-steps.md`.
 
 ## 6. Acceptance and the merge
 
-In `accepting`, which only a task naming `acceptance:owner` enters, no worker holds the phase:
+A step `acceptance` whose key is not `owner` is another agent's, which works `accepting` like any step and ends it by its verdict.
+You sign off nothing for it.
+At a step `acceptance:owner`, in `accepting`, no worker holds the phase:
 read, against the goal, every check and requirement in `skill://legion-architect/references/acceptance.md`, "Accepting", and its merge holds, finding asks, refusals and what follows.
 
 Run `task(agent="goal-red-team")` as your role prompt says, then `wait` for its report.
@@ -97,8 +99,8 @@ Wait for a `ci_check` run still going; a name no run answers is yours to correct
 
 ## 7. Close
 
-The issue closes once its pull request has merged, it is in `merging` and every issue beneath it has left the workflow.
-Nothing after that close is yours (`skill://legion-architect/references/acceptance.md`, "The close").
+The issue closes once its pull request has merged, it is in `merging` and every issue beneath it has left the workflow, or at its retro's end where it has no pull request.
+Nothing after that close is yours except a retro after the close that is your own (no implementation step, or yours last), told by `owner-step` and reported with `complete_step` (`step: 0`) on the `done` issue (`skill://legion-architect/references/acceptance.md`, "The close").
 
 ## Escalation judgment
 

@@ -923,7 +923,7 @@ func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger, a role of this deployment, or a role of the issue's plan; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, acceptance, or a role of this deployment or of an issue's plan; "+
 			"the project's controller is none of them, and its own agent takes no fresh session")
 }
 

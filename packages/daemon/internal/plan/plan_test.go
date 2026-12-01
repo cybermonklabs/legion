@@ -183,7 +183,7 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 		if len(p.Tasks) != 1 || p.Tasks[0].NamesSteps() || p.Tasks[0].Steps != nil {
 			t.Fatalf("FromBlocks(%v) = %+v, want one task with no steps", attributes, p.Tasks)
 		}
-		if r := Supported(p, Deployment{Roles: BuiltinRoles()}); len(r) != 0 {
+		if r := Supported(p); len(r) != 0 {
 			t.Fatalf("Supported(%v) = %+v, want none", attributes, r)
 		}
 		if r := Validate(p, Deployment{Roles: BuiltinRoles()}); len(r) != 0 {
@@ -343,13 +343,14 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 // as a move back, written out here rather than read from the checks: each step phase, step among
 // them, to retro or to merging, and retro to merging, since the retro and the merge end every
 // line, in that order. Among the 49: a move back of another order than today's
-// (testing-reviewing, on implementer reviewer tester), a planner's move back to the implementer
-// (planning-implementing, on implementer planner), a move back from the implementer's second step
-// (implementing-reviewing, on implementer reviewer implementer and on implementer:a reviewer
-// implementer:a) and from that step to its first (implementing-implementing, on the same steps),
-// the merge's move back to the retro, and the moves of a step of a role the deployment defines,
-// which may stand before the implementer or after it: step-implementing (implementer checker),
-// implementing-step (checker implementer) and step-step (implementer checker linter).
+// (testing-reviewing, on implementer reviewer tester), a move back to a tester that stands before
+// the implementer (implementing-testing, on tester implementer), a planner's move back to the
+// implementer (planning-implementing, on implementer planner), a move back from the implementer's
+// second step (implementing-reviewing, on implementer reviewer implementer and on implementer:a
+// reviewer implementer:a) and from that step to its first (implementing-implementing, on the same
+// steps), the merge's move back to the retro, and the moves of a step of a role the deployment
+// defines, which may stand before the implementer or after it: step-implementing (implementer
+// checker), implementing-step (checker implementer) and step-step (implementer checker linter).
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
@@ -365,7 +366,7 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 		}
 	}
 	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
-		{phase.Implementing, phase.Reviewing}, {phase.Implementing, phase.Implementing},
+		{phase.Implementing, phase.Testing}, {phase.Implementing, phase.Reviewing}, {phase.Implementing, phase.Implementing},
 		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step}} {
 		if !CanMoveBack(move[0], move[1]) {
 			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
@@ -439,9 +440,8 @@ func TestEachTakenTaskReadsAKeyAcrossALegionRoleAndARoleOfTheDeployment(t *testi
 // CanMoveBack loses no pair to its bound: the pairs are finite, and the tasks of one step more
 // than MostEnumeratedSteps make none that the tasks of at most MostEnumeratedSteps do not
 // (MostEnumeratedSteps says why), and CanMoveBack's set is the pairs of those. The fault is a
-// bound one step too low: the tasks of at most two steps make 21 of the 49 pairs,
-// implementing-reviewing and testing-reviewing not among them, and the test then fails naming the
-// 28 they lose.
+// bound too low: a pair that only a longer task makes is lost, and the test then fails naming each
+// pair the bound loses.
 func TestMovesBackPairsLoseNoPairPastMostEnumeratedSteps(t *testing.T) {
 	at, past := movesBackOf(MostEnumeratedSteps), movesBackOf(MostEnumeratedSteps+1)
 	if !reflect.DeepEqual(at, past) {

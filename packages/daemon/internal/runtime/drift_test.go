@@ -10,32 +10,35 @@ import (
 var (
 	drainingKinds = []DriftKind{
 		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftRoleOverlays,
-		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles, DriftCredentialWait,
+		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles, DriftCredentialWait, DriftCredentialCheck,
 	}
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
 		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository, DriftGhApps,
 	}
-	// startWaitKinds are the kinds a start waits on, which open a round at once whether or not
-	// they break.
-	startWaitKinds = []DriftKind{DriftRoles, DriftCredentialWait}
+	// startWaitKinds are the kinds a start or an act told to a role waits on, which open a round
+	// at once whether or not they break.
+	startWaitKinds = []DriftKind{DriftRoles, DriftCredentialWait, DriftCredentialCheck}
 )
 
 // Each kind of drift is declared once, as one a pod's roles keep working under (it drains) or one
 // they cannot (it breaks), with the reason beside it. The image, the resources, the volumes, the
 // mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
 // the pod lacks, an exchange identity its roles are still served a credential under, the roles a
-// pod was built without (every role it was built with keeps working in it) and a slot whose
-// launcher was built before the credential wait (every role in it keeps working as the App it
-// started as) drain; the account, the two gh layouts from before contract 152, the enrollment, the
+// pod was built without (every role it was built with keeps working in it), a slot whose launcher
+// was built before the credential wait and a slot whose launcher was built before the credential
+// check (every role in either keeps working as the App it started as) drain; the account, the two
+// gh layouts from before contract 152, the enrollment, the
 // exchange identity a launch into the pod is refused for (R7 of #5285, spec v26), the session
 // store, a recorded shape that cannot be read, the floor, a repository the issue's record has left
 // (R3 of #3712) and a role of the pod that acts as no GitHub App break. The roles a pod was built
-// without and a launcher without the credential wait are the two kinds a start waits on (a role of
-// the deployment defined since cannot start in the pod, and a start that gives a claim another role
-// cannot start in that claim's slot), so they open a round at once (DriftReasons.OpensRound) though
-// they drain, and that round's read keeps a pod that holds work. A kind no declaration names
-// breaks, and no start waits on it, since nothing shows its roles can keep working under it.
+// without, a launcher without the credential wait and a launcher without the credential check are
+// the three kinds a start or an act waits on (a role of the deployment defined since cannot start in
+// the pod, a start that gives a claim another role cannot start in that claim's slot, and an act
+// told to the issue's owner as another App's role cannot be confirmed in the owner's slot), so they
+// open a round at once (DriftReasons.OpensRound) though they drain, and that round's read keeps a
+// pod that holds work. A kind no declaration names breaks, and no start waits on it, since nothing
+// shows its roles can keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {

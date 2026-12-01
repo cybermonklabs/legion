@@ -458,7 +458,11 @@ test("a state from a daemon a release ahead parses without its unknown top-level
         daemon: client,
         claim,
         build: { name: "@sjawhar/pi-shared", version: "0.0.0", pluginContract: CONTRACT },
-        handoffReport: async () => ({ commit: "a".repeat(40) }),
+        handoffReport: {
+          at: async () => ({ commit: "a".repeat(40) }),
+          left: async () => ({ commit: "a".repeat(40) }),
+          standing: async () => ({ commit: "a".repeat(40) }),
+        },
         branchHead: async () => {
           throw new Error("no branch-head lookup expected");
         },
@@ -489,6 +493,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
+    readonly completeStep: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
     readonly taskStop: (body: object) => Promise<unknown>;
@@ -666,6 +671,25 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/signoff",
       { grantId: "grant-208", issue: "LEGION-208" },
       "signoff.json",
+    ],
+    // The owner's report of a step of its own (the complete-step entry): the step by its place,
+    // the run its owner-step notice named by its task and its count of starts, and what that
+    // step's completion carries, its commit spelled as a head.
+    [
+      "completeStep",
+      "/legion/v1/steps/complete",
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        step: 2,
+        task: "a",
+        run: 2,
+        summary: "A requirement is unmet.",
+        verdict: "fail",
+        commit: "abc1230000000000000000000000000000000000",
+        returnTo: 1,
+      },
+      "step-complete.json",
     ],
     [
       "childRerun",

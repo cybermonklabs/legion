@@ -366,12 +366,13 @@ type Element struct {
 }
 
 // BuiltinRoles is Legion's own roles of a step, each with its type: the planner, the implementer,
-// the tester, the reviewer and acceptance, the owner's reading of the finished work. Each runs on
-// Oh My Pi, the harness of a role the settings put on no other (config.Config.Deployment gives
-// each the harness `worker_backends` names), so a deployment a caller builds of them alone, as the
-// API's and the workflow's defaults do, judges a key of a Legion role and a role of a plan as one
-// harness. The architect, the merger and the controller are no roles of a step. The answer is a
-// fresh map, so a caller that changes it leaves the next caller's answer whole.
+// the tester, the reviewer and acceptance, a reading of the task's work by the owner
+// (`acceptance:owner`) or by a fresh agent of the role acceptance (`acceptance` with no key). Each
+// runs on Oh My Pi, the harness of a role the settings put on no other (config.Config.Deployment
+// gives each the harness `worker_backends` names), so a deployment a caller builds of them alone,
+// as the API's and the workflow's defaults do, judges a key of a Legion role and a role of a plan
+// as one harness. The architect, the merger and the controller are no roles of a step. The answer
+// is a fresh map, so a caller that changes it leaves the next caller's answer whole.
 func BuiltinRoles() map[string]RoleDef {
 	roles := make(map[string]RoleDef, len(builtinRoles))
 	for _, role := range builtinRoles {
@@ -445,8 +446,8 @@ var nameWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // ParseSteps reads the words of a `steps` attribute: each word is `role` or `role:key`, a
 // role and a key each matching [a-z][a-z0-9-]*, with white space between two words. Text of no
-// word is no step. The key `owner` is reserved for the owner of the task: the grammar takes it,
-// and Supported says which keys this release carries out.
+// word is no step. The key `owner` names the owner of the task, which does that step itself; this
+// release carries out every key (Supported refuses none).
 func ParseSteps(text string) ([]Step, error) {
 	words := strings.Fields(text)
 	steps := make([]Step, 0, len(words))
@@ -521,17 +522,14 @@ var movesBack = sync.OnceValue(func() map[string]bool { return movesBackOf(MostE
 // MostEnumeratedSteps is the most steps of a task CanMoveBack reads (eachTakenTask), which with no
 // bound would read tasks of every length. Three is enough. A move back leaves one place of a line
 // for an earlier one, each place a step or Legion's retro or merge, which end every line. Take a
-// task Refusals takes and keep only its first implementer step and the steps the move leaves and
-// reaches, at most three steps, in their order, with their keys given anew: owner on acceptance
-// and none on the rest. A key changes no phase a step runs as (RunsAs reads the role alone), so
-// the shorter task's line makes the same move back, and the checks take it too (stepReasons). Each
-// cause of a step's role and place stands on a step the longer task holds on the same side of the
-// same first implementer step, which gave the longer task no such cause; no implementer is held
-// off by that first implementer step; and a key is refused for none of the keys given.
+// task Refusals takes and keep only the steps the move leaves and reaches, at most two steps, in
+// their order, with no key on either. A key changes no phase a step runs as (RunsAs reads the role
+// alone), so the shorter task's line makes the same move back, and the checks take it too:
+// Supported names no cause of a step's role, key or place, and Validate refuses a role nobody
+// defines and a key across two models or two harnesses, neither of which the shorter task holds.
 // TestMovesBackPairsLoseNoPairPastMostEnumeratedSteps reads one step more and finds no pair more.
-// Two steps are too few: their tasks make 21 of the 49 pairs, since a move between two steps,
-// neither of them the first implementer step, needs that step too, as `implementer reviewer
-// implementer` and `implementer:a reviewer implementer:a` do for implementing-reviewing.
+// The third step reads a role at two steps of one agent beside a step between them, as
+// `implementer:a reviewer implementer:a` does.
 const MostEnumeratedSteps = 3
 
 // movesBackOf is each pair, written "<from>-<to>" (phase.Pair), whose to stands before its from on

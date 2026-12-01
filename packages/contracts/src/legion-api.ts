@@ -903,12 +903,24 @@ const legionIssue = z.object({
   key: nonEmptyString.optional(),
   generation: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
-  /** The role of the deployment or of the issue's plan that works the issue's running step, where
-   * the issue stands at `step` or its hold took it out of `step` (the deployment roles' contract
-   * entry): no phase names such a role, so the phase alone does not say who works the issue.
-   * Absent at every other phase, whose role the phase names, and from every issue of the body the
-   * route serves a caller below that entry, which is served an issue at `step` as `implementing`. */
+  /** The role of the deployment or of the issue's plan whose step the issue's task runs, where the
+   * issue stands at `step` or its hold took it out of `step` (the deployment roles' contract
+   * entry): no phase names such a role. It is the step's role: the step's agent works it, unless
+   * the step's key is `owner`, where the owner does (`placeRole` names the role that works the
+   * place). Absent at every other phase, whose role the phase names, and from every issue of the
+   * body the route serves a caller below that entry, which is served an issue at `step` as
+   * `implementing`. */
   stepRole: stepRole.optional(),
+  /** The role of the claim that works the place where the issue's task stands (daemon API entry
+   * 20261129092257 (place-role)), read from its plan rows: `architect` at a step whose key is
+   * `owner` and at the retro of a task whose last step of the type implementation is the owner's or
+   * that has no such step, the step's own role at any other step, and at any other retro the role
+   * of the task's last step of the type implementation, a role of the deployment or of the plan
+   * among them; held with the place while a hold stands. It says who works an issue where the
+   * phase names another role: at an owner's `implementer:owner` step the phase is `implementing`
+   * and the architect works it. Absent on an issue with no plan rows, at the merge, before the
+   * first step, and from every issue of the body the route serves a caller below that entry. */
+  placeRole: stepRole.optional(),
   status: nonEmptyString.optional(),
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
    * holds an admission slot of its own, so neither `admission.active` nor `admission.waiting`
@@ -3051,13 +3063,28 @@ export const LegionWaveReleaseRequest = z.strictObject({
   issues: z.array(nonEmptyString),
 });
 
+/** The commit a caller of `sign_off`, `request_backward_move` or `complete_step` names, as GitHub
+ * spells a head: 40 lower-case hexadecimal characters (the daemon API entries 20261129201812
+ * (review-commit) and 20261129114541 (complete-step)). The daemon refuses a commit of any other
+ * shape `400 INVALID_COMMIT`, recording nothing. */
+export const legionReviewedCommit = z
+  .string()
+  .regex(/^[0-9a-f]{40}$/, { message: "commit is 40 lower-case hexadecimal characters, a head" });
+
 /** `api.PhaseBackwardRequest`, a request to return an issue to an earlier phase: a phase worker's
  * on its own issue, or an architect's on an issue it owns, from `accepting`. An architect may own
  * more issues than its own, so its request names `issue` (required for that grant); a phase
  * worker's grant names its own issue, so `issue` may be left out and, when given, must be the
  * grant's (`ISSUE_NOT_GRANTS`). Since entry 20261125161152 (gate-basis), the daemon refuses it on an issue in
  * `awaiting_children` (`WAITING_ON_CHILDREN`, naming its open Dispatch children and the start it
- * holds), which stands in no phase a move back acts on (dispatch://INFRA-3320, R11). */
+ * holds), which stands in no phase a move back acts on.
+ * Since entry 20261129201812 (review-commit) it takes `commit`, the commit the caller read
+ * (`legionReviewedCommit`): the owner names it on a move of a review step of its own that waited
+ * for a merge forward that landed, and the daemon records it as that step's reviewed commit,
+ * refuses the head the merge replaced (`HANDOFF_HEAD_MERGED_FORWARD`) and, from a caller on that
+ * entry, a move there that names none (`OWNER_COMMIT_REQUIRED`). While a merge forward asked of
+ * the owner is open, the owner's move of a step of its own told before the ask is refused
+ * `OWNER_STEP_WAITS_FOR_MERGE_FORWARD`. */
 export const LegionPhaseBackwardRequest = z.strictObject({
   grantId: nonEmptyString,
   to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
@@ -3067,6 +3094,7 @@ export const LegionPhaseBackwardRequest = z.strictObject({
    * deployment roles' contract entry): the daemon judges it as it judges a failed step's
    * `returnTo`, and `to` must be the phase that step runs as. */
   returnTo: z.number().int().positive().optional(),
+  commit: legionReviewedCommit.optional(),
 });
 
 /** `api.PhaseRetryRequest`, the retry-or-escalate decision of the architect that owns a held issue.
@@ -3107,11 +3135,53 @@ export const LegionEscalateRequest = z.strictObject({
  * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
  * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
- * children and the start it holds, before any of those (R11). */
+ * children and the start it holds, before any of those.
+ * Since entry 20261129201812 (review-commit) it takes `commit`, the commit the caller read
+ * (`legionReviewedCommit`), as `LegionPhaseBackwardRequest` does. */
 export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
+  commit: legionReviewedCommit.optional(),
 });
+
+/** `api.CompleteStepRequest`, the owner's report of a step of its own (the daemon API entry
+ * `complete-step`): a step of the issue's running task whose key is owner, or the default steps'
+ * acceptance of an issue with no plan rows (`step` 5). Only the issue's own architect sends it
+ * (`NOT_THE_OWNER` for any other grant), and only for the run of the step that runs now with the
+ * owner as its agent (`OWNER_STEP_NOT_RUNNING`, naming where the task stands). `step` names the
+ * step by its place in the task, 1 for its first, and 0 for the retro; `task` and `run` name the
+ * run the report answers as the step's `owner-step` notice names it, its task and its count of
+ * starts (0 for a run the upgrade opened with no count). The three are required: a stopped task
+ * can be replaced by a task of another id at the same place, so `run` alone names no run. The
+ * other fields are what a worker's completion of that place carries
+ * (`LegionHandoffCompleteRequest`), under the same names and rules: the verdict `pass` or `fail` of
+ * a step that reports one (a review step of the owner's does), the commit (the one a review step
+ * read) as GitHub spells a head (`legionReviewedCommit`), the handoff record of a phase that ends
+ * with one, `returnTo` with a fail, and the rating of the plan on the retro. The owner's acceptance
+ * passes as its sign-off and fails as a move back. */
+export const LegionCompleteStepRequest = z
+  .strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    step: z.number().int().nonnegative(),
+    task: nonEmptyString,
+    run: z.number().int().nonnegative(),
+    summary: nonEmptyString,
+    verdict: z.enum(["pass", "fail"]).optional(),
+    commit: legionReviewedCommit.optional(),
+    handoffId: nonEmptyString.optional(),
+    handoffVersion: z.number().int().positive().optional(),
+    returnTo: z.number().int().positive().optional(),
+    planRating: legionPlanRatingScale(z.number()).optional(),
+    planReason: legionPlanReason.optional(),
+  })
+  .refine(
+    (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
+    { message: "planRating and planReason appear together" }
+  )
+  .refine((request) => request.returnTo === undefined || request.verdict === "fail", {
+    message: "returnTo is carried only by a report with the verdict fail",
+  });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,
  * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in

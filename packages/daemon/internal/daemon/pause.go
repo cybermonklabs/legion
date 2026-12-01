@@ -155,11 +155,12 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // resume closed, the one that names that claim (store.CloseRoleOpenResumeTx, given the claim's
 // token); and either the launch it is owed — a held wake of the pause
 // (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's own backstop)
-// with its start row (workflow.PauseWakeRow) — or, owed none as the worker of the issue's open
-// phase, the claim the record gives the step of the open phase's role (workflow.OpenWorker;
-// workflow.OpenRoleOf, which at step is the role of the running step), its backstop, where it
-// gets one by the rule a release's backstop reads (getsBackstop, told that phase and that role,
-// dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
+// with its start row (workflow.PauseWakeRow) — or, owed none, its backstop where the workflow
+// names its claim (workflow.BackstopTargetAt): the owner at a step of its own, armed whatever run
+// it served last, or the worker of the issue's open phase, the claim the record gives the step of
+// the open phase's role (workflow.OpenRoleOf, which at step is the role of the running step),
+// where it gets one by the rule a release's backstop reads (getsBackstop, told that phase and that
+// role). That rule reads the run and the entry the worker serves from the
 // whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
 // of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
 // of the issue's run is not yet delivered serves that task's run and owes its phase. A worker that
@@ -295,16 +296,20 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			return made, pauseStopRefused(err)
 		}
 		if !owed && issue != nil && p.backstop > 0 {
-			// The open phase's worker is a claim, not a role: two claims of one issue can hold one
-			// role; at step, the claim record.WorkerClaim gives the step (workflow.OpenWorker).
-			worker, err := workflow.OpenWorker(ctx, p.records, tx, p.token, *issue)
+			// The claim a backstop is armed for is a claim, not a role: the owner at a step of its
+			// own, and elsewhere the claim the record gives the open phase's step, which at step can
+			// be a keyed agent's beside the role's own claim (workflow.BackstopTargetAt).
+			role, target, err := workflow.BackstopTargetAt(ctx, p.records, tx, p.token, *issue)
 			if err != nil {
 				return made, err
 			}
-			if c.Token == worker {
-				_, gets, err := getsBackstop(ctx, p.records, tx, issue.Phase, issue.StepRole, issue.Generation, c)
-				if err != nil {
-					return made, err
+			if role != "" && target != "" && c.Token == target {
+				gets := role == claim.RoleArchitect
+				if !gets {
+					_, gets, err = getsBackstop(ctx, p.records, tx, issue.Phase, issue.StepRole, issue.Generation, c)
+					if err != nil {
+						return made, err
+					}
 				}
 				if gets {
 					rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Claim: c.Token, Role: c.Role,

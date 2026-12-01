@@ -95,7 +95,9 @@ func TestATesterStartedAfterTheReviewWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	}
 
 	landsMergeForward(t, pool)
-	if got := toldWho(mergeForwardMessages(t, pool)[len(asked):]); !reflect.DeepEqual(got, []string{"tester landed", "reviewer review"}) {
+	// The review comes before the landed: mergeForwardLanded addresses the review first, and
+	// addressMergeForward keeps the order it is given.
+	if got := toldWho(mergeForwardMessages(t, pool)[len(asked):]); !reflect.DeepEqual(got, []string{"reviewer review", "tester landed"}) {
 		t.Errorf("the landing in testing queued %v, want the tester told the new head and the reviewer asked to read the merge", got)
 	}
 	result := applyFacts(t, pool, readsAfter(4*time.Minute))("the tester's pass at the replaced head", intake.HandoffComplete{Generation: 1,
@@ -110,9 +112,10 @@ func TestATesterStartedAfterTheReviewWhileTheMergeIsOpenIsHeld(t *testing.T) {
 }
 
 // The plan `implementer acceptance:owner tester`: in accepting that a step follows, a required
-// check that is not green asks the implementer at once, and nobody is held, since the architect
-// writes no workspace. The owner's sign-off then starts the tester while that merge is open, so the
-// tester is held, and told the new head once the merge lands.
+// check that is not green asks the implementer at once, and holds the worker of the step the issue
+// stands at, the owner at its own acceptance, on its own claim (record.Issue.StepWorker), as a
+// fresh agent of acceptance would be held. The owner's sign-off then starts the tester while that
+// merge is open, so the tester is held, and told the new head once the merge lands.
 func TestATesterStartedByTheSignOffWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Accepting, settledGreen("lint"), "implementer", "acceptance:owner", "tester")
@@ -123,7 +126,9 @@ func TestATesterStartedByTheSignOffWhileTheMergeIsOpenIsHeld(t *testing.T) {
 		t.Fatalf("after the owner's sign-off the issue is in %s, want testing", got)
 	}
 	why := record.ConflictCheckNotGreen
-	want := []record.MergeForwardMessage{implementerAsked(t, phase.Accepting, why), heldIn(t, claim.RoleTester, phase.Testing, why)}
+	ownerHeld := heldIn(t, claim.RoleAcceptance, phase.Accepting, why)
+	ownerHeld.Claim = seededClaim(t, claim.RoleArchitect)
+	want := []record.MergeForwardMessage{implementerAsked(t, phase.Accepting, why), ownerHeld, heldIn(t, claim.RoleTester, phase.Testing, why)}
 	asked := mergeForwardMessages(t, pool)
 	if !reflect.DeepEqual(asked, want) {
 		t.Errorf("the merge-forward messages are %+v, want %+v: the tester starts while the implementer merges, so it is held", asked, want)
@@ -383,7 +388,7 @@ func TestARefusalTellsATesterHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
 	t.Parallel()
 	pool := testerStartedWhileTheSecondMergeIsAsked(t, "implementer", "reviewer", "tester")
 	issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
-	fence, fenced := mergedForwardRefusal(issue, claim.RoleTester, phase.Testing, conflictHead, &pr)
+	fence, fenced := mergedForwardRefusal(issue, claim.RoleTester, "", phase.Testing, conflictHead, &pr)
 	if !fenced || fence.Role != claim.RoleTester || !fence.Wait || fence.Head != forwardHead || fence.Base != "main" ||
 		fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the tester's completion at %s is %+v (fenced %t), want the tester told to wait for the open merge of main onto %s, the head that replaced %s",
@@ -489,10 +494,10 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 		t.Fatalf("after the close the pull request is %s with the ask %+v and the issue in %s, want it closed with the second ask kept, in testing",
 			pr.State, pr.MergeForward, issue.Phase)
 	}
-	if worker, held := heldWorker(issue, pr); held {
+	if worker, _, held := heldWorker(issue, pr); held {
 		t.Errorf("on the closed pull request the held rule names the %s, want nobody: no landing can come", worker)
 	}
-	fence, fenced := mergedForwardRefusal(issue, claim.RoleTester, phase.Testing, conflictHead, &pr)
+	fence, fenced := mergedForwardRefusal(issue, claim.RoleTester, "", phase.Testing, conflictHead, &pr)
 	if !fenced || fence.Wait || fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the tester's completion at %s on the closed pull request is %+v (fenced %t), want it refused and told to work at %s, not to wait",
 			conflictHead, fence, fenced, forwardHead)
@@ -557,19 +562,23 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 	asked := len(mergeForwardMessages(t, pool))
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
-	if got := toldWho(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, []string{"merger landed", "reviewer review"}) {
+	// The review comes before the landed: mergeForwardLanded addresses the review first, and
+	// addressMergeForward keeps the order it is given.
+	if got := toldWho(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, []string{"reviewer review", "merger landed"}) {
 		t.Fatalf("the landing in merging queued %v, want the merger told and the reviewer asked to read the merge", got)
 	}
 }
 
 // Who a merge forward tells, in each order a task's steps run in: the ask goes to the role asked,
-// the hold and the landed to the worker of the phase the issue stands in (phase.RoleFor) where it
-// is a role that works the head - the planner, the tester, the reviewer or the merger - and the
+// the hold and the landed to the worker of the step the issue stands at (record.MergeForwardWorker)
+// where it is a role that works the head - the planner, the tester, the reviewer, the merger, or the
+// agent of an acceptance step, here the owner at `acceptance:owner` on its own claim - and the
 // review to the reviewer whose step already ran, which tells what it decided to the architect and
 // to the worker of that phase (record.MergeForwardMessage.Tells), the architect alone in
 // accepting. Each row is the recipients a confirmed conflict and the landing of its merge queue,
-// written out. The planner is held and told wherever its step follows the implementer; every other
-// recipient, and how many messages each gets, is as before.
+// written out. The planner is held and told wherever its step follows the implementer. The review
+// comes before the landed: mergeForwardLanded addresses the review first, and addressMergeForward
+// keeps the order it is given.
 func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -594,19 +603,19 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 		{name: "the default steps, retro", at: phase.Retro, pr: askedInReviewing(),
 			ask: []string{}, land: []string{"reviewer review"}, tells: claim.RoleImplementer},
 		{name: "the default steps, merging", at: phase.Merging, pr: settledGreen("lint"),
-			ask: []string{"merger ask"}, land: []string{"merger landed", "reviewer review"}, tells: claim.RoleMerger},
+			ask: []string{"merger ask"}, land: []string{"reviewer review", "merger landed"}, tells: claim.RoleMerger},
 		{name: "implementer reviewer tester, testing", steps: []string{"implementer", "reviewer", "tester"}, at: phase.Testing, pr: settledGreen("lint"),
-			ask: []string{"implementer ask", "tester hold"}, land: []string{"tester landed", "reviewer review"}, tells: claim.RoleTester},
+			ask: []string{"implementer ask", "tester hold"}, land: []string{"reviewer review", "tester landed"}, tells: claim.RoleTester},
 		{name: "implementer reviewer tester, reviewing", steps: []string{"implementer", "reviewer", "tester"}, at: phase.Reviewing, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "reviewer hold"}, land: []string{"reviewer landed"}},
 		{name: "implementer acceptance:owner reviewer, accepting", steps: []string{"implementer", "acceptance:owner", "reviewer"}, at: phase.Accepting, pr: settledGreen("lint"),
-			ask: []string{"implementer ask"}, land: []string{}},
+			ask: []string{"implementer ask", "acceptance hold"}, land: []string{"acceptance landed"}},
 		{name: "implementer acceptance:owner reviewer, reviewing", steps: []string{"implementer", "acceptance:owner", "reviewer"}, at: phase.Reviewing, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "reviewer hold"}, land: []string{"reviewer landed"}},
 		{name: "implementer planner reviewer, planning", steps: []string{"implementer", "planner", "reviewer"}, at: phase.Planning, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "planner hold"}, land: []string{"planner landed"}},
 		{name: "implementer reviewer planner, planning", steps: []string{"implementer", "reviewer", "planner"}, at: phase.Planning, pr: settledGreen("lint"),
-			ask: []string{"implementer ask", "planner hold"}, land: []string{"planner landed", "reviewer review"}, tells: claim.RolePlanner},
+			ask: []string{"implementer ask", "planner hold"}, land: []string{"reviewer review", "planner landed"}, tells: claim.RolePlanner},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var pool *pgxpool.Pool

@@ -1,0 +1,25 @@
+# A copy of the statements docs/kubernetes.md gives under "Rolling back the release whose owner
+# does a step of any role": the content of the fenced block that holds `delete from outbox where
+# kind = 'supervise' and payload->>'op' = 'slot_credential' and split_part(issue, '-', 1) =
+# '<PROJECT>';`, in the guide's own bytes and none of the prose around it. No migration header
+# carries that block, since no migration of the earlier release clears or changes those rows, so
+# the guide is where an operator reads it and this file is its copy. It goes back to the release
+# that holds the owner's acceptance (owner_does_a_step_way_back_extract.txt is the way back below
+# that one), so it keeps the owner-step rows that release reads and delivers, deletes the
+# merge-forward hold and landed rows of the role acceptance that release refuses, and keeps each
+# other merge-forward row, taking off it the key covers that release refuses.
+#
+# This package's owner_steps_way_back_test.go runs this copy over queued rows of two projects and
+# reads what it leaves; packages/daemon/internal/textcheck's
+# TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock holds this copy to the guide's fenced block.
+# The store's test reads no text outside its package, so an edit to the guide alone starts the
+# text-check run rather than every Go lane. So this file is changed only when that block changes,
+# in the same commit as the guide, one line for each statement.
+#
+# The lines that open with # are this header, the one blank line under them ends it, and every
+# line after that blank line is the block's own bytes, to the end of the file.
+
+delete from outbox where kind = 'supervise' and payload->>'op' = 'slot_credential' and split_part(issue, '-', 1) = '<PROJECT>';
+delete from outbox where kind = 'notice' and payload->>'kind' = 'merge-forward-lost' and split_part(issue, '-', 1) = '<PROJECT>';
+delete from outbox where kind = 'merge_forward' and payload->>'step' in ('hold', 'landed') and payload->>'role' = 'acceptance' and split_part(issue, '-', 1) = '<PROJECT>';
+update outbox set payload = payload - 'covers' where kind = 'merge_forward' and payload ? 'covers' and split_part(issue, '-', 1) = '<PROJECT>';

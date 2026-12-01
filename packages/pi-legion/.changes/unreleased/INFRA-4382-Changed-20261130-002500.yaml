@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    The `legion` tool's `handoff_complete` takes an optional `commit`, the commit a review step
+    that ends by its verdict read: the fresh agent of a plan's `acceptance` and a reviewer of an
+    issue with no pull request must name it, and every other report is refused one, since its
+    commit comes from its handoff record or its workspace. A worker's `request_backward_move`
+    sends the `commit` it names. The report is built once, at the call, before any read of the
+    daemon, and a retried attempt renews only its grant, so a working copy that moves between
+    attempts does not change the commit the report carries.
+time: 2026-11-30T00:25:00Z
+custom:
+    Issue: INFRA-4382

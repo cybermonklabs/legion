@@ -114,13 +114,19 @@ type outbox struct {
 	dispatchProject string
 	stateDir        string
 	// gatedSteps are the design-gate steps the project gates (gates.design), which a root
-	// architect's catch-up this runner writes or delivers states (workflow.QueueCatchUp,
-	// workflow.TreeCatchUp; a child's catch-up states none) and whose kept approval pair a root
-	// architect's start task names. A test that builds the runner by hand and leaves it nil holds
-	// the list of a deployment that gates no step: the single step spec, which no person approves
-	// (record.RequiredSteps).
+	// architect's catch-up this runner delivers states (readNoticeTree, workflow.TreeCatchUp; a
+	// child's catch-up states none), whose standing gate a root's facts read
+	// (classify.StandingGate), and whose kept approval pair a root architect's start task names. A
+	// hand-over writes its catch-up through the engine, with the engine's own steps. A test that
+	// builds the runner by hand and leaves it nil holds the list of a deployment that gates no
+	// step: the single step spec, which no person approves (record.TreeGate.Required).
 	gatedSteps []record.DesignStep
-	log        *slog.Logger
+	// engine is the workflow engine, which attach sets: a hand-over of what a tree keeps writes its
+	// catch-up through it and tells the owner its owed acceptance after it (workflow's
+	// Engine.HandOverKept, Engine.CatchUpTheTreesOwed), in the settlement's own transaction. A runner
+	// a test builds by hand that reaches a hand-over sets it too; a hand-over with none fails.
+	engine *workflow.Engine
+	log    *slog.Logger
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -172,6 +178,11 @@ type outbox struct {
 	// update's ReplacePod, which starts the next pod at once. Set by attach after newOutbox; a test
 	// that builds the outbox by hand leaves it nil, and the end of a pod then runs nothing.
 	podEnded func(context.Context, []string)
+	// roleApps is the one reader of a role's App (workflowRuntime.roleApps), which the hold of an
+	// owner-step reads to write the slot for no step whose App the owner's slot already holds
+	// (ownApp). A test that builds the outbox by hand leaves it zero, which answers Legion's own
+	// roles.
+	roleApps appauth.RoleApps
 	// prepareHandover readies the hand-over fact consumeHandover applies, as an event's
 	// preparation readies a recorded issue's (workflowRuntime.prepareHandover): where the
 	// resolution the status executor read names another repository than the record's, it carries
@@ -246,9 +257,9 @@ type outbox struct {
 	// controllerLaunched is `controller: daemon`: the daemon launches the project's controller, so
 	// its claim holds the controller's role topic back (heldTopic). False is `controller: operator`.
 	controllerLaunched bool
-	// beforeUndeliveredEnd, where a test sets it, runs on a held message's row between the read
-	// that ends the row undelivered - the workflow's rule of a merge-forward message
-	// (mergeForwardMessage), or a claim that failed or retired (deliverHeld) - and the end
+	// beforeUndeliveredEnd, where a test sets it, runs on a merge-forward message's row between the
+	// read that ends the row undelivered - the workflow's rule of the message, or the failed or
+	// retired claim of an agent other than the issue's owner (mergeForwardMessage) - and the end
 	// (endUndelivered), so the test can make something come in between. nil runs nothing, and no
 	// production path sets it.
 	beforeUndeliveredEnd func(record.OutboxRow)
@@ -311,6 +322,7 @@ type outboxTrees interface {
 	TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error)
 	OpenPodResume(ctx context.Context, project, issue string, token claim.Token) (id, pause int64, found bool, err error)
 	CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token) error
+	CancelPodBackstopsBut(ctx context.Context, project, issue string, keep claim.Token) error
 	ReleasedClaimsIn(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	ClaimStatesIn(ctx context.Context, project, issue string) (store.ClaimStates, error)
 	ArmPodBackstop(ctx context.Context, backstop store.PodWakeBackstop) error
@@ -660,8 +672,14 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 	}
 }
 
+// finish deletes row under its lease. An owner-step row's finish also ends its notice, in the same
+// transaction and only where the delete removed the row (finishOwnerStep).
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
+	step := ownerStepOfRow(row)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if step != nil {
+			return r.finishOwnerStep(ctx, tx, row, *step)
+		}
 		return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -718,7 +736,9 @@ func (r *outbox) redueRequeued(ctx context.Context, row record.OutboxRow) {
 // nothing else would: the message is the daemon's only word on the issue for what it carries. A
 // hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
 // for its role's undelivered prompts, one held for an hour from the first of them
-// (tellHookPromptUndelivered), since their words reach no session otherwise.
+// (tellHookPromptUndelivered), since their words reach no session otherwise. A write-back of an
+// owner's slot whose last attempt failed (slotWriteBackDropped) tells nobody, and its line says
+// the slot was not written back (slotWriteBackDroppedLine).
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
 // that write registers (projectRecords, store.OnCommit), so the notice's lane is woken as the
 // finish commits and the notice is published without a sweep. Only the hand-over's finish takes
@@ -855,6 +875,13 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		told = func() {
 			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
+		}
+	case record.SuperviseRequest:
+		// Nobody is told, and the line is what says the slot was not written back: permanentRefusal
+		// ended a supervise row only on a write-back whose last attempt failed
+		// (slotWriteBackDropped), and the notices to the owner behind it go on once it commits.
+		told = func() {
+			r.log.Error(slotWriteBackDroppedLine, "row", row.ID, "issue", row.Issue, "claim", value.Claim, "error", kept)
 		}
 	}
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
@@ -1134,6 +1161,11 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		// meets the same answer, and the finish posts the message on the issue that says so.
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
+	case record.OutboxKindSupervise:
+		// A write-back of an owner's slot whose last attempt failed (slotWriteBackDropped): the row
+		// would hold every later notice to the owner for as long as the failure lasts.
+		var dropped slotWriteBackDropped
+		return errors.As(err, &dropped)
 	default:
 		return false
 	}
@@ -2144,7 +2176,19 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // its tree lingers are read from one snapshot of the tree (notice_routing.go). A notice waits
 // behind an earlier notice of its tree that is held for the same architect, so each architect is
 // told in the order the notices were written: on its backoff (errNoticeWaits), or, when the
-// earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). A role
+// earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). An
+// owner-step waits besides until its architect's slot's gh files hold the App of the role its step
+// or retro is done as, the owner's own App among them, under either runtime: the review App, which
+// the steps of the planner, the tester, the reviewer and acceptance, a role of the deployment or of
+// the plan that acts as that App, and a retro the owner does as itself act as (ownApp); the
+// owner's retro of its own implementation step acts as that step's App. The slot is written first
+// only for a step or a retro of another role's App, and the runtime judges the App it writes as it
+// writes it (WriteSlotCredential); a pod whose launcher cannot say what its gh files hold holds
+// back no step of the owner's own App, and holds a step of another App until the pod's update
+// round, which that wait opens, replaces the pod (slotHoldsApp, ownerCheckDrift). The end of a
+// step, a retro or a merge forward the owner did as another App queues the write of its slot back
+// to its own App, and every notice to the architect queued after that write waits until it ran, or
+// until its last attempt failed (slotWritePending, slotWriteBackAttempts). A role
 // topic with no live holder refuses the publish (notify.ErrNoHolder): while the architect's claim
 // can hold its role again — relaunching, a suspended root whoever suspended it (the operator's or
 // the controller's suspension until that holder's resume, or the operator's, lifts it), or the
@@ -2187,6 +2231,10 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // A row the wake pacing held to its turn (record.Notice.PacedAt) writes the line a wake writes,
 // once, on the attempt that publishes it (noticeAnswered's wakeRan, notice_exceptions.go):
 // running the row is the wake only if the architect is given the catch-up to read.
+//
+// An owner-step row ends its notice when its row finishes, told or not, in the finish's own
+// transaction (finish, finishOwnerStep), so no end of the row here can leave the end of its notice
+// out. A told one has its mark written at the publish (ownerStepTold), before that end.
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if err := r.deliverNotice(ctx, row, payload); err != nil {
 		return err
@@ -2309,11 +2357,14 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		held := r.supervisedClaim(architect).Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
 			// A row that published before told what it named and settles after this run
-			// (settleTold); one that never published hands its decisions to a fresh catch-up, since
-			// the newer catch-up was composed from what nobody claimed and left them out.
-			_, told := payload.Published(row.ID)
-			if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
-				return err
+			// (settleTold); one that never published hands the decisions it names to a fresh
+			// catch-up, since the newer catch-up was composed from what nobody claimed and left
+			// them out. A catch-up that names none hands nothing over.
+			if payload.CatchUp.Kept != nil {
+				_, told := payload.Published(row.ID)
+				if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
+					return err
+				}
 			}
 			r.log.Info("outbox catch-up finished without publishing: a newer catch-up supersedes it", "row", row.ID, "issue", row.Issue,
 				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
@@ -2345,6 +2396,21 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		r.log.Info("outbox notice finished without publishing: its architect stopped the task itself",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
+	}
+	// An owner-step names the run it tells (record.Notice.OwnerStep): the run of a step the owner
+	// does, of any role, or of the owner's retro. A run that ended, or an issue that a hold or a
+	// move took off that place, makes it stale: it finishes undelivered with one line, before it
+	// wakes anyone (ownerStepRuns).
+	if payload.OwnerStep != nil {
+		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
+		if err != nil {
+			return err
+		}
+		if !runs {
+			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
+				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
+			return nil
+		}
 	}
 	notice, key := payload.Published(row.ID)
 	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
@@ -2400,7 +2466,41 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
 	}
-	published := r.publish(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	// The end of each act the owner did as a role of another App than its own queues the write of
+	// the owner's slot back to its own App: a step, its retro of its own implementation step, and a
+	// merge forward asked of it (workflow's ownerSlotCredential and mergeForwardWriteBack). The end
+	// of an act of the owner's own App queues none on its
+	// walk, since its slot held the owner's own App throughout: its retro done as itself, and a step
+	// of its own App, such as its tester, reviewer or acceptance step (workflow's actsAsOwnApp). A
+	// notice queued after such a write waits until that write ran, or until the write-back's last
+	// attempt failed and finished its row (slotWriteBackAttempts). Under tmux the write changes the
+	// pane's gh files at once. Under Kubernetes it changes the slot's Secret, and the kubelet's sync
+	// of that Secret into the pod is not waited for here. So a notice of another kind can reach the
+	// owner while its gh files still hold the act's App. The next owner-step waits for the slot's gh
+	// files to hold its App, the owner's own App among them (ownerSlotHolds).
+	if pending, err := r.slotWritePending(ctx, architect, row.ID); err != nil {
+		return err
+	} else if pending {
+		return fmt.Errorf("%w: %s's notice row %d waits for the write of its slot back to its own App", errNoticeWaits, architect, row.ID)
+	}
+	// An owner's step or retro is told once the owner's slot holds the App of the role it is done
+	// as, so the owner's gh acts as that App when it is told, and keeps it until the act ends
+	// (ownerSlotHolds). The owner's claim is read before the publish of an owner-step, and the
+	// publish answers the session the listener forwarded it to; which of the two the step's run
+	// records is ownerStepTold's.
+	var told supervise.Claim
+	if payload.OwnerStep != nil {
+		if err := r.ownerSlotHolds(ctx, row, payload, architect); err != nil {
+			return err
+		}
+		told = r.supervisedClaim(architect).Claim
+	}
+	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	if published == nil && payload.OwnerStep != nil {
+		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
+			return err
+		}
+	}
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
 }
 
@@ -2910,7 +3010,8 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // each arm and run of its tree); a person's decision on a tree Legion is not running
 // (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
 // tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
-// architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
+// architect's own failed claim while its root is not done, or on a done root whose retro after its
+// close is its owner's, whose claim the close kept for it (`worker-died`, workflow's claimFailed),
 // and the stall of that architect whose replacement failed its claim over a stop the runtime did
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
 // notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
@@ -3413,6 +3514,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// project whatever the issue's generation, phase or tree, as the pause asked it to.
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
+	}
+	// A slot_credential row writes the owner's slot back to the owner's own App (slotCredential).
+	// It writes only where the slot's role, read from the record when the row runs, acts as that
+	// App, and else nothing. It runs whatever the issue's generation, phase or tree, and makes
+	// slotWriteBackAttempts attempts at most.
+	if payload.Op == "slot_credential" {
+		return r.slotCredential(ctx, row, payload)
 	}
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -5136,13 +5244,14 @@ func (r *outbox) issueSandboxName(issue string) string {
 // issue running in a Sandbox nothing deletes.
 //
 // A cancel while the project is paused queues no resume: the store records each role the release
-// had stopped as stopped by the pause, holds the pod, and arms the open phase's worker's backstop
-// as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop is the
-// idle release's own (outbox.backstop), the open phase's worker is the claim the record gives
-// the open phase's step (workflow.OpenWorker, openWorker), read in the cancel's transaction, and
-// whether that worker gets a backstop is the rule a release's backstop reads (outbox.getsBackstop,
-// getsBackstop, its one statement), told the issue's phase and the role of its running step: a
-// worker that owes its phase nothing gets none, but for the two kinds of claim that rule keeps. A
+// had stopped as stopped by the pause, holds the pod, and arms the backstop of the claim the
+// workflow names as the stop transaction arms one (projectPause.stopTx). The
+// backstop is the idle release's own (outbox.backstop), its claim is the owner's at a step of its
+// own and elsewhere the claim the record gives the open phase's step (workflow.BackstopTargetAt,
+// backstopTarget), read in the cancel's transaction, and whether a worker's claim gets a backstop
+// is the rule a release's backstop reads (outbox.getsBackstop, getsBackstop, its one statement),
+// told the issue's phase and the role of its running step: a worker that owes its phase nothing
+// gets none, but for the two kinds of claim that rule keeps. A
 // wake that a claim took after the release recorded it is then left as the launch the pause owes
 // that claim, and the pause's resume runs its start. The task of that start becomes the task of a
 // wake of a role the pause stopped (workflow.PausedWakeTask), since the release took no pod. While
@@ -5194,24 +5303,24 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 	})
 }
 
-// openWorker is the claim of the worker of key's open phase (workflow.OpenWorker), read in tx, and
-// "" for an issue the record does not hold: store.ReleaseCancelPause.OpenWorker.
-func (r *outbox) openWorker(ctx context.Context, tx pgx.Tx, key string) (claim.Token, error) {
+// backstopTarget is the claim a backstop of key's pod is armed for (workflow.BackstopTargetAt),
+// read in tx, and none for an issue the record does not hold: store.ReleaseCancelPause.BackstopTarget.
+func (r *outbox) backstopTarget(ctx context.Context, tx pgx.Tx, key string) (claim.Role, claim.Token, error) {
 	issue, err := r.records.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
-		return "", err
+		return "", "", err
 	}
-	return workflow.OpenWorker(ctx, r.records, tx, r.project, *issue)
+	return workflow.BackstopTargetAt(ctx, r.records, tx, r.project, *issue)
 }
 
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
-// by the outbox's clock, the idle release's backstop, the claim of the workflow's open phase's
-// worker (openWorker), the rule of who gets a backstop, and the workflow's words for the task of a
-// wake the cancel keeps.
+// by the outbox's clock, the idle release's backstop, the claim it is armed for (backstopTarget),
+// the rule of whether a worker's claim gets one, and the workflow's words for the task of a wake
+// the cancel keeps.
 // Both build it here alone, so neither can leave a rule out.
 func (r *outbox) pausedCancel() store.ReleaseCancelPause {
-	return store.ReleaseCancelPause{At: r.now(), Backstop: r.backstop, OpenWorker: r.openWorker, GetsBackstop: r.getsBackstop,
+	return store.ReleaseCancelPause{At: r.now(), Backstop: r.backstop, BackstopTarget: r.backstopTarget, GetsBackstop: r.getsBackstop,
 		WakeTask: workflow.PausedWakeTask, TakenOverWakeTask: workflow.TakenOverWakeTask}
 }
 
@@ -5247,8 +5356,10 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
 //
-// The resume that carries the retro's run names the retro's role (workflow.RetroAgentRole), the
-// role the close's start of the retro names, and not role, the role the claim held when the cancel
+// The resume that carries the retro's run names the role of the retro's claim on that run's walk
+// (workflow.Engine.RetroClaimRole, read in the cancel's transaction): the role the close's own
+// writes name for that claim, the architect where the owner does the retro and the role of the
+// task's last implementation step otherwise, and not role, the role the claim held when the cancel
 // read it: every start that carries the run gives its claim the role it names (the outbox's
 // prepareClaimForStep). A key's agent can hold the role of another step at the cancel, and the
 // close's start of the retro, queued before the cancel, can run before this resume and give the
@@ -5256,7 +5367,7 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // the retro. RoundNamed is read of role all the same, since it says what the task carries, and the
 // task of a dropped wake was written for the role the claim held then.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
-	return func(token claim.Token, role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
+	return func(ctx context.Context, tx pgx.Tx, token claim.Token, role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		task := workflow.CancelledWakeTask(wake.Kind, wake.Detail, wake.Task)
 		if wake.RetroWake {
 			task = workflow.TakenOverWakeTask(wake.Kind, wake.Detail, wake.Task)
@@ -5264,7 +5375,11 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: token, Generation: generation, Task: task,
 			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
 		if wake.RetroRun != 0 {
-			start.Role = workflow.RetroAgentRole()
+			retroRole, err := r.retroClaimRole(ctx, tx, issue, wake.RetroRun)
+			if err != nil {
+				return store.IdleReleaseRow{}, fmt.Errorf("name the role of the resume of %s's claim %s for the retro of run %d: %w", issue, token, wake.RetroRun, err)
+			}
+			start.Role = retroRole
 		}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
@@ -5275,6 +5390,24 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		}
 		return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
 	}
+}
+
+// retroClaimRole is the role of the claim of the agent of the retro of key's run (run), read in tx
+// on that run's walk by the workflow (workflow.Engine.RetroClaimRole). An issue the record no longer
+// holds, or an outbox with no engine attached, has no walk to read, which is an error the cancel's
+// lane retries rather than a resume in a guessed role.
+func (r *outbox) retroClaimRole(ctx context.Context, tx pgx.Tx, key string, run uint64) (claim.Role, error) {
+	if r.engine == nil {
+		return "", errors.New("the outbox has no workflow engine attached to read the retro's walk")
+	}
+	issue, err := r.records.Issue(ctx, tx, key)
+	if err != nil {
+		return "", err
+	}
+	if issue == nil {
+		return "", fmt.Errorf("the record holds no issue %s", key)
+	}
+	return r.engine.RetroClaimRole(ctx, tx, *issue, run)
 }
 
 // podsProvision is whether the runtime provisions each claim's workspace in the claim's own pod
@@ -6029,12 +6162,12 @@ func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, i
 				"row", row.ID, "issue", issue, "role", role, "pod", pod, "error", err)
 			return "", false, nil
 		}
-		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue], plans), row.CreatedAt)
+		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue], plans, r.now()), row.CreatedAt)
 		if !declined.CheckedSince(began) {
 			return "", false, nil
 		}
 	}
-	return podWaitDeclinedWords(issue, pod, []claim.Role{role}, made, declined, round), true, nil
+	return podWaitDeclinedWords(issue, pod, []claim.Role{role}, nil, made, declined, round), true, nil
 }
 
 // waitGroup is each claim of issue in claims that is not retired, as the update round's walk

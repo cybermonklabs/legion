@@ -12,14 +12,21 @@
 // `-tags e2e` and owns the nats-server and the PostgreSQL it runs against, through the run
 // lib/live-daemon-proof.sh makes around every whole-daemon live proof.
 //
+// Step 24 is the owner's case of the retro after a close: where the task of the run that owes the
+// retro has no step of the type implementation, the task's owner, the issue's own architect, does
+// the retro (record.PlaceWorker), and the close tells it that retro as one notice owner-step on its
+// role topic, with the task, the place and the run's count of starts, and never as a worker's start
+// task; it starts no implementer, keeps the owner's claim, and takes the owner's complete_step of
+// step 0 with a plan rating on the done issue.
+//
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // whole-daemon harness (startDaemonLogging). Facts enter only by the transports production has: the
 // Dispatch envelopes of the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP routes, its worker
 // stream, GitHub's pull-request events, and the runtime's own report of a process. A step reads
 // GET /legion/v1/state, the operator's claim listing, the prompts each claim's process was given,
 // what the daemon wrote to the Dispatch stand-in (the step rows and the plan ratings
-// liveDispatch keeps, and every status it set), the launches the fake runtime was asked for, and
-// the daemon's own PostgreSQL.
+// liveDispatch keeps, and every status it set), the notices it published to an owner's role topic
+// (noticeListener), the launches the fake runtime was asked for, and the daemon's own PostgreSQL.
 //
 // What the proof stands in for lies outside the change. Dispatch is liveDispatch, the board the
 // package's whole-daemon live proofs share (dispatch_board_test.go), fronted by linkedDispatch for
@@ -31,21 +38,27 @@
 // packages/envoy/cmd/listener, built with testbuild.EnvoyBinary and run on the proof's
 // nats-server beside the stand-ins (startIdleRigListener): it owns the notification stream, and
 // it is the one component that sees a message published to a role topic no live session holds and
-// reports the wake the daemon acts on, so the root's retro agent sends its finding through it.
+// reports the wake the daemon acts on, so the root's retro agent sends its finding through it. The
+// roots are seeded through the store, as every daemon test seeds its fixture, and so is step 24's
+// plan (ownersPlan): the Dispatch stand-in serves no plan document for register_plan to read, so
+// the driver writes the plan rows register_plan records for an issue the daemon has not recorded.
 //
-// The driver names no production symbol of this change: it reads what the daemon records of a retro
-// through the Dispatch stand-in's step rows, the daemon's HTTP routes, the prompts the agents were
-// given and the claims the runtime launched, and three tables through SQL: run_retros, for an
-// issue's retros after a close (retrosAfterClose, which reads none where the table does not exist,
-// as on main), tree_lifecycles, for a lifecycle's epoch (lifecycleEpoch) and whether its cleanup is
-// reserved (treeCleanup), and outbox, for the linger_close row a park queues, which it brings due
-// with the issue's linger_until (endLinger), for the linger_close rows that name the end of a
-// tree's last retro after a close (retrosEndedRows), which it brings due with that end and the
-// tree's run_retros ends moved an hour back (passHourAfterRetros), and for a retro phase's start
-// row still queued (queuedRetroStarts). So the same file builds and runs on main beside this
-// branch's linger_end_test.go (endLinger) and its change of the Dispatch stand-in
-// (dispatch_board_test.go), which the script's negative control lays over main with it
-// (scripts/e2e/README.md, "retro-after-close.sh").
+// The driver names no production symbol of the retro after a close: it reads what the daemon
+// records of a retro through the Dispatch stand-in's step rows, the daemon's HTTP routes, the
+// prompts the agents were given and the claims the runtime launched, and three tables through SQL:
+// run_retros, for an issue's retros after a close (retrosAfterClose, which reads none where the
+// table does not exist, and retroAfterCloseRow), tree_lifecycles, for a lifecycle's epoch
+// (lifecycleEpoch) and whether its cleanup is reserved (treeCleanup), and outbox, for the
+// linger_close row a park queues, which it brings due with the issue's linger_until (endLinger), for
+// the linger_close rows that name the end of a tree's last retro after a close (retrosEndedRows),
+// which it brings due with that end and the tree's run_retros ends moved an hour back
+// (passHourAfterRetros), and for a retro phase's start row still queued (queuedRetroStarts). So
+// steps 1 to 23 build against a daemon that has no retro after a close, beside linger_end_test.go
+// (endLinger) and the Dispatch stand-in (dispatch_board_test.go), which the script's negative
+// control lays over such a daemon (scripts/e2e/README.md, "retro-after-close.sh"). Step 24 names
+// the owner's steps (the notice owner-step's record.NoticeStep, api.CompleteStepRequest and the
+// plan rows record.NameAgents names), so the file builds only on a tree that holds them; that
+// step's control is a change of the daemon's code, which the README names.
 //
 // Each step runs on its own and prints `== <step>`, then `ok <step>` or `FAIL <step> at
 // <assertion>`; a step that fails does not stop the next, and the test fails at the end if any
@@ -75,6 +88,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -166,10 +180,12 @@ type retroLive struct {
 }
 
 // TestTheRetroRunsAfterTheCloseLive drives the proof's steps against one booted daemon: steps 1 to 9,
-// 17, 18, 14, 19 and 20, then the root's (11) and the member's retro it leaves open (10), then 21,
+// 17, 18, 14, 19, 24 and 20, then the root's (11) and the member's retro it leaves open (10), then 21,
 // then the parked roots (12, 22 on R2, and 13), then 23 on R4. Steps 15 and 16 are the plan's after
 // INFRA-3570's branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
 // review rounds 1 to 4, which the architect made steps of the proof.
+// Step 24 is the owner's case, which runs on a child of T while T is in the workflow and ends its
+// retro within the step, so step 20's retro stays the last open one of T's tree.
 func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
 	fixtureenv.Live(t)
 	r := newRetroLive(t)
@@ -186,6 +202,7 @@ func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
 	r.run("retro-task-held-at-close", r.retroTaskHeldAtClose)
 	r.run("todo-ends-retro", r.todoEndsRetro)
 	r.run("todo-drops-held-task", r.todoDropsHeldTask)
+	r.run("owners-retro-after-close", r.ownersRetroAfterClose)
 	r.run("member-left-open", r.memberLeftOpen)
 	r.run("root-closed", r.rootClosed)
 	r.run("member-open-at-root-close", r.memberOpenAtRootClose)
@@ -743,6 +760,117 @@ func (r *retroLive) todoDropsHeldTask() {
 	if got != 0 {
 		r.fail("%s's implementer was given %d retro tasks after the todo ended its retro after the close, want none", c, got)
 	}
+}
+
+// ownersRetroCall is how the owner's task of a retro after a close tells it to report the retro, in
+// the daemon's words (workflow's retroAfterCloseTask): with complete_step, step 0, where a worker's
+// task names handoff_complete.
+const ownersRetroCall = "complete_step, step 0"
+
+// owners-retro-after-close (step 24): T's architect gives another child the owner's plan `tester`
+// before the daemon records it (ownersPlan): a task with no step of the type implementation, whose
+// retro its owner, the child's own architect, does (record.PlaceWorker). A person's todo under T
+// starts its first step in testing beside its own
+// architect, which the driver registers and readies, and its tester takes its task; a person then
+// closes the child before its retro. The close tells the owner the retro after the close as exactly
+// one owner-step on the owner's role topic, of task a's retro (step 0) at its run's count of starts,
+// and opens the run's retro with the owner's claim as its agent; it launches no claim of the child,
+// starts no implementer and gives no agent a worker's start task, and the owner's claim stays in its
+// session until it reports. The owner's complete_step of step 0, built from that owner-step with a
+// plan rating, is taken 200 on the done child and ends its retro passed with the rating, and the
+// child stays done. A failure of the step before the report leaves that retro open beside step 20's,
+// so step 21 fails behind it.
+func (r *retroLive) ownersRetroAfterClose() {
+	root := r.tree
+	c := r.newKey()
+	r.ownersPlan(root, c, "tester")
+	r.person(c, "todo", root, false)
+	r.waitPhase(c, phase.Testing)
+	owner := r.register(c, root, claim.RoleArchitect)
+	tester := r.register(c, root, claim.RoleTester)
+	task := tester.next()
+	tester.endTurn()
+	r.note("%s's architect gave %s the owner's plan `tester`; a person's todo under %s started it in testing; its own architect %s registered as session %s, and its tester %s took its task: %s",
+		root, c, root, owner.token, owner.session, tester.token, firstLine(task.Message))
+
+	ownerMark, testerMark := r.markOf(c, claim.RoleArchitect), r.markOf(c, claim.RoleTester)
+	told := len(r.ownerStepsTo(owner.token))
+	session := r.d.claim(owner.token).Session
+	calls := len(r.rt.Calls())
+	r.person(c, "done", root, false)
+	r.waitStatus(c, "done")
+	r.note("a person closed %s in testing, before its retro: an issue.updated envelope, status done", c)
+	r.until("an owner-step told to "+string(owner.token)+" after the close of "+c, retroWait, func() bool { return len(r.ownerStepsTo(owner.token)) > told })
+	time.Sleep(liveSettle)
+	steps := r.ownerStepsTo(owner.token)[told:]
+	want := record.NoticeStep{Task: "a", Kind: record.PlaceRetro, Place: 0, Starts: 1}
+	if len(steps) != 1 || steps[0].OwnerStep == nil || *steps[0].OwnerStep != want || steps[0].Phase != phase.Retro ||
+		!strings.Contains(steps[0].Reason, retroClosedClause) || !strings.Contains(steps[0].Reason, ownersRetroCall) {
+		r.fail("the owner %s of %s was told the owner-steps %+v after the close, want exactly one, of the retro %+v in %s, whose task says %q and names %q",
+			owner.token, c, steps, want, phase.Retro, retroClosedClause, ownersRetroCall)
+	}
+	step := *steps[0].OwnerStep
+	reason := steps[0].Reason
+	r.note("read back: over %s the owner %s was told one owner-step on %s: task %s's %s, step %d, at the run's count of starts %d, in %s: %s",
+		liveSettle, owner.token, notify.RoleTopicPrefix+string(owner.token), step.Task, step.Kind, step.Place, step.Starts, steps[0].Phase,
+		firstLine(reason[strings.Index(reason, retroClosedClause):]))
+	if agent, open, _, _ := r.retroAfterCloseRow(c); agent != string(owner.token) || !open {
+		r.fail("%s's retro after its close is open %t by the agent %q, want it open by the owner %s", c, open, agent, owner.token)
+	}
+	r.requireRetroStarted(c, 0)
+	for _, call := range r.rt.Calls()[calls:] {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == c {
+			r.fail("the close of %s launched %s as %s (a %s), want no claim of it launched: the owner's retro is told, never started", c, call.Spec.Claim, call.Spec.Role, call.Method)
+		}
+	}
+	implementer := r.token(c, claim.RoleImplementer)
+	if launches := len(launchesSince(r.rt, implementer, 0)); launches != 0 {
+		r.fail("the runtime was asked for %d launches of %s, want none: no step of %s's plan names an implementer", launches, implementer, c)
+	}
+	for _, held := range r.d.claims() {
+		if held.Issue == c && held.Role == claim.RoleImplementer {
+			r.fail("the daemon lists %s, a claim of %s in the role implementer, %s, want none: no step of its plan names one", held.Token, c, held.State)
+		}
+	}
+	for _, prompt := range owner.promptsFrom(ownerMark.prompts) {
+		if retroTaskText(prompt.Message, false) || strings.Contains(prompt.Message, "handoff_complete") {
+			r.fail("the owner %s of %s was given a worker's start task after the close, want its retro told as an owner-step alone: %s", owner.token, c, firstLine(prompt.Message))
+		}
+	}
+	if got := r.retroTasksSince(c, claim.RoleTester, testerMark, false); got != 0 {
+		r.fail("the tester of %s was given %d retro tasks after the close, want none", c, got)
+	}
+	r.note("read back: the run's retro after the close is open by %s and its retro row started; from the close on no claim of %s was launched, none of the role implementer is listed or was ever launched, and neither the owner nor the tester was given a retro task",
+		owner.token, c)
+
+	held := r.d.claim(owner.token)
+	if held.Role != claim.RoleArchitect || held.Session != session || held.State == string(supervise.StateRetired) ||
+		held.State == string(supervise.StateSuspended) || held.State == string(supervise.StateFailed) {
+		r.fail("the owner's claim %s stands %s in the role %s, session %q, after the close of %s; want it kept, an architect in session %q, until its report",
+			owner.token, held.State, held.Role, held.Session, c, session)
+	}
+	for _, call := range r.rt.Calls()[calls:] {
+		if (call.Method == "Suspend" || call.Method == "Release") && (call.Locator.Claim == owner.token || call.Released.Claim == owner.token) {
+			r.fail("the close of %s stopped its owner: the runtime was asked for a %s of %s before the owner's report", c, call.Method, owner.token)
+		}
+	}
+	owner.ownTurn()
+	place, run := step.Place, step.Starts
+	status, body := owner.post("/legion/v1/steps/complete", api.CompleteStepRequest{GrantID: owner.grant(), Issue: c, Step: &place, Task: step.Task, Run: &run,
+		Summary: "retro written", PlanRating: new(4), PlanReason: new("The plan fit the work.")})
+	if status != http.StatusOK {
+		r.fail("the owner's complete_step of %s's retro (step %d, task %s, run %d) with the plan rating 4 was answered %d %s, want 200",
+			c, place, step.Task, run, status, strings.TrimSpace(body))
+	}
+	r.note("the owner %s, kept %s in session %s since the close, answered in a turn of its own: its complete_step of step %d, task %s, run %d, rating 4: %d %s",
+		owner.token, held.State, held.Session, place, step.Task, run, status, strings.TrimSpace(body))
+	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
+	if _, open, outcome, endedBy := r.retroAfterCloseRow(c); open || outcome != "passed" || endedBy != "report" {
+		r.fail("%s's retro after its close is open %t, outcome %q, ended by %q after the owner's report, want it ended passed by the report", c, open, outcome, endedBy)
+	}
+	r.requireStatusStays(c, "done", ownerMark)
+	r.note("read back: Dispatch's retro row of %s ended passed, rated 4, and its retro after the close ended passed by the report; the owner's claim now stands %s",
+		c, r.d.claim(owner.token).State)
 }
 
 // member-left-open (step 20): before T's close, another started child of T is closed by a person,
@@ -1594,6 +1722,34 @@ func (r *retroLive) heldChild(parent string) string {
 	return key
 }
 
+// ownersPlan is the plan whose steps are words that root's architect, an owner of every issue of
+// root's tree, gives key before the daemon records it: version 1 of an owner's plan of one task, a,
+// at generation 0, each step's agent named as the daemon names a given version's
+// (record.NameAgents), as register_plan records a plan given for an issue the daemon has not
+// recorded (workflow's planGiven), which the issue's first step then takes (planFirstStep). The
+// Dispatch stand-in serves no plan document for register_plan to read, so the driver writes those
+// rows through the store's plan writer (record.Store.PutPlan).
+func (r *retroLive) ownersPlan(root, key, words string) {
+	r.t.Helper()
+	named, err := planwords.ParseSteps(words)
+	if err != nil {
+		r.fail("parse the steps %q: %v", words, err)
+	}
+	roles := planwords.BuiltinRoles()
+	steps := make([]record.PlanStep, len(named))
+	for i, step := range named {
+		steps[i] = record.PlanStep{Issue: key, Generation: 0, Task: "a", Position: i + 1, Role: step.Role, Type: roles[step.Role].Type, AgentKey: step.Key}
+	}
+	version := record.PlanVersion{Issue: key, Generation: 0, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: r.token(root, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	task := record.PlanTask{Issue: key, Generation: 0, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: record.TaskWaiting}
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+	}); err != nil {
+		r.fail("write the owner's plan %q of %s: %v", words, key, err)
+	}
+}
+
 // startsPlanning waits for key's first phase to start: the daemon shows it in planning.
 func (r *retroLive) startsPlanning(key string) {
 	r.t.Helper()
@@ -1834,6 +1990,35 @@ func (r *retroLive) retrosAfterClose(issue string) (opened, open int) {
 		r.fail("read the run_retros rows of %s: %v", issue, err)
 	}
 	return opened, open
+}
+
+// retroAfterCloseRow is issue's newest run_retros row of a retro after a close, read through SQL:
+// its agent (the claim the close kept for the retro), whether it is open, its outcome and what
+// ended it ("" for both while it is open).
+func (r *retroLive) retroAfterCloseRow(issue string) (agent string, open bool, outcome, endedBy string) {
+	r.t.Helper()
+	if err := r.st.Pool().QueryRow(context.Background(), `select agent, ended_at is null, outcome, ended_by from run_retros
+		where issue = $1 and opened_at is not null order by generation desc limit 1`, issue).Scan(&agent, &open, &outcome, &endedBy); err != nil {
+		r.fail("read the retro after the close of %s in run_retros: %v", issue, err)
+	}
+	return agent, open, outcome, endedBy
+}
+
+// ownerStepsTo is every notice owner-step the daemon published to the role topic of owner, in
+// order, as the Envoy listener's stand-in (noticeListener) took them.
+func (r *retroLive) ownerStepsTo(owner claim.Token) []record.Notice {
+	r.t.Helper()
+	var steps []record.Notice
+	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(owner)) {
+		var notice record.Notice
+		if err := json.Unmarshal([]byte(published.Payload), &notice); err != nil {
+			r.fail("decode the notice %q published to %s: %v", published.Payload, owner, err)
+		}
+		if notice.Kind == record.OwnerStepNotice {
+			steps = append(steps, notice)
+		}
+	}
+	return steps
 }
 
 // retroTasksSince is how many retro tasks role's claim on issue was given after mark: a prompt

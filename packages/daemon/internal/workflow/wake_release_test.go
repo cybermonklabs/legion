@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -234,7 +235,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		if err := st.ReleaseSuspendedClaim(ctx, project, "LEGION-208", wakeToken(t, claim.RoleImplementer), boundary); err != nil {
 			t.Fatalf("record the claim the release suspended: %v", err)
 		}
-		resume := func(token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
+		resume := func(_ context.Context, _ pgx.Tx, token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
 				Role: role, Claim: token, Generation: generation}, time.Now())
 			if err != nil {
@@ -333,7 +334,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		if err := applyWake(rig, "wake", fact); !errors.As(err, &later) {
 			t.Fatalf("applying the wake while the release stands = %v, want a retry", err)
 		}
-		resume := func(token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
+		resume := func(_ context.Context, _ pgx.Tx, token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
 				Role: role, Claim: token, Generation: generation}, time.Now())
 			if err != nil {
@@ -390,7 +391,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		if err := applyWake(rig, "wake", fact); !errors.As(err, &later) {
 			t.Fatalf("applying the wake while the release stands = %v, want a retry", err)
 		}
-		resume := func(token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
+		resume := func(_ context.Context, _ pgx.Tx, token claim.Token, role claim.Role, generation uint64, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
 				Role: role, Claim: token, Generation: generation}, time.Now())
 			if err != nil {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { roleToken, roleTopic } from "@legion/contracts";
-import type { LegionOwed } from "@legion/contracts/legion-api";
+import type { LegionIssue, LegionOwed } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   EnvoyApiError,
@@ -178,6 +178,25 @@ export interface PhaseReminder {
 export const OWED_READ_BOUND_MS = 3_000;
 
 /**
+ * Whether an architect's own issue, as the daemon's record of it reads (`record`, the issue's
+ * `phase` and `placeRole`), stands at a place that architect works itself: a step or a retro of
+ * the owner's, where `placeRole` is `architect` (daemon API entry 20261129092257 (place-role)), or
+ * an acceptance on an issue with no plan rows, which names no `placeRole` and whose acceptance the
+ * architect does (the default steps' `acceptance:owner`). A held issue is at no place: its owner
+ * does no act until the hold's retry. There an architect's session arms the phase reminder after a
+ * `WAITING` answer, as a phase worker's does, so its activity report holds the time of its next
+ * reminder (`nextReminderAt`), which the daemon reads before it tells the owner its step again
+ * (`extensions/legion.ts`'s `readOwnerWorks`, `packages/daemon/internal/workflow/owner_step.go`).
+ * A record that names another role, a phase worker's or a fresh agent's, is no place of the
+ * owner's.
+ */
+export function ownerWorksItsPlace(record: Pick<LegionIssue, "phase" | "placeRole">): boolean {
+  if (record.phase === "held") return false;
+  if (record.placeRole !== undefined) return record.placeRole === "architect";
+  return record.phase === "accepting";
+}
+
+/**
  * The listener's "no live session holds that role, and nothing was kept": a 404 whose body names
  * `unclaimed` or `holder_lapsed` (`packages/envoy/cmd/listener/api.go`). Nobody was told, so
  * `reported` stays false and the next delivered reminder publishes the same notice again, under
@@ -337,15 +356,23 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * has dropped this one — and a reminder written now reaches nobody who can act on it. That is
    * what ends the reminding of a session whose provider refuses a turn with a status that cannot
    * clear (dispatch://INFRA-4508); a refusal that can clear fails no claim, so its reminders keep
-   * their pace. An answer that could not be read is `UNREAD_CHECK`: it reminds no one, and its
-   * cause goes to the log (`logUnread`). The cause of a read past the bound is `withBound`'s, `no
-   * answer within 3000ms`.
+   * their pace. An architect's claim owes nothing by the daemon's own rule, since it works no phase
+   * of its own (`claimOwed` in `packages/daemon/internal/api/owed.go` answers it without a read), so
+   * that answer is given here and nothing is asked. An answer that could not be read is
+   * `UNREAD_CHECK`: it reminds no one, and its cause goes to the log (`logUnread`). The cause of a
+   * read past the bound is `withBound`'s, `no answer within 3000ms`.
    */
   const owedCheck = async (): Promise<OwedCheck> => {
     const claim = deps.claim();
     if (claim === undefined) {
       logUnread(undefined, "no claim yet");
       return UNREAD_CHECK;
+    }
+    if (claim.role === "architect") {
+      deps.log.debug("legion: an architect's claim owes no phase's work; no reminder is sent", {
+        issue: claim.issue,
+      });
+      return { reminds: false };
     }
     let answer: LegionOwed;
     try {

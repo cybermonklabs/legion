@@ -648,6 +648,12 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 				if tc.contract < podHoldContract {
 					delete(issue, "podHold")
 				}
+				// The one key placeRoleContract's entry added, each issue's `placeRole`, which a
+				// caller below that entry is not served (withoutPlaceRole): every row but the last
+				// three, which are served at this daemon's own contract.
+				if tc.contract < entryNumber(placeRoleContract) {
+					delete(issue, "placeRole")
+				}
 				if !tc.priority {
 					stripPriority(issue)
 				}

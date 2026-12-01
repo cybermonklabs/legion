@@ -66,17 +66,25 @@ var storedTaskReaders = map[string]string{
 	"(*" + senderModule + "workflow.Engine).implementationReached": "it reads only whether the implementation step's row holds " +
 		"an entry's task, the mark that the task's run reached that step, to decide whether a merge forward stands where the task " +
 		"stands (Engine.mergeForwardStands), and sends no text",
+	"(*" + senderModule + "workflow.Engine).owedTask": "the entry of an owner's step, which startOwnersStep raised on the row of " +
+		"the place's role at the step's own place (record.StepRowOf's RowOfTheStep) with the task a worker of that place is sent, " +
+		"composed from the phase as every phase worker's is (workflow's task and Engine.ResumeTask), which names no person's " +
+		"review; that role is a role of a step (record.PlaceWorker), never the architect, so the root architect's entry, into " +
+		"which the resume renders a person's review (workflow.Engine.ResumeAwaitedRoot), is never read here",
 	senderModule + "workflow.namingTheReviewRound": "it reads only whether the reviewer's row holds an entry's task, to name that " +
 		"entry's number in a reviewer's round sentences; it sends no stored text, and a reviewer's task names no person's review " +
 		"of a design document",
 }
 
 // envoyPublishes are the functions that hand a message to Envoy, each as go/types names it: the
-// outbox's publish and its publish with keep, which every executor publishes through, and the two
-// of notify.Publisher, which those call. A function that hands one of them a record.Notice it
-// holds publishes that notice: the queued notice's delivery (the outbox's deliverNotice) does.
+// outbox's publish, its publish that answers the holder the listener stored the message for, and
+// its publish with keep, which every executor publishes through, and the two of notify.Publisher,
+// which those call. A function that hands one of them a record.Notice it holds publishes that
+// notice: the queued notice's delivery (the outbox's deliverNotice) does, through publishTo, since
+// an owner-step records whom it reached.
 var envoyPublishes = []string{
 	"(*" + senderModule + "daemon.outbox).publish",
+	"(*" + senderModule + "daemon.outbox).publishTo",
 	"(*" + senderModule + "daemon.outbox).publishKept",
 	"(" + senderModule + "notify.Publisher).Publish",
 	"(" + senderModule + "notify.Publisher).PublishKept",
@@ -175,7 +183,7 @@ var decisionReviewSentences = []struct{ phrase, renderer string }{
 // (deliverNotice) reaches it four ways: through its ask of a changes request (the stillOwed that
 // readNoticeTree calls, through workflow.NoticeSuperseded), through the catch-up's Decided that
 // readNoticeTree writes again (workflow.KeptDecisionsTask), through the hand-over of a catch-up's
-// decisions to a fresh catch-up (workflow.HandOverKept) once a newer one superseded it
+// decisions to a fresh catch-up (workflow.Engine.HandOverKept) once a newer one superseded it
 // (supersededKept) or its re-holds are spent (the re-hold policy's spentKept), and through the
 // relay of a kept decision (parkDecision). Take the first out and the walk still passes. What
 // holds that ask is its behavior, which TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished

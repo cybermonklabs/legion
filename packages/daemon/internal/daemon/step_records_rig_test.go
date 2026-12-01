@@ -1649,7 +1649,9 @@ func countingHello(bootToken string) shimwire.Hello2 {
 // stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with
 // default branch main, the pull request of each issue's branch at stepRecordsHead, clean until it
 // merges, the person of the reviews with write access, and a GraphQL root that knows no pull
-// request. Every other route is a 404, so nothing reaches github.com.
+// request. Every other route is a 404, so nothing reaches github.com. A review a test submits as
+// one of Legion's Apps (stepRecordsAppTokens) is answered as GitHub answers it: refused where that
+// App opened the pull request (review).
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
 	t   *testing.T
@@ -1659,13 +1661,19 @@ type stepRecordsGitHub struct {
 	pulls []stepRecordsPull
 }
 
-// stepRecordsPull is one pull request of the walk: its number, the branch it is open on, and
-// whether GitHub has merged it.
+// stepRecordsPull is one pull request of the walk: its number, the branch it is open on, the
+// account GitHub names as its author ("" for one the walk opens with none, which no read names),
+// and whether GitHub has merged it.
 type stepRecordsPull struct {
 	number int
 	branch string
+	author string
 	merged bool
 }
+
+// stepRecordsAppTokens is the bearer of each of Legion's two Apps as a test submits a review on
+// the fake GitHub, by the account GitHub names that App's acts by.
+var stepRecordsAppTokens = map[string]string{"implement-app-token": implementerLogin, "review-app-token": reviewAppLogin}
 
 func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
@@ -1673,8 +1681,9 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
 		pull, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
+		number, err := strconv.Atoi(pull)
 		answer, known := "", false
-		if number, err := strconv.Atoi(pull); err == nil && strings.HasPrefix(rest, "/pulls/") {
+		if err == nil && strings.HasPrefix(rest, "/pulls/") {
 			answer, known = g.pullRequest(number)
 		}
 		switch {
@@ -1694,6 +1703,16 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, answer)
 		case r.Method == http.MethodGet && isRepository && known && reviews:
 			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodPost && isRepository && known && reviews:
+			login, ok := stepRecordsAppTokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+			if !ok {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"message":"Bad credentials"}`)
+				return
+			}
+			status, body := g.review(number, login)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
 		case r.Method == http.MethodGet && isRepository && rest == "/collaborators/"+stepRecordsPerson+"/permission":
 			_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
 		default:
@@ -1704,11 +1723,29 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	return g
 }
 
-// open is the pull request number of branch, open at stepRecordsHead.
+// open is the pull request number of branch, open at stepRecordsHead, with no author.
 func (g *stepRecordsGitHub) open(branch string, number int) {
+	g.openAs(branch, number, "")
+}
+
+// openAs is open of a pull request whose author is the account author, as GitHub names the App
+// whose token opened it.
+func (g *stepRecordsGitHub) openAs(branch string, number int, author string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch})
+	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, author: author})
+}
+
+// review is GitHub's answer to an approving review of pull request number submitted by the
+// account login, its status and body: 422 where login is the pull request's author, since GitHub
+// lets no account approve a pull request it opened, and else 200 with the review.
+func (g *stepRecordsGitHub) review(number int, login string) (int, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if pull := g.find(number); pull != nil && pull.author == login {
+		return http.StatusUnprocessableEntity, `{"message":"Unprocessable Entity","errors":["Review Can not approve your own pull request"]}`
+	}
+	return http.StatusOK, fmt.Sprintf(`{"id":%d,"state":"APPROVED","commit_id":%q,"user":{"login":%q}}`, number*100, stepRecordsHead, login)
 }
 
 // opened says whether the walk opened pull request number (find).
@@ -1769,12 +1806,16 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 }
 
 // answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead and clean
-// until it merges, closed and merged from then on.
+// until it merges, closed and merged from then on, and naming its author where it has one.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
 	if p.merged {
 		state, merged, mergeable = "closed", true, "unknown"
 	}
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q},"base":{"ref":"main"},"updated_at":"2026-11-17T00:00:00Z"}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead)
+	user := ""
+	if p.author != "" {
+		user = fmt.Sprintf(`,"user":{"login":%q}`, p.author)
+	}
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q},"base":{"ref":"main"},"updated_at":"2026-11-17T00:00:00Z"%s}`,
+		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, user)
 }

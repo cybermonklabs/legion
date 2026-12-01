@@ -47,6 +47,7 @@
   - TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot  # 0.1 s
   - TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns  # 1.1 s
   - TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain  # 6.0 s
+  - TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent
   - TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools  # 0.2 s
   - TestAClimbLeavesTheOtherFollowersOnTheirLadders  # 1.6 s
   - TestAComeBackWithATaskStillPendingGivesNoSecondCopy  # 0.9 s
@@ -62,20 +63,25 @@
   - TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug  # 0.1 s
   - TestACorrectionGitHubDidNotAnswerIsFollowedOnceGitHubAnswers  # 0.8 s
   - TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt  # 0.2 s
+  - TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch
   - TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim  # 2.1 s
   - TestADecidingReviewOutsideARoundDecidesNoLaterRound  # 0.7 s
   - TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild  # 5.2 s
   - TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing  # 0.3 s
   - TestADeclineIsStampedWithTheMomentItsReadBegan  # 0.2 s
+  - TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck
   - TestADeclinedIdleReleaseAsksThePodOnceUntilATurn  # 1.0 s
   - TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher  # 0.5 s
   - TestADeliveryThePodIsGivenAroundTheMarkCancelsTheRelease  # 1.1 s
   - TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole  # 0.3 s
+  - TestADeploymentRoleLaunchesWithItsPromptAndModel
   - TestADequeuedPullRequestReachesItsMerger  # 27.8 s
+  - TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim
   - TestADroppedHandOverFenceEndsTheMergeItHeldOpen  # 0.6 s
   - TestADueBackstopWakesItsPodsLifecycleLaneOnce  # 0.9 s
   - TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject  # 6.7 s
   - TestAFailedPendingBasisSeedIsRetriedOnItsBackoff  # 0.8 s
+  - TestAFailedPlanReadEndsTheStatesReadWithItsOwnError
   - TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes  # 0.2 s
   - TestAFailedWebhookAppCheckIsNamedAndCheckedAgainWhileTheRepositoryIsWorked  # 0.3 s
   - TestAFollowAtTheRecordsOwnSequenceCorrectsTheRecord  # 0.2 s
@@ -96,17 +102,26 @@
   - TestAHookPromptAListenerKeepsEndsTheRow  # 0.1 s
   - TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound  # 0.1 s
   - TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour  # 0.1 s
+  - TestAHookPromptReachesTheClaimItNames
   - TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod  # 0.1 s
   - TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask  # 0.6 s
+  - TestAKeyedAgentKeepsItsSessionAcrossAVersionThatMovesItsStep
+  - TestAKeyedAgentTakesTheChecksRoleForItsLook
+  - TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain
+  - TestAKeyedAgentsStepOfAnotherRoleCountsOnlyThatRolesLaunch
+  - TestAKeyedStartOfARoleOfThePlanJudgesThePodByItsSlotAlone
   - TestAKubernetesDaemonRefusesAConfigurationTheClusterWouldRefuseLater  # 0.2 s
   - TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery  # 1.0 s
   - TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction  # 0.2 s
   - TestALateReportOfASpentCatchUpNamesWhatItsRowReleased  # 0.3 s
+  - TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess
   - TestALateTurnOfAFirstPromptLeavesTheOpeningABusyResendRenderedOwed  # 0.2 s
   - TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet  # 0.1 s
   - TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod  # 0.3 s
+  - TestALaunchCarriesTheIdentityOfEachRoleOfTheDeployment
   - TestALaunchDuringTheBootRoundsEndKeepsThePod  # 0.2 s
   - TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed  # 0.0 s
+  - TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision
   - TestALaunchThatStoppedAfterItsDeleteTellsTheArchitectOnceAfterARestart  # 0.3 s
   - TestALaunchUnderARoundKeepsThePodWhereTheLaunchAPauseOwesForgetsItsSession  # 0.2 s
   - TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk  # 3.1 s
@@ -122,12 +137,14 @@
   - TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree  # 1.5 s
   - TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst  # 0.6 s
   - TestALingerExpiryRowAfterReadmissionActsOnNothing  # 0.1 s
+  - TestALingersCloseRetiresAnEarlierVersionsClaimAndTheTreeIsCleanedUp
   - TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunched  # 0.3 s
   - TestALiveRoundKeepsThePodForTheLaunchAPauseOwesWhetherOrNotItKeepsItsSession  # 0.9 s
   - TestALiveRoundNamesTheLaunchAPauseOwesThatForgotItsSession  # 0.8 s
   - TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow  # 35.1 s
   - TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver  # 0.1 s
   - TestAMergeForwardAskInMergingGoesToTheMerger  # 0.5 s
+  - TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndelivered
   - TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost  # 0.2 s
   - TestAMergeabilityGitHubNeverComputesIsToldOnItsSecondRead  # 0.2 s
   - TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached  # 0.6 s
@@ -153,7 +170,9 @@
   - TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain  # 0.3 s
   - TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry  # 0.2 s
   - TestAParkedDecisionIsPublishedOnTheControllersRoleTopic  # 0.2 s
+  - TestAPauseStopArmsTheBackstopOfTheRoleThatWorksThePlace
   - TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers  # 0.1 s
+  - TestAPauseStopNamingNoClaimStopsTheStepsWorker
   - TestAPauseStopTheResumeOvertakesStopsNothing  # 0.3 s
   - TestAPauseStopWhoseCommitReplyIsLostKeepsItsSuccessWork  # 2.3 s
   - TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue  # 2.3 s
@@ -196,8 +215,11 @@
   - TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord  # 0.7 s
   - TestARecoveryWhoseListingFailsIsTriedAgain  # 0.8 s
   - TestARecoveryWokenPastItsDueTimeKeepsItsBackoff  # 0.5 s
+  - TestARefusalsReportTheStoreDidNotTakeIsTriedAgainUntilApplied
+  - TestARefusalsReportTriedAgainAfterItsClaimLaunchedTellsNothing
   - TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses  # 0.2 s
   - TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue  # 0.1 s
+  - TestARefusedNoticeOfAnOwnersStepIsToldOnceMoreAfterTheBound
   - TestAReheldCatchUpNeverFollowsANewerOne  # 0.5 s
   - TestARelaunchParkedOverALiveProcessHoldsNoRow  # 0.3 s
   - TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp  # 0.2 s
@@ -210,6 +232,8 @@
   - TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded  # 0.1 s
   - TestAReleaseWaitIsHeldOnlyWhileItsRepositoryIsUnread  # 0.8 s
   - TestAReleaseWithoutTheExchangeAsksNoBroker  # 0.6 s
+  - TestAReleasedClaimIsStrandedByItsOwnWakeAlone
+  - TestAReleasedOwnersBackstopWaitsOutTheSilenceBound
   - TestAReopenBetweenTheHandOverCheckAndItsPatchKeepsTheChild  # 0.2 s
   - TestARepairedEndIsPublishedWhenItsWriteLands  # 1.5 s
   - TestAReplacedPhaseWorkerWhosePhaseIsOverIsSentNothing  # 0.4 s
@@ -223,11 +247,13 @@
   - TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt  # 0.8 s
   - TestARepositoryWithoutTheWebhookAppIsWorkedAndNamed  # 0.7 s
   - TestARereadSkipsARootWhoseChainItCannotRead  # 0.1 s
+  - TestAReroleWaitForTheCredentialWithNoIdleReleaseIsToldOnce
   - TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded  # 0.1 s
   - TestARestartBetweenAReopeningAndTheTurnOfATaskThatCarriedTheEarlierOpening  # 0.6 s
   - TestARestartKeepsAReportedMark  # 0.2 s
   - TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt  # 0.7 s
   - TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond  # 2.2 s
+  - TestARestartedDaemonRelaunchesAPlanRolesAgentWhoseLaunchRanAnotherDefinition
   - TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore  # 0.4 s
   - TestARetargetedPullRequestDoesNotBounceBetweenBases  # 0.3 s
   - TestARetireLookRowRetiresOnlyThatLooksTask  # 2.9 s
@@ -246,11 +272,15 @@
   - TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords  # 0.5 s
   - TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt  # 0.3 s
   - TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume  # 5.5 s
+  - TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi
+  - TestARoleOfTheDeploymentListsItsModel
   - TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk  # 11.0 s
   - TestARootArchitectWithAQueuedRetroWakeIsNotSuspended  # 0.3 s
   - TestARootHeldPastAParkedRootOnItsChainTakesNoSlot  # 0.3 s
   - TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt  # 1.1 s
   - TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired  # 2.3 s
+  - TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns
+  - TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch  # 0.2 s
   - TestARoundOverAGonePodIsEndedAgainAfterARestart  # 0.4 s
   - TestARoundOverAGonePodThatLostWorkWritesOnce  # 0.3 s
   - TestARoundThisDaemonOpenedIsNeverABootRound  # 0.2 s
@@ -264,12 +294,22 @@
   - TestAStaleControllerRegistrationIsRelaunchedAtOnce  # 0.9 s
   - TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold  # 0.1 s
   - TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep  # 0.6 s
+  - TestAStartAfterAChangedRoleBlockRelaunchesTheRolesLiveClaim
+  - TestAStartBetweenItsReadAndItsCreateWhenTheLeaveCommitsRetiresItsClaim
   - TestAStartBlockedOnTheRuntimeHoldsOnlyItsOwnIssuesLifecycleLane  # 0.3 s
+  - TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim
+  - TestAStartOfAnotherStepsRoleFinishesWithoutActing
   - TestAStartReadThatFailsHandsTheHeadToItsBase  # 0.2 s
   - TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt  # 1.2 s
+  - TestAStartRowNamesTheFirstFenceItFailsAndReadsThePhasesRowsForTheEntryAlone
+  - TestAStartRowThatEndedAtAFenceQueuesARefusedClaimNoStartOfItsStoppedTask
+  - TestAStartRunAgainAfterItsFreshLaunchKeepsTheNewSession
+  - TestAStartThatEndsAtAFenceAsksAgainForARefusalNoStartRaised
   - TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce  # 0.3 s
   - TestAStartThatFindsTheRootArchitectRunningTellsItItsTree  # 0.1 s
   - TestAStartThatOutlivesItsIssuesDepartureStartsNothing  # 3.4 s
+  - TestAStartTheReleaseBeforeQueuedToLeaveAKeysSessionSpawnsAfterTheUpgrade
+  - TestAStartWaitsForAnAgentWhoseNameIsNoRoleStillRunningInTheOldTree
   - TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason  # 0.1 s
   - TestAStatusWriteWhoseReasonDispatchRefusesStillSetsTheStatusAndTellsTheArchitect  # 0.1 s
   - TestAStepRecordHoldsNoStatusWrite  # 0.1 s
@@ -279,8 +319,8 @@
   - TestAStepsAgentNamesNoSessionItsClaimDoesNotHold  # 0.1 s
   - TestAStopHoldsThePodWhileItsPauseStandsAndAfterTheResumeOnlyWithNoRoleLive  # 0.4 s
   - TestAStopOfAnOperatorsSpawnAfterItsPauseEndedResumesItByRule  # 0.2 s
-  - TestAStoredReadNewerThanTheFactsReadIsTheOneUsed  # 12.5 s
   - TestAStuckResumeIsWarnedAboutOnceAtTenMinutes  # 0.1 s
+  - TestASuspendOfALeftTreeStopsTheClaimItReaches
   - TestASweepInsideALaunchsReplacementLeavesItsRecordStanding  # 0.2 s
   - TestASwitchedBackDaemonEndsOnlyItsStoppedControllersRegistration  # 3.2 s
   - TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController  # 2.0 s
@@ -290,6 +330,7 @@
   - TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain  # 0.4 s
   - TestATurnStartSurvivesABrokenDatabaseConnection  # 2.0 s
   - TestAWaitingParentsQuietPodIsReleasedAsAnyQuietPodAndArmsNoBackstop  # 0.7 s
+  - TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop
   - TestAWakeResumesAClaimLeftReleasedUnderAnOpenResume  # 0.2 s
   - TestAWakeStartOfARoleTheDaemonTookOverFinishesWithoutActing  # 0.1 s
   - TestAWholeAnswerIsRecordedAtItsOwnReadTime  # 0.4 s
@@ -297,12 +338,16 @@
   - TestAWorkersAddressingNamesARepositoryCorrection  # 0.0 s
   - TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach  # 0.2 s
   - TestAWorkflowStartStartsAStoppedWorkerAgain  # 7.0 s
+  - TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive
   - TestAWorkspaceCheckThatCannotShowACleanWorkspaceDeclinesTheRelease  # 0.9 s
+  - TestAWriteBackCutOffByAStopOnItsLastAttemptRunsAgain
+  - TestAWriteBackThatAlwaysFailsHoldsLaterNoticesForItsAttemptsAlone
   - TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt  # 0.2 s
   - TestAnAlreadyTodoAndLabelledChildConsumesItsHandover  # 0.3 s
   - TestAnAncestryHeldRootQueuesOnceARecordedAncestorLeavesTheLiveTree  # 0.3 s
   - TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole  # 0.2 s
   - TestAnAskToARoleWithNoClaimYetWaitsForItsLaunch  # 0.2 s
+  - TestAnAskToTheOwnerRecordsWhomItReachedAsAnOwnerStepDoes  # 0.2 s
   - TestAnAskWhoseRowWakesItsRoleIsToldOnce  # 0.1 s
   - TestAnEarlierLingersRowsActOnNothingInALaterLinger  # 0.2 s
   - TestAnEditOfARecoveredIssuesRepositoryIsFollowedOnceGitHubAnswers  # 0.5 s
@@ -322,6 +367,10 @@
   - TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask  # 0.1 s
   - TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnections  # 1.6 s
   - TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart  # 0.3 s
+  - TestAnOwnerStepGoesToTheArchitectOfItsIssue
+  - TestAnOwnersStepOfItsOwnAppWaitsForTheSlotToHoldIt  # 0.1 s
+  - TestAnUnheardTellingIsToldOnceMoreAfterTheBound
+  - TestAnUnheardTellingOfAnOwnersStepIsToldOnceMoreAfterTheBound
   - TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow  # 0.4 s
   - TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept  # 0.3 s
   - TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories  # 0.5 s
@@ -347,6 +396,7 @@
   - TestDaemonPermissionsOnRealServers  # 7.8 s
   - TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord  # 15.0 s
   - TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree  # 0.5 s
+  - TestDesignNewsReachesTheRoleOfARunningDeploymentStep
   - TestEachClaimAReleaseLeavesIsReadInTheRecordWithItsReason  # 0.9 s
   - TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce  # 1.9 s
   - TestEachReadingKindWritesItsBlockers  # 1.2 s
@@ -381,6 +431,7 @@
   - TestNoCredentialMaterialReachesAPod  # 0.1 s
   - TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst  # 3.1 s
   - TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt  # 1.4 s
+  - TestOneKeyIsOneSessionAcrossTwoRoles
   - TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions  # 0.7 s
   - TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks  # 30.2 s
   - TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed  # 0.4 s
@@ -398,6 +449,7 @@
   - TestPauseKeepsThePods  # 4.7 s
   - TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratchDispatch  # 9.2 s
   - TestPhaseHoldsAnswersFromTheIssuesCurrentPhase  # 1.0 s
+  - TestPhaseHoldsAnswersFromTheRoleOfTheRunningStep
   - TestPluginManifestPathIsWhereOhMyPiResolvesItsPluginsRoot  # 2.0 s
   - TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBound  # 0.2 s
   - TestPodUpdateAskTheEarlierReleaseQueuedAndMarkedIsDeliveredOnceAfterTheCutover  # 0.3 s
@@ -527,24 +579,32 @@
   - TestTheControllerSweepKindProofBuildsItsRuntimeFromItsConfiguration  # 0.1 s
   - TestTheControllersAddressingGainsTheReachItsAppGives  # 0.6 s
   - TestTheControllersLaunchNamesTheProjectsWatchedWorkflows  # 0.4 s
+  - TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo
   - TestTheControllersTerminalStatesNeverReachTheWorkflow  # 0.1 s
+  - TestTheDaemonClientNamesItselfToScratchDispatch
   - TestTheDaemonLogsARegistrationItNeverMadeAsForeign  # 0.0 s
   - TestTheDaemonSaysItsControllerIsNotRegisteredWhileItsLaunchHangs  # 1.1 s
   - TestTheDaemonSaysWhenNoControllerIsRegistered  # 4.4 s
+  - TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsFormAndRefusesOneOfARolesSlot
+  - TestTheDaemonsActsAsIsTheOwnersStep  # 0.2 s
   - TestTheDaemonsClientNamesTheSessionItsTokenProves  # 0.1 s
   - TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead  # 17.4 s
+  - TestTheEndOfAClaimLeavesTheFilesOfAClaimWhoseTokenItsOwnBegins
   - TestTheEngineAndTheDaemonReadThePodTablesUnderOneProject  # 0.1 s
   - TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn  # 0.1 s
   - TestTheEntrySweepTickConvergesARoleBehindItsEntry  # 0.2 s
   - TestTheExecutorPublishesTheHeldSetAtRunTime  # 0.1 s
   - TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime  # 0.2 s
+  - TestTheFreshAgentOfAcceptanceLaunchesWithLegionsComposedPrompt  # 0.0 s
   - TestTheGateRefusesAMissingEnvoyBeforeTheMissingSkills  # 0.0 s
   - TestTheGateSeedOfABasisStepPassesOnTheAncestorsChangesRequestOnce  # 0.6 s
+  - TestTheGitIdentityOfADeploymentRoleIsItsAppsBot
   - TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwnerGitHubServes  # 0.2 s
   - TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves  # 0.1 s
   - TestTheIdleRigRoleProcessRegistersThroughABusyListener  # 23.9 s
   - TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName
   - TestTheImageProbesRefusalsNameThePluginRootAPodLoads  # 0.7 s
+  - TestTheLandedReachesTheOwnerAtItsOwnStepOnceItsSlotHoldsTheStepsApp  # 0.1 s
   - TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst  # 0.2 s
   - TestTheLaterOfTwoOverlappingStopsHoldsThePodTheEarlierLeftIt  # 0.2 s
   - TestTheLoadProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutputPipe  # 1.0 s
@@ -560,6 +620,8 @@
   - TestTheObservedViewIsOneSnapshot  # 0.3 s
   - TestTheOperatorsPodReachesTheSandboxRuntime  # 0.1 s
   - TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes  # 0.3 s
+  - TestTheOwnPodLineReachesTheFreshAgentOfAcceptance  # 0.0 s
+  - TestTheOwnersStepsWaitWhileItsSlotActsForAMergeForward  # 0.2 s
   - TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt  # 2.2 s
   - TestThePerIssueReadFindsThePullRequestOfTheIssuesBranch  # 0.1 s
   - TestThePerIssueReadFollowsAStaleRecordedHead  # 0.1 s
@@ -581,15 +643,19 @@
   - TestTheReadyOfTheLaunchAnAskWasDeliveredToSendsNothing  # 0.2 s
   - TestTheReconcileThatRecordsAnUnreadHistorySettlesOnItUnlessAnotherIsPending  # 0.2 s
   - TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains  # 17.1 s
+  - TestTheReleaseOfAPodAtTheOwnersStepArmsTheOwnersBackstop
+  - TestTheReleaseRowsNameEachLiveClaimAndSuspendIt
   - TestTheRenamePassAndTheEventAfterItNamingTheOldNameCorrectNothingAndReplaceNoPod  # 0.2 s
   - TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames  # 0.3 s
   - TestTheRenameRuleResolvesARecordedRepositoryOverTheSixInstallationStates  # 1.6 s
   - TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering  # 0.4 s
   - TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld  # 3.9 s
   - TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch  # 1.8 s
+  - TestTheRetroAfterACloseReachesTheAgentItsRunRecords  # 0.2 s
   - TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound  # 2.0 s
   - TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend  # 0.1 s
   - TestTheSameReadEndsAWaitRegisteredAgainOnTheSameRequest  # 0.2 s
+  - TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale
   - TestTheStallBackstopCountsALaunchFailureChargedBeforeAPendingRelaunch  # 0.0 s
   - TestTheStallBackstopEndsAStalledControllerAndWritesOnNoIssue  # 0.0 s
   - TestTheStallBackstopLeavesTheseClaimsAlone  # 0.6 s
@@ -606,6 +672,9 @@
   - TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw  # 0.1 s
   - TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid  # 0.3 s
   - TestTheSweepDeletesACarriedChildsOwnSandboxOnceItLeavesTheLine  # 0.4 s
+  - TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance
+  - TestTheSweepReadsAnIssuesPlanSlotsOnceForItsPod
+  - TestTheSweepReadsTheWaitBoundOfAnOwnerWhoseIssueWaitsOnAnother
   - TestTheTmuxBootGateReadsAMemoryRolesWholeValue  # 0.0 s
   - TestTheTmuxBootWritesThePaneLauncherForTheLegionItIsGiven  # 1.1 s
   - TestTheUnreadRepositoryBackoffDoublesToItsCapAndResets  # 0.9 s
@@ -644,6 +713,9 @@
   - TestABootWritesBackTheDeathChargeItsNormalizationClears  # 2.9 s
   - TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthService  # 1.2 s
   - TestABudgetThatPassesWhileTheProbeRunsStopsItsWholeGroup  # 0.0 s
+  - TestACancelWhilePausedArmsTheBackstopOfTheRoleThatWorksThePlace
+  - TestACancelledReleasesResumeLeavesTheKeyedRetroAgentInTheRetrosRole  # 0.2 s
+  - TestACancelledReleasesResumeOfTheOwnersRetroKeepsTheArchitectsRole  # 0.1 s
   - TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowed  # 0.6 s
   - TestACatchUpDroppedUnderItsLeaseIsNotPublished  # 0.2 s
   - TestACatchUpKeepsTheRelaunchSentenceItWasQueuedWithWhenItIsDelivered  # 0.2 s
@@ -651,15 +723,19 @@
   - TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed  # 0.2 s
   - TestACatchUpWhoseRootAdvancedAGenerationBeforeItsDeliveryIsStillSuperseded  # 0.1 s
   - TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved  # 2.2 s
+  - TestACheckLookBoundAfterAPauseCountsFromTheReadyOfTheLooksClaim
   - TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook  # 0.2 s
   - TestACheckStartFinishesWithoutActingWhenItsLookIsNotOpen  # 0.8 s
   - TestACheckStartOfAReplacedCheckFinishesWithoutActing  # 0.1 s
   - TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing  # 0.1 s
   - TestACheckWakeRowStartsTheNextLookAndAReplacedChecksStartsNone  # 0.1 s
   - TestAChildOnAServedRepositoryUnderAnUnreadParentIsRecovered  # 0.3 s
+  - TestAChildsAcceptanceRecordNamesItsOwnArchitect
   - TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSession  # 1.1 s
+  - TestAChildsOwnerStepWaitsForItsOwnArchitect
   - TestAChildsStartTellsTheArchitectAboveItOnce  # 1.9 s
   - TestAChunkGitHubCannotAnswerWholeIsAskedAgainOnePullRequestAtATime  # 0.2 s
+  - TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound  # 0.2 s
   - TestAClaimReleaseLeavesTheClaimOfTheSessionThatWorksTheIssueNow  # 0.4 s
   - TestAClaudeCodeClaimOnAnotherContractKeepsItsPod  # 0.1 s
   - TestAClaudeLaunchCarriesTheIssueKeyItStampsIntoItsPane  # 0.2 s
@@ -681,6 +757,7 @@
   - TestADeathRelaunchGoesAheadOfDisplacedRelaunches  # 0.7 s
   - TestADecidingReviewBetweenRoundsDecidesNoLaterRound  # 0.7 s
   - TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain  # 0.2 s
+  - TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead  # 1.0 s
   - TestADefaultBranchRead404Or500IsKeptAsTheRepositorysReadError  # 0.5 s
   - TestADelayedRegistrationDoesNotStrandARootAcrossASeedAndABoot  # 0.2 s
   - TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume  # 0.3 s
@@ -688,6 +765,7 @@
   - TestADisplacedWaveOfLaunchesGoesOutAtTheOperatorsPace  # 3.2 s
   - TestAFailedBatchReadKeepsItsRequestsAndReadsThemAgain  # 0.2 s
   - TestAFailedClaimsPodEndReachesTheWorkflowLiveAndAtTheBootReplay  # 0.1 s
+  - TestAFailedOwnerAtItsRetroAfterACloseIsStartedAgain  # 0.2 s
   - TestAFailedReadLosesNoHeadHandedToItsBase  # 1.9 s
   - TestAFailedReadsErrorKeepsItsEnd  # 0.6 s
   - TestAFastServerErrorIsAFailedReadOfItsChunk  # 0.2 s
@@ -695,6 +773,8 @@
   - TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing  # 0.1 s
   - TestAFollowMovingTwoIssuesOntoARepositoryMissingAnAppSharesItsRefusal  # 0.3 s
   - TestAFreshAdmissionGivesItsArchitectItsStartTask  # 0.2 s
+  - TestAFreshAgentAccepts  # 13.1 s
+  - TestAFreshStartThatFinishedWithoutActingLeavesTheNextStartFresh
   - TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent  # 0.6 s
   - TestAHandedOverChildKeepsItsArchitectsSession  # 1.1 s
   - TestAHeadHandedOverIsReadOnItsOwnLadder  # 0.9 s
@@ -718,6 +798,8 @@
   - TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead  # 0.3 s
   - TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt  # 0.6 s
   - TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome  # 0.3 s
+  - TestAKeyedAgentTakesTheRetrosRoleForTheRetroAfterTheClose
+  - TestAKeyedAgentsStartWaitsWhereThePodLacksItsSlotOrTheRoleOfItsStep
   - TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget  # 34.2 s
   - TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot  # 0.8 s
   - TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing  # 2.1 s
@@ -739,6 +821,8 @@
   - TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake  # 3.1 s
   - TestALiveRoundReadsTheWorkspaceBesideTheLaunchAPauseOwesThatForgotItsSession  # 0.5 s
   - TestALostReadmissionStartIsWrittenAgainPastTheTaskOfTheRunBefore  # 0.6 s
+  - TestAMergeForwardAskedOfTheOwnerWaitsForTheImplementApp  # 0.3 s
+  - TestAMergeForwardMessageIsNotLostToItsClaimsEnd  # 0.3 s
   - TestAMergeHoldsChangeOfAnIssueThatLeftMergingEndsUndelivered  # 0.2 s
   - TestAMergeHoldsChangeReachesTheArchitectInAcceptingAndTheMergerInMerging  # 0.2 s
   - TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening  # 0.5 s
@@ -763,6 +847,11 @@
   - TestANoticeTheListenerCouldNotForwardAtAllIsRetriedWithoutACap  # 0.2 s
   - TestANoticeTheListenerIsDeniedToForwardFinishesUndelivered  # 0.1 s
   - TestAPairWhoseNewNameARoleAppIsNotInstalledOnIsLeft  # 0.1 s
+  - TestAPauseHoldOfAPodWhoseOnlyOwedLaunchIsARoleItLacksEndsOrIsTold  # 0.3 s
+  - TestAPauseOwesItsLaunchToTheClaimItStopped
+  - TestAPauseStopOfAStepsWorkerArmsItsBackstop
+  - TestAPauseStopStopsTheClaimItsRowNames
+  - TestAPausedCancelOfAReleaseArmsTheBackstopOfTheStepsWorker
   - TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain  # 0.2 s
   - TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite  # 0.4 s
   - TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch  # 14.1 s
@@ -774,7 +863,9 @@
   - TestAPhaseNeverWaitsForDispatch  # 11.5 s
   - TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook  # 0.3 s
   - TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue  # 0.0 s
+  - TestAPlanWithOnlyTheTester  # 17.9 s
   - TestAPluginTurnRefused400HoldsTheIssueForItsArchitect  # 0.1 s
+  - TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt
   - TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow  # 0.5 s
   - TestAPodGoneFromAKeptVolumeSaysTheWorkStays  # 1.8 s
   - TestAPodHoldEndsAtTheReadyOfARoleOfThePod  # 0.1 s
@@ -786,12 +877,17 @@
   - TestAProductionCheckFollowsAPlan  # 25.4 s
   - TestAProductionCheckLaunchFailureNotifiesTheArchitect  # 0.1 s
   - TestAProjectThatNamesOverlaysHandsThemToTheSandboxRuntimeAtEveryMode  # 0.4 s
+  - TestAPromotionsStartAtAStepIsJudgedAgainByTheMachine
+  - TestAPromotionsStartOfARoleThatRanComesBackAtAnotherRolesStep
   - TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun  # 0.3 s
   - TestAPullRequestThatFailedAloneIsAskedForAloneUntilGitHubAnswersIt  # 0.4 s
+  - TestAReRoledKeyedClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound  # 0.2 s
+  - TestAReRolesStartWaitsForTheTurnsEnd
   - TestAReadmittedTreeKeepsItsOpenPullRequest  # 0.7 s
   - TestAReadyLeavesAPacedCatchUpAtItsOwnMoment  # 0.1 s
   - TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed  # 0.1 s
   - TestAReadyReleasesAPacedCatchUpWhoseMomentHasPassed  # 0.2 s
+  - TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored  # 0.2 s
   - TestAReassertLeavesItsRecordedIssueInTheWorkflow  # 0.5 s
   - TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed  # 0.2 s
   - TestAReconcileWhoseCommitReplyComesAfterTheCancelLogsTheSlotItTook  # 0.6 s
@@ -802,7 +898,11 @@
   - TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp  # 0.6 s
   - TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound  # 2.2 s
   - TestARefusal400HoldsTheIssueForItsArchitect  # 0.1 s
+  - TestARefusalWhileItsParkedStartRowIsStillFinishingQueuesAStartOnceTheRowEnds
+  - TestARefusedClaimThatRecordsASessionItDoesNotHoldWaitsForItsPod
+  - TestARefusedClaimWriteIsToldOnce  # 11.5 s
   - TestARefusedListedReviewDoesNotHideTheApprovalBelowIt  # 0.6 s
+  - TestARefusedNoticeIsToldOnceMoreAfterTheBound
   - TestARefusedReadingLeaseForTheLeakCheckAsksForNoWiderToken  # 0.2 s
   - TestARefusedReplacementsErrorIsQuotedAsDataInTheStalledNotice  # 0.3 s
   - TestARefusedWorkflowBootReleasesItsRateTransport  # 1.1 s
@@ -818,6 +918,7 @@
   - TestAReleasedCleanPodsWakeTaskSaysWhatThePluginNoticeSays  # 0.2 s
   - TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce  # 1.2 s
   - TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits  # 0.1 s
+  - TestAReleasedOwnersAcceptanceIsWokenAndToldAgain
   - TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged  # 0.8 s
   - TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt  # 1.7 s
   - TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseWritesNothing  # 10.8 s
@@ -827,9 +928,12 @@
   - TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget  # 21.2 s
   - TestARepositoryCorrectionsReplacementFinishedAfterARestartNamesTheRecordedRepository  # 0.3 s
   - TestARepositoryOnlyARecordNamesWithoutTheWebhookAppIsWorkedAndNamed  # 0.3 s
+  - TestAReroleInAPodBuiltBeforeTheCredentialWaitWaitsForTheRound
+  - TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun
   - TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast  # 1.6 s
   - TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave  # 3.6 s
   - TestARestartStillHearsARecordsRepositoryInGitHubsSpelling  # 0.1 s
+  - TestARestartWithoutARoleStopsItsTasksAndBoots
   - TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour  # 1.0 s
   - TestARestartsConfirmationOfATaskSentWithoutTheOpeningLeavesTheOpeningOwed  # 0.7 s
   - TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead  # 0.4 s
@@ -843,12 +947,14 @@
   - TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave  # 0.1 s
   - TestARetroAndALookOfOneClaimAreServedInTurn  # 1.0 s
   - TestARetroStartFinishesWithoutActingWhenItsRetroIsNotOpen  # 1.2 s
+  - TestARetroStartOfAnotherAgentSuspendsTheRunningClaimAndStartsANewSession  # 0.4 s
   - TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent  # 0.5 s
   - TestARetroTaskOfTheClosedRunIsHeldNotDropped  # 0.6 s
   - TestARetryOfAClaimWhoseKeptTasksTurnWasOverDeliversItsTask  # 0.1 s
   - TestARetryOfAFailedClaimHoldingOnlyANewsTaskStillDeliversItsPhaseTask  # 0.1 s
   - TestAReviewDecisionDeliveredTwiceActsOnce  # 1.0 s
   - TestAReviewWhoseWebhookNeverArrivedDecidesItsRoundOnTheRead  # 2.3 s
+  - TestAReviewerApprovesTheOwnersPullRequest  # 9.7 s
   - TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening  # 0.3 s
   - TestAReviewersStartThatCarriesNewsKeepsTheRoundsTwoSentencesLast  # 0.2 s
   - TestARoleChangeDuringASendIsPublishedWhenTheSendEnds  # 0.2 s
@@ -856,7 +962,12 @@
   - TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheRoleIsBack  # 5.1 s
   - TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels  # 5.7 s
   - TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyAndItsRoleClaim  # 5.7 s
+  - TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName
+  - TestARoleOfAPlanRunsUnderTheBackstopOfARoleTheFileNamesNoBoundFor
+  - TestARoleTheIssueRunsNoStartOfOpensNoRound
+  - TestARoleThePlanDefinesRunsWithItsPromptAndModel
   - TestARootRecordedBeforeTheCursorGetsOneAtItsFirstHandout  # 0.2 s
+  - TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart  # 0.3 s
   - TestARoundOpensOnlyOnATickThatReadThePodsRepository  # 0.2 s
   - TestARoundOverADriftThatBreaksThePodSaysWhatItTook  # 0.2 s
   - TestARoundOverADriftTheRolesKeepWorkingUnderTellsAnotherActsReadThatFoundWork  # 0.2 s
@@ -869,20 +980,32 @@
   - TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects  # 5.2 s
   - TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong  # 0.9 s
   - TestARuntimeThatProvisionsInItsPodsLeavesTheHostWithoutWorkspaces  # 0.1 s
+  - TestASecondAgentsStartThatWaitsForItsSlotsCredentialOpensTheRound
   - TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime  # 0.2 s
+  - TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves
+  - TestASilenceSweptWhileItsNoticeWaitsIsToldOnceTheNoticeLeaves
   - TestASpecStampsTheIssueKeyOnlyOnARepositoryTheProjectNames  # 0.5 s
+  - TestAStaleOwnerStepIsNotDelivered
+  - TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone
   - TestAStartAfterTheReleaseOfAnIssueWithNoLiveClaimMakesThePodAgain  # 44.5 s
+  - TestAStartAnEarlierRefusalQueuedAsksAgainWhenAnotherPodRefusesItsLaunch
   - TestAStartOnALingeringTreeResumesNothing  # 0.1 s
   - TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded  # 0.1 s
+  - TestAStartRowsFinishAsksTheSupervisorThatRanTheRow
   - TestAStartThatFindsAnAlreadySuspendedCarriedClaimDoesNotWakeAnOldTreeClose  # 0.3 s
+  - TestAStartThatWaitsBehindAStandingDeclineIsToldOnce  # 0.6 s
+  - TestAStartThatWaitsOnThePodOpensARoundAtOnce
   - TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn  # 0.2 s
+  - TestAStartWhoseLaunchItsPodRefusedWaitsForThePod
   - TestAStartWrittenOverAnOwedRowStillReachesTheWorker  # 0.1 s
+  - TestAStartsReroleForAStepTheIssueLeftIsNotMade
   - TestAStatusRowOfAnUnknownKindFailsNamingItsKind  # 0.2 s
   - TestAStatusWriteRetriesUntilTheStatusLandsAfterItsReasonIsRefused  # 0.1 s
   - TestAStepRecordCountsTheCallsOfItsAgent  # 49.6 s
   - TestAStepRecordLandsWhileItsVariantWaitsForItsRoute  # 0.2 s
   - TestAStepRecordSaysWhenItDoesNotKnow  # 79.0 s
   - TestAStepRecordWaitsForADispatchThatHasNoRouteForIt  # 0.1 s
+  - TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim
   - TestAStopRowStopsTheClaimARetryInFlightLaunches  # 0.7 s
   - TestAStopThatCommitsAfterItsPauseEndedOwesTheRoleALaunch  # 0.2 s
   - TestASuspendDecidedWhileTheWakeWaitedSurvivesARestart  # 2.5 s
@@ -899,25 +1022,34 @@
   - TestATurnStartedAfterTheMarkCancelsTheRelease  # 0.2 s
   - TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement  # 0.3 s
   - TestAViewPreparedBeforeTheIssueWasRecordedNeverAppliesToItsRecord  # 0.9 s
+  - TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt  # 0.0 s
+  - TestAWaitSaysThePodWasMadeWithoutASlotAndBeforeARole  # 0.9 s
+  - TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce
   - TestAWaitingChildArchitectStartWaitsForTheReadmissionsBranch  # 1.6 s
   - TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed  # 0.1 s
   - TestAWakeWhoseTakeOutcomeIsUnknownIsResumedByItsRetry  # 1.5 s
   - TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady  # 0.7 s
+  - TestAWithdrawalOfAMergeForwardAskedOfTheOwnerIsToldAtOnce
   - TestAWorkerLaunchIsOnItsIssuesRecordedRepository  # 0.0 s
   - TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery  # 0.1 s
   - TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing  # 0.1 s
+  - TestAWriteBackRetriesAReadOfItsRolesAppThatFailed
   - TestAWrongSettleRunIsUndoneByTheDocumentedSteps  # 3.1 s
+  - TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade
   - TestAnAdoptedPanesRepositoryIsTheOneItsIssueWorks  # 0.1 s
+  - TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrderAfterTheRoles
   - TestAnAskDeliveredWhileItsRoleIsRelaunchedIsSentToTheNewLaunch  # 0.3 s
   - TestAnAskOwedToAClaimThatExitedIsSentAgainAtItsRelaunch  # 0.1 s
   - TestAnAskOwedToAStoppedClaimIsSentAgainAtItsRelaunch  # 0.2 s
   - TestAnAskWhoseFailedClaimIsRetriedBeforeItsRowEndsReachesTheNewLaunch  # 0.2 s
+  - TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock  # 0.3 s
   - TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace  # 0.4 s
   - TestAnEditPreparedBeforeARecoveryRecordedTheIssueIsFollowed  # 0.4 s
   - TestAnEventDeliveredAgainAtTheRecordsSequenceLeavesTheFollowsCorrection  # 0.2 s
   - TestAnEventThatFailedOnceIsAppliedAtTheNextBoot  # 0.3 s
   - TestAnEventThatFailsAtEveryBootLeavesTheNextBootOnlyItsOwnApply  # 0.2 s
   - TestAnIdleIssuesPodIsReleasedWithItsClaimsKeepingTheirPhaseAndTask  # 0.6 s
+  - TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep
   - TestAnIdleReleaseDeclinesAWorkspaceWithOneUnpushedCommitAndKeepsThePod  # 0.3 s
   - TestAnInstructionsCopyThatCannotBeReplacedIsLoggedOnce  # 1.1 s
   - TestAnInstructionsFileThatNoLongerReadsLaunchesWithTheTextLastRead  # 0.8 s
@@ -926,6 +1058,9 @@
   - TestAnIssueOnARepositoryNoRecordNamesIsRecordedWithGitHubsSpellingAndAdmitted  # 0.3 s
   - TestAnIssueResolvingToAPairsOldNameIsRecordedOnItsNewName  # 0.0 s
   - TestAnIssueSilentForAnUnreadRepositoryIsRecoveredWhereverItResolvesThen  # 0.3 s
+  - TestAnIssueThatRanBeforeDeploymentRolesGoesOn
+  - TestAnIssueThatRanBeforePlanRolesGoesOn
+  - TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims
   - TestAnIssuesNoticePublishesWhileItsLifecycleRowBlocksOnTheRuntime  # 0.1 s
   - TestAnItemWhoseReviewHistoryIsRecordedUnreadIsSentSoAndOneNotYetReadIsDropped  # 0.2 s
   - TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNothing  # 0.3 s
@@ -936,7 +1071,13 @@
   - TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn  # 0.9 s
   - TestAnOutageWindowIsDecidedOnceAfterItsCatchUp  # 0.6 s
   - TestAnOwedWriteAcrossARestartIsLostAndTheStoredClaimIsTakenUp  # 0.2 s
+  - TestAnOwnerStepIsToldOnceItsSlotHoldsTheStepsApp  # 1.0 s
+  - TestAnOwnerStepTheListenerMayHaveStoredIsRetriedUnderItsKey
   - TestAnOwnerWhoseCommitReplyIsLostKeepsItsSuccessWork  # 19.3 s
+  - TestAnOwnersActOnALauncherThatCannotCheckOpensThePodsRound
+  - TestAnOwnersRetroToldBeforeTheCloseIsToldAgainAfterIt  # 0.6 s
+  - TestAnOwnersStepToldBeforeAMergeForwardWaitsForIt  # 1.6 s
+  - TestAnOwnersStepWhoseAppTheSlotHoldsWaitsForNothing  # 0.4 s
   - TestAnUnansweredReadOfAPairsNewNameStillServesIt  # 0.1 s
   - TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage  # 0.1 s
   - TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder  # 0.8 s
@@ -944,6 +1085,8 @@
   - TestAnUnresponsiveArchitectsNoticeIsLoggedAsAWaitNotAFailedRow  # 0.1 s
   - TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft  # 1.5 s
   - TestAnUpdateThatKeepsItsPodSendsItsWorkerNothing  # 0.3 s
+  - TestAnUpgradeToTheMergeForwardCoversGoesOn  # 2.4 s
+  - TestAnUpgradeToTheOwnersSlotAppGoesOn  # 3.2 s
   - TestApprovedVersionNewsCardNamesTheChangedSectionNotTheWordDesign  # 0.2 s
   - TestApprovedVersionNewsCountsOnlyTheArchitectsPublishToTheHoldersRoleTopic  # 0.8 s
   - TestApprovedVersionNewsCountsOnlyTheParentsApprovalOfVersion2  # 0.5 s
@@ -960,9 +1103,11 @@
   - TestEachIssuesActionsActOnTheRepositoryItsRecordNames  # 0.1 s
   - TestEachKeptFaultSeedReachesTheStateOfItsFault  # 7.4 s
   - TestEachRefresherJobRunsOnItsOwnCause  # 3.9 s
+  - TestEachTaskOfVReturnAsAnIssue  # 24.1 s
   - TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule  # 10.2 s
   - TestEveryComeBackToReadyGivesAPhaseHolderItsTaskWithinTwoMinutes  # 1.0 s
   - TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt  # 0.0 s
+  - TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice
   - TestEveryLaunchCarriesTheIdentityOfEachRole  # 0.0 s
   - TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved  # 2.9 s
   - TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup  # 0.4 s
@@ -999,6 +1144,7 @@
   - TestPodUpdateAskReachesEachRoleOnItsOwnTopic  # 0.1 s
   - TestPodUpdateAskReachesNoRoleThatAnsweredBeforeItsPublish  # 0.6 s
   - TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsAskedAgain  # 0.4 s
+  - TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued
   - TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps  # 0.3 s
   - TestPodUpdateBackgroundIsReadFromTheStoreAcrossARestart  # 0.2 s
   - TestPodUpdateBackgroundReportOfNothingRunningEndsTheRoundAtTheNextSweep  # 0.3 s
@@ -1106,6 +1252,8 @@
   - TestStateShowsWhatASessionReportedRedacted  # 0.6 s
   - TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates  # 1.2 s
   - TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice  # 0.1 s
+  - TestTheAddressingNamesTheAgentOfEachStep
+  - TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches
   - TestTheAdmissionEventCarriesTheBlockTheStateServes  # 0.9 s
   - TestTheAgentsProbeClassifiesWhatOhMyPiSaid  # 22.7 s
   - TestTheArchitectEntryNumbersStandThroughAWakeStartTheArchitectConfirms  # 0.4 s
@@ -1119,10 +1267,12 @@
   - TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime  # 0.1 s
   - TestTheBootFactCarriesTheBootAlone  # 0.1 s
   - TestTheBootFillsRecordsWithNoRepository  # 0.4 s
+  - TestTheBootKeepsTheCopyOfALiveClaimAndRemovesTheCopyOfAClaimWithNoProcess
   - TestTheBootProvesEachAppKeyWithItsInstallations  # 3.1 s
   - TestTheBootReportAnswersWhenThePoolHasOneConnection  # 1.5 s
   - TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands  # 0.2 s
   - TestTheBootWritesEachRenamesNewNameOverItsOldOnce  # 2.7 s
+  - TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent
   - TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead  # 7.1 s
   - TestTheBranchOfATreeRecordedBeforeItsTransferIsCreatedOnTheRepositoryGitHubServes  # 0.3 s
   - TestTheBrokerEnrollerSendsTheClaim  # 0.1 s
@@ -1135,6 +1285,7 @@
   - TestTheControllerTickComesShortlyAfterTheRuntimeStarts  # 0.1 s
   - TestTheCutoverStartsTheMergersTheOldBuildLeftStopped  # 7.0 s
   - TestTheDaemonReleasesNothingWithoutAFreshListenerReport  # 0.4 s
+  - TestTheDaemonsActsAsIsTheImplementerForAMergeForwardAskedOfTheOwner  # 0.2 s
   - TestTheDaemonsOneDurableStateCallbackCarriesTheFactsAndTheResumeStamps  # 0.1 s
   - TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite  # 0.3 s
   - TestTheExecutorPublishesASessionOnlyWhileItsClaimHoldsEveryNameOfIt  # 0.1 s
@@ -1143,10 +1294,12 @@
   - TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn  # 1.8 s
   - TestTheFirstBootRefillsTheCopyFromAListingOnce  # 2.5 s
   - TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext  # 0.3 s
+  - TestTheFreshAgentOfAcceptanceActsAsTheReviewApp  # 0.0 s
   - TestTheImageProbeGivesUpAfterItsAttempts  # 2.1 s
   - TestTheImageProbeResolvesARelativePluginRoot  # 0.0 s
   - TestTheImageProbesBootRunMakesOnlyThePluginLoadProbe  # 0.8 s
   - TestTheInstallationsQueriesArePaced  # 0.4 s
+  - TestTheIssuePodStartKindProofBuildsItsRuntimeFromItsConfiguration
   - TestTheKeeperDoesNotRetryAControllerHeldForCyberPolicy  # 0.2 s
   - TestTheKeeperRetriesAControllerWhoseLaunchesRanOut  # 1.6 s
   - TestTheKeptModelRunsOnlyRowsALaneWouldClaim  # 6.0 s
@@ -1170,11 +1323,20 @@
   - TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes  # 0.2 s
   - TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets  # 0.6 s
   - TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend  # 0.1 s
+  - TestTheNextNoticeToTheOwnerWaitsForItsSlotWrittenBack  # 0.4 s
+  - TestTheOldTreeAndTheWorkspaceTakeADeploymentRolesClaim
   - TestTheOperatorListingAnswersWhileRelaunchesWaitOnTheCluster  # 2.5 s
   - TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession  # 0.0 s
+  - TestTheOwnerDoesAStep  # 15.3 s
+  - TestTheOwnerStepsUpgradeGoesOn  # 18.1 s
+  - TestTheOwnersAcceptanceUpgradeGoesOn
+  - TestTheOwnersPromptListsTheDeploymentsRoles
+  - TestTheOwnersRetroAfterACloseIsToldOnceItsSlotHoldsTheImplementApp  # 0.3 s
+  - TestTheOwnersRetroOfItsOwnImplementationIsDoneAsTheImplementApp  # 1.8 s
   - TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlight  # 2.0 s
   - TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfThatProject  # 2.4 s
   - TestThePerIssueReadRecordsGitHubsMergeStateForTheHead  # 0.2 s
+  - TestThePodWaitHeldNoticeNamesEachStartAndSuspensionByItsClaim
   - TestTheProvisioningTokenIsAReadingLease  # 0.2 s
   - TestTheReadJudgesAReviewThatWaitedForTheReviewersSessionAgain  # 1.1 s
   - TestTheReadJudgesEachReviewOnce  # 0.1 s
@@ -1188,11 +1350,15 @@
   - TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded  # 0.4 s
   - TestTheRealPluginsOnTheRealOhMyPi
   - TestTheReleaseChecksTheWorkspaceWhileTheRolesProcessIsStillRunning  # 0.2 s
+  - TestTheReleaseOfAPodAtStepArmsTheDeploymentRolesBackstop
   - TestTheReleaseOfAWaitingParentsPodArmsNoBackstop  # 0.4 s
   - TestTheReplacePodAnswerOverAnOpenRoundStatesTheRestatedTerms  # 0.2 s
   - TestTheResumeOfAnAnsweredRootIsSentBeforeAnUnconfirmedTaskOfALowerEntry  # 0.3 s
+  - TestTheRetroOfARoleOfThePlanRunsOnItsModel  # 12.1 s
   - TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard  # 1.0 s
   - TestTheRetrosRatingReachesDispatch  # 0.1 s
+  - TestTheReviewOfAMergeForwardReachesTheOwnerOnceItsSlotHoldsTheReviewApp  # 0.1 s
+  - TestTheRigsArchitectPromptIsTheDaemons
   - TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing  # 0.1 s
   - TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing  # 0.2 s
   - TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothingAndOneOwedTheOpeningAsTold  # 0.1 s
@@ -1200,11 +1366,13 @@
   - TestTheRoundReadsThePodAClaimsLaunchWaitsOn  # 0.9 s
   - TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod  # 1.4 s
   - TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt  # 0.7 s
+  - TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole
   - TestTheSecondGroupTakesAChangeOfTheTextOfDefault  # 14.8 s
   - TestTheSessionStorageProbeClassifiesWhatOhMyPiSaid  # 2.3 s
   - TestTheShareKindProofBuildsItsRuntimesFromItsConfigurations  # 0.8 s
   - TestTheSharedCloneKindProofBuildsItsRuntimeFromItsConfiguration  # 0.1 s
   - TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage  # 0.2 s
+  - TestTheStalePluginPassLogsAFailedReadOnlyWhileTheDaemonRuns
   - TestTheStallBackstopJudgesAClaimWithNoCallFromItsTurnsStart  # 0.0 s
   - TestTheStallBackstopKeepsTheNewerNoticeOwedWhileTheSweepRetriedTheOlder  # 0.2 s
   - TestTheStallBackstopTellsAStopTheRuntimeWouldNotMake  # 0.0 s
@@ -1212,6 +1380,7 @@
   - TestTheStallBackstopTellsTheControllerNothingOfAWorkersStall  # 1.6 s
   - TestTheStallBackstopTellsTheControllerOfATreeArchitectsStallOnlyWhenItFailedTheClaimOverAnUnconfirmedStop  # 0.0 s
   - TestTheStartMessageDoesNotUndoAnOperatorsSuspension  # 0.3 s
+  - TestTheStateCountReadsAClaimsPlanThroughItsOwnSnapshot
   - TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh  # 0.9 s
   - TestTheStateEventsOfOneTransactionArePublishedAsOneMessage  # 2.0 s
   - TestTheStateFixturesSettingsAreReadFromInternalAPIsGoldens  # 0.0 s
@@ -1231,6 +1400,7 @@
   - TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed  # 2.8 s
   - TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence  # 0.2 s
   - TestTwoBasesOfOneInstallationShareItsHold  # 1.1 s
+  - TestTwoClaimsOfOneRoleWithOnePromptEachHoldACopyOfTheirOwn
   - TestTwoEventsThatFailInOneWindowStopTheCursorBelowTheFirst  # 0.2 s
   - TestTwoIssuesOnOneRecordedRepositoryMakeOneSetOfReads  # 0.3 s
   - TestTwoPromptsThatEndTogetherOpenOneWindow  # 1.0 s
@@ -1271,6 +1441,7 @@
   - TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole  # 0.1 s
   - TestACancelAfterASettlementWakeTellsTheRoleTheSettlement  # 0.2 s
   - TestACancelResumesOnlyTheRolesItsOwnReleaseSuspended  # 0.3 s
+  - TestACancelledReleaseResumesEachClaimByItsToken
   - TestACancelledReleaseResumesTheRetrosAgentWhetherOrNotItDroppedAWakeOfIt  # 0.3 s
   - TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches  # 5.3 s
   - TestACarriedRolesStopDeadlineIsItsOldRootsLingerExpiry  # 0.0 s
@@ -1286,7 +1457,6 @@
   - TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh  # 0.1 s
   - TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus  # 0.2 s
   - TestAChildARecoveryFoundNewerThanItsListingIsRecordedByTheNextPass  # 1.6 s
-  - TestAChildsAcceptanceRecordNamesItsOwningArchitect  # 25.9 s
   - TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens  # 0.8 s
   - TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot  # 1.6 s
   - TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired  # 0.4 s
@@ -1327,6 +1497,7 @@
   - TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel  # 7.2 s
   - TestAHandoffCompletionReadsThatIssuesPullRequestAlone  # 0.2 s
   - TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask  # 0.2 s
+  - TestAHeldSuspensionAMoveBackOvertakesCostsOneSuspendAndResume
   - TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused  # 2.1 s
   - TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal  # 0.0 s
   - TestAHelloWithAnIdentityMapsToTheMachinesEvent  # 0.0 s
@@ -1338,6 +1509,7 @@
   - TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt  # 0.7 s
   - TestAKeptDecisionToldInALateTurnIsToldOnce  # 0.3 s
   - TestAKeptPodIsReadAgainAfterARoleOfItRanAgain  # 1.0 s
+  - TestAKeyedAgentReturnsToItsFirstStepInItsSession
   - TestAKubernetesDaemonRefusesAClusterWithoutAgentSandboxBeforeItsBoot  # 0.9 s
   - TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore  # 0.1 s
   - TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses  # 0.9 s
@@ -1350,6 +1522,9 @@
   - TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart  # 20.0 s
   - TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain  # 0.5 s
   - TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod  # 0.1 s
+  - TestALaunchItsPodRefusesAfterItsStartRowFinishedQueuesAStartOfTheClaim
+  - TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt
+  - TestALaunchTellsTheOwnersStepAgainOnlyToASessionNotToldIt
   - TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement  # 0.2 s
   - TestALaunchUnderARoundWithNoProcessIsLaunchedOnce  # 3.0 s
   - TestALaunchsFinishThatTakesARoundsRecordEndsThatRound  # 0.2 s
@@ -1359,6 +1534,7 @@
   - TestALeakCheckReadAnswered401MintsANewTokenAndA404DoesNot  # 0.2 s
   - TestALeftPodCloseCheckWhoseLeaseWasLostWritesNothing  # 0.8 s
   - TestALeftPodCloseHoldsOnATurnThatEndedDuringItsRead  # 0.7 s
+  - TestALeftPodCloseNamesEveryClaimOfOneRole
   - TestALeftPodWithALiveRoleIsReadBeforeItsClose  # 0.3 s
   - TestALingeringTreesSummaryIsLeftWithNothingToSay  # 0.1 s
   - TestAListedApprovalDecidesOnTheHeadItsFooterNamesAcrossAForcePush  # 0.4 s
@@ -1394,6 +1570,7 @@
   - TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus  # 0.4 s
   - TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive  # 0.3 s
   - TestAPauseLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits  # 1.6 s
+  - TestAPauseStopAtStepArmsTheBackstopOfTheRoleOfTheStep
   - TestAPauseStopMadeAgainWritesItsRecordsOnce  # 0.2 s
   - TestAPendingGrantForOneOwnerHoldsNoOtherOwnersPermissionRead  # 0.2 s
   - TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites  # 0.1 s
@@ -1404,9 +1581,12 @@
   - TestAPlanInAnyOrderRunsToDone  # 18.0 s
   - TestAPlanRecordIsWrittenUnderItsIssueAndItsID  # 0.4 s
   - TestAPlanRecordThatDispatchRefusesEndsWithAWarning  # 1.1 s
+  - TestAPlanRolesModelWinsOverAnExperimentArmThatStillReachesIt
+  - TestAPlanRolesPromptCannotWriteTheLineThatClosesItsCopy
   - TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound  # 0.1 s
   - TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop  # 0.2 s
   - TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod  # 0.3 s
+  - TestAPodWorkspaceReadIsBoundedByTheSlowCommandBudget
   - TestAPodlessBootRoundOverALeftRepositoryGoesOn  # 0.1 s
   - TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons  # 0.1 s
   - TestAProbeAttemptRunsUnderTheGatesTimeout  # 0.0 s
@@ -1438,13 +1618,17 @@
   - TestARecoveryWhoseNoticeFailsPastItsBoundWaitsItsBackoff  # 4.3 s
   - TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot  # 0.1 s
   - TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost  # 0.0 s
+  - TestARefusalTheStoreHasNotRecordedIsShownOnItsClaimUntilItIs
+  - TestARefusedStartEndedTheStoreDidNotTakeIsTriedAgainUntilApplied
   - TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart  # 0.4 s
   - TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch  # 0.0 s
   - TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt  # 1.4 s
   - TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask  # 0.2 s
+  - TestAReleaseKeepsTheClaimsItSuspendedByTheirTokens
   - TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles  # 0.0 s
   - TestAReleaseThatCouldNotFinishRecordsItsHold  # 0.3 s
   - TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName  # 0.7 s
+  - TestAReleasedOwnersBackstopWaitsOutTheWaitItsReportExplains
   - TestAReleasesResumeLeavesTheTaskOfAnEntryTheClaimHolds  # 0.2 s
   - TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole  # 0.1 s
   - TestARepeatedLimitDoublesTheInstallationsHoldUpToItsCap  # 0.0 s
@@ -1486,16 +1670,23 @@
   - TestAReviewersPermissionIsReadOncePerWindow  # 1.5 s
   - TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain  # 0.1 s
   - TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule  # 4.8 s
+  - TestARoleOfAPlanLaunchesWithThePlansPromptAndModel
+  - TestARoleTwoTimesInATask
   - TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk  # 1.7 s
   - TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree  # 0.2 s
   - TestARootWaitingOnItsGateAtDeployKeepsItsRow  # 0.5 s
   - TestARoundOpenAtBootOverDrainingDriftEnds  # 0.3 s
+  - TestARoundOpenAtBootThatAStartWaitsOnGoesOn
   - TestARoundOverTheAccountFollowsTheKeepOfARoundOpenWhenTheAccountDrifted  # 0.4 s
   - TestARowCopyIsQueuedOnceAndAnUnreadableReportIsRefused  # 0.1 s
+  - TestARowOfATesterStepReachesItsAgent
   - TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep  # 0.2 s
   - TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase  # 3.2 s
+  - TestASecondAgentOfOneRoleIsAHolderOfItsRoleOnDispatch
+  - TestASecondAgentOfOneRoleRunsInASessionOfItsOwn
   - TestASecondAskOfTheSameHeadChangesNothingTheDaemonHolds  # 0.2 s
   - TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas  # 0.3 s
+  - TestASecondReportOfARefusalNotYetTakenStartsNoTries
   - TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch  # 0.1 s
   - TestASessionTheDaemonLeavesBehindHasItsClaimReleased  # 1.0 s
   - TestASpecDecisionNobodyInItsTreeHearsGoesToTheController  # 2.5 s
@@ -1503,14 +1694,23 @@
   - TestAStaleHandOverRowLeavesANewerLingersFence  # 0.3 s
   - TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing  # 1.1 s
   - TestAStandInAnswersARequestWithoutTheDaemonsCredential404  # 2.2 s
+  - TestAStartActsOnTheClaimItWasQueuedFor
   - TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGivenBack  # 0.2 s
+  - TestAStartForAnotherAgentStartsTheClaimInANewSession
+  - TestAStartOfAnAgentWhosePodLacksItsSlotWaits
   - TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch  # 0.0 s
+  - TestAStartThatNamesNoAgentAndMakesItsClaimRecordsTheAgentTheStepsGive
   - TestAStartWaitsForTheOperatorToResumeAClaimItSuspended  # 0.1 s
+  - TestAStartWhileAFailedLaunchWaitsToBeTriedAgainSuspendsNothing
+  - TestAStartWhoseFirstTryFailsAfterItMakesItsClaimRecordsTheStepsAgentOnItsRetry
+  - TestAStartWhoseReadAfterItsCreateFailsRetiresItsClaimOnItsRetry
+  - TestAStartWithNoTaskOfAnAgentThePlanNoLongerNamesFinishesWithoutAWait
   - TestAStatusRefusedAfterItsReasonPostedTellsTheArchitectTheReasonStands  # 0.0 s
   - TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting  # 0.1 s
   - TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand  # 0.0 s
   - TestAStepRecordAddsTheCallsOfTwoLaunches  # 27.7 s
   - TestAStepRecordSendsItsVariantAfterItsRecord  # 1.9 s
+  - TestAStepStopSuspendsTheAgentThatRanTheStoppedStep
   - TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession  # 0.7 s
   - TestAStepThatReadsAPullRequestWaitsForAnImplementer  # 15.0 s
   - TestAStepsAgentLeavesOutTextOutsideTheForm  # 0.6 s
@@ -1575,6 +1775,7 @@
   - TestAnIssueMovedWhileBootListsIsStillAdmitted  # 1.4 s
   - TestAnIssueOnARepositoryNoRecordNamesIsAdmittedAsDispatchNowShowsIt  # 1.3 s
   - TestAnIssueThatComesBackIsNotStrandedByTheStartFence  # 2.2 s
+  - TestAnIssueThatRanBeforeTheStepKeyKeepsItsRows
   - TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds  # 0.3 s
   - TestAnIssuesCloseWaitsForTheWorkersTurnToEnd  # 0.2 s
   - TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy  # 14.6 s
@@ -1584,8 +1785,11 @@
   - TestAnOlderDispatchWithoutTheWebhookAppRouteIsNamed  # 0.1 s
   - TestAnOpenIssueThatIsWorkingHasNoClaimStopped  # 1.0 s
   - TestAnOperatorsStopOfASlottedWorkerHolds  # 1.6 s
+  - TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce
   - TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed  # 0.1 s
   - TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect  # 0.9 s
+  - TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce
+  - TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade
   - TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews  # 0.5 s
   - TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered  # 1.3 s
   - TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone  # 2.1 s
@@ -1644,10 +1848,12 @@
   - TestDeploymentRendersTheReportsOfLiveSessionsAlone  # 0.3 s
   - TestDeploymentWithoutASupervisorRendersNoSession  # 0.0 s
   - TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryGitHubServes  # 1.1 s
+  - TestEachIssueWalksItsOwnStepsWithADeploymentRole
   - TestEachRecordNamesItsOwnAgentsSessionAndModel  # 10.6 s
   - TestEventsDuringAnOutageEndWhereTheyWouldHaveServed  # 0.5 s
   - TestEveryBuilderRecordsExactlyTheNewsItsTextNames  # 0.7 s
   - TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable  # 0.0 s
+  - TestEveryOwnersComposedPromptHoldsThePlantedRoleOfTheDeployment
   - TestEveryStatusRowKindHasARule  # 0.0 s
   - TestEverySuspensionSourceHasARowOfItsOwn  # 0.0 s
   - TestEveryTestCallsParallelOrSaysWhyNot  # 4.3 s
@@ -1703,6 +1909,7 @@
   - TestParentWaitsHoldsEveryPhaseStart  # 2.0 s
   - TestPauseHoldsAcrossRestart  # 3.8 s
   - TestPauseHoldsEveryStart  # 5.1 s
+  - TestPhaseRoleAnswersTheRoleOfTheRunningStep
   - TestPluginManifestPathRefusesAProfileOhMyPiRefuses  # 0.0 s
   - TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms  # 0.4 s
   - TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld  # 0.3 s
@@ -1834,6 +2041,8 @@
   - TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt  # 0.3 s
   - TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry  # 0.4 s
   - TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository  # 0.3 s
+  - TestTheBootChecksADeploymentRolesOverlays
+  - TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeployment
   - TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes  # 0.1 s
   - TestTheBootLogNamesTheDerivedProbeBudgetOnlyWhenItIsDerived  # 0.2 s
   - TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing  # 0.4 s
@@ -1842,6 +2051,7 @@
   - TestTheBootsListingLeavesARepositoryCorrectionToTheFollowAfterIt  # 0.3 s
   - TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence  # 0.1 s
   - TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer  # 0.1 s
+  - TestTheBootsStalePluginPassHoldsTheBootForOneBoundWhateverTheFleet
   - TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers  # 0.4 s
   - TestTheByIssueReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn  # 0.3 s
   - TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive  # 3.8 s
@@ -1855,6 +2065,7 @@
   - TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout  # 0.0 s
   - TestTheControllersLaunchNamesTheProjectsSlackChannels  # 0.0 s
   - TestTheCopyHoldsLabelsAndRank  # 0.8 s
+  - TestTheCopyOfAPlanRolesPromptGoesWhenItsClaimRunsNoProcess
   - TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage  # 0.7 s
   - TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff  # 0.3 s
   - TestTheDaemonNeverSendsTheTransitionToken  # 0.1 s
@@ -1863,10 +2074,12 @@
   - TestTheDaemonRestartsInTheMiddleOfAStep  # 11.3 s
   - TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered  # 2.5 s
   - TestTheDaemonsControllerMovesIntoTheProjectsSandboxAtItsNextLaunch  # 23.3 s
+  - TestTheDeploymentReachesTheEngine
   - TestTheDriverReadsAnEndOnlyFromAMoment  # 0.0 s
   - TestTheDriverReadsEachRunsSetModelAndAnswers  # 0.0 s
   - TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry  # 0.2 s
   - TestTheEntrySweepConvergesAtLeastEveryMinuteWithNoOverride  # 0.0 s
+  - TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines
   - TestTheExperimentSetsHowEachIssueIsDone  # 98.7 s
   - TestTheGateIsToldTheOperatorsSpendAttributesAlone  # 0.0 s
   - TestTheGateProbesWithTheProviderKeysAPaneGets  # 0.1 s
@@ -1875,6 +2088,7 @@
   - TestTheGateRefusesAPluginFromBeforeTheRename  # 0.0 s
   - TestTheGateRefusesAPluginOfAnotherContractBeforeRunningOhMyPi  # 0.4 s
   - TestTheGateSeedResetsAGateAboveTheVersionDispatchHolds  # 0.6 s
+  - TestTheGitIdentityOfARoleOfAPlanIsTheBotOfItsType
   - TestTheHeldNoticeNamesTheFailure  # 0.1 s
   - TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage  # 0.4 s
   - TestTheIdleRigLogHelperFails  # 0.0 s
@@ -1916,6 +2130,7 @@
   - TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn  # 0.1 s
   - TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch  # 0.2 s
   - TestThePlansParserReadsOnlyWhatTheCommandPrints  # 0.0 s
+  - TestThePodWaitHeldNoticeNamesNoStartWhoseClaimNoTokenSpells
   - TestThePodWentMessageStatesTheRestatedTerms  # 0.2 s
   - TestThePodsRepositoryIsReadThroughTheSameClaimInAnyOrder  # 0.0 s
   - TestThePrintedReadHoldsEachIssueToItsPlan  # 0.0 s
@@ -1938,6 +2153,7 @@
   - TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectAtItsReady  # 3.3 s
   - TestTheResumesPassIsAFactOfItsOwnAppliedOnce  # 0.1 s
   - TestTheReviewsReadDecodesGitHubsOwnAnswer  # 0.1 s
+  - TestTheRigRefusesAnArchitectsPromptWithoutTheDaemonsComposition
   - TestTheRootArchitectsStartIsQueuedOncePerTree  # 0.2 s
   - TestTheRootArchitectsSummaryNamesADecisionOnlyMemberOwedTheOpeningAsTold  # 0.1 s
   - TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames  # 0.3 s
@@ -1950,6 +2166,7 @@
   - TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting  # 1.6 s
   - TestTheStallBackstopCountsALaunchFailureChargedOnTheWayToARelaunch  # 0.0 s
   - TestTheStallBackstopEndsAStalledTurnAndTellsTheOwnerOnce  # 0.0 s
+  - TestTheStallBackstopLogsAFailedPlanReadOnlyWhileTheDaemonRuns
   - TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod  # 0.0 s
   - TestTheStallBackstopTellsNobodyOfATurnItDidNotEnd  # 0.0 s
   - TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite  # 0.0 s
@@ -1965,6 +2182,7 @@
   - TestTheStatesWebhookAppGapsAreTheLiveRepositoriesThatHoldOne  # 0.0 s
   - TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite  # 0.2 s
   - TestTheStuckWarningReadsTheStuckClockAndPassesOverAPausedProject  # 0.1 s
+  - TestTheSweepMintsAnOwnersSilenceOverAnOpenRunPastTheBound
   - TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent  # 0.2 s
   - TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted  # 1.1 s
   - TestTheTmuxBootGateReadsOneValuePerRolePerDeclaredArm  # 0.0 s
@@ -1973,11 +2191,13 @@
   - TestTheTmuxOptionsCarryTheTakeOver  # 0.0 s
   - TestTheTurnReadsABlockerOutsideTheProject  # 0.9 s
   - TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate  # 0.1 s
+  - TestTheWorkspaceRemovalWaitsForEachClaim
   - TestThisTestBinaryLinksNoTestcontainers  # 0.0 s
   - TestTmuxBootRewritesEveryOlderClonesCredentialHelper  # 0.1 s
   - TestTwoEditsOfAnUnrecordedIssuesRepositoryDuringARecoveryRecordItAtTheNewer  # 0.3 s
   - TestTwoLaunchesThatDeleteOneKeptVolumeTellTheArchitectOnce  # 0.3 s
   - TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce  # 0.1 s
+  - TestTwoLiveClaimsOfOneRoleBothHoldItOnScratchDispatch
   - TestTwoRunsOfALeftPodCloseCheckAfterALostLeaseDoNotDeadlock  # 0.4 s
   - TestWhenACopyIsDueAtOnce  # 0.5 s
   - TestWithNoPacingTheBootWaveGoesOutInOneTick  # 2.3 s

@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+    A merge forward is asked of the agent of the task's implementation step, which is the issue's
+    owner, its own architect, where that step is the owner's. The owner's slot holds the implement
+    App while the ask is open, and its own App again once the ask ends. Each claim gets one message
+    for a merge forward: an ask covers the hold of the step its agent works, and a review covers the
+    landed merge. An ask the owner's catch-up finds not yet told is told again. A step of the
+    owner's told before the ask waits for it: the ask says so, and once the ask ends the step is
+    told again, once, naming the head before the merge and the head it landed, or, where the ask
+    ended with no landing (a pull request closed unmerged), the head it waited at. From the landing
+    on, the landed head is the commit that step reviews, whoever pushed the merge, and a report at
+    the head the landing replaced, the acceptance's `pass` among them, is refused
+    `HANDOFF_HEAD_MERGED_FORWARD`. On the default steps, the owner's acceptance is told again with
+    the landed head when a merge forward asked of the implementer lands while the acceptance waits.
+    A rollback runs the steps of "Rolling back the release whose owner does a step of any role" in
+    docs/kubernetes.md, which take `covers` off each queued merge-forward message and delete the
+    queued `merge-forward-lost` notices of the project that rolls back.
+time: 2026-11-29T21:03:02Z
+custom:
+    Issue: INFRA-4382

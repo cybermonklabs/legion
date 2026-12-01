@@ -29,6 +29,7 @@ var (
 	_ runtime.PodWorkspaceReader  = (*Runtime)(nil)
 	_ runtime.IssueVolumeReader   = (*Runtime)(nil)
 	_ runtime.ActReader           = (*Runtime)(nil)
+	_ runtime.SlotCredentials     = (*Runtime)(nil)
 )
 
 // Call is one method the caller called, with the arguments it called it with. A method that does
@@ -51,10 +52,13 @@ type Call struct {
 	Tree string
 	// Issue is IssuePod's, WorkspaceWork's and ReplaceIssuePod's issue.
 	Issue string
+	// Role is SlotHoldsCredential's: the role whose App the slot is asked to hold.
+	Role claim.Role
 	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
 	// replacement (ReplaceRoundPodAtLaunch, whose Spec is the launch's).
 	PodUID string
-	// Token is WorkspaceWork's claim.
+	// Token is WorkspaceWork's claim, and WriteSlotCredential's and SlotHoldsCredential's: the
+	// claim whose slot is written or read.
 	Token claim.Token
 }
 
@@ -170,6 +174,8 @@ type Runtime struct {
 	turn       sync.Mutex
 	holdResume func()
 	holdProbe  func(runtime.Locator)
+	slotHolds  func(claim.Role) error
+	slotWrite  error
 	queue      []runtime.Observation
 	minted     int
 	// probesOf is the answers queued for the probes of one claim's locators alone (ScriptProbeOf).
@@ -476,6 +482,51 @@ func (r *Runtime) HoldResume(hold func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.holdResume = hold
+}
+
+// ScriptSlotHolds makes every later SlotHoldsCredential answer err, as a runtime answers a slot whose
+// gh files do not hold the credential yet (runtime.ErrSlotCredentialPending) or a pod whose
+// launcher cannot say (runtime.ErrAwaitsPodUpdate); nil, the default, is a slot that holds it.
+func (r *Runtime) ScriptSlotHolds(err error) {
+	r.ScriptSlotHoldsRole(func(claim.Role) error { return err })
+}
+
+// ScriptSlotHoldsRole makes every later SlotHoldsCredential answer holds of the role it is asked
+// of, as a runtime answers a slot whose gh files hold one App: nil for a role of that App, and
+// runtime.ErrSlotCredentialPending for a role of another.
+func (r *Runtime) ScriptSlotHoldsRole(holds func(claim.Role) error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.slotHolds = holds
+}
+
+// ScriptSlotWrite makes every later WriteSlotCredential answer err, as a runtime answers a write it
+// could not make; nil, the default, is a write made.
+func (r *Runtime) ScriptSlotWrite(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.slotWrite = err
+}
+
+// WriteSlotCredential records its call and answers what ScriptSlotWrite set, nil by default. It
+// writes nothing: the fake holds no slots, and judges no role for one.
+func (r *Runtime) WriteSlotCredential(_ context.Context, token claim.Token) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "WriteSlotCredential", Token: token})
+	return r.slotWrite
+}
+
+// SlotHoldsCredential records its call and answers what ScriptSlotHolds or ScriptSlotHoldsRole
+// set, nil by default.
+func (r *Runtime) SlotHoldsCredential(_ context.Context, token claim.Token, role claim.Role) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "SlotHoldsCredential", Token: token, Role: role})
+	if r.slotHolds == nil {
+		return nil
+	}
+	return r.slotHolds(role)
 }
 
 // HoldProbe makes every later Probe run hold before it answers, with the locator it probes: the
