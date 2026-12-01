@@ -46,6 +46,7 @@ import {
   NODE_TYPE_NAMES,
 } from "../page-words";
 import { RowText } from "../RowText";
+import { useOpeningFocus } from "../tree-focus";
 import type { AskDeclined, DecisionChange, DecisionsEntry, NamedEntry } from "./decisions-parts";
 import { entryStanding } from "./entry-standing";
 
@@ -175,7 +176,9 @@ export function DecisionsRow({
   const words = useRef<HTMLDivElement | null>(null);
   // Where the reader writes: an open question's options and Answer set it (R16).
   const writer = useOutlineWriter();
-  const press = useRowOnScreen(row, focused);
+  // Not placed while it holds the view's opening focus, so the view opens at the page's top.
+  const opening = useOpeningFocus(row);
+  const press = useRowOnScreen(row, focused, undefined, !opening);
   // An answered question and an agent's decision are cut at six lines, as an agent's words are
   // on every row; a question that waits on the reader and a decision that waits for their
   // review are drawn whole, since they are what the reader is asked to read (rulings 1 and 6).

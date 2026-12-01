@@ -88,6 +88,7 @@ import {
   nearestRowIn,
   nodeRowSelectorOf,
   TAB_STOP_ROW,
+  useOpeningFocus,
 } from "../tree-focus";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { issueAsksQuery } from "../useIssueTree";
@@ -964,6 +965,9 @@ const CELL_STEPS: Readonly<Partial<Record<string, 1 | -1>>> = {
  * item grows, and never while a press inside it is held. At 901 px and below the heads are not
  * drawn, and the rule alone places it.
  *
+ * Not while the item holds its view's opening focus (`useOpeningFocus`), so the view opens at the
+ * top of the page; an item the reader moves to later is placed as before.
+ *
  * Answers the item's own `onPointerDown`, as `useRowOnScreen` does, which marks the press.
  */
 function useOnScreenUnderHeads(
@@ -971,7 +975,8 @@ function useOnScreenUnderHeads(
   focused: boolean,
   placesItself = true
 ): () => void {
-  return useRowOnScreen(item, focused, undefined, placesItself, clearOfHeads);
+  const opening = useOpeningFocus(item);
+  return useRowOnScreen(item, focused, undefined, placesItself && !opening, clearOfHeads);
 }
 
 /** Scrolls the page until `element` stands below its view's column heads, where its top is
