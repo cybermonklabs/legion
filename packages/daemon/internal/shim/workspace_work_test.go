@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // workIssue is the issue the workspace read's fixtures belong to: its branch on the remote is
@@ -211,9 +213,9 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 // workFixture is one remote and an issue pod laid out on it as provisioning lays it out: the
 // pod's colocated clone, which tracks the remote's main and the issue's branch and keeps
 // unreachable commits as Legion's clones do (workspace's ensureFetchConfiguration), and the issue
-// workspace added to that clone, in a directory named as workspace.Location names it, the issue's
-// key lower-cased, from which the shim reads its issue's own branch. Every command is real git or jj
-// under the fixture's isolated home, which the shim under test is given too (workspaceCommand,
+// workspace added to that clone, in the directory workspace.Location gives the issue, from whose
+// name the shim reads its issue's own branch (adoptsBranch). Every command is real git or jj under
+// the fixture's isolated home, which the shim under test is given too (workspaceCommand,
 // docs/testing.md).
 type workFixture struct {
 	t                             *testing.T
@@ -228,12 +230,16 @@ func newWorkFixture(t *testing.T) *workFixture {
 		}
 	}
 	root := t.TempDir()
+	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), workIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := &workFixture{
 		t: t, root: root, home: filepath.Join(root, "home"), remote: filepath.Join(root, "remote"),
-		clone: filepath.Join(root, "clone"), ws: filepath.Join(root, strings.ToLower(workIssue)),
+		clone: filepath.Join(root, "clone"), ws: located.Dir,
 	}
 	seed := filepath.Join(root, "seed")
-	for _, dir := range []string{f.home, f.remote, seed} {
+	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.ws)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}

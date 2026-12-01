@@ -49,6 +49,12 @@ func All() ([]Migration, error) {
 // block names.
 const StepRecordsRollForward = 20261117064152
 
+// TaskCopies is the version of 20261201163533_task_copies.up.sql, which gives each task of a plan
+// its branch, keeps the names a generation gave to its tasks and admits the outbox's task_branch,
+// and whose header carries that release's way back (WayBack): the one spelling of it every test
+// that migrates up to it, runs its way back or reads its version row names.
+const TaskCopies = 20261201163533
+
 // WayBack is the way back the header of migration version carries, as an operator runs it with
 // the daemon stopped: the header's last paragraph, which is its "-- " comment lines after the last
 // blank "--" line and before the first line that is no comment, the migration's first statement,

@@ -11,11 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
-
-// taskCopiesVersion is the version of the migration this file tests, so a test can migrate through
-// everything before it whatever lands beside it.
-const taskCopiesVersion = 20261201163533
 
 // taskCopiesRelease names the release whose way back the migration's header carries, as a failure
 // to read that block names it.
@@ -47,7 +44,7 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateThrough(t, store, taskCopiesVersion-1)
+	migrateThrough(t, store, migrations.TaskCopies-1)
 	exec := func(sql string) error {
 		_, err := store.Pool().Exec(ctx, sql)
 		return err
@@ -170,7 +167,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	migrateThrough(t, store, taskCopiesVersion)
+	migrateThrough(t, store, migrations.TaskCopies)
 	exec := func(statement string) {
 		t.Helper()
 		if _, err := store.Pool().Exec(ctx, statement); err != nil {
@@ -191,15 +188,18 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		exec(seed)
 	}
 
-	exec(wayBackOf(t, taskCopiesVersion, taskCopiesRelease))
-	for _, check := range []struct{ what, query string }{
-		{"the columns plan_tasks.branch and plan_tasks.join_conflicts", `select count(*)::text from information_schema.columns
+	exec(wayBackOf(t, migrations.TaskCopies, taskCopiesRelease))
+	for _, check := range []struct {
+		what, query string
+		args        []any
+	}{
+		{what: "the columns plan_tasks.branch and plan_tasks.join_conflicts", query: `select count(*)::text from information_schema.columns
 			where table_schema = current_schema() and table_name = 'plan_tasks' and column_name in ('branch', 'join_conflicts')`},
-		{"the table plan_branches", `select count(*)::text from information_schema.tables
+		{what: "the table plan_branches", query: `select count(*)::text from information_schema.tables
 			where table_schema = current_schema() and table_name = 'plan_branches'`},
-		{"the version row", `select count(*)::text from schema_version where version = 20261201163533`},
+		{what: "the version row", query: `select count(*)::text from schema_version where version = $1`, args: []any{migrations.TaskCopies}},
 	} {
-		if got := rowsAsText(t, store, check.query); !slices.Equal(got, []string{"0"}) {
+		if got := rowsAsText(t, store, check.query, check.args...); !slices.Equal(got, []string{"0"}) {
 			t.Fatalf("%s after the way back = %v, want none", check.what, got)
 		}
 	}
@@ -233,7 +233,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back, over a row of each kind: %v", err)
 	}
-	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261201163533`); !slices.Equal(got, []string{"1"}) {
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, migrations.TaskCopies); !slices.Equal(got, []string{"1"}) {
 		t.Fatalf("the version row after the roll forward = %v, want it recorded again", got)
 	}
 	const branches = `select row(task, branch, join_conflicts)::text from plan_tasks order by task`

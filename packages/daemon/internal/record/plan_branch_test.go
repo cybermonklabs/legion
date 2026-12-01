@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// taskCopiesMigration is the store migration that gives each task of a plan its branch and keeps
-// the names a generation gave (20261201163533_task_copies).
-const taskCopiesMigration = 20261201163533
-
 // putTasks puts version of the plan of issue at generation, giving one waiting task of each id with
 // no step.
 func putTasks(t *testing.T, tx pgx.Tx, issue string, generation uint64, version int, ids ...string) {
@@ -60,7 +56,7 @@ func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 
 // releaseBeforeTheTaskCopies is a store on a database of its own that the release before the task
 // copies wrote, as the deploy of this release leaves it. Every embedded migration below
-// taskCopiesMigration is applied with its version row, as store.apply applies it, with the version
+// migrations.TaskCopies is applied with its version row, as store.apply applies it, with the version
 // column widened at the first timestamped one, as internal/daemon's preEntryStore does. Then the
 // plan of planIssue at generation 1 is written in that release's columns, which name no branch:
 // version 1 of task a alone, running at its first step, which works on the issue's branch and its
@@ -74,7 +70,7 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 	must(t, err)
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= taskCopiesMigration {
+		if migration.Version >= migrations.TaskCopies {
 			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
