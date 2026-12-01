@@ -33,6 +33,23 @@ test("an issue owner opens the issue's hover card, carries no title, and cuts on
   }
 });
 
+test("a phone strip's issue owner keeps the whole key and title in its accessible name and native title", () => {
+  const key = "INFRAXYZ-1";
+  const fullName = `${key} ${LONG_TITLE}`;
+  const view = render(
+    <MemoryRouter>
+      <AskOwnerLink fitStrip owner={{ issue: { key, title: LONG_TITLE } }} />
+    </MemoryRouter>
+  );
+  try {
+    const link = view.getByRole("link", { name: fullName });
+    expect(link.textContent).toBe(`${key}${LONG_TITLE}`);
+    expect(link.getAttribute("title")).toBe(fullName);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a document owner opens the document's hover card and carries no title", () => {
   const name = "Runbook for the nightly ledger replay and the audit export that follows it";
   const view = render(

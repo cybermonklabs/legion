@@ -41,7 +41,7 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
     <div className="flex min-w-0 flex-1 items-center" data-inbox-reading-title="">
       {row.kind === "ask" ? (
-        <InboxOwnerLink ask={row.ask} rowOwner={false} />
+        <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
       ) : (
         <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
       )}
