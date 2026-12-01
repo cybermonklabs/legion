@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
 import { ApiError, createApiClient, type FetchImplementation, isNoRoute } from "./client";
+import { ListChangedError, READS_AGAIN } from "./whole-list";
 
 // While a release rolls out, two builds of Dispatch answer the page, and the older one answers a
 // route only the newer build serves with a 404 that says no route serves it. No handler ran, so
@@ -259,16 +260,19 @@ test("a whole list stops once it holds the route's total", async () => {
   ]);
 });
 
-// Rows can go while a list is read, so the total the first page counted may never be reached: a
-// page shorter than the limit is the list's end, whatever the count said, and the read stops
-// there rather than asking for pages that hold nothing.
-test("a whole list stops at a page shorter than the limit", async () => {
+// Rows can go while a list is read, so the total the first page counted may never be reached: the
+// rows kept then differ in number from the total, which starts the read again from its first page,
+// and after the third read again the read rejects with the error a page draws as its read error
+// (`ListChangedError`), rather than hand back a list that may be missing rows.
+test("a whole list that never holds its total is read again three times, then rejects", async () => {
   const stub = pagedComments(80, 200);
   const api = createApiClient(stub.fetch);
 
-  expect(await api.listComments("CORE-1")).toHaveLength(80);
-  expect(stub.asked).toEqual([
-    "/api/v2/issues/CORE-1/comments",
-    "/api/v2/issues/CORE-1/comments?offset=50",
-  ]);
+  await expect(api.listComments("CORE-1")).rejects.toBeInstanceOf(ListChangedError);
+  expect(stub.asked).toEqual(
+    Array.from({ length: 1 + READS_AGAIN }, () => [
+      "/api/v2/issues/CORE-1/comments",
+      "/api/v2/issues/CORE-1/comments?offset=50",
+    ]).flat()
+  );
 });

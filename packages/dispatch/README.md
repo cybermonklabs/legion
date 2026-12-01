@@ -17,11 +17,19 @@ From the first `legion-envoy` release that carries pull request #4274 every API 
 `/api/v2`, through the paths and types `@legion/contracts/dispatch-api-v2` generates from
 `packages/contracts/schemas/dispatch-openapi-v2.json`. Every write sends an `Idempotency-Key` and
 retries under it, `PUT` and `DELETE` included, and a list the page shows whole is read page by page
-until it holds the list's `total`. `/api/v1` is deprecated from that release and ends at the
-instant the deployment sets in `DISPATCH_API_V1_END`. The one `/api/v1` request left replays a
-write a build before it saved, to the path it was first sent to and under its own key; once the
-deployment has ended `/api/v1`, that replay is answered `410`, dropped, and the page says the write
-was not saved.
+until it holds the list's `total` (`web/src/api/whole-list.ts`). A list that can change while it is
+read is read at one instant where its route answers `as_of`: the first page at the present, and
+every later page at the instant that answer names in `Dispatch-As-Of`. Each of its rows is kept
+once by its key, and the read starts again, three times at most, when a key repeats, when a later
+page's `total` differs from the first page's, when the rows kept differ in number from `total`, or
+when a later page at the instant names a member it leaves out (`Dispatch-As-Of-Absent`) or is
+refused its `as_of`; after the third read again the page shows its read error with Retry. The agents
+list is read by position on its session id (`after`) and sorted by the page, and the census of
+whole-list reads in `web/src/__tests__/client.test.ts` names each read's class. `/api/v1` is
+deprecated from that release and ends at the instant the deployment sets in
+`DISPATCH_API_V1_END`. The one `/api/v1` request left replays a write a build before it saved, to
+the path it was first sent to and under its own key; once the deployment has ended `/api/v1`, that
+replay is answered `410`, dropped, and the page says the write was not saved.
 
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per

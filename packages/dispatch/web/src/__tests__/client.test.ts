@@ -27,6 +27,7 @@ import {
   type WriteMethod,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
+import { LIST_CHANGED_MESSAGE, ListChangedError } from "../api/whole-list";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
 
@@ -1553,16 +1554,18 @@ interface OpenApiDocument {
     string,
     {
       get?: {
+        parameters?: { name: string }[];
         responses?: Record<string, { content?: Record<string, { schema?: OpenApiSchema }> }>;
       };
     }
   >;
 }
 
-/** One GET route of the `/api/v2` document: its path pattern, split into its segments, and
- *  whether it is a list route, an operation whose `200` answer holds `items` and `limit` - the
- *  page `/api/v2` answers a list with. */
+/** One GET route of the `/api/v2` document: its path pattern, split into its segments, whether it
+ *  is a list route, an operation whose `200` answer holds `items` and `limit` - the page `/api/v2`
+ *  answers a list with - and whether its query declares `as_of`, the cut it answers a read at. */
 interface ReadRoute {
+  asOf: boolean;
   list: boolean;
   route: string;
   segments: string[];
@@ -1588,7 +1591,14 @@ function v2ReadRoutes(): ReadRoute[] {
     const answer = operations.get.responses?.["200"]?.content?.["application/json"]?.schema;
     const properties = resolved(answer)?.properties ?? {};
     const list = "items" in properties && "limit" in properties;
-    return [{ list, route, segments: route.split("/") }];
+    return [
+      {
+        asOf: (operations.get.parameters ?? []).some(({ name }) => name === "as_of"),
+        list,
+        route,
+        segments: route.split("/"),
+      },
+    ];
   });
 }
 
@@ -1661,6 +1671,366 @@ const PAGED_BY_ITS_VIEW: Record<string, string> = {
   ownerArtifactText: "a lookup by `slug`, at most one row",
 };
 
+/** The methods that read a list route whole by calling other methods that do: each of those is in
+ *  the census under its own name. */
+const COMPOSED_OF_WHOLE_LISTS: Record<string, string> = {
+  listArchitectureSources:
+    "reads the projects (`listProjects`), then each project's sources " +
+    "(`listProjectArchitectureSources`)",
+};
+
+/** How a whole-list read keeps its rows (`WholeListHow` in `api/whole-list.ts`). */
+type WholeListRead = "instant" | "by key" | "fixed" | "after";
+
+/**
+ * The census of whole-list reads: for each client method that reads a list route whole, whether
+ * its list can change while its pages are read (a row moves or leaves its place, whoever writes
+ * it), why - the route's order and filters, from its OpenAPI description or handler - and how the
+ * read meets that (`how`):
+ * - `instant`: the route takes `as_of`; the first page reads at the present and names the instant
+ *   of its read, every later page reads at that instant, and each row is kept once by its key;
+ * - `by key`: no cut serves the read - the route takes no `as_of`, or at a cut it leaves out a
+ *   member the page draws, or refuses the query - so every page reads at the present and each row
+ *   is kept once by its key;
+ * - `fixed`: the list cannot change while it is read, so its pages are read by `offset` alone;
+ * - `after`: the list is a log on a key a row never changes, read by position on that key.
+ * A write is dated by the start of its transaction, so a write that began before a read's instant
+ * and ends during the read can reach a later page of a list at that instant: each row is kept once
+ * by its key at a cut or not. Rows, and so a total, can also change between the statement that
+ * counts a list and the one that reads its page.
+ */
+const WHOLE_LIST_CENSUS: Record<string, { changes: boolean; how: WholeListRead; why: string }> = {
+  getArtifactSubscribers: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/artifacts/{id}/subscribers`: a project document's subscribed sessions, newest heartbeat " +
+      "first; a heartbeat moves a session to the front, and a session that subscribes or leaves " +
+      "joins or leaves. The route takes no `as_of`",
+  },
+  getCredentialGrants: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/credential-grants`: the broker's live grants, newest first, sliced by Dispatch on each " +
+      "page; a grant that is made, revoked or expires moves every later row. The route takes no " +
+      "`as_of`",
+  },
+  getCredentialPending: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/credential-requests`: the broker's pending requests newest first, then its expired ones " +
+      "newest first, sliced by Dispatch on each page; a request that is made, decided or expires " +
+      "moves rows. The route takes no `as_of`",
+  },
+  getInbox: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/asks`, the open asks the viewer can see by the priority their issue resolves to, whose " +
+      "turn it is, then latest activity; a priority, an assignee, a reply or an answer moves or " +
+      "drops an ask. No cut serves it: the Inbox reads include=mark, which is 400 " +
+      "AS_OF_NOT_SERVED at a cut, and draws each ask's question (InboxRow), which an answer at a cut " +
+      "can leave out",
+  },
+  getIssueCollaborators: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/issues/{key}/collaborators`: people first, newest first, then sessions; a comment, a " +
+      "claim or an answer moves a person to the front or adds one. The route takes no `as_of`",
+  },
+  getIssueDecisions: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/issues/{key}/decisions`: the sections of decisions.md in document order; a write to the " +
+      "document moves, adds or removes a section. The route takes no `as_of`",
+  },
+  getIssueReferences: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/issues/{key}/references`: one row for each node, in the order of its kind then its id; " +
+      "a post that links or stops linking adds or removes a row. The route takes no `as_of`",
+  },
+  getIssueResults: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/issues/{key}/checks`: the checks of the Verification document's newest version in " +
+      "document order; a new version moves, adds or removes a check. The route takes `as_of`, but " +
+      "at a cut it leaves out compared_with and pass_stands of every check, which the issue " +
+      "page draws the check's state from (statement-rules.ts `checkState`)",
+  },
+  getIssueSubscribers: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/issues/{key}/subscribers`: an issue's subscribed sessions, newest heartbeat first; a " +
+      "heartbeat moves a session to the front, and a session that subscribes or leaves joins or " +
+      "leaves. The route takes no `as_of`",
+  },
+  getKnownSessions: {
+    changes: false,
+    how: "fixed",
+    why:
+      "`/known-sessions`: the sessions the `id` parameters name, in the order asked, found by " +
+      "one statement; its limit is the 100 that `id` allows, so the first page holds the whole " +
+      "batch and there is no later page to move",
+  },
+  getMachineLogins: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/machine-logins`: the broker's machine logins, newest first, sliced by Dispatch on each " +
+      "page; a login that is made, revoked or expires moves every later row. The route takes no " +
+      "`as_of`",
+  },
+  getMyAgentState: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/me/marks?kind=agent`: the caller's marks by id; a clear, a read or a pin the caller " +
+      "writes, and an unread reply, adds a mark in its place. The route takes no `as_of`",
+  },
+  getMyState: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/me/marks?kind=issue`: the caller's marks by issue key; a mark the caller writes adds a " +
+      "row in its place. The route takes no `as_of`",
+  },
+  getPriorityHistory: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/priorities/{id}/acts`: newest first (sort=-at); an edit of the priority or a statement " +
+      "of its advances relation adds an act at the front. The route takes no `as_of`",
+  },
+  getReferenceQuestions: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/asks?source=`: one row for each ask block of the source's document in its latest " +
+      "version; a new version adds, moves or drops a block. A query that names `source` is 400 " +
+      "AS_OF_NOT_SERVED at a cut, so no cut serves it",
+  },
+  getReferenceTargets: {
+    changes: false,
+    how: "fixed",
+    why:
+      "`/reference-targets`: one member for each `ref` named, in the order asked; its limit is " +
+      "the 256 that `ref` allows, so the first page holds the whole answer and there is no " +
+      "later page to move",
+  },
+  getReferences: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/references`: the edges of one node, newest first (sort=-created_at); a mention adds an " +
+      "edge at the front. The route takes no `as_of`",
+  },
+  getSignIns: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/me/signins`: the caller's sign-ins, newest first, sliced by Dispatch on each page; a " +
+      "sign-in that is made or revoked moves every later row. The route takes no `as_of`",
+  },
+  listAgentArtifacts: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/agents/{session_id}/artifacts`: a conversation's files oldest first; a file made lands " +
+      "after, one removed leaves. The route takes `as_of`, but a query that names no `slug` is " +
+      "400 AS_OF_NOT_SERVED at a cut, and this read names none",
+  },
+  listAgentMessages: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/agents/{session_id}/messages`: a session's conversations, the one that moved last " +
+      "first; each message moves its thread to the front. The route takes no `as_of`",
+  },
+  listAgentTokens: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/me/agent-tokens`: the caller's tokens, newest first, a revoked one kept; a token minted " +
+      "lands at the front. The route takes no `as_of`",
+  },
+  listAgents: {
+    changes: true,
+    how: "after",
+    why:
+      "`/agents`: a log on the session id, in the order of the id; a session joins or leaves " +
+      "the list all the time, and the list answers no cut. Each page sends `after` with the last " +
+      "session id the read holds and offset 0, until a page is short, so a session that joins " +
+      "or leaves before the position moves no later page: the read keeps no count against total " +
+      "and reads nothing again",
+  },
+  listArtifactAsks: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/artifacts/{id}/asks`: a project document's asks oldest first, by state (all, open, " +
+      "answered): an ask that is answered leaves an open list, one asked lands after, and a write " +
+      "dated by its transaction's start can land before the rows already read. The route takes " +
+      "`as_of`, and this read names none of the queries it refuses at a cut",
+  },
+  listArtifactComments: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/artifacts/{id}/comments`: a project document's comments oldest first; a comment is " +
+      "added, and a write dated by its transaction's start can land before the rows already " +
+      "read. The route takes `as_of`",
+  },
+  listArtifactReviews: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/artifacts/{id}/reviews`: a document's reviews, newest first; a review lands at the " +
+      "front. The route takes no `as_of`",
+  },
+  listArtifactVersions: {
+    changes: false,
+    how: "fixed",
+    why:
+      "`/artifacts/{id}/versions`: a document's versions by number, oldest first (sort=number); " +
+      "a version made takes the next number and lands after the last, and none is removed or " +
+      "moved",
+  },
+  listArtifacts: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/issues/{key}/artifacts`: an issue's documents, files and images oldest first; one " +
+      "uploaded lands after, an untouched one removed leaves, and a write dated by its " +
+      "transaction's start can land before the rows already read. The route takes `as_of`",
+  },
+  listBroadcasts: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/broadcasts`: newest first; a broadcast sent lands at the front. The route takes no " +
+      "`as_of`",
+  },
+  listComments: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/issues/{key}/comments`: an issue's comments oldest first, `artifact` narrowing them to " +
+      "one document's; a comment is added, and a write dated by its transaction's start can land " +
+      "before the rows already read. The route takes `as_of`",
+  },
+  listEveryMyThread: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/me/threads`: the caller's threads, newest reply first, or newest dismissal first under " +
+      "state=dismissed; a reply, a read mark or a dismissal moves or drops a row. The route takes " +
+      "no `as_of` (its body names the snapshot's `as_of`, which no request sends back)",
+  },
+  listHandoffs: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/issues/{key}/handoffs`: newest first (sort=-created_at); a handoff lands at the front. " +
+      "The route takes no `as_of`",
+  },
+  listIssueAskThreads: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/issues/{key}/asks` with include=thread: an issue's asks oldest first, by state (all, " +
+      "open, answered): an ask that is answered leaves an open list, one asked lands after, and a " +
+      "write dated by its transaction's start can land before the rows already read. The route " +
+      "takes `as_of`, and answers include=thread at a cut",
+  },
+  listIssueAsks: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/issues/{key}/asks`: an issue's asks oldest first, by state (all, open, answered): an " +
+      "ask that is answered leaves an open list, one asked lands after, and a write dated by " +
+      "its transaction's start can land before the rows already read. The route takes `as_of`",
+  },
+  listIssueMessages: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/issues/{key}/messages`: an issue's message threads oldest first; a message is sent, and " +
+      "a write dated by its transaction's start can land before the rows already read. The " +
+      "route takes `as_of`",
+  },
+  listIssues: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/issues`: in the lifecycle order of the issue's status, then by rank, creation time and " +
+      "key, under the filters; a status or a rank that changes moves a row across a page, and an " +
+      "issue that no longer matches a filter leaves. The route takes `as_of`; an issue with a " +
+      "route names its route status as left out at a cut, which the read meets by taking the " +
+      "list again at the present",
+  },
+  listPriorities: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/priorities`: the live priorities in rank order; a move of a rank reorders them, and a " +
+      "priority made or ended joins or leaves. The route takes no `as_of`",
+  },
+  listProjectArchitectureSources: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/projects/{key}/architecture-sources`: a project's sources in the order they were " +
+      "added; a source added lands after, one removed leaves. The route takes no `as_of`",
+  },
+  listProjectArtifacts: {
+    changes: true,
+    how: "instant",
+    why:
+      "`/projects/{key}/artifacts`: a project's documents, files and images oldest first, " +
+      "`issue=none` keeping its own; one uploaded lands after, an untouched one removed " +
+      "leaves, and a write dated by its transaction's start can land before the rows already " +
+      "read. The route takes `as_of`; a query that names `issue` is 400 AS_OF_NOT_SERVED at a " +
+      "cut, which the read meets by taking the list again at the present",
+  },
+  listProjectDefaultAssignees: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/projects?include=default_assignee`: the projects by key; a project made lands in its " +
+      "place and moves every later row. The route takes no `as_of`",
+  },
+  listProjects: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/projects`: the projects by key; a project made lands in its place and moves every " +
+      "later row. The route takes no `as_of`",
+  },
+  listSteps: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/issues/{key}/step-tasks`: the tasks of the newest plan in the plan's order, then each " +
+      "other task by its first run; a new plan or a first run moves or adds tasks. The route " +
+      "takes no `as_of`",
+  },
+  listUsers: {
+    changes: true,
+    how: "by key",
+    why:
+      "`/users`: everyone who has signed in, by lowercase email; a first sign-in lands a login " +
+      "in its place and moves every later row. The route takes no `as_of`",
+  },
+};
+
 /**
  * Every read of a list route reads the whole list, over every method the client has
  * (`clientMethods`), each called with the stand-in argument as the keyed-write census calls it.
@@ -1683,20 +2053,7 @@ test("every read of a list route through the client reads every row, or is one i
   };
   // The census holds the document's lists, not a handful: with none it would pass by matching none.
   expect(routes.filter(({ list }) => list).length).toBeGreaterThan(50);
-  const origin = "http://dispatch.invalid";
-  const stub = stubFetch(({ init, path }) => {
-    const url = new URL(path, origin);
-    if ((init?.method ?? "GET") !== "GET" || listOf(url.pathname) === undefined) {
-      return Response.json({});
-    }
-    const offset = Number(url.searchParams.get("offset") ?? "0");
-    return Response.json({
-      items: offset < WHOLE_LIST_TOTAL ? [{ id: `row-${offset + 1}` }] : [],
-      limit: 1,
-      offset,
-      total: WHOLE_LIST_TOTAL,
-    });
-  });
+  const stub = scriptedDispatch(routes, STEADY);
   const api = createApiClient(stub.fetch);
   const anything = standIn([]);
   const problems: string[] = [];
@@ -1707,7 +2064,7 @@ test("every read of a list route through the client reads every row, or is one i
     const reads = stub.requests
       .slice(before)
       .filter(({ init }) => (init?.method ?? "GET") === "GET")
-      .map(({ path }) => new URL(path, origin));
+      .map(({ path }) => new URL(path, CENSUS_ORIGIN));
     if (reads.length > 0) readers += 1;
     for (const { pathname } of reads) {
       if (/^\/api\/v1(\/|$)/u.test(pathname)) {
@@ -1737,6 +2094,395 @@ test("every read of a list route through the client reads every row, or is one i
   // The census went through the client's reads, not a handful.
   expect(readers).toBeGreaterThan(60);
   expect(problems).toEqual([]);
+});
+
+/** What the census's Dispatch answers of one page of a list route: the rows it holds (a number
+ *  `n` is `censusRow(n)`, any other value is the row itself), the `limit` and the `total` it
+ *  states and, on a route that takes `as_of`, the instant it names in `Dispatch-As-Of` (`named`:
+ *  the cut a read at one names, else `INSTANT`, and `null` for an answer that names none) and the
+ *  members it names in `Dispatch-As-Of-Absent` (`absent`). A page the route refuses carries the
+ *  code of its `400`. */
+interface ScriptedPage {
+  readonly absent?: readonly string[];
+  readonly limit: number;
+  readonly named?: string | null;
+  readonly refusal?: string;
+  readonly rows: readonly (number | object)[];
+  readonly total: number | null;
+}
+
+/** One request for a page of a list route, as the census's Dispatch reads it: which read of the
+ *  list it is (`pass`: how many first pages of that path it has answered, an `after` page not a
+ *  first), and the `offset`, `as_of` and `after` the request sent. */
+interface ScriptedRequest {
+  readonly after: string | null;
+  readonly asOf: string | null;
+  readonly offset: number;
+  readonly pass: number;
+}
+
+type PageScript = (request: ScriptedRequest) => ScriptedPage;
+
+/** The instant the census's Dispatch names in `Dispatch-As-Of` on each answer at the present of a
+ *  route that takes `as_of`. */
+const INSTANT = "2026-12-01T05:00:00.123456Z";
+
+const CENSUS_ORIGIN = "http://dispatch.invalid";
+
+/** One row of the census's Dispatch, number `n`: every member a read goes by to key a row, each
+ *  holding the row's own name, so a method's key finds its member whichever list it reads, and
+ *  `last_seen` `n`, which the agents list is sorted by. */
+function censusRow(n: number) {
+  const name = `row-${n}`;
+  return {
+    actor: { id: name, kind: "person" },
+    asserted: true,
+    at: name,
+    block_id: name,
+    created_at: name,
+    credential_id: name,
+    direction: "from",
+    field: "title",
+    grant_id: name,
+    id: name,
+    issue: "CORE-1",
+    key: name,
+    kind: "issue",
+    last_seen: n,
+    login: name,
+    node: { id: name, kind: "issue" },
+    record_id: name,
+    ref: name,
+    repo: name,
+    session_id: name,
+    signin_id: name,
+    source_seq: n,
+    task: name,
+    thread_id: name,
+    value: name,
+  };
+}
+
+/** A Dispatch that answers each GET of a list route of the `/api/v2` document as `script` says,
+ *  and every other request `{}`. */
+function scriptedDispatch(routes: readonly ReadRoute[], script: PageScript) {
+  const passes = new Map<string, number>();
+  return stubFetch(({ init, path }) => {
+    const url = new URL(path, CENSUS_ORIGIN);
+    const route = routeOf(routes, url.pathname);
+    if ((init?.method ?? "GET") !== "GET" || route?.list !== true) return Response.json({});
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    const after = url.searchParams.get("after");
+    const cut = url.searchParams.get("as_of");
+    if (offset === 0 && after === null) {
+      passes.set(url.pathname, (passes.get(url.pathname) ?? 0) + 1);
+    }
+    const page = script({ after, asOf: cut, offset, pass: passes.get(url.pathname) ?? 1 });
+    if (page.refusal !== undefined) {
+      return Response.json(
+        { code: page.refusal, error: "the route does not answer this as_of" },
+        { status: 400 }
+      );
+    }
+    const headers = new Headers();
+    if (route.asOf) {
+      const named = page.named === undefined ? (cut ?? INSTANT) : page.named;
+      if (named !== null) headers.set("Dispatch-As-Of", named);
+      if (page.absent !== undefined && page.absent.length > 0) {
+        headers.set("Dispatch-As-Of-Absent", page.absent.join(","));
+      }
+    }
+    return Response.json(
+      {
+        items: page.rows.map((row) => (typeof row === "number" ? censusRow(row) : row)),
+        limit: page.limit,
+        offset,
+        total: page.total,
+      },
+      { headers }
+    );
+  });
+}
+
+/** The list as it stands: two rows, a page of one row each. A page that starts after `row-n`
+ *  (`after`) starts at the row `n` rows in, as one at `offset` n does. Every other script below
+ *  is this one but for what it names. */
+const STEADY: PageScript = ({ after, offset }) => {
+  const place = after === null ? offset : Number(after.slice("row-".length));
+  return {
+    limit: 1,
+    rows: place < WHOLE_LIST_TOTAL ? [place + 1] : [],
+    total: WHOLE_LIST_TOTAL,
+  };
+};
+
+/** What a read of a list that changes under it meets, each the first read's alone unless it
+ *  says it is every read's. */
+const CHANGES: Record<string, PageScript> = {
+  // The page at offset 1 holds row 1 again: it moved down a place after the first page.
+  repeats: (request) =>
+    request.pass === 1 && request.offset === 1
+      ? { limit: 1, rows: [1], total: WHOLE_LIST_TOTAL }
+      : STEADY(request),
+  // The pages count three rows and hold two: one left, and the total is read before the rows.
+  miscounts: (request) => (request.pass === 1 ? { ...STEADY(request), total: 3 } : STEADY(request)),
+  // a, b, c, d and e at limit 2, and b leaves after the first page: the page at offset 2 holds d
+  // and e and counts four, so a, b, d and e are four rows, the last page's total, and no row
+  // repeats; the first page counted five.
+  leaves: ({ offset, pass }) =>
+    pass === 1 && offset === 0
+      ? { limit: 2, rows: [1, 2], total: 5 }
+      : { limit: 2, rows: offset === 0 ? [1, 3] : offset === 2 ? [4, 5] : [], total: 4 },
+  // Every read meets a repeated row.
+  "never settles": (request) =>
+    request.offset === 1 ? { limit: 1, rows: [1], total: WHOLE_LIST_TOTAL } : STEADY(request),
+};
+
+/** What a read of a list at an instant meets on a page after the first. Each is the read at the
+ *  instant's alone: a page read at the present is the steady list. */
+const CUTS: Record<string, PageScript> = {
+  // The page at the instant names a member it leaves out, as an ask's question.
+  "names a member left out": (request) =>
+    request.asOf === null ? STEADY(request) : { ...STEADY(request), absent: ["/items/0/question"] },
+  "is refused AS_OF_NOT_SERVED": (request) =>
+    request.asOf === null ? STEADY(request) : { ...STEADY(request), refusal: "AS_OF_NOT_SERVED" },
+  "is refused INVALID_AS_OF": (request) =>
+    request.asOf === null ? STEADY(request) : { ...STEADY(request), refusal: "INVALID_AS_OF" },
+  // A release before the header: the first answer names no instant.
+  "names no instant": (request) => ({ ...STEADY(request), named: null }),
+};
+
+/** What a request of the census's reads sent beyond the route's own query, as one line:
+ *  `offset`, `as_of` and `after`, `-` for each it left out. */
+function sentOf(url: URL): string {
+  const sent = (name: string) => url.searchParams.get(name) ?? "-";
+  return `offset=${sent("offset")} as_of=${sent("as_of")} after=${sent("after")}`;
+}
+
+const FIRST = sentOf(new URL("http://x/"));
+const at = (offset: number, instant = "-") => `offset=${offset} as_of=${instant} after=-`;
+
+/** What each class sends for each script, page by page, and whether the method rejects with the
+ *  list-changed error. Under `fixed` a list that changes is read as it came, and under `by key`
+ *  and `instant` it is read again from its first page: three reads again at most, and the fourth
+ *  read to find it changed rejects. */
+function expectedSent(how: Exclude<WholeListRead, "after">, script: string): string[] {
+  const cut = how === "instant" ? INSTANT : "-";
+  const steady = [FIRST, at(1, cut)];
+  const readAtThePresent = [FIRST, at(1)];
+  switch (script) {
+    case "steady":
+      return steady;
+    case "repeats":
+      return how === "fixed" ? steady : [...steady, ...steady];
+    case "miscounts":
+      return how === "fixed" ? [...steady, at(2)] : [FIRST, at(1, cut), at(2, cut), ...steady];
+    case "leaves":
+      return how === "fixed" ? [FIRST, at(2)] : [FIRST, at(2, cut), FIRST, at(2, cut)];
+    case "never settles":
+      return how === "fixed" ? steady : Array.from({ length: 4 }, () => steady).flat();
+    case "names a member left out":
+    case "is refused AS_OF_NOT_SERVED":
+    case "is refused INVALID_AS_OF":
+      return how === "instant" ? [...steady, ...readAtThePresent] : readAtThePresent;
+    case "names no instant":
+      return readAtThePresent;
+    default:
+      throw new Error(`no expectation for the script ${script}`);
+  }
+}
+
+/**
+ * One whole-list method of the census, read under each script of `CHANGES` and `CUTS` and under
+ * the steady list, as its class says it reads. Answers what it found wrong, each line naming the
+ * method; none when the method reads as its census entry says.
+ */
+async function censusReadProblems(
+  name: string,
+  how: WholeListRead,
+  routes: readonly ReadRoute[]
+): Promise<string[]> {
+  const problems: string[] = [];
+  const scripts: [string, PageScript][] = [
+    ["steady", STEADY],
+    ...Object.entries(CHANGES),
+    ...Object.entries(CUTS),
+  ];
+  for (const [script, run] of scripts) {
+    const dispatch = scriptedDispatch(routes, run);
+    const api = createApiClient(dispatch.fetch);
+    const settled = await calledWith(api, name, standIn([]));
+    const urls = dispatch.requests
+      .filter(({ init }) => (init?.method ?? "GET") === "GET")
+      .map(({ path }) => new URL(path, CENSUS_ORIGIN))
+      .filter(({ pathname }) => routeOf(routes, pathname)?.list === true);
+    const wanted = expectedSent(how as Exclude<WholeListRead, "after">, script);
+    const sent = urls.map(sentOf);
+    if (sent.join("\n") !== wanted.join("\n")) {
+      problems.push(
+        `${name} (${how}), the list ${script}: sent ${sent.join(" | ")}; wanted ${wanted.join(" | ")}`
+      );
+    }
+    const rejected = "error" in settled && settled.error instanceof ListChangedError;
+    const mustReject = script === "never settles" && how !== "fixed";
+    if (rejected !== mustReject) {
+      problems.push(
+        `${name} (${how}), the list ${script}: ${rejected ? "rejected" : "did not reject"} with ListChangedError`
+      );
+    }
+  }
+  return problems;
+}
+
+/**
+ * Every whole-list read of the client says in `WHOLE_LIST_CENSUS` whether its list can change
+ * while it is read, why, and how it is read, and reads as it says. Over every method the client
+ * has (`clientMethods`), found from the client itself, a method that reads a list route whole -
+ * one its view does not page (`PAGED_BY_ITS_VIEW`) - has an entry, and every entry is a method
+ * that does. The census's Dispatch (`scriptedDispatch`) answers each page of a route that takes
+ * `as_of` at the present with a `Dispatch-As-Of` instant, and each method is read under the
+ * scripts above:
+ *
+ * - `instant`: the first page sends no `as_of`, and every later page sends the instant the first
+ *   answer named. `instant` and `by key`: a page whose rows repeat a key an earlier page held, a
+ *   later page whose total is not the first page's, and a count of kept rows that is not the
+ *   total each start the read again from its first page, and after the third read again the
+ *   method rejects with `ListChangedError`. `instant`: a later page that names a member it leaves
+ *   out, or that the route refuses (`AS_OF_NOT_SERVED`, `INVALID_AS_OF`), starts the read of the
+ *   whole list again at the present with no `as_of`, and so does a first answer that names no
+ *   instant, which never sends one.
+ * - `by key`: no page sends `as_of`, whatever the route takes.
+ * - `fixed`: no `as_of` and no read again.
+ * - `after`: see its own row.
+ */
+test("every whole-list read of the client is in the census and reads as the census says", async () => {
+  const routes = v2ReadRoutes();
+  const api = createApiClient(scriptedDispatch(routes, STEADY).fetch);
+  const problems: string[] = [];
+  const read = new Set<string>();
+  for (const name of clientMethods(api)) {
+    if (Object.hasOwn(PAGED_BY_ITS_VIEW, name) || Object.hasOwn(COMPOSED_OF_WHOLE_LISTS, name)) {
+      continue;
+    }
+    const dispatch = scriptedDispatch(routes, STEADY);
+    await calledWith(createApiClient(dispatch.fetch), name, standIn([]));
+    const lists = dispatch.requests
+      .filter(({ init }) => (init?.method ?? "GET") === "GET")
+      .map(({ path }) => new URL(path, CENSUS_ORIGIN))
+      .filter(({ pathname }) => routeOf(routes, pathname)?.list === true);
+    if (lists.length === 0) continue;
+    read.add(name);
+    const entry = WHOLE_LIST_CENSUS[name];
+    if (entry === undefined) {
+      problems.push(`${name}: reads ${lists[0]?.pathname} whole and has no entry in the census`);
+      continue;
+    }
+    const route = routeOf(routes, lists[0]?.pathname ?? "");
+    if (new Set(lists.map(({ pathname }) => pathname)).size !== 1) {
+      problems.push(`${name}: reads more than one list; the census names one read`);
+    }
+    if (entry.how === "instant" && route?.asOf !== true) {
+      problems.push(`${name}: is read at an instant, and ${route?.route} takes no as_of`);
+    }
+    if (entry.how === "after" && route?.route !== "/api/v2/agents") {
+      problems.push(`${name}: is read by after, and only /api/v2/agents is a log on its key`);
+    }
+    if (entry.changes === (entry.how === "fixed")) {
+      problems.push(
+        `${name}: says its list ${entry.changes ? "changes" : "does not change"}, and is read ${entry.how}`
+      );
+    }
+    if (entry.how === "by key") {
+      const noCut = route?.asOf === true ? /at a cut/u : /takes no `as_of`/u;
+      if (!noCut.test(entry.why)) {
+        problems.push(
+          `${name}: is read by key, and does not say why ${route?.asOf ? "no cut serves it" : "its route takes no `as_of`"}`
+        );
+      }
+    }
+    if (entry.why.length < 60) problems.push(`${name}: names no reason`);
+    if (entry.how !== "after") {
+      problems.push(...(await censusReadProblems(name, entry.how, routes)));
+    }
+  }
+  for (const name of Object.keys(WHOLE_LIST_CENSUS)) {
+    if (!read.has(name)) problems.push(`${name}: is in the census and reads no list whole`);
+  }
+  // The census went through the client's whole-list reads, not a handful.
+  expect(read.size).toBeGreaterThan(35);
+  expect(problems).toEqual([]);
+});
+
+/**
+ * The agents list is read by position: a log on the session id, so each page after the first
+ * sends `after` with the last session id the read holds and `offset` 0, and the read ends on a page
+ * that comes back short. Sessions that join or leave move no later page, so the read holds no count
+ * against `total` (a total that changes from page to page is no reason to read again) and reads
+ * nothing again.
+ */
+test("the agents list is read by the last session id it holds, to a short page", async () => {
+  const routes = v2ReadRoutes();
+  const read = async (script: PageScript) => {
+    const dispatch = scriptedDispatch(routes, script);
+    const sessions = await createApiClient(dispatch.fetch).listAgents();
+    return {
+      sent: dispatch.requests.map(({ path }) => sentOf(new URL(path, CENSUS_ORIGIN))),
+      sessions: sessions.map(({ session_id }) => session_id),
+    };
+  };
+
+  // A page of one session, full, then another, then none: the total counts what the position
+  // selects, so it falls as the read goes on.
+  const byOne = await read(({ after }) =>
+    after === null
+      ? { limit: 1, rows: [1], total: 2 }
+      : after === "row-1"
+        ? { limit: 1, rows: [2], total: 1 }
+        : { limit: 1, rows: [], total: 0 }
+  );
+  expect(byOne.sent).toEqual([
+    FIRST,
+    "offset=0 as_of=- after=row-1",
+    "offset=0 as_of=- after=row-2",
+  ]);
+  expect(byOne.sessions).toEqual(["row-2", "row-1"]);
+
+  // A page that holds fewer rows than its limit is the last, whatever the total says.
+  const short = await read(({ after }) =>
+    after === null ? { limit: 2, rows: [1, 2], total: 9 } : { limit: 2, rows: [3], total: 9 }
+  );
+  expect(short.sent).toEqual([FIRST, "offset=0 as_of=- after=row-2"]);
+  expect(short.sessions).toEqual(["row-3", "row-2", "row-1"]);
+});
+
+/** The order every view of the agents draws, which the route no longer answers (it is a log on the
+ *  session id): the newest heartbeat first, and a session id breaks a tie, as the route sorted
+ *  them before. */
+test("the agents list is sorted newest heartbeat first, then by session id, from what it read", async () => {
+  const dispatch = scriptedDispatch(v2ReadRoutes(), ({ after }) =>
+    after === null
+      ? {
+          limit: 2,
+          rows: [
+            { last_seen: 5, session_id: "a" },
+            { last_seen: 5, session_id: "b" },
+          ],
+          total: 3,
+        }
+      : { limit: 2, rows: [{ last_seen: 9, session_id: "c" }], total: 1 }
+  );
+  const sessions = await createApiClient(dispatch.fetch).listAgents();
+  expect(sessions.map(({ session_id }) => session_id)).toEqual(["c", "a", "b"]);
+});
+
+// A list that changed under each read of it is an error a page draws as its read error with
+// Retry, in words a reader understands, and the shared policy leaves its retry to the reader.
+test("a whole list that changed in every read is an error the policy does not ask again", () => {
+  const error = new ListChangedError();
+  expect(error.message).toBe(LIST_CHANGED_MESSAGE);
+  expect(error.message).toMatch(/changed while it was being loaded/u);
+  expect(isRetryableQueryError(error)).toBe(false);
+  expect(isRetryableQueryError(new NetworkError("/api/v2/issues", new TypeError("x")))).toBe(true);
 });
 
 test("API client exposes the mark Dispatch holds with a stale mark's write", async () => {

@@ -86,9 +86,14 @@ type MembersOf<T, Members> = {
  * What a read that names no `as_of` answers where the document says `T`: the same shape with each
  * member that only a read at a past time leaves out (`AbsentAtACut`) present, and each member
  * that Dispatch never answers null (`NeverNull`) not null, in every object it reaches. The web
- * app reads the present and never names `as_of`, so none of them is ever absent from an answer it
- * reads; a member the document marks optional for any other reason - an `include` that adds it, a
- * record that has none - stays optional.
+ * app reads the present. A whole-list read of a list that can change names `as_of` on the pages
+ * after its first, the instant the first answer names in `Dispatch-As-Of` (`readWhole` in
+ * `whole-list.ts`), but it keeps no page whose answer names a member in `Dispatch-As-Of-Absent`,
+ * or whose `as_of` the route refuses: it reads the whole list again at the present then, so none
+ * of them is ever absent from a row it keeps. That header on an answer at the present names the
+ * instant of its read and marks no answer at a cut, and nothing here reads it as one. A member
+ * the document marks optional for any other reason - an `include` that adds it, a record that
+ * has none - stays optional.
  */
 export type Live<T> = 0 extends 1 & T
   ? T

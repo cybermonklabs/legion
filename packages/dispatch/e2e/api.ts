@@ -1,4 +1,9 @@
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import {
+  AGENT_STREAM_LIMITS,
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_HEADER,
+  parseAsOfAbsent,
+} from "@legion/contracts";
 import type {
   DeclineAskStateInput,
   paths,
@@ -33,6 +38,17 @@ import type {
   IssueMarkV2Input,
   MarkV2,
 } from "../web/src/api/types";
+import {
+  type ItemOf,
+  type ListPattern,
+  type PageAt,
+  type PageRead,
+  readWhole,
+  refusesAsOf,
+  type WholeListHow,
+  type WholeListReadAs,
+  type WholePage,
+} from "../web/src/api/whole-list";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -256,12 +272,14 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
-async function request<T>(
+/** One request to the Dispatch server, as the harness half sends it (sign-in or bearer, `Origin`,
+ *  `Idempotency-Key`, process pinning), answered with the response whatever its status. */
+async function fetchResponse(
   path: string,
   method: string,
   body?: object,
   options: ApiOptions = {}
-): Promise<T> {
+): Promise<Response> {
   const as = options.as ?? "user";
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const payload =
@@ -281,11 +299,20 @@ async function request<T>(
   }
   if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
 
-  const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
+  return fetch(new URL(path, options.baseUrl ?? baseUrl), {
     body: payload === undefined ? undefined : JSON.stringify(payload),
     headers,
     method,
   });
+}
+
+async function request<T>(
+  path: string,
+  method: string,
+  body?: object,
+  options: ApiOptions = {}
+): Promise<T> {
+  const response = await fetchResponse(path, method, body, options);
 
   if (!response.ok) {
     throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
@@ -368,51 +395,68 @@ function del<P extends PathsOf<"delete">>(
   return send(pattern, "DELETE", args, options);
 }
 
-/** Every GET route whose answer is a page of a list: `{items, total, limit, offset}`, with what
- *  stands beside them. */
-type ListPattern = {
-  [P in PathsOf<"get">]: Json200<Op<P, "get">> extends { items: unknown; limit: number }
-    ? P
-    : never;
-}[PathsOf<"get">];
-
-/** One row of a list route's page. */
-type ItemOf<P extends ListPattern> =
-  Json200<Op<P, "get">> extends { items: readonly (infer T)[] | null } ? T : never;
-
 /** A list route's answer read whole: the first page's members with every row of every page. */
 type WholeList<P extends ListPattern> = Omit<Json200<Op<P, "get">>, "items"> & {
   items: ItemOf<P>[];
 };
 
-/** Every row of a list route, read as the dashboard reads one (`readWholeList`,
- *  web/src/api/client.ts): each page asks for no `limit`, so it is the route's own default, and
- *  the next starts where the rows read so far end (`offset`), until the rows read are the
- *  `total` the route counts or a page comes back short of its limit. Answers the first page's
- *  members beside the rows, with every page's rows in the route's own order. */
+/** The key of a row that carries its own `id`, as a read that keeps each row once by key takes
+ *  it (`by key`, `instant`): the most common key a list has. */
+const byId = { how: "by key", key: ({ id }: { readonly id: string }) => id } as const;
+const instantById = { how: "instant", key: ({ id }: { readonly id: string }) => id } as const;
+
+/** Every row of a list route, read as the dashboard reads one (`readWhole`,
+ *  web/src/api/whole-list.ts, which the dashboard's `readWholeList` reads through too): each page
+ *  asks for no `limit`, so it is the route's own default, and the next starts where the rows read
+ *  so far end (`offset`), until the rows read are the `total` the route counts or a page comes
+ *  back short of its limit. `how` says how the list is kept while it is read - at one instant, by
+ *  key, by position or as it comes (`WholeListReadAs`) - which a row of a browser test needs for
+ *  a list that its own page, or a stand-in it started, can write while this reads. Answers the
+ *  first page's members beside the rows, with every page's rows in the route's own order. */
 async function getWholeList<P extends ListPattern>(
   pattern: P,
   args: CallArgs<P, "get">,
+  how: WholeListReadAs<P>,
   options: ApiOptions = {}
 ): Promise<WholeList<P>> {
-  const items: ItemOf<P>[] = [];
-  let first: object | undefined;
-  for (;;) {
-    const offset = items.length === 0 ? {} : { offset: items.length };
-    const page = await send<{ items: ItemOf<P>[] | null; limit: number; total: number | null }>(
-      pattern,
-      "GET",
-      { ...args, query: { ...args.query, ...offset } },
-      options
-    );
-    first ??= page;
-    const rows = page.items ?? [];
-    items.push(...rows);
-    const short = rows.length === 0 || rows.length < page.limit;
-    if (short || (page.total !== null && items.length >= page.total)) {
-      return { ...first, items } as WholeList<P>;
+  type Row = ItemOf<P>;
+  const readPage = async (at: PageAt): Promise<PageRead<WholePage<Row>>> => {
+    const path = routeUrl(pattern, args.params ?? {}, { ...args.query, ...at });
+    const response = await fetchResponse(path, "GET", undefined, options);
+    if (!response.ok) {
+      const refusal = await response.text();
+      if (at.as_of !== undefined && refusesAsOf(response.status, errorCodeOf(refusal))) {
+        return { refusedAtACut: true };
+      }
+      throw new Error(`GET ${path} failed: ${response.status} ${refusal}`);
     }
+    return {
+      absent: parseAsOfAbsent(response.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)),
+      asOf: response.headers.get(DISPATCH_AS_OF_HEADER),
+      page: (await response.json()) as WholePage<Row>,
+    };
+  };
+  const { first, items } = await readWhole<Row, WholePage<Row>>(readPage, how as WholeListHow<Row>);
+  return { ...(first as object), items } as WholeList<P>;
+}
+
+/** The `code` of an error answer's JSON body, or undefined where the body is not JSON or names
+ *  none. */
+function errorCodeOf(body: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "code" in parsed &&
+      typeof parsed.code === "string"
+    ) {
+      return parsed.code;
+    }
+  } catch {
+    // A body that is not JSON names no code.
   }
+  return undefined;
 }
 
 export function createProject(input: Body<"/api/v2/projects", "post">, options: ApiOptions = {}) {
@@ -484,7 +528,12 @@ export async function getIssue(key: string, options: ApiOptions = {}): Promise<I
 /** `GET /api/v2/issues/{key}/decisions`, every page: the issue's decision records, each with
  *  whether it waits for the reader's review and the Keep a person recorded. */
 export function getIssueDecisions(key: string, options: ApiOptions = {}) {
-  return getWholeList("/api/v2/issues/{key}/decisions", { params: { key } }, options);
+  return getWholeList(
+    "/api/v2/issues/{key}/decisions",
+    { params: { key } },
+    { how: "by key", key: ({ block_id }) => block_id },
+    options
+  );
 }
 
 /** `GET /api/v2/issues/{key}?include=legion`: the issue's Legion state as the sampler recorded
@@ -517,7 +566,12 @@ export async function getIssueEvents(
   const args = { params: { key }, query: page };
   const read =
     page.limit === undefined && page.offset === undefined
-      ? await getWholeList("/api/v2/issues/{key}/events", args, options)
+      ? await getWholeList(
+          "/api/v2/issues/{key}/events",
+          args,
+          { how: "instant", key: ({ id }) => String(id) },
+          options
+        )
       : await get("/api/v2/issues/{key}/events", args, options);
   return (read.items ?? []) as unknown as DispatchEvent[];
 }
@@ -590,7 +644,12 @@ export function retractCheckResult(
 /** `GET /api/v2/issues/{key}/checks`, every page: the checks of the issue's Verification
  *  document in document order, each with the results recorded against it. */
 export function getIssueResults(issue: string, options: ApiOptions = {}) {
-  return getWholeList("/api/v2/issues/{key}/checks", { params: { key: issue } }, options);
+  return getWholeList(
+    "/api/v2/issues/{key}/checks",
+    { params: { key: issue } },
+    { how: "by key", key: ({ ref }) => ref },
+    options
+  );
 }
 
 /** `POST /api/v2/_test/settings/new-issue`: what the bar files a person's unmatched typed words
@@ -611,7 +670,14 @@ export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
 
 /** The project's issues in the server's order, lifecycle status then rank, every page of them. */
 export async function listIssues(project: string, options: ApiOptions = {}) {
-  return (await getWholeList("/api/v2/issues", { query: { project: [project] } }, options)).items;
+  return (
+    await getWholeList(
+      "/api/v2/issues",
+      { query: { project: [project] } },
+      { how: "instant", key: ({ key }) => key },
+      options
+    )
+  ).items;
 }
 
 // The five priority routes. A priority belongs to no project, so each of these reads or writes
@@ -625,7 +691,7 @@ export function listPriorities(
   query: Omit<Query<"/api/v2/priorities", "get">, "limit" | "offset"> = {},
   options: ApiOptions = {}
 ) {
-  return getWholeList("/api/v2/priorities", { query }, options);
+  return getWholeList("/api/v2/priorities", { query }, byId, options);
 }
 
 /** `POST /api/v2/priorities`: writes one, last in the order; the server derives its id from the
@@ -657,7 +723,26 @@ export function endPriority(id: string, options: ApiOptions = {}) {
  *  write of its attributes and every relation an issue stated or retracted on it - which the
  *  margin of its page draws. */
 export async function getPriorityHistory(id: string, options: ApiOptions = {}) {
-  return (await getWholeList("/api/v2/priorities/{id}/acts", { params: { id } }, options)).items;
+  return (
+    await getWholeList(
+      "/api/v2/priorities/{id}/acts",
+      { params: { id } },
+      {
+        how: "by key",
+        key: (act) =>
+          JSON.stringify([
+            act.at,
+            act.field,
+            act.issue,
+            act.value,
+            act.asserted,
+            act.actor.kind,
+            act.actor.id,
+          ]),
+      },
+      options
+    )
+  ).items;
 }
 
 /** The viewer's Inbox rows, as the SPA's own `["inbox"]` query reads them: every open ask they
@@ -667,6 +752,7 @@ export async function getInbox(options: ApiOptions = {}): Promise<InboxRow[]> {
   const asks = await getWholeList(
     "/api/v2/asks",
     { query: { include: ["thread", "mark"] } },
+    byId,
     options
   );
   return asks.items as InboxRow[];
@@ -698,7 +784,12 @@ export async function listMyReplies(
   options: ApiOptions = {}
 ) {
   return page.limit === undefined && page.offset === undefined
-    ? await getWholeList("/api/v2/me/threads", { query: page }, options)
+    ? await getWholeList(
+        "/api/v2/me/threads",
+        { query: page },
+        { how: "by key", key: ({ thread_id }) => thread_id },
+        options
+      )
     : await get("/api/v2/me/threads", { query: page }, options);
 }
 
@@ -724,7 +815,14 @@ export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions 
 /** The Agents page's rows: every live Envoy session merged with its Dispatch activity, every
  *  page of them. */
 export async function listAgents(options: ApiOptions = {}) {
-  return (await getWholeList("/api/v2/agents", {}, options)).items;
+  return (
+    await getWholeList(
+      "/api/v2/agents",
+      {},
+      { how: "after", id: ({ session_id }) => session_id },
+      options
+    )
+  ).items;
 }
 
 /** A session's conversation as the Agents page reads it: its exchanges in the server's order,
@@ -734,6 +832,7 @@ export async function listAgentMessages(sessionID: string, options: ApiOptions =
     await getWholeList(
       "/api/v2/agents/{session_id}/messages",
       { params: { session_id: sessionID } },
+      byId,
       options
     )
   ).items;
@@ -753,8 +852,14 @@ export function createAsk(
 
 /** Every ask on the issue, whatever its state (the route's default `state=all`), every page. */
 export async function listIssueAsks(issue: string, options: ApiOptions = {}) {
-  return (await getWholeList("/api/v2/issues/{key}/asks", { params: { key: issue } }, options))
-    .items;
+  return (
+    await getWholeList(
+      "/api/v2/issues/{key}/asks",
+      { params: { key: issue } },
+      instantById,
+      options
+    )
+  ).items;
 }
 
 export function createProjectDocument(
@@ -836,8 +941,14 @@ export async function uploadAgentPicture(sessionID: string, name: string): Promi
  *  Documents tab's own `["artifacts", key]` read lists them, each with its role and its latest
  *  version. */
 export async function listIssueArtifacts(issue: string, options: ApiOptions = {}) {
-  return (await getWholeList("/api/v2/issues/{key}/artifacts", { params: { key: issue } }, options))
-    .items;
+  return (
+    await getWholeList(
+      "/api/v2/issues/{key}/artifacts",
+      { params: { key: issue } },
+      instantById,
+      options
+    )
+  ).items;
 }
 
 /** The one document a list of documents holds where a slug names it, which a slug names at most
@@ -883,7 +994,12 @@ export function createArtifactComment(
 
 export async function listArtifactComments(artifactID: string, options: ApiOptions = {}) {
   return (
-    await getWholeList("/api/v2/artifacts/{id}/comments", { params: { id: artifactID } }, options)
+    await getWholeList(
+      "/api/v2/artifacts/{id}/comments",
+      { params: { id: artifactID } },
+      instantById,
+      options
+    )
   ).items;
 }
 
@@ -955,7 +1071,12 @@ export function deleteComment(id: string, options: ApiOptions = {}) {
  *  comment replaced, newest first, each with the actor that replaced it and the time, beside the
  *  deletion mark. */
 export function getCommentHistory(id: string, options: ApiOptions = {}) {
-  return getWholeList("/api/v2/comments/{id}/corrections", { params: { id } }, options);
+  return getWholeList(
+    "/api/v2/comments/{id}/corrections",
+    { params: { id } },
+    { how: "instant", key: ({ id }) => String(id) },
+    options
+  );
 }
 
 /** `PUT /api/v2/asks/{id}/state` to `resolved`: the ask closed with the reason it needs no
@@ -1039,6 +1160,7 @@ export async function listComments(
     await getWholeList(
       "/api/v2/issues/{key}/comments",
       { params: { key: issue }, query: artifact === undefined ? {} : { artifact } },
+      instantById,
       options
     )
   ).items;
@@ -1129,7 +1251,16 @@ export function markdownRoundTrip(
  *  version declares, with the ask the server settled for it and that ask's address, which is what
  *  a `#id` in a text of that document's scope names. */
 export function getDocumentQuestions(artifactID: string, options: ApiOptions = {}) {
-  return getWholeList("/api/v2/asks", { query: { source: `artifact:${artifactID}` } }, options);
+  return getWholeList(
+    "/api/v2/asks",
+    { query: { source: `artifact:${artifactID}` } },
+    {
+      how: "by key",
+      key: ({ id, question_block_id }) =>
+        question_block_id === undefined ? id : `${id}:${question_block_id}`,
+    },
+    options
+  );
 }
 
 /** The blocks of the document's current version, each with the span of markdown it covers
@@ -1166,7 +1297,14 @@ export function getArtifact(id: string, options: ApiOptions = {}) {
 
 /** The document's versions, oldest first, every page (`GET /api/v2/artifacts/{id}/versions`). */
 export async function listArtifactVersions(id: string, options: ApiOptions = {}) {
-  return (await getWholeList("/api/v2/artifacts/{id}/versions", { params: { id } }, options)).items;
+  return (
+    await getWholeList(
+      "/api/v2/artifacts/{id}/versions",
+      { params: { id } },
+      { how: "fixed" },
+      options
+    )
+  ).items;
 }
 
 /**
@@ -1292,7 +1430,7 @@ export function createBroadcast(
 }
 
 export async function listBroadcasts(options: ApiOptions = {}) {
-  return (await getWholeList("/api/v2/broadcasts", {}, options)).items;
+  return (await getWholeList("/api/v2/broadcasts", {}, byId, options)).items;
 }
 
 export function getBroadcast(id: string, options: ApiOptions = {}) {
@@ -1302,8 +1440,14 @@ export function getBroadcast(id: string, options: ApiOptions = {}) {
 /** `GET /api/v2/issues/{key}/messages`, every page: every root message of the issue, oldest
  *  first, each with its replies, as the Conversation reads them. */
 export async function listIssueMessages(issue: string, options: ApiOptions = {}) {
-  return (await getWholeList("/api/v2/issues/{key}/messages", { params: { key: issue } }, options))
-    .items;
+  return (
+    await getWholeList(
+      "/api/v2/issues/{key}/messages",
+      { params: { key: issue } },
+      instantById,
+      options
+    )
+  ).items;
 }
 
 /** One message with its replies and its deliveries. */
@@ -1332,7 +1476,12 @@ export function deleteMessage(id: string, options: ApiOptions = {}) {
  *  message replaced, newest first, each with the actor that replaced it and the time, beside the
  *  deletion mark. */
 export function getMessageHistory(id: string, options: ApiOptions = {}) {
-  return getWholeList("/api/v2/messages/{id}/corrections", { params: { id } }, options);
+  return getWholeList(
+    "/api/v2/messages/{id}/corrections",
+    { params: { id } },
+    { how: "instant", key: ({ id }) => String(id) },
+    options
+  );
 }
 
 /** `GET /api/v2/messages/{id}?include=blocks`: the message with its blocks in body order, each
@@ -1431,7 +1580,12 @@ async function marksOf(
   kind: MarkV2["kind"],
   options: ApiOptions
 ): Promise<Readonly<Record<string, MarkV2>>> {
-  const marks = await getWholeList("/api/v2/me/marks", { query: { kind } }, options);
+  const marks = await getWholeList(
+    "/api/v2/me/marks",
+    { query: { kind } },
+    { how: "by key", key: ({ id, kind }) => `${kind}:${id}` },
+    options
+  );
   return Object.fromEntries(marks.items.map((mark) => [mark.id, mark]));
 }
 
@@ -1615,7 +1769,12 @@ export function putProjectDefaultAssignee(
  *  so none is left out. */
 export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
   return (
-    await getWholeList("/api/v2/projects", { query: { include: ["default_assignee"] } }, options)
+    await getWholeList(
+      "/api/v2/projects",
+      { query: { include: ["default_assignee"] } },
+      { how: "by key", key: ({ key }) => key },
+      options
+    )
   ).items;
 }
 

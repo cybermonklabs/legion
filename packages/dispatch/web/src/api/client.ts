@@ -1,6 +1,8 @@
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  DISPATCH_AS_OF_HEADER,
   DISPATCH_LOGIN_HEADER,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -11,6 +13,7 @@ import {
   type IdempotencyLandedCode,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  parseAsOfAbsent,
   REFERENCE_TARGETS_MAX,
   retryNoRoute,
   type Sleep,
@@ -33,7 +36,6 @@ import {
   routeUrl,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
-
 import type {
   AgentMarkV2Input,
   AnswerAskStateInput,
@@ -62,6 +64,18 @@ import type {
   StatusChangeEntry,
   TargetCandidate,
 } from "./types";
+import {
+  type ItemOf,
+  ListChangedError,
+  type ListPattern,
+  type PageAt,
+  type PageRead,
+  readWhole,
+  refusesAsOf,
+  type WholeListHow,
+  type WholeListReadAs,
+  type WholePage,
+} from "./whole-list";
 
 export type FetchImplementation = (
   input: RequestInfo | URL,
@@ -87,30 +101,15 @@ export interface UploadProgress {
   readonly total: number;
 }
 
-/** The page of a list route, as `readWholeList` reads each one: its rows, how many the route holds
- *  in all (`null` on the one route that counts none), and the limit the page was answered under. */
-interface ListPage<T> {
-  readonly items: readonly T[] | null;
-  readonly limit: number;
-  readonly total: number | null;
-}
-
-/** Every GET route whose answer is a page of a list: `{items, total, limit, offset}`, with what
- *  stands beside them. */
-type ListPattern = {
-  [P in PathsOf<"get">]: Json200<Op<P, "get">> extends { items: unknown; limit: number }
-    ? P
-    : never;
-}[PathsOf<"get">];
-
-/** One row of a list route's page. */
-type ItemOf<P extends ListPattern> =
-  Json200<Op<P, "get">> extends { items: readonly (infer T)[] | null } ? T : never;
-
 /** A list route's answer read whole: the first page's members with every row of every page. */
 export type WholeList<P extends ListPattern> = Omit<Json200<Op<P, "get">>, "items"> & {
   readonly items: ItemOf<P>[];
 };
+
+/** The key of a row that carries its own `id`, as a read that keeps each row once by key takes
+ *  it (`by key`, `instant`): the most common key a list has. */
+const byId = { how: "by key", key: ({ id }: { readonly id: string }) => id } as const;
+const instantById = { how: "instant", key: ({ id }: { readonly id: string }) => id } as const;
 
 /** The largest body a write the page lets finish as it goes (`keepalive`) may carry: the browser
  *  caps every such request's body together at 64 KiB. */
@@ -574,10 +573,11 @@ export function isAgentListRefilling(error: unknown): boolean {
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, an unconfigured credential broker or delivery timeline, a stored document outside
 // Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
-// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
-// document holding content this build cannot read yet) is worth a couple of automatic attempts
-// before surfacing a Retry affordance to the user.
+// bound, a GitHub read of a repository without the App installed, or a whole list that changed
+// under its read in each of the reads it makes (`ListChangedError`, which has read the list
+// again already) is definitive or too costly to send again at once; any other failure (dropped
+// connection, a read past its deadline, 5xx, a document holding content this build cannot read
+// yet) is worth a couple of automatic attempts before surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -588,7 +588,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
-    !isGitHubTokenUnavailable(error)
+    !isGitHubTokenUnavailable(error) &&
+    !(error instanceof ListChangedError)
   );
 }
 
@@ -1142,38 +1143,52 @@ export class DispatchApiClient {
   }
 
   /**
-   * Every row of a list route, read a page at a time: each page asks for no `limit`, so it is the
-   * route's own default (50 for most lists), and the next one starts where the rows read so far
-   * end (`offset`), until the rows read are the `total` the route counts or a page comes back
-   * short of its limit - which is also how a route that counts no total ends (the global event
-   * log, and the caller's dismissed threads). Answers the first page's members beside the rows -
-   * its counts, and the `as_of` it was read at, which no later page's rows can be older than -
-   * with every page's rows in the route's own order.
+   * Every row of a list route, read a page at a time as `how` says (`WholeListReadAs`, read by
+   * `readWhole` in `whole-list.ts`): each page asks for no `limit`, so it is the route's own
+   * default (50 for most lists), and the next one starts where the rows read so far end
+   * (`offset`), until the rows read are the `total` the route counts or a page comes back short
+   * of its limit - which is also how a route that counts no total ends (the global event log, and
+   * the caller's dismissed threads). A list that can change while it is read is read at one
+   * instant (`instant`, from the `Dispatch-As-Of` its first page's answer names) or by key
+   * (`by key`), and the agents list by position (`after`). Answers the first page's members
+   * beside the rows - its counts, and the `as_of` it was read at, which no later page's rows can
+   * be older than - with every page's rows in the route's own order.
    */
   private async readWholeList<P extends ListPattern>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
-    query?: Omit<QueryParams<Op<P, "get">>, "limit" | "offset">,
-    init: RequestInit = {}
+    how: WholeListReadAs<P>,
+    query?: Omit<QueryParams<Op<P, "get">>, "limit" | "offset">
   ): Promise<WholeList<P>> {
-    const items: ItemOf<P>[] = [];
-    let first: Json200<Op<P, "get">> | undefined;
-    for (;;) {
-      const offset = items.length === 0 ? {} : { offset: items.length };
-      const page = await this.read(
-        pattern,
-        params,
-        { ...(query as object | undefined), ...offset } as QueryParams<Op<P, "get">>,
-        init
-      );
-      first ??= page;
-      const { items: rows, limit, total } = page as ListPage<ItemOf<P>>;
-      items.push(...(rows ?? []));
-      const short = rows === null || rows.length === 0 || rows.length < limit;
-      if (short || (total !== null && items.length >= total)) {
-        return { ...(first as object), items } as WholeList<P>;
+    type Row = ItemOf<P>;
+    const readPage = async (at: PageAt): Promise<PageRead<WholePage<Row>>> => {
+      try {
+        return await this.exchange(
+          routeUrl(pattern, params, { ...(query as object | undefined), ...at }),
+          {},
+          undefined,
+          async (response) => ({
+            absent: parseAsOfAbsent(response.headers.get(DISPATCH_AS_OF_ABSENT_HEADER)),
+            asOf: response.headers.get(DISPATCH_AS_OF_HEADER),
+            page: (await response.json()) as WholePage<Row>,
+          })
+        );
+      } catch (error) {
+        if (
+          at.as_of !== undefined &&
+          error instanceof ApiError &&
+          refusesAsOf(error.status, error.code)
+        ) {
+          return { refusedAtACut: true };
+        }
+        throw error;
       }
-    }
+    };
+    const { first, items } = await readWhole<Row, WholePage<Row>>(
+      readPage,
+      how as WholeListHow<Row>
+    );
+    return { ...(first as object), items } as WholeList<P>;
   }
 
   private async post<P extends PathsOf<"post">>(
@@ -1212,7 +1227,9 @@ export class DispatchApiClient {
   }
 
   async listProjects() {
-    return (await this.readWholeList("/api/v2/projects", {})).items;
+    return (
+      await this.readWholeList("/api/v2/projects", {}, { how: "by key", key: ({ key }) => key })
+    ).items;
   }
 
   /** Answers `CreatedProject`: the project as created, with the default assignee the create
@@ -1226,8 +1243,14 @@ export class DispatchApiClient {
    *  default_assignee`): each one names somebody, so none is left out. Needs the `person`
    *  scope. */
   async listProjectDefaultAssignees() {
-    return (await this.readWholeList("/api/v2/projects", {}, { include: ["default_assignee"] }))
-      .items;
+    return (
+      await this.readWholeList(
+        "/api/v2/projects",
+        {},
+        { how: "by key", key: ({ key }) => key },
+        { include: ["default_assignee"] }
+      )
+    ).items;
   }
 
   /** Moves the person a project's unowned work lands on, and the person a question on an issue
@@ -1274,7 +1297,11 @@ export class DispatchApiClient {
    *  none: having none is the common answer, not a failure. */
   async listProjectArchitectureSources(project: string) {
     return (
-      await this.readWholeList("/api/v2/projects/{key}/architecture-sources", { key: project })
+      await this.readWholeList(
+        "/api/v2/projects/{key}/architecture-sources",
+        { key: project },
+        { how: "by key", key: ({ repo }) => repo }
+      )
     ).items;
   }
 
@@ -1325,7 +1352,7 @@ export class DispatchApiClient {
   }
 
   async listAgentTokens() {
-    return (await this.readWholeList("/api/v2/me/agent-tokens", {})).items;
+    return (await this.readWholeList("/api/v2/me/agent-tokens", {}, byId)).items;
   }
 
   createAgentToken(input: Body<"/api/v2/me/agent-tokens", "post">, bounds: WriteBounds) {
@@ -1349,13 +1376,22 @@ export class DispatchApiClient {
 
   /** Everyone who has signed in, sorted by email: the assignee picker's options. */
   async listUsers() {
-    return (await this.readWholeList("/api/v2/users", {})).items;
+    return (
+      await this.readWholeList("/api/v2/users", {}, { how: "by key", key: ({ login }) => login })
+    ).items;
   }
 
   /** The issue list's rows, every page of them (`GET /api/v2/issues`): `project`, repeatable,
    *  keeps those projects' issues, and with none every project's. */
   async listIssues(query: Omit<Query<"/api/v2/issues", "get">, "limit" | "offset"> = {}) {
-    return (await this.readWholeList("/api/v2/issues", {}, query)).items;
+    return (
+      await this.readWholeList(
+        "/api/v2/issues",
+        {},
+        { how: "instant", key: ({ key }) => key },
+        query
+      )
+    ).items;
   }
 
   /** `GET /api/v2/search-results`. `kind` names the kinds to rank, count and page, one `kind=`
@@ -1458,7 +1494,11 @@ export class DispatchApiClient {
    *  newest first, each with where its commit stands as the server judged it against the
    *  repository. */
   getIssueResults(key: string) {
-    return this.readWholeList("/api/v2/issues/{key}/checks", { key });
+    return this.readWholeList(
+      "/api/v2/issues/{key}/checks",
+      { key },
+      { how: "by key", key: ({ ref }) => ref }
+    );
   }
 
   /** `GET /api/v2/issues/{key}/coverage`: what each requirement of the issue's spec lacks. The
@@ -1474,11 +1514,10 @@ export class DispatchApiClient {
    *  priority belongs to no project, so this reads the whole deployment; `projects` counts only
    *  the work of those projects. */
   listPriorities(projects: readonly string[] = []) {
-    return this.readWholeList(
-      "/api/v2/priorities",
-      {},
-      { include: ["fault_issues"], ...(projects.length ? { project: [...projects] } : {}) }
-    );
+    return this.readWholeList("/api/v2/priorities", {}, byId, {
+      include: ["fault_issues"],
+      ...(projects.length ? { project: [...projects] } : {}),
+    });
   }
 
   /** The two fault counts alone (`GET /api/v2/priorities?limit=0`): the work under no priority
@@ -1507,7 +1546,13 @@ export class DispatchApiClient {
    *  `advances` relation an issue asserted or retracted on it, with the actor who stated it and
    *  when. A priority that was deleted still answers its history, the delete its newest act. */
   async getPriorityHistory(id: string) {
-    return (await this.readWholeList("/api/v2/priorities/{id}/acts", { id })).items;
+    return (
+      await this.readWholeList(
+        "/api/v2/priorities/{id}/acts",
+        { id },
+        { how: "by key", key: actKey }
+      )
+    ).items;
   }
 
   /** Every open ask the viewer can see, as the Inbox lists them (`GET /api/v2/asks`, every page):
@@ -1515,11 +1560,10 @@ export class DispatchApiClient {
    *  narrowing them to one project's. The route answers the thread only as `include` asks for
    *  it, so this read names the row it makes present (`InboxRow`). */
   async getInbox(project?: string): Promise<InboxRow[]> {
-    const asks = await this.readWholeList(
-      "/api/v2/asks",
-      {},
-      { include: ["thread", "mark"], ...(project === undefined ? {} : { project: [project] }) }
-    );
+    const asks = await this.readWholeList("/api/v2/asks", {}, byId, {
+      include: ["thread", "mark"],
+      ...(project === undefined ? {} : { project: [project] }),
+    });
     return asks.items as InboxRow[];
   }
 
@@ -1545,7 +1589,15 @@ export class DispatchApiClient {
   }
 
   async listAgents() {
-    return (await this.readWholeList("/api/v2/agents", {})).items;
+    const { items } = await this.readWholeList(
+      "/api/v2/agents",
+      {},
+      {
+        how: "after",
+        id: ({ session_id }) => session_id,
+      }
+    );
+    return items.sort(newestHeartbeatFirst);
   }
 
   /** `GET /api/v2/known-sessions`: which of `sessions` Dispatch holds any record of - listed in
@@ -1556,7 +1608,14 @@ export class DispatchApiClient {
    *  `known-sessions.ts` batches a page's ids into one, which the route's first page holds
    *  whole. */
   async getKnownSessions(sessions: readonly string[]) {
-    return (await this.readWholeList("/api/v2/known-sessions", {}, { id: [...sessions] })).items;
+    return (
+      await this.readWholeList(
+        "/api/v2/known-sessions",
+        {},
+        { how: "fixed" },
+        { id: [...sessions] }
+      )
+    ).items;
   }
 
   createAsk(key: string, input: Body<"/api/v2/issues/{key}/asks", "post">, bounds: WriteBounds) {
@@ -1566,7 +1625,8 @@ export class DispatchApiClient {
   /** `GET /api/v2/issues/{key}/asks`, every page: the issue's asks with their newest reply and
    *  no thread, for a reader that renders the ask itself. */
   async listIssueAsks(key: string, state: "all" | "open" | "answered" = "all") {
-    return (await this.readWholeList("/api/v2/issues/{key}/asks", { key }, { state })).items;
+    return (await this.readWholeList("/api/v2/issues/{key}/asks", { key }, instantById, { state }))
+      .items;
   }
 
   /** The same rows carrying each ask's thread (`include=thread`), so only a reader that draws the
@@ -1576,11 +1636,10 @@ export class DispatchApiClient {
     key: string,
     state: "all" | "open" | "answered" = "all"
   ): Promise<AskWithThread[]> {
-    const asks = await this.readWholeList(
-      "/api/v2/issues/{key}/asks",
-      { key },
-      { include: ["thread"], state }
-    );
+    const asks = await this.readWholeList("/api/v2/issues/{key}/asks", { key }, instantById, {
+      include: ["thread"],
+      state,
+    });
     return asks.items as AskWithThread[];
   }
 
@@ -1646,7 +1705,12 @@ export class DispatchApiClient {
   /** Every row `listMyThreads` answers under `query`, every page of them, as of the first page's
    *  `as_of`. */
   listEveryMyThread(query: Omit<Query<"/api/v2/me/threads", "get">, "limit" | "offset">) {
-    return this.readWholeList("/api/v2/me/threads", {}, query);
+    return this.readWholeList(
+      "/api/v2/me/threads",
+      {},
+      { how: "by key", key: ({ thread_id }) => thread_id },
+      query
+    );
   }
 
   /** Moves the signed-in person's read mark on one thread forward to `readThrough` (RFC 3339,
@@ -1668,6 +1732,7 @@ export class DispatchApiClient {
       await this.readWholeList(
         "/api/v2/issues/{key}/comments",
         { key },
+        instantById,
         artifact === undefined ? {} : { artifact }
       )
     ).items;
@@ -1767,7 +1832,11 @@ export class DispatchApiClient {
    *  to it, each with its replies. */
   async listAgentMessages(sessionID: string) {
     return (
-      await this.readWholeList("/api/v2/agents/{session_id}/messages", { session_id: sessionID })
+      await this.readWholeList(
+        "/api/v2/agents/{session_id}/messages",
+        { session_id: sessionID },
+        byId
+      )
     ).items;
   }
 
@@ -1777,7 +1846,7 @@ export class DispatchApiClient {
   }
 
   async listBroadcasts() {
-    return (await this.readWholeList("/api/v2/broadcasts", {})).items;
+    return (await this.readWholeList("/api/v2/broadcasts", {}, byId)).items;
   }
 
   getBroadcast(id: string) {
@@ -1797,7 +1866,7 @@ export class DispatchApiClient {
   /** `GET /api/v2/issues/{key}/messages`, every page: every root message of the issue, oldest
    *  first, each with its deliveries and its replies. */
   async listIssueMessages(key: string) {
-    return (await this.readWholeList("/api/v2/issues/{key}/messages", { key })).items;
+    return (await this.readWholeList("/api/v2/issues/{key}/messages", { key }, instantById)).items;
   }
 
   /** `GET /api/v2/issues/{key}/message-threads`: one page of the issue's message threads, the
@@ -1815,7 +1884,7 @@ export class DispatchApiClient {
   /** `GET /api/v2/issues/{key}/handoffs`, every page: every phase handoff of the issue, newest
    *  first, without its body. */
   async listHandoffs(key: string) {
-    return (await this.readWholeList("/api/v2/issues/{key}/handoffs", { key })).items;
+    return (await this.readWholeList("/api/v2/issues/{key}/handoffs", { key }, byId)).items;
   }
 
   /** `GET /api/v2/issues/{key}/step-tasks`, every page: the tasks of the issue's workflow, one
@@ -1824,7 +1893,13 @@ export class DispatchApiClient {
    *  the runs of its steps Legion recorded, in the order they ran. An issue Legion never ran and
    *  no plan names answers no task. */
   async listSteps(key: string) {
-    return (await this.readWholeList("/api/v2/issues/{key}/step-tasks", { key })).items;
+    return (
+      await this.readWholeList(
+        "/api/v2/issues/{key}/step-tasks",
+        { key },
+        { how: "by key", key: ({ task }) => task }
+      )
+    ).items;
   }
 
   /** `GET /api/v2/handoffs/{id}`: one handoff with the body its session wrote. */
@@ -1846,7 +1921,7 @@ export class DispatchApiClient {
   /** An issue's documents, every page, each row with its newest version's time and size and its
    *  count of versions (`latest_version_at`, `latest_version_size`, `version_count`). */
   async listArtifacts(key: string) {
-    return (await this.readWholeList("/api/v2/issues/{key}/artifacts", { key })).items;
+    return (await this.readWholeList("/api/v2/issues/{key}/artifacts", { key }, instantById)).items;
   }
 
   /** A project's documents, every page, each row as `listArtifacts` reads one: `unlinked` keeps
@@ -1856,6 +1931,7 @@ export class DispatchApiClient {
       await this.readWholeList(
         "/api/v2/projects/{key}/artifacts",
         { key },
+        instantById,
         unlinked === true ? { issue: "none" } : {}
       )
     ).items;
@@ -1896,7 +1972,8 @@ export class DispatchApiClient {
   /** Every version of a document (`GET /api/v2/artifacts/{id}/versions`, every page): a
    *  document's own read carries only its `latest_version`. */
   async listArtifactVersions(id: string) {
-    return (await this.readWholeList("/api/v2/artifacts/{id}/versions", { id })).items;
+    return (await this.readWholeList("/api/v2/artifacts/{id}/versions", { id }, { how: "fixed" }))
+      .items;
   }
 
   /** The document of a project that `slug` names, linked to no issue (`issue=none`). The route
@@ -1929,9 +2006,11 @@ export class DispatchApiClient {
    *  conversation, newest first (the route lists them oldest first). It needs the `person` scope,
    *  as the conversation it belongs to does. */
   async listAgentArtifacts(sessionId: string) {
-    const { items } = await this.readWholeList("/api/v2/agents/{session_id}/artifacts", {
-      session_id: sessionId,
-    });
+    const { items } = await this.readWholeList(
+      "/api/v2/agents/{session_id}/artifacts",
+      { session_id: sessionId },
+      byId
+    );
     return items.reverse();
   }
 
@@ -2019,6 +2098,7 @@ export class DispatchApiClient {
     return this.readWholeList(
       "/api/v2/issues/{key}/decisions",
       { key },
+      { how: "by key", key: ({ block_id }) => block_id },
       { include: ["open_questions"] }
     );
   }
@@ -2070,7 +2150,7 @@ export class DispatchApiClient {
   }
 
   async listArtifactReviews(id: string) {
-    return (await this.readWholeList("/api/v2/artifacts/{id}/reviews", { id })).items;
+    return (await this.readWholeList("/api/v2/artifacts/{id}/reviews", { id }, byId)).items;
   }
 
   createArtifactReview(id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) {
@@ -2078,7 +2158,8 @@ export class DispatchApiClient {
   }
 
   async listArtifactAsks(id: string, state: "all" | "open" | "answered" = "all") {
-    return (await this.readWholeList("/api/v2/artifacts/{id}/asks", { id }, { state })).items;
+    return (await this.readWholeList("/api/v2/artifacts/{id}/asks", { id }, instantById, { state }))
+      .items;
   }
 
   createArtifactAsk(
@@ -2090,7 +2171,7 @@ export class DispatchApiClient {
   }
 
   async listArtifactComments(id: string) {
-    return (await this.readWholeList("/api/v2/artifacts/{id}/comments", { id })).items;
+    return (await this.readWholeList("/api/v2/artifacts/{id}/comments", { id }, instantById)).items;
   }
 
   createArtifactComment(
@@ -2102,7 +2183,13 @@ export class DispatchApiClient {
   }
 
   async getArtifactSubscribers(id: string) {
-    return (await this.readWholeList("/api/v2/artifacts/{id}/subscribers", { id })).items;
+    return (
+      await this.readWholeList(
+        "/api/v2/artifacts/{id}/subscribers",
+        { id },
+        { how: "by key", key: ({ session_id }) => session_id }
+      )
+    ).items;
   }
 
   async unsubscribeArtifactSession(
@@ -2123,14 +2210,27 @@ export class DispatchApiClient {
     key: string,
     query: Omit<Query<"/api/v2/issues/{key}/references", "get">, "limit" | "offset"> = {}
   ) {
-    return this.readWholeList("/api/v2/issues/{key}/references", { key }, query);
+    return this.readWholeList(
+      "/api/v2/issues/{key}/references",
+      { key },
+      { how: "by key", key: ({ node }) => `${node.kind}:${node.id}` },
+      query
+    );
   }
 
   /** Everyone who worked the issue, running or not, every page: people (`kind: "user"`) and
    *  agent sessions (`kind: "session"`) merged with the listener's Legion agent registry -
    *  `legion_registry: "unavailable"` when it did not answer. */
   getIssueCollaborators(key: string) {
-    return this.readWholeList("/api/v2/issues/{key}/collaborators", { key });
+    return this.readWholeList(
+      "/api/v2/issues/{key}/collaborators",
+      { key },
+      {
+        how: "by key",
+        // A person is one row by login and a session one by its id.
+        key: ({ kind, login, session_id }) => `${kind}:${login ?? session_id ?? ""}`,
+      }
+    );
   }
 
   /** What many `dispatch://` references point at, in one read, every page: one member per `ref`
@@ -2141,7 +2241,12 @@ export class DispatchApiClient {
    *  that the server answers `400 CAP_EXCEEDED`. The route's default page is that cap, so a set
    *  within it is one request. */
   getReferenceTargets(refs: readonly string[]) {
-    return this.readWholeList("/api/v2/reference-targets", {}, { ref: [...refs] });
+    return this.readWholeList(
+      "/api/v2/reference-targets",
+      {},
+      { how: "fixed" },
+      { ref: [...refs] }
+    );
   }
 
   /** The edges at a node, every page, with the node beside them; `kind` keeps those of one kind
@@ -2150,6 +2255,7 @@ export class DispatchApiClient {
     return this.readWholeList(
       "/api/v2/references",
       {},
+      { how: "by key", key: edgeKey },
       { to: reference, ...(options.kind === undefined ? {} : { kind: [options.kind] }) }
     );
   }
@@ -2161,7 +2267,17 @@ export class DispatchApiClient {
    *  - artifact, ask, comment or message - and `id` its id. A source whose text belongs to no
    *  document is 404. */
   getReferenceQuestions(kind: ReferenceSourceKind, id: string) {
-    return this.readWholeList("/api/v2/asks", {}, { source: `${kind}:${id}` });
+    return this.readWholeList(
+      "/api/v2/asks",
+      {},
+      {
+        how: "by key",
+        // One row for each question block: an ask that two blocks hold is two rows.
+        key: ({ id, question_block_id }) =>
+          question_block_id === undefined ? id : `${id}:${question_block_id}`,
+      },
+      { source: `${kind}:${id}` }
+    );
   }
 
   /** One deploy-repository run with every job it ran, for the drill-down's job lists. */
@@ -2233,7 +2349,13 @@ export class DispatchApiClient {
   }
 
   async getIssueSubscribers(key: string) {
-    return (await this.readWholeList("/api/v2/issues/{key}/subscribers", { key })).items;
+    return (
+      await this.readWholeList(
+        "/api/v2/issues/{key}/subscribers",
+        { key },
+        { how: "by key", key: ({ session_id }) => session_id }
+      )
+    ).items;
   }
 
   async unsubscribeIssueSession(
@@ -2251,7 +2373,14 @@ export class DispatchApiClient {
   /** The person's marks of every issue they have written one on (`GET /api/v2/me/marks?kind=
    *  issue`, every page), by issue key: the page reads one issue's state by its key. */
   async getMyState(): Promise<Marks> {
-    return marksById(await this.readWholeList("/api/v2/me/marks", {}, { kind: "issue" }));
+    return marksById(
+      await this.readWholeList(
+        "/api/v2/me/marks",
+        {},
+        { how: "by key", key: ({ id, kind }) => `${kind}:${id}` },
+        { kind: "issue" }
+      )
+    );
   }
 
   async putIssueState(key: string, input: IssueMarkV2Input, bounds: WriteBounds) {
@@ -2261,7 +2390,14 @@ export class DispatchApiClient {
   /** The person's marks of every session they have cleared, read, pinned or hold an unread reply
    *  from (`GET /api/v2/me/marks?kind=agent`, every page), by session id. */
   async getMyAgentState(): Promise<Marks> {
-    return marksById(await this.readWholeList("/api/v2/me/marks", {}, { kind: "agent" }));
+    return marksById(
+      await this.readWholeList(
+        "/api/v2/me/marks",
+        {},
+        { how: "by key", key: ({ id, kind }) => `${kind}:${id}` },
+        { kind: "agent" }
+      )
+    );
   }
 
   async putAgentState(sessionID: string, input: AgentMarkV2Input, bounds: WriteBounds) {
@@ -2309,7 +2445,13 @@ export class DispatchApiClient {
    *  no `state`, from an older broker, is pending. */
   async getCredentialPending(): Promise<CredentialPendingRow[] | null> {
     try {
-      return (await this.readWholeList("/api/v2/credential-requests", {})).items;
+      return (
+        await this.readWholeList(
+          "/api/v2/credential-requests",
+          {},
+          { how: "by key", key: ({ record_id }) => record_id }
+        )
+      ).items;
     } catch (error) {
       if (isCredentialFeatureOff(error)) return null;
       throw error;
@@ -2362,7 +2504,13 @@ export class DispatchApiClient {
   /** `GET /api/v2/credential-grants`, every page: every live grant of the viewer's sessions,
    *  automatic or approved, and every grant the viewer approved. */
   async getCredentialGrants() {
-    return (await this.readWholeList("/api/v2/credential-grants", {})).items;
+    return (
+      await this.readWholeList(
+        "/api/v2/credential-grants",
+        {},
+        { how: "by key", key: ({ grant_id }) => grant_id }
+      )
+    ).items;
   }
 
   /** Revoke a grant as the signed-in viewer: its approver, or the person its enrollment acts for,
@@ -2399,7 +2547,13 @@ export class DispatchApiClient {
    *  own machines', their own pods' (`person` set) and every service's, whoever approved it, that
    *  are unexpired or expired with a session still running. */
   async getMachineLogins() {
-    return (await this.readWholeList("/api/v2/machine-logins", {})).items;
+    return (
+      await this.readWholeList(
+        "/api/v2/machine-logins",
+        {},
+        { how: "by key", key: ({ credential_id }) => credential_id }
+      )
+    ).items;
   }
 
   /** Revoke a machine login, expired or not: a service's, one of the viewer's machines', or one
@@ -2413,7 +2567,13 @@ export class DispatchApiClient {
    *  (`agent-secrets login`), one per box key they have not revoked. Dispatch names the viewer,
    *  so nobody reads another person's. */
   async getSignIns() {
-    return (await this.readWholeList("/api/v2/me/signins", {})).items;
+    return (
+      await this.readWholeList(
+        "/api/v2/me/signins",
+        {},
+        { how: "by key", key: ({ signin_id }) => signin_id }
+      )
+    ).items;
   }
 
   /** End one of the viewer's own sign-ins: that machine trades no token for them again and the
@@ -2453,6 +2613,48 @@ const ISSUE_DETAILS = [
 /** The person's marks of one kind, a list's rows, by the id each names. */
 function marksById(marks: { readonly items: readonly MarkV2[] }): Marks {
   return Object.fromEntries(marks.items.map((mark) => [mark.id, mark]));
+}
+
+// The keys of the whole-list reads that keep each row once by its key (`by key`, `instant`), for
+// the lists whose rows carry no `id` of their own to give it.
+
+/** A priority's act, named by everything it states: the history carries no id of an act. */
+function actKey(act: ItemOf<"/api/v2/priorities/{id}/acts">): string {
+  return JSON.stringify([
+    act.at,
+    act.field,
+    act.issue,
+    act.value,
+    act.asserted,
+    act.actor.kind,
+    act.actor.id,
+  ]);
+}
+
+/** An edge of the reference graph: the relation, its direction, the node it reaches and the block
+ *  of that node when it names one, and the event and time that made it. */
+function edgeKey(edge: ItemOf<"/api/v2/references">): string {
+  return JSON.stringify([
+    edge.kind,
+    edge.direction,
+    edge.node.kind,
+    edge.node.id,
+    edge.block?.id ?? null,
+    edge.source_seq,
+    edge.created_at,
+  ]);
+}
+
+/** The order `GET /api/v2/agents` answered before it became a log on the session id, and the one
+ *  every view of the agents draws: the newest heartbeat first, then the session id. The route
+ *  answers by session id alone now, so the list is sorted here from what was read. */
+function newestHeartbeatFirst(
+  left: ItemOf<"/api/v2/agents">,
+  right: ItemOf<"/api/v2/agents">
+): number {
+  if (left.last_seen !== right.last_seen) return right.last_seen - left.last_seen;
+  if (left.session_id === right.session_id) return 0;
+  return left.session_id < right.session_id ? -1 : 1;
 }
 
 /** The refusal a slug read gives for a slug that names no document: what the document's own read
