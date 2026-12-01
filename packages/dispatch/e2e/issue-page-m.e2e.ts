@@ -198,8 +198,8 @@ import { asUser } from "./users";
  * The rows of c-history and of c-people-facts.
  * Most are copies of rows the source rewrote for the new page while it was the only page: the
  * checkpoint's `issue-layout.e2e.ts` row, and the rows of `activity.e2e.ts`, `handoffs.e2e.ts`,
- * `collaborators.e2e.ts`, `asked-of.e2e.ts`, `asked-of-cli.e2e.ts` and `attention.e2e.ts` at
- * `750e2716`, whose files stay as `main` has them for today's page. Each copy signs its reader
+ * `collaborators.e2e.ts`, `asked-of.e2e.ts`, `asked-of-cli.e2e.ts` and `attention.e2e.ts`,
+ * whose files stay as `main` has them for today's page. Each copy signs its reader
  * in with the new page turned on (`reader`, `withIssuePage`) and opens it with `gotoIssue`; an
  * item's own address does not put the focus on its node yet, so a copy that read a
  * node's facts from its address focuses the node's row through the outline (`rowFacts`). The
@@ -566,7 +566,7 @@ test("the conversation is the outline and the history is in the panel", async ({
 });
 
 // ---------------------------------------------------------------------------------------------
-// c-history (2) to (6): `activity.e2e.ts` at `750e2716`.
+// c-history (2) to (6): `activity.e2e.ts`.
 // ---------------------------------------------------------------------------------------------
 
 const activityAgent = {
@@ -930,7 +930,7 @@ test("the history draws an agent's comment longer than one event whole, linked t
 });
 
 // ---------------------------------------------------------------------------------------------
-// c-history (7) to (9): `handoffs.e2e.ts` at `750e2716`.
+// c-history (7) to (9): `handoffs.e2e.ts`.
 // ---------------------------------------------------------------------------------------------
 
 // The session that writes both versions, as `dispatch handoff-write` does: under the agent bearer,
@@ -1142,7 +1142,7 @@ test("the history has one line per recorded handoff version", async ({ browser }
 });
 
 // ---------------------------------------------------------------------------------------------
-// c-history (10) to (15): `attention.e2e.ts` at `750e2716`, with `e2e/history-scroll.ts`.
+// c-history (10) to (15): `attention.e2e.ts`, with `e2e/history-scroll.ts`.
 // ---------------------------------------------------------------------------------------------
 
 const attentionSession = {
@@ -1515,10 +1515,9 @@ const UNDER_COMMENTS = 30;
 const OVER_ENTRIES = 205;
 
 // The log's first page is its newest 200 events, and on a real issue most of them are comments
-// of people, which the outline draws and the history leaves out. Found by a row on copies of real
-// issues: the first page held 0, 12 or 17 entries of the history, which drew them under a Show
-// more that said no number, the older pages unread. The history now reads the log without the
-// events that write a post (`exclude_types`), so a log of thousands of comments is read in one
+// of people, which the outline draws and the history leaves out. The history reads the log
+// without the events that write a post (`exclude_types`), so a log of thousands of comments is
+// read in one
 // request. Here the log read whole holds the person's comments in its first page of 200 and the
 // events of the history's entries in its second: the first view is one read of the log, which
 // answers the issue's creation alone, while the daemon's threads come from the messages read; it
@@ -1647,13 +1646,8 @@ async function seedRunAcrossPage(
 // press made by keyboard hands the focus to a control the page it read added, never one out of
 // the reader's view. One author's newest upload and their uploads made at most a minute before
 // it are one entry (`history-model.ts`), so a run whose uploads straddle the log's 200-event page
-// is extended by the older page. Found by the tester on a running build of e3bf280f with a copy
-// of a large real issue, when a run listed its files oldest first and was keyed by its oldest
-// upload read so far: a reader on a file of such a run saw it move 572 px down when the older
-// page landed (the entry's key went from uploads:4736 to uploads:4709), where an event line in
-// the same place stayed put; and the press by keyboard put the focus on that run's author link
-// 752 px above Details' view (6,624 px on the next press). A run now lists its files newest first
-// and keeps its key as the older page extends it. The run stands at the foot of the log's first
+// is extended by the older page. A run lists its files newest first and keeps its key as the
+// older page extends it. The run stands at the foot of the log's first
 // page (`seedRunAcrossPage`), so the reader first draws that page's entries down to it, pressing
 // Show more while it draws the next ones at once; those presses are dispatched to the control, so
 // they move neither the focus nor Details, and the reader comes to the run by a scroll of their
@@ -1765,11 +1759,8 @@ test("loading older keeps the reader's place on an upload run the older page ext
 // view, where a press of Enter would follow a link the reader cannot see. Here a status move
 // stands between the run and Show more, so the older page's files of the run land above that
 // line and push every control below it down by their height: the first entry the press
-// draws, the next status move between the uploads, is pushed down under Details' foot. Found by the
-// tester on a running build of 864163bf with a copy of a large real issue: after the press by
-// keyboard the focus was on a turn's time link at 1,425 px, the view ending at 900, with 13 files
-// of a run (572 px) added above the entry between that run and the control; the next page's Retry
-// did the same. The run and the status move stand at the foot of the log's first page
+// draws, the next status move between the uploads, is pushed down under Details' foot. The run
+// and the status move stand at the foot of the log's first page
 // (`seedRunAcrossPage`), so the reader first draws that page's entries down to them, by presses
 // dispatched to Show more while it draws the next ones at once, which move neither the focus nor
 // Details.
@@ -1921,11 +1912,8 @@ const TURN_PARAGRAPH = "the agents read the history and wrote what they found ".
 // a control of that entry the reader can see, its time at its head, where the control stood,
 // and not its Reply a thousand pixels below at its foot. The place keeper records the reader's
 // place at each focus that moves into the history, so it holds the entry the hand-on puts the
-// focus in as the turns under it are drawn. Found by the tester on a running build of f589637b
-// with a copy of a large real issue, when turns were still cut as they came near the screen: a
-// press made as the focus reached the control left the focus on a turn's time link 212 px above
-// Details' view at 1440 px (two runs of four), 224 px above at 768 px and 280 px above at 390
-// px. Every turn is drawn whole now, and Enter is still pressed as the focus reaches the control.
+// focus in as the turns under it are drawn. Every turn is drawn whole, and Enter is pressed as
+// the focus reaches the control.
 test("Show more pressed as the focus reaches it hands the focus to the first long turn it draws, in view", async ({
   browser,
 }) => {
@@ -2056,11 +2044,8 @@ async function showMoreAtViewFoot(
 // earlier day, so the line that names that day stands above the first of them, where the control
 // stood. Tab reaches the control from the entries above it and Enter presses it, up to the last
 // press. A Tab leaves the control anywhere from the middle of Details' view to its foot, so before
-// that press the reader's own scroll puts it at the foot, where the tester's Tab had left it: the
-// first entry the press draws then stands under the day's line, below the view. Found by the
-// tester on a running build of 82e96bda with a copy of a large real issue, at 1440 by 900 after
-// four presses: the press of "Show more (14 left)" left the focus on the first added entry's link,
-// its top at 849 px in a view that ended at 847, wholly below it.
+// that press the reader's own scroll puts it at the foot: the first entry the press draws then
+// stands under the day's line, below the view.
 // SLOW(>=2s): 53 notes written and 14 entries dated a day back, and at each of two widths one load
 // of the history, read down by Tab and Enter.
 test("a keyboard press of the history's last Show more leaves the focus in view", async ({
@@ -2249,9 +2234,7 @@ async function seedApprovalUnderFirstPage(): Promise<{ cited: string; key: strin
 // brought into Details' view by the least scroll (`IssueHistory.tsx`'s `handTo`). That control
 // can be a reference in the entry's line, drawn by its address until the names of the references
 // are read, then by its target's name, which can wrap over several lines and so grow the link
-// after the hand-on. Found by the tester on a running build of 9bcd9f18 with a copy of a large
-// real issue: about 120 ms after the press the focused link grew from 15 px to 51 px, and its
-// foot stood 35 px below Details' view at 1440 px, 9 px at 390. Here the names are read late, as
+// after the hand-on. Here the names are read late, as
 // a slow answer is: the batched read of the references' names, and the cited issue's summary,
 // which names a reference to an issue, are held back until the press has landed and the focus is
 // read. The reader's own scroll puts Show more at the foot of Details' view before the press, so
@@ -2728,7 +2711,7 @@ test("a history turn carries the marks of a post its author corrected", async ({
 });
 
 // ---------------------------------------------------------------------------------------------
-// c-people-facts (1) and (2): `collaborators.e2e.ts` at `750e2716`.
+// c-people-facts (1) and (2): `collaborators.e2e.ts`.
 // ---------------------------------------------------------------------------------------------
 
 // An issue's agents stay reachable from its page once they stop: Details
@@ -2932,7 +2915,7 @@ test("the panel says so when Legion's record of the issue cannot be read", async
 });
 
 // ---------------------------------------------------------------------------------------------
-// c-people-facts (3) and (4): `asked-of.e2e.ts` and `asked-of-cli.e2e.ts` at `750e2716`.
+// c-people-facts (3) and (4): `asked-of.e2e.ts` and `asked-of-cli.e2e.ts`.
 // ---------------------------------------------------------------------------------------------
 
 /** The session that asks these questions: an agent of the team, live, so the Agents page has a
@@ -3943,10 +3926,7 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
 // brings the control's row into its view, then focuses it. A row above it that reads what it
 // shows once Details opens - Blocked by, which reads the titles of the issues it names - grows
 // when that read lands, after the focus, and pushes the focused control down out of Details'
-// view, where the reader cannot see the focus. Found by the tester on a running build of 7c09739d
-// with a copy of a large real issue whose Blocked by names five issues: `t o` and three loads of
-// `/collaborators` each left the focused Collaborators control at 1,135 px, under Details' view
-// (53 to 900 px) at 1440 px, once the five titles landed and the row grew from 181 px to 481 px.
+// view, where the reader cannot see the focus.
 // Here the titles' read is held back until the focus has landed, as a slow answer is, so it lands after the focus.
 test("t o and a load of /collaborators keep the focused Collaborators control in Details' view when a row above it grows", async ({
   browser,
@@ -4206,9 +4186,8 @@ async function grows(
 // keeps a node in the part of Blocked by left in view, which a growth below that node does not
 // move, so it puts nothing back; the hold of the place `t o` landed the focus at had ended at the
 // wheel, and every row under Blocked by went down by the growth, the focused control with them.
-// Found on a running build with a copy of a large real issue: the control went from 635 to 935 px
-// in a view of 53 to 900 at 1440 px, and the same at 768. The hold now lasts while the focus
-// stays on the control, and takes the place where the reader's scroll left it.
+// The hold now lasts while the focus stays on the control, and takes the place where the
+// reader's scroll left it.
 test("t o, then a wheel that leaves Blocked by partly in view above the focused control: the control stays where the wheel left it as Blocked by grows", async ({
   browser,
 }) => {
@@ -4256,10 +4235,8 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
 
 // After `t o` the reader presses Shift, a key that leaves the focus on the control and scrolls
 // nothing, and Blocked by, in view above the control, grows as the titles land. The hold had
-// ended at the key, and the growth pushed the focused control down out of Details' view. Found on
-// a running build with a copy of a large real issue: the control went from 835 to 1,135 px in a
-// view of 53 to 900 at 1440 px, and the same at 768 and 390. The hold now lasts while the focus
-// stays on the control.
+// ended at the key, and the growth pushed the focused control down out of Details' view. The
+// hold now lasts while the focus stays on the control.
 test("t o, then Shift: the focused Collaborators control stays where it landed as Blocked by grows above it", async ({
   browser,
 }) => {
@@ -4297,8 +4274,8 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
 // At 390 px the reader's wheel after `t o` takes Blocked by wholly above Details' view. Its
 // growth as the titles land is then above every row in view, and the browser's own scroll
 // anchoring keeps those rows where they are, while the hold, which keeps the control's place
-// from where the wheel left it, finds nothing to put back. Found on a running build at 390 px,
-// where nothing moved; the row holds that case, which the hold that ended at the wheel kept too.
+// from where the wheel left it, finds nothing to put back. The row holds that case, which the
+// hold that ended at the wheel kept too.
 test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' view: no row in view moves as Blocked by grows", async ({
   browser,
 }) => {
@@ -4646,9 +4623,7 @@ async function keyAfterReadingDown(
 // the view, where the hold of the landed place found it wholly outside the view and kept nothing.
 // The hold now brings the focused control into the view as the focus lands. At 390 px Details is
 // a sheet whose dialog masks the page's keys, so there the reader closes it with Escape before the
-// key, and `t o` opens it again (`readyForPageKey`). Found by the tester on a running build with a
-// copy of a large real issue, Details' box scrolled to 43,854 px: the control 151 px above
-// Details' view at 1440 px and 435 px above it at 390, in two runs of two.
+// key, and `t o` opens it again (`readyForPageKey`).
 test("t o after the history is read down by Show more leaves the focused Collaborators control wholly in Details' view, though its open list makes its row taller than the view", async ({
   browser,
 }) => {
@@ -4707,10 +4682,7 @@ test("t o after the history is read down by Show more leaves the focused Collabo
 // still the loading line, and Details cannot yet scroll it to the top: the landing must still
 // leave the heading at the top of Details' view once the list is drawn. The log's answer is
 // held for 1.5 s, which a cold load over a slow link gives, and the window is short, so what
-// Details draws above the history is taller than its view. Found by the tester on a running
-// build of 3bd86200 with a copy of a large real issue: a load of /activity, and `t v` from a
-// load with Details shut, left the heading at 828 of 900 px, under every property, with one
-// entry's top in view and Details scrolled to the end of what it then held.
+// Details draws above the history is taller than its view.
 test("/activity read cold opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
@@ -4746,12 +4718,8 @@ test("/activity read cold opens Details with the history's heading at the top of
 // holds, its list still the loading line, and the landing brings the heading to the top of
 // Details' view once the list is drawn, as a load of `/activity` does. The hold of the place a
 // key lands the focus at (`details-more.tsx`) took the history's top as the focus found it, at
-// the end of Details, and put it back there when the list drew, undoing the landing. Found by
-// the tester on a running build of 52f5803d with a copy of a large real issue: `t v` left the
-// heading at 860 of 900 px at 1440 px, 984 of 1,024 at 768 and 804 of 844 at 390, in every run;
-// a frame trace shows the heading reach 53 px as the list drew and go back to 860 px a frame
-// later. Round 3 found the same place for `t v` and a load of `/activity`; this row holds the
-// key, as the row above holds the load.
+// the end of Details, and put it back there when the list drew, undoing the landing. This row
+// holds the key, as the row above holds the load.
 test("t v from a load with Details shut opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
@@ -4809,8 +4777,7 @@ test("t v from a load with Details shut opens Details with the history's heading
 // from the next by the address alone, the same for every following of `/activity`, so `t v` put
 // the focus on the history and left its heading far above the view. At 390 px Details is a sheet
 // whose dialog masks the page's keys, so there the reader closes it with Escape before the key
-// (`readyForPageKey`). Found by the tester on a running build with a copy of a large real issue:
-// the heading 39,585 px above Details' view at 1440 px and 121 px above it at 390.
+// (`readyForPageKey`).
 test("t v after the history is read down by Show more brings the history's heading to the top of Details' view", async ({
   browser,
 }) => {
@@ -4910,9 +4877,7 @@ test("t v at 390 px with the history's log read leaves its heading at the top of
 // The address of an agents' turn opens Details with that turn marked
 // and on screen. Every turn is drawn whole, so a long one is taller than
 // Details' view: its head - the author and the time that is its address - must be what the
-// reader lands on, never cut above the view. Found by the tester on a running build of
-// 3bd86200 with a copy of a large real issue: a turn of 338 words, 1,083 px tall, landed
-// centred, its top at -65 px, its author and time out of view.
+// reader lands on, never cut above the view.
 test("the address of a long agents' turn lands on its head", async ({ browser }) => {
   await phase(
     browser,
@@ -4956,11 +4921,8 @@ test("the address of a long agents' turn lands on its head", async ({ browser })
 // the middle of its view, the turn above it drawn whole. A change of that turn's height after the
 // landing's scroll - its words finishing their drawing, as a cut to six lines once did - moves
 // the reply and leaves the top of the thread's entry where it was; the history's anchor kept
-// that entry's top, so the reply went up by the change, out of Details' view. Found by the
-// tester on a running build with a copy of a large real issue, when the turn was still cut: at
-// 1440 px 3 of 12 reply addresses showed none of the reply, up to 2,820 px above the view, and 8
-// left its head above it; at 390 px too. The anchor now keeps the landed turn's own place inside
-// its entry (`ViewportAnchor.tsx`'s `keepRow`).
+// that entry's top, so the reply went up by the change, out of Details' view. The anchor now
+// keeps the landed turn's own place inside its entry (`ViewportAnchor.tsx`'s `keepRow`).
 test("the address of a short reply under a long agents' turn keeps the reply in Details' view, the turn above it drawn whole", async ({
   browser,
 }) => {
@@ -5034,9 +4996,7 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
 // Each turn of the history is drawn whole, and a node's words keep a wide block - a table of
 // many columns, a long line of code - scrolling sideways inside itself (`styles.css`, the rule on
 // `[data-node-words] .dispatch-markdown table` and `pre`), so Details' own box never scrolls
-// sideways. Found by the tester on a running build with a copy of a large real issue: an agent's
-// turn holding a table 565 px wide made Details' box 605 px wide in a box of 368 px at 1440 px
-// and of 389 px at 390 px, so the whole of Details, its headings included, moved sideways.
+// sideways.
 test("a wide table or a long line of code in a history turn scrolls inside itself, and Details never scrolls sideways", async ({
   browser,
 }) => {
@@ -5511,9 +5471,7 @@ test("at 1440 px Tab from a row passes through the box at the foot into its fact
 // Decision 573: a person's reply from the box to a turn of an agent's comment tied to no text, a
 // thread the history holds, takes that thread out of the history (`agents-only.ts`), so the reply
 // lands in the outline: its row under the comment it answers, focused and on screen. The history
-// no longer draws the thread, and the focus never falls to the page's body. Found by the tester
-// on a running build of 8e624e35, where the writer sent that landing to the history, which never
-// drew it, and the focus fell to the body at 1440 px by keyboard and at 390 px by pointer.
+// no longer draws the thread, and the focus never falls to the page's body.
 // SLOW(>=2s): an issue with three entries written, a sign-in, one load of the issue and one reply.
 test("a reply sent by keyboard from the box to an agent's comment in the history lands in the outline under it, focused and on screen", async ({
   browser,
@@ -5668,8 +5626,6 @@ const LONG_OPENER_TASK_LINES = [
 // opening line alone; one that serves fewer holds the opening line and the start of its first
 // sentence. Neither may name its row by that excerpt: each row names its task by the task's own
 // first line, as the outline names a row, and draws no markup of its block.
-// Found by the tester on a running build of 621ddcba with a copy of INFRA-3570: its statement
-// spec#b-w-tasks drew `:::plan_task{#p-tasks serves="R1.` and `A and` for two of its rows.
 // SLOW(>=2s): a spec of 41 statements and a plan of two tasks written, the plan's index waited for,
 // and one load of the issue with the list opened.
 test("what references the focused row names a task whose block opens with long attributes by the task's first line", async ({
@@ -6398,13 +6354,11 @@ async function afterOpener(
   return { context, page };
 }
 
-// The tester's case. After `t o` the reader turns the wheel until the history's newest entry
+// After `t o` the reader turns the wheel until the history's newest entry
 // stands at 500 px, and rests the pointer 12 px below that entry's top, so a growth of more than
 // 12 px above takes the entry from under it. Blocked by, wholly above the view, grows as the
 // titles land, by 500 px at 1440 px here. The anchor read the entry's `pointerout` as the hand
-// moving, let its place go, and the growth's observation found nothing to put back. Found by the
-// tester on a running build at 1440 px with a copy of a large real issue: the entry under the
-// pointer went from 500 to 800 px in three runs of three, and every row in view with it.
+// moving, let its place go, and the growth's observation found nothing to put back.
 test("t o, a wheel to the history and the pointer coming to rest on its newest entry: Blocked by growing wholly above Details' view moves no row in the view", async ({
   browser,
 }) => {
@@ -6467,9 +6421,9 @@ interface ReaderPlace {
 
 /** The places of the sweep below: each key and each focus at each of the three places of the
  *  history's top, the act going round the three so that each key with each focus, and each
- *  place of the history's top, meets each act. The first is the tester's case: `t o`, the focus
- *  left on the Collaborators control, and a wheel that brings the history's newest entry to some
- *  500 px. */
+ *  place of the history's top, meets each act. The first is the case of the row above: `t o`,
+ *  the focus left on the Collaborators control, and a wheel that brings the history's newest
+ *  entry to some 500 px. */
 const READER_PLACES: readonly ReaderPlace[] = (["t o", "t v"] as const).flatMap((opener, o) =>
   [0.45, 0.1, 0.75].flatMap((historyTop, t) =>
     (["Details", "page"] as const).map((focus, f) => ({

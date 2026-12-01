@@ -141,7 +141,7 @@ export async function drawEveryItem(waiting: Locator, seed: DashboardSeed): Prom
  *  its open asks, its handoffs, its Legion state, the reader's unread replies of the issue with
  *  no `limit`, the own route of each thread drawn, the decisions and the Changes' comments of
  *  the decisions document, the results and the coverage, the batched reference targets, and a
- *  picture's version with the summary. Where dispatch://INFRA-1253 is on main, its tree read. R8
+ *  picture's version with the summary. Where main holds the tree read, the issue's tree. R8
  *  names one set of reads for both pages. */
 export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boolean {
   if (method !== "GET") return false;

@@ -26,7 +26,7 @@ function pillClasses(marked: boolean): string {
 }
 
 /**
- * Dashboard's first part (dispatch://INFRA-5702/spec#b-r-track): the eight steps of Legion's
+ * Dashboard's first part: the eight steps of Legion's
  * track, the step the issue's Legion state gives marked, Planning, Implementing, Testing and
  * Reviewing each with its count of rounds where it has one, and the words a phase draws beside
  * the track. An issue Legion does not run draws none of it. A counted step that has a round is

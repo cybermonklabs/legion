@@ -6,7 +6,7 @@
  *  page names, and what each act in place writes. The tiles row turns the setting on at its end,
  *  to read the new page's Verification view by the rule its tiles count by (R6). */
 
-// The DOM contract these rows read, which the Dashboard tasks build (dispatch://INFRA-5702):
+// The DOM contract these rows read, which the Dashboard tasks build:
 //
 // - The tab is the `tab` "Dashboard", the first of the tablist "Issue detail". Its panel is
 //   `#issue-dashboard-panel`, role `tabpanel`, and no element of the page carries
@@ -117,7 +117,7 @@ import { expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 /** Today's ten tabs, by the names and in the order `features/issue/issue-tab-list.ts` gives them
- *  at the merge-base `ac1c9a33`; Artifacts carries its count where the issue holds one. */
+ *  after Dashboard; Artifacts carries its count where the issue holds one. */
 const TODAYS_TABS: readonly (string | RegExp)[] = [
   "Spec",
   "Verification",

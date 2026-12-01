@@ -6,7 +6,7 @@
  *  addresses that open Dashboard and Conversation, the reads Dashboard and Details send, and what
  *  each act in place writes. */
 
-// The DOM contract these rows read, which the Dashboard tasks build (dispatch://INFRA-5702). For
+// The DOM contract these rows read, which the Dashboard tasks build. For
 // Dashboard itself it is the contract `e2e/issue-dashboard-today.e2e.ts` states, drawn inside the
 // new page's root `[data-issue-page]` rather than in today's tab panel:
 //
@@ -28,13 +28,13 @@
 //   `[data-testid="focused-node-facts"]`, whose `data-focused-node` is the ask's id, and inside it
 //   `section[data-node-references]` with the `button` that opens what references the ask. These
 //   are the names part M's `FocusedNodeFacts.tsx` and `node-references/NodeReferences.tsx` give
-//   them (dispatch://INFRA-3948), so the Details row runs only where the head holds part M's file
+//   them, so the Details row runs only where the head holds part M's file
 //   (c-dashboard-new (4)); `features/dashboard/`'s unit tests read that the item sets the focus.
 // - Dashboard at rest draws neither part L's writing box `[data-testid="issue-composer"]`
 //   (`IssueComposer.tsx`, which the foot keeps mounted and `hidden` while it is not drawn) nor the
 //   issue's read mark `[data-outline-end]` (`IssueReadMark.tsx`), and Conversation at rest draws
 //   both: `slots/foot.tsx` draws them at rest in Conversation alone. These are the names part L
-//   gives them (dispatch://INFRA-3949), so the row that reads them runs only where the head holds
+//   gives them, so the row that reads them runs only where the head holds
 //   part L's `IssueComposer.tsx` (c-dashboard-new (2)).
 // - Dashboard's own region on the new page is `[data-dashboard]` (`slots/view-dashboard.tsx`), and
 //   every text it draws carries one of the page's two marks (`page-structure.ts`): the page's
@@ -138,13 +138,13 @@ import { expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
-/** Whether the head holds part M's Details facts of a focused node (dispatch://INFRA-3948), which
+/** Whether the head holds part M's Details facts of a focused node, which
  *  the Details row reads; c-dashboard-new (4) gates that row on the file, not on part M's merge. */
 const PART_M_DETAILS = existsSync(
   fileURLToPath(new URL("../web/src/features/issue-page/FocusedNodeFacts.tsx", import.meta.url))
 );
 
-/** Whether the head holds part L's writing box (dispatch://INFRA-3949, #4246), which the foot's
+/** Whether the head holds part L's writing box, which the foot's
  *  row reads with the issue's read mark; c-dashboard-new (2) gates that row on the file, not on
  *  part L's merge. */
 const PART_L_FOOT = existsSync(
@@ -653,8 +653,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
 // link and waited on until Threads opens the thread's record.
 test("a thread item's link opens the thread", async ({ browser }) => {
   await phase(browser, seeded, async (page, seed) => {
-    // On the new page the link opens the thread's record in Threads, `/threads/<id>`
-    // (dispatch://INFRA-5704/spec#b-r-addresses, R12).
+    // On the new page the link opens the thread's record in Threads, `/threads/<id>`.
     for (const id of [seed.threads.message, seed.threads.comment]) {
       const thread = {
         address: buildIssuePath({ key: seed.key, kind: "threads", record: id }),
@@ -682,8 +681,8 @@ test("a thread item's link opens the thread", async ({ browser }) => {
 test("Details on a focused ask reads that ask and its references", async ({ browser }) => {
   test.skip(
     !PART_M_DETAILS,
-    "Details draws a focused node's facts only with part M's FocusedNodeFacts.tsx " +
-      "(dispatch://INFRA-3948), which this head does not hold; part M's branch runs this row"
+    "Details draws a focused node's facts only with part M's FocusedNodeFacts.tsx, " +
+      "which this head does not hold; part M's branch runs this row"
   );
   await phase(browser, seeded, async (page, seed) => {
     const ask = seed.asks.byOption.id;
@@ -762,9 +761,8 @@ test("Dashboard at rest draws neither the writing box nor the read mark, and Con
 }) => {
   test.skip(
     !PART_L_FOOT,
-    "The foot draws a writing box and a read mark only with part L's IssueComposer.tsx " +
-      "(dispatch://INFRA-3949, #4246), which this head does not hold; the row runs once this " +
-      "branch holds part L"
+    "The foot draws a writing box and a read mark only with part L's IssueComposer.tsx, " +
+      "which this head does not hold; the row runs once this branch holds part L"
   );
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
@@ -1133,7 +1131,7 @@ function offPalette(page: Page): Promise<{ items: string[]; off: string[] }> {
   }, Object.keys(PAGE_COLORS));
 }
 
-// R13 of dispatch://INFRA-3940 (INV-3): on the new page at 1440 px, with every item drawn,
+// On the new page at 1440 px, with every item drawn,
 // Dashboard uses only page colours. First check that the reported controls are present:
 // the decision's heading, author, dot, time, state, statement link and actions; the ask's
 // options, descriptions and Decline action. On the old runtime these draw off the palette.

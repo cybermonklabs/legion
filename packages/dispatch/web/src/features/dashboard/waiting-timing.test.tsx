@@ -38,7 +38,7 @@ import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems, waitingItems } from "./useWaitingItems";
 import { WAITING_STEP, WaitingList } from "./WaitingList";
 
-// The timing table of the plan (dispatch://INFRA-5702/spec#b-r-waiting, #b-r-in-place): what
+// The timing table of the plan: what
 // waits leaves the list and the count as each write lands and the event refreshes the read it
 // changed, with no reload, and the header's count, read from the same hook beside the list, is
 // the list's length on every render. One `QueryClient`, and a fake client over a store each row

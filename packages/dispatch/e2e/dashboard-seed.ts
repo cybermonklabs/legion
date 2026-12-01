@@ -98,11 +98,11 @@ const EARLIER_PULL_NUMBER = 8;
 
 /** What the server this run addresses holds of the two parts that change Dashboard's reads. */
 export interface MainHolds {
-  /** dispatch://INFRA-1150 is on `main`: a new `decisions.md` is refused `409
+  /** The part that makes decisions nodes is on `main`: a new `decisions.md` is refused `409
    *  DECISIONS_ARE_NODES`, and a decision is a `decision` block of the spec. */
   readonly decisionsAreNodes: boolean;
-  /** dispatch://INFRA-1253 is on `main`: `GET /api/v1/issues/{key}/tree` answers, and an issue is
-   *  born converted. */
+  /** The part that adds the tree read is on `main`: `GET /api/v1/issues/{key}/tree` answers,
+   *  and an issue is born converted. */
   readonly treeRead: boolean;
 }
 
@@ -552,9 +552,9 @@ async function readDecisions(key: string, holds: MainHolds): Promise<readonly De
   ).filter((entry) => entry !== undefined);
 }
 
-/** One entry of dispatch://INFRA-1150's decisions read, which this main's types do not hold, read
- *  for the fields the seed waits on: undefined for an entry that is no block of a document, such
- *  as an ask's. */
+/** One entry of the decisions read where decisions are nodes, which this main's types do not
+ *  hold, read for the fields the seed waits on: undefined for an entry that is no block of a
+ *  document, such as an ask's. */
 function entryRead(entry: unknown): DecisionRead | undefined {
   if (typeof entry !== "object" || entry === null || !("document" in entry)) return undefined;
   const document = entry.document;
@@ -694,7 +694,8 @@ export async function seedDashboard(
     },
   });
   if (holds.treeRead) {
-    // dispatch://INFRA-1253: the issue is born converted, and the rows read its converted path.
+    // Where `main` holds the tree read, the issue is born converted, and the rows read its
+    // converted path.
     const tree = await fetch(new URL(`/api/v1/issues/${key}/tree`, baseUrl), {
       headers: await userHeaders(READER),
     });
@@ -955,7 +956,7 @@ function decisionSection(decision: SeededDecision): string {
 
 /** The decisions as first written: on a bare main a `decisions.md`, and where decisions are
  *  nodes `decision` blocks of the spec's `## Decisions` part, with the person's decision an
- *  answered ask block that carries a `shaped` tie (dispatch://INFRA-1150). */
+ *  answered ask block that carries a `shaped` tie. */
 async function writeDecisions(
   key: string,
   specArtifactId: string,
