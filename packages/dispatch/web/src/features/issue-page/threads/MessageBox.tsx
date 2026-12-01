@@ -4,7 +4,12 @@ import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
-import { heldField, heldOrDisabled, useHeldThroughAnswer } from "../../../components/held-press";
+import {
+  heldField,
+  heldOrDisabled,
+  heldPress,
+  useHeldThroughAnswer,
+} from "../../../components/held-press";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
 import {
@@ -214,9 +219,9 @@ export function MessageBox({
           )}
           <button
             className={`font-medium underline ${pageMutedText}`}
-            onClick={() => {
-              if (!sendHeld()) write.retry();
-            }}
+            {...heldPress(held, () => {
+              if (!sendingNow()) write.retry();
+            })}
             type="button"
             {...pageChrome}
           >

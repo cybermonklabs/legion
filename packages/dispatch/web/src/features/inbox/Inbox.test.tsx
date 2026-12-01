@@ -1387,6 +1387,48 @@ test("a priority pick in the reading column that takes its question out of the p
   }
 });
 
+test("Priority hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?", { priority: 1 });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const save = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockReturnValue(save.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInboxFocusRegion("/?priority=P1", true);
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const select = within(pane).getByRole("combobox", { name: "Priority of CORE-1" });
+    act(() => select.focus());
+    await user.keyboard("{ArrowDown}{Enter}");
+    // happy-dom has no native select menu; deliver the change its keyboard pick would send.
+    fireEvent.change(select, { target: { value: "2" } });
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    getInbox.mockResolvedValue([{ ...first, priority: 2 }, second]);
+    await act(async () => save.resolve({ ...narrowIssueOf(first, "alice"), priority: 2 }));
+    await afterFrameAndTasks();
+    expect(select).not.toBeInTheDocument();
+    const nextPane = within(screen.getByTestId("inbox-pane"));
+    expect([
+      nextPane.getByRole("link", { name: "CORE-2 CORE-2 title" }),
+      ...nextPane.getAllByRole("button", { name: "Copy reference dispatch://CORE-2/ask/ask-b" }),
+    ]).toContain(document.activeElement);
+  } finally {
+    save.resolve({ ...narrowIssueOf(first, "alice"), priority: 2 });
+    unmount();
+    stopFixup();
+    narrow();
+    patch.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 // Under typed search only the reader's own typing drops a row at once. A server edit of the text
 // the search reads - here the question of the row whose answer box the reader is typing in -
 // takes that row out of the typed words' match, and the Inbox holds it where it was, as last
@@ -2043,6 +2085,76 @@ test("Assign to me PATCHes the viewer's lowercase login and keeps its row until 
   }
 });
 
+test("Assign to me hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const orphan = (id: string, key: string) =>
+    issueAsk(
+      { id, issue: { assignee: null, key, title: "Unassigned issue" }, issue_key: key },
+      null
+    );
+  // An explicit blank assignee on the question keeps the optimistic issue write from changing
+  // whom it waits on. Only the Inbox re-read says the question now follows the issue assignee.
+  const first = { ...orphan("ask-a", "CORE-1"), asked_of: "" };
+  const second = orphan("ask-b", "CORE-2");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const save = Promise.withResolvers<Issue>();
+  const reread = Promise.withResolvers<InboxRow[]>();
+  const patch = answerIssuePatches().mockReturnValue(save.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInboxFocusRegion("/?item=ask-a&assignee=unassigned", true);
+  let notifications: HeldNotifications | undefined;
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const button = within(pane).getByRole("button", { name: "Assign CORE-1 to me" });
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(button).toHaveFocus();
+    expect(rowIds()).toContain("ask-a");
+    await afterFrameAndTasks();
+    const confirmed = [
+      {
+        ...first,
+        asked_of: null,
+        issue: narrowIssueOf(first, "alice"),
+        waiting_on_person: "alice",
+      },
+      second,
+    ];
+    getInbox.mockReturnValue(reread.promise);
+    const reads = getInbox.mock.calls.length;
+    notifications = holdNotifications();
+    await act(async () => save.resolve(narrowIssueOf(first, "alice")));
+    notifications.tell();
+    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(reads));
+    await afterFrameAndTasks();
+    expect(button).toHaveFocus();
+    await act(async () => reread.resolve(confirmed));
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    await afterFrameAndTasks();
+    expect(button).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      screen.getByRole("separator", { name: "Resize reading pane" })
+    );
+  } finally {
+    notifications?.tell();
+    await act(async () => {
+      save.resolve(narrowIssueOf(first, "alice"));
+      reread.resolve([first, second]);
+    });
+    unmount();
+    stopFixup();
+    narrow();
+    patch.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("a refused Assign to me keeps its row under the Unassigned filter, with the reason and a working Retry", async () => {
   const user = userEvent.setup();
   const orphan = issueAsk(
@@ -2172,18 +2284,16 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
   }
 });
 
-/** The drawer-style cards inside the region the application supplies. */
-function renderInboxFocusRegion() {
+/** The Inbox inside the region the application supplies. */
+function renderInboxFocusRegion(route = "/", pane = false) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[route]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <main>
-            <Inbox keymapScope={DIALOG_SCOPE} pane={false} />
-          </main>
+          <main>{pane ? <Inbox /> : <Inbox keymapScope={DIALOG_SCOPE} pane={false} />}</main>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

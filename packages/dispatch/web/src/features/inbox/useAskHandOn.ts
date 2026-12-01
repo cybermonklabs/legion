@@ -2,8 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import { useReadBound } from "../../api/read-bound";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
+import { pressOfWrite } from "../../components/focus-place";
 import { livePress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { invalidateOwnerReads } from "./owner-reads";
 
@@ -48,6 +50,7 @@ export interface AskHandOnWrite {
 export function useAskHandOn(ask: Ask): AskHandOnWrite {
   const queryClient = useQueryClient();
   const inboxKey = inboxQuery().queryKey;
+  const [, holdThrough] = useReadBound(["asks", ask.issue_key]);
   // The card says why its hand-on was refused, where the reader pressed it. A read of the Inbox
   // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
   // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.
@@ -59,6 +62,7 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
     inline: true,
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
     onMutate: async (press) => {
+      const focusPress = pressOfWrite();
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
       const by = queryClient.getQueryData(whoAmIQuery().queryKey)?.login ?? null;
@@ -79,25 +83,26 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
             : row
         )
       );
-      return previous;
+      return { focusPress, previous };
     },
-    onError: (_error, _press, previous) => {
-      for (const [key, data] of previous ?? []) {
+    onError: (_error, _press, context) => {
+      for (const [key, data] of context?.previous ?? []) {
         queryClient.setQueryData(key, data);
       }
     },
-    onSettled: (_data, _error, press) => {
+    onSettled: (_data, error, press, context) => {
       // Every surface that draws this ask follows the write, not the `ask.asked_of` event that
       // lands after it: on the issue page, in a document's margin and in its ask block the card
       // reads the ask from its owner's list, where the control's own value comes from, so an
       // Inbox-only refresh would snap the picker back to the person before the hand-on.
-      invalidateOwnerReads(queryClient, press.ask);
+      const ownerRead = invalidateOwnerReads(queryClient, press.ask);
       // The Inbox's own Reply-thread card is the one surface that reads the ask from its thread
       // instead (`ThreadBody`, `askThreadQuery`), which is kept for the session and never goes
       // stale of itself. It is read again here rather than in `invalidateOwnerReads`, whose
       // other caller - `useAskAnswerForm` - already refreshes that thread in each branch that
       // moves it, and whose own subject is the reads that carry an ask besides its own thread.
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+      if (error === null) return holdThrough(ownerRead, context?.focusPress ?? null);
     },
   });
   return {

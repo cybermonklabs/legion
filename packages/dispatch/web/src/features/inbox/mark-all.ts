@@ -113,6 +113,7 @@ export interface MarkAllRead {
   readonly failure: "refused" | "stopped" | undefined;
   /** Whether the list holds a row this would mark: the button shows only then. */
   readonly offered: boolean;
+  readonly pending: boolean;
 }
 
 /**
@@ -213,5 +214,6 @@ export function useMarkAllRead({
       if (body !== undefined) write.mutate(body);
     },
     offered,
+    pending: write.isPending,
   };
 }

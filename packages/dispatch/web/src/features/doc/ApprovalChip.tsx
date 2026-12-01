@@ -9,6 +9,7 @@ import {
   isSpecFormRefusal,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
+import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
@@ -482,10 +483,8 @@ export function ApprovalChip({
     },
     onSuccess: (_result, { artifact: reviewed }) => {
       setFormRefusal(approvalRefusalKey(reviewed.approval, reviewed.id), undefined);
-      // Outside `NoTooltips` the dialog closes when the write lands, without waiting for the
-      // reads it starts. Inside, TanStack Query awaits those reads: the controls stay held
-      // until the new approval is read. Then, if the dialog is still open, it closes and
-      // returns focus to its opener. Both surfaces read the document named in the press.
+      // Today's dialog closes as soon as the review is saved. Keep its opener and Approve
+      // held until the reads can remove them. Inside NoTooltips the dialog closes after the reads.
       if (page === null) setRequestChangesOpen(false);
       onReviewed?.();
       const rereads = [
@@ -507,7 +506,7 @@ export function ApprovalChip({
               queryClient.invalidateQueries({ queryKey: ["asks", reviewed.issue_key] }),
             ]),
       ];
-      if (page === null) return;
+      if (page === null) return readWithinBound(Promise.all(rereads));
       return Promise.all(rereads).then(() => setRequestChangesOpen(false));
     },
   });
@@ -605,20 +604,7 @@ export function ApprovalChip({
             // two outline buttons made a reader choose before reading either. At the new issue
             // page header's size it is filled with that page's ink, not the application's blue.
             <button
-              // While the write is out, Approve is `aria-disabled` and a press of it does nothing,
-              // on both surfaces, so it keeps the focus when Dispatch refuses the review.
-              // The submit guard also drops a press while one is out.
-              aria-disabled={review.isPending || undefined}
-              aria-label={actionNames?.approve}
-              className={
-                size === "compact"
-                  ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
-                  : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
-              }
-              onClick={() => {
-                if (review.isPending) {
-                  return;
-                }
+              {...heldPress(review.isPending, () => {
                 submitGuard.guard(() => {
                   // Each press is answered on its own: the refusal of the last one goes with it.
                   setFormRefusal(formRefusalKey, undefined);
@@ -629,7 +615,13 @@ export function ApprovalChip({
                     input: { state: "approved" },
                   });
                 });
-              }}
+              })}
+              aria-label={actionNames?.approve}
+              className={
+                size === "compact"
+                  ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
+                  : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
+              }
               ref={approveButton}
               type="button"
             >

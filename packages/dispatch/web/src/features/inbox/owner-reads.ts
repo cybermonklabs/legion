@@ -21,14 +21,19 @@ export function askArtifactId(ask: Ask): string {
  * those surfaces showing the person or the turn from before it until the `ask.*` event landed.
  * `useAskAnswerForm` (an answer, a clarification) and `useAskHandOn` (a hand-on) share it.
  */
-export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): void {
-  void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
+export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): Promise<unknown> {
+  const inbox = queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
   if (ask.issue_key === null) {
-    void queryClient.invalidateQueries({ queryKey: ["artifact", askArtifactId(ask)] });
-    void queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey });
-    return;
+    return Promise.all([
+      inbox,
+      queryClient.invalidateQueries({ queryKey: ["artifact", askArtifactId(ask)] }),
+      queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }),
+    ]);
   }
-  void queryClient.invalidateQueries({ queryKey: ["asks", ask.issue_key] });
-  void queryClient.invalidateQueries({ queryKey: ["issue", ask.issue_key] });
-  void queryClient.invalidateQueries({ queryKey: ["issues"] });
+  return Promise.all([
+    inbox,
+    queryClient.invalidateQueries({ queryKey: ["asks", ask.issue_key] }),
+    queryClient.invalidateQueries({ queryKey: ["issue", ask.issue_key] }),
+    queryClient.invalidateQueries({ queryKey: ["issues"] }),
+  ]);
 }

@@ -17,7 +17,16 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { ARM_ON_PRESS } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  focusLost,
+  focusOwnStop,
+  holdHandOff,
+  landWhole,
+  outOfSight,
+  pressOfWrite,
+  type WritePress,
+} from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
@@ -874,9 +883,7 @@ export function Inbox({
   const renders = useRef(0);
   renders.current += 1;
   const thisRender = renders.current;
-  // An ended write re-renders the list even where nothing else it holds changes - the reading
-  // view's own Assign to me keeps its control alive by itself (`ReadingPaneHead`) - so the mark
-  // never waits on a later read, which might be the one that takes the row away on its own.
+  // Re-render when an own write ends so its mark never waits for an unrelated read.
   const [, setWritesEnded] = useState(0);
   const markOwnWrite = useCallback((askId: string, live: boolean) => {
     if (live) {
@@ -889,9 +896,7 @@ export function Inbox({
   }, []);
   // Rows (by ask id) whose "Assign to me" write is in flight or failed: their control stays
   // mounted through the optimistic assignment and the rollback out of it (see `AssignToMe`).
-  // Only the drawer's card reports here; the page draws its own in the reading pane's head,
-  // beside the list and in the reading view alike, which keeps that control itself and reports
-  // to `markOwnWrite`.
+  // The reading pane also marks the move as the reader's own so selection advances.
   const [assigning, setAssigning] = useState<ReadonlySet<string>>(() => new Set());
   const onAssignLive = useCallback((askId: string, live: boolean) => {
     setAssigning((current) => {
@@ -902,6 +907,37 @@ export function Inbox({
       return next;
     });
   }, []);
+  const paneAssignmentFocus = useRef<{
+    askId: string;
+    origin: HTMLElement;
+    press: WritePress;
+    release: () => void;
+  } | null>(null);
+  useEffect(() => () => paneAssignmentFocus.current?.release(), []);
+  const onPaneAssignLive = useCallback(
+    (askId: string, live: boolean) => {
+      markOwnWrite(askId, live);
+      onAssignLive(askId, live);
+      const origin = document.activeElement;
+      const press = pressOfWrite();
+      if (
+        live &&
+        press !== null &&
+        origin instanceof HTMLElement &&
+        origin.matches("[data-inbox-assign]") &&
+        paneRef.current?.contains(origin)
+      ) {
+        paneAssignmentFocus.current?.release();
+        paneAssignmentFocus.current = {
+          askId,
+          origin,
+          press,
+          release: holdHandOff(press),
+        };
+      }
+    },
+    [markOwnWrite, onAssignLive]
+  );
   // The same registration for snooze writes: a row whose write is live stays rendered even
   // when Later is folded, so `Snoozing…` and a refusal are not unmounted by the fold the
   // optimistic update triggers (see `SnoozeControl`).
@@ -1153,6 +1189,36 @@ export function Inbox({
     for (const [askId, ended] of writtenHere.current) {
       if (ended !== null && ended < thisRender) writtenHere.current.delete(askId);
     }
+  });
+  // The selected ask's assignment can remove its pressed control before the next ask renders.
+  // The divider stays mounted across that selection change.
+  useLayoutEffect(() => {
+    const move = paneAssignmentFocus.current;
+    if (move === null) return;
+    if (!columns || pressOfWrite() !== move.press) {
+      move.release();
+      paneAssignmentFocus.current = null;
+      return;
+    }
+    if (move.origin.isConnected) return;
+    const inbox = inboxRef.current;
+    if (inbox === null || byId.has(move.askId) || !focusLost() || outOfSight(move.origin)) {
+      move.release();
+      paneAssignmentFocus.current = null;
+      return;
+    }
+    const divider = columnsRef.current?.querySelector<HTMLElement>(
+      "[data-testid=inbox-pane-divider]"
+    );
+    if (divider) {
+      landWhole(divider);
+    } else {
+      const view = inbox.querySelector<HTMLElement>("[data-inbox-view]");
+      if (view !== null) landWhole(view);
+      else focusOwnStop(inbox);
+    }
+    move.release();
+    paneAssignmentFocus.current = null;
   });
   /**
    * How this Inbox reads its rows, chosen once here for every binding and the layout below:
@@ -2066,7 +2132,7 @@ export function Inbox({
       subject === undefined ? null : (
         <ReadingPane
           onAnswered={recordAnswered}
-          onAssignWrite={markOwnWrite}
+          onAssignWrite={onPaneAssignLive}
           onSnoozeLive={onSnoozeLive}
           row={subject}
           viewer={viewer}
@@ -2107,6 +2173,7 @@ export function Inbox({
               // The two columns are a grid of two fractions, so the share the reader dragged the
               // divider to is exactly the share the pane takes, at any width; the divider is the
               // column between them and takes its own.
+              // Keep the divider between selections while a row is available to the pane.
               //
               // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
               // column, so a long document in the pane would make the row - and with it both
@@ -2118,25 +2185,25 @@ export function Inbox({
                 ref={columnsRef}
                 style={{
                   gridTemplateColumns:
-                    subject === undefined
-                      ? "minmax(0, 1fr)"
-                      : `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`,
+                    subject !== undefined || presented.current.length !== 0
+                      ? `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`
+                      : "minmax(0, 1fr)",
                   gridTemplateRows: "minmax(0, 1fr)",
                 }}
               >
                 {listColumn}
+                {subject !== undefined || presented.current.length !== 0 ? (
+                  <PaneDivider
+                    columns={columnsRef}
+                    onWidthChange={setPaneWidth}
+                    width={paneWidth}
+                  />
+                ) : null}
                 {subject === undefined ? null : (
-                  <>
-                    <PaneDivider
-                      columns={columnsRef}
-                      onWidthChange={setPaneWidth}
-                      width={paneWidth}
-                    />
-                    {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
-                    <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
-                      {readingPane}
-                    </div>
-                  </>
+                  // biome-ignore lint/a11y/noStaticElementInteractions: only reads where the focus has gone.
+                  <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
+                    {readingPane}
+                  </div>
                 )}
               </div>
             ) : (

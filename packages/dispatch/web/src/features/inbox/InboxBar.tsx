@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from "react";
 
+import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
   borderDefault,
@@ -262,7 +263,7 @@ export function InboxBar({
           <button
             className={BAR_BUTTON_CLASS}
             data-inbox-mark-all=""
-            onClick={markAll.markAll}
+            {...heldPress(markAll.pending, markAll.markAll)}
             type="button"
           >
             Mark all read

@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -32,12 +33,14 @@ import type {
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { ReadingPane } from "./ReadingPane";
+import { ReadingPaneHead } from "./ReadingPaneHead";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -376,6 +379,64 @@ const EARLIER_APPROVAL = {
   by: { id: "alice", kind: "user" as const },
   version: 3,
 };
+
+test("Approve hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const ask = approvalAsk();
+  const artifact = document({ approval: { latest_version: 4, state: "awaiting" } });
+  const answer = Promise.withResolvers<void>();
+  const review = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+    await answer.promise;
+    return {} as never;
+  });
+  const client = createQueryClient();
+  const tree = (selected: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <main>
+          <button type="button">Resize reading pane</button>
+          {selected ? (
+            <ReadingPaneHead
+              artifact={artifact}
+              ask={ask}
+              onAnswered={onAnswered}
+              onAssignWrite={() => {}}
+              onNextChange={undefined}
+              onSkipToAnswer={undefined}
+              onSnoozeLive={() => {}}
+              sectionBlockId={undefined}
+              viewer="alice"
+            />
+          ) : null}
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const onAnswered = (id: string) => {
+    expect(id).toBe(ask.id);
+    view.rerender(tree(false));
+  };
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(tree(true));
+  try {
+    const button = screen.getByRole("button", { name: "Approve", exact: true });
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await act(async () => answer.resolve());
+    await afterFrameAndTasks();
+    expect(button).not.toBeInTheDocument();
+    expect(globalThis.document.activeElement).toBe(
+      screen.getByRole("button", { name: "Resize reading pane" })
+    );
+  } finally {
+    await act(async () => answer.resolve());
+    view.unmount();
+    stopFixup();
+    review.mockRestore();
+  }
+});
 
 test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
   const { opened, runtime, view } = renderPane({

@@ -1,16 +1,18 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { MessageThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { pressHeld } from "../../../__tests__/held-press";
 import { plannerAgent } from "../../../__tests__/search-fixture";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { agentsQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { CONTROL_LABELS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
@@ -202,6 +204,40 @@ test.each([
     expect(composer.getByRole("button", { name: "Sending…" })).toBeInTheDocument();
   } finally {
     await act(async () => answer.resolve(CREATED));
+    drawn.done();
+    create.mockRestore();
+    window.restore();
+  }
+});
+
+test("Retry hands the focus on at its press", async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<Message>();
+  const create = spyOn(api, "createMessage")
+    .mockRejectedValueOnce(new ApiError(403, { error: "Send refused." }))
+    .mockReturnValue(answer.promise);
+  const client = signedInAsReader(newQueryClient());
+  const drawn = drawThreads(threadsAt(ROOT.id), { client });
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await openBoxes(user);
+    const composer = within(box(ROOT.id) as HTMLElement);
+    await user.type(composer.getByRole("textbox", { name: CONTROL_LABELS.reply }), WORDS);
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    const retry = await composer.findByRole("button", { name: CONTROL_LABELS.retry });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: CONTROL_LABELS.reply })).toContain(
+      document.activeElement
+    );
+  } finally {
+    await act(async () => answer.resolve(CREATED));
+    stopFixup();
     drawn.done();
     create.mockRestore();
     window.restore();

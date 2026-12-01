@@ -1,6 +1,7 @@
 import { type ReactNode, useId } from "react";
 
 import type { IssuePriority } from "../../api/types";
+import { heldSelect } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import {
@@ -152,6 +153,7 @@ export function PriorityEditor({
           from={from}
         />
         <select
+          {...heldSelect(false)}
           aria-describedby={inheritedWords === null ? undefined : sourceId}
           aria-label={`Priority of ${issueKey}`}
           className={badgeSelectOverlay}

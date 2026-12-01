@@ -1,6 +1,6 @@
 import type { ReactNode, RefObject } from "react";
 
-import { heldSelect } from "../../components/held-press";
+import { heldPress, heldSelect } from "../../components/held-press";
 import {
   badgeLow,
   borderDefault,
@@ -123,7 +123,7 @@ export function BulkBar({
           aria-label={`${dismissLabel} selected threads`}
           className={`min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
           data-inbox-bulk-dismiss=""
-          onClick={onDismiss}
+          {...heldPress(false, onDismiss)}
           type="button"
         >
           {dismissLabel}

@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { BroadcastCreated, DeliveryAttemptState } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -248,7 +249,7 @@ export function BroadcastSends({
                 <>
                   <button
                     className={secondaryButtonCompact}
-                    onClick={() => onRetry(row)}
+                    {...heldPress(false, () => onRetry(row))}
                     type="button"
                   >
                     Retry

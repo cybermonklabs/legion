@@ -3367,6 +3367,41 @@ test("a pick of the mode a restored broadcast shows leaves it to be re-sent as r
   }
 });
 
+test("Retry hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+  const answer = Promise.withResolvers<void>();
+  page.createBroadcast.mockImplementationOnce(refuseBroadcast).mockImplementationOnce(async () => {
+    await answer.promise;
+    return refuseBroadcast();
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
+    );
+    const composer = within(within(region).getByRole("region", { name: "Broadcast" }));
+    await type(user, composer.getByRole("textbox", { name: "Broadcast message" }), "Still here?");
+    await user.click(composer.getByRole("button", { name: "Send to 1" }));
+    const retry = await within(await screen.findByRole("region", { name: "Sends" })).findByRole(
+      "button",
+      { name: "Retry" }
+    );
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(within(region).getByRole("button", { name: "Quiet (0)" }));
+  } finally {
+    await act(async () => answer.resolve());
+    page.view.unmount();
+    page.restore();
+    stopFixup();
+  }
+});
+
 test("Restore draft refuses, and says why on screen, while the composer holds a message or a selection started since the refused send", async () => {
   const user = userEvent.setup();
   const page = renderAgents();

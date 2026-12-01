@@ -1,6 +1,10 @@
-import { type ReactNode, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
-import { heldPress } from "../../components/held-press";
+import { inboxQuery } from "../../api/queries";
+import { useReadBound } from "../../api/read-bound";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
   secondaryButtonBorder,
@@ -10,6 +14,8 @@ import {
 } from "../../theme/classes";
 import { useIssueAssignee } from "../issue/useIssueAssignee";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
+
+const inboxKey = inboxQuery().queryKey;
 
 /** Takes an issue nobody holds for the viewer: one PATCH through the shared assignee write, so
  *  the row is theirs at once and rolls back if the server refuses. Under the Unassigned filter
@@ -39,23 +45,44 @@ export function AssignToMe({
   // Offered on an issue nobody holds, it stands on no assignee, and draws none: its words say
   // whether its write is out, not who holds the issue.
   const write = useIssueAssignee(issueKey, null);
+  const client = useQueryClient();
+  const [, holdThrough] = useReadBound(inboxKey);
+  const press = useRef<WritePress>(null);
+  const [reading, setReading] = useState(false);
+  const wasPending = useRef(false);
+  // The write store starts the Inbox read without awaiting it. Keep the same control
+  // registered until that read can report who the question now waits on.
+  useLayoutEffect(() => {
+    const landed = wasPending.current && !write.pending && !write.failed;
+    wasPending.current = write.pending;
+    if (!landed) return;
+    const query = client.getQueryCache().find({ exact: true, queryKey: inboxKey });
+    const read = query?.state.fetchStatus === "idle" ? undefined : query?.promise;
+    if (read === undefined) return;
+    setReading(true);
+    void holdThrough(read, press.current).then(() => setReading(false));
+  }, [client, holdThrough, write.failed, write.pending]);
+  const busy = write.pending || reading;
+  const held = useHeldThroughAnswer(busy);
   // The row held is the one the live save was pressed on, which is this row's unless a host has
   // drawn the control for another ask since that press. The save carries its issue and not the
   // row it was pressed on (`useIssueAssignee`), so the control keeps that row's ask itself.
   const [pressedOn, setPressedOn] = useState<string | undefined>(undefined);
-  useLiveRegistration(write.pending || write.failed ? pressedOn : undefined, onLive);
+  useLiveRegistration(busy || write.failed ? pressedOn : undefined, onLive);
   return (
     <>
       <button
-        aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
+        aria-label={busy ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
         className={`min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-        {...heldPress(write.pending, () => {
+        data-inbox-assign=""
+        {...heldPress(held, () => {
+          press.current = pressOfWrite();
           setPressedOn(askId);
           write.submit(viewer);
         })}
         type="button"
       >
-        {write.pending ? "Assigning…" : "Assign to me"}
+        {busy ? "Assigning…" : "Assign to me"}
       </button>
       {write.failed ? (
         <div className="basis-full">

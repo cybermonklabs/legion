@@ -17,6 +17,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { answerAskSnoozes, answerInboxDismisses } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -110,7 +111,9 @@ function renderInbox(client: QueryClient, address = "/"): void {
     <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <Inbox />
+          <main>
+            <Inbox />
+          </main>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -790,6 +793,30 @@ test("the bulk bar offers Snooze for the asks among the selection and Dismiss fo
   await act(async () => {
     settle.resolve({ dismissed: 1 });
   });
+});
+
+test("Dismiss selected threads hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const dismiss = answerInboxDismisses().mockReturnValue(answer.promise);
+  const client = seeded([replyRow("c1")]);
+  const stopFixup = emulateChromiumFocusFixup();
+  renderInbox(client);
+  try {
+    await user.click(await screen.findByRole("checkbox", { name: "Select Root" }));
+    const button = screen.getByRole("button", { name: "Dismiss selected threads" });
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(button).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "View" }));
+  } finally {
+    await act(async () => answer.resolve({ dismissed: 1 }));
+    cleanup();
+    stopFixup();
+    client.clear();
+  }
 });
 
 test("Select all over the Inbox's own read names every row of the group by id and drawn version", async () => {

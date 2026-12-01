@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -196,6 +196,61 @@ test("clicking Approve posts an approved review and refreshes the issue and inbo
   } finally {
     createArtifactReview.mockRestore();
     view.unmount();
+  }
+});
+
+test("Approve hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
+  const save = Promise.withResolvers<void>();
+  const reread = Promise.withResolvers<Artifact>();
+  const read = spyOn(api, "getArtifact")
+    .mockResolvedValueOnce(awaiting)
+    .mockReturnValue(reread.promise);
+  const review = spyOn(api, "createArtifactReview").mockImplementation(async () => {
+    await save.promise;
+    return {} as ArtifactReview;
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function HeaderChip(): ReactNode {
+    const { data } = useQuery({
+      queryFn: () => api.getArtifact(awaiting.id),
+      queryKey: ["artifact", awaiting.id],
+    });
+    return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+  }
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <main>
+        <HeaderChip />
+      </main>
+    </QueryClientProvider>
+  );
+  try {
+    const button = await screen.findByRole("button", { name: "Approve" });
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await act(async () => save.resolve());
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(button).toHaveFocus();
+    await act(async () => reread.resolve(approved));
+    await afterFrameAndTasks();
+    expect(button).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Request changes" }));
+  } finally {
+    await act(async () => {
+      save.resolve();
+      reread.resolve(approved);
+    });
+    view.unmount();
+    stopFixup();
+    review.mockRestore();
+    read.mockRestore();
   }
 });
 
