@@ -11,7 +11,7 @@ import type {
   CheckResult,
   ResultCommitStands,
 } from "../../api/types";
-import { dangerText, textMutedOnSurfaceMuted } from "../../theme/classes";
+import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 
