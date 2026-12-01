@@ -100,10 +100,17 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
 // row's role need not be the claim the row reaches: a row whose role's own claim has failed holds
 // no pod, though a keyed agent's claim on that role runs. The phases table keys a row by issue
-// and role, so the subquery reads one row at most. The idle rule leaves such a row out
-// (idleWaitingRow).
+// and role, so the subquery reads one row at most. The claims it reads are the issue's own
+// project's, the project the issue's key names, in the spelling claims.project holds
+// (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
+// the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
+// Another project's operator spawn can make a claim of the issue under that project's token,
+// which this pod does not answer, so such a claim holds no pod. A phases row of the issue is its
+// own project's daemon's, and names only a claim of that project, so the subquery takes the row's
+// claim without the check of its project that record.WorkerClaim makes for a row of another
+// project's issue. The idle rule leaves such a row out (idleWaitingRow).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ended') and not exists (select 1 from claims c
-	where c.issue = outbox.issue
+	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = coalesce((select p.claim from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
 				and p.step_task <> '' and p.claim <> ''),
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))

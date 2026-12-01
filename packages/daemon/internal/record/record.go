@@ -4158,17 +4158,22 @@ func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 
 // WorkerClaim is the claim of the agent that works role's step of issue now, read from the record:
 // the claim role's row names (PhaseRow.Claim) while that row runs a step of the issue's plan
-// (StepTask set). A step's agent can be the agent of a key, whose claim is the one it started on an
-// earlier step of another role, so a role's own token does not name it. Every other row gives that
-// token, claim.NewToken(project, issue, role): an issue with no plan rows, a row a new generation
-// cleared (ClearGeneration clears StepTask and keeps Claim), a row that names no claim, and a role
-// with no row. project is the project's token, as claim.NewToken takes it. claim.NewToken takes a
-// role the deployment defines as it takes one of Legion's six: of roles, it refuses only a name
-// claim.IsRole refuses (the controller's, the sub-owner's or a name outside the role grammar), and
-// WorkerClaim yields that refusal.
+// (StepTask set), where that claim is a claim of project (claim.Token.Project). A step's agent can
+// be the agent of a key, whose claim is the one it started on an earlier step of another role, so
+// a role's own token does not name it. A row of another project's issue on a shared database names
+// that project's claim, which this daemon does not run, so taking it would let a request of this
+// daemon rewrite that claim. Every other row gives the role's own token, claim.NewToken(project,
+// issue, role): an issue with no plan rows, a row a new generation cleared (ClearGeneration clears
+// StepTask and keeps Claim), a row that names no claim, a row that names another project's claim,
+// and a role with no row. project is the project's token, as claim.NewToken takes it.
+// claim.NewToken takes a role the deployment defines as it takes one of Legion's six: of roles, it
+// refuses only a name claim.IsRole refuses (the controller's, the sub-owner's or a name outside the
+// role grammar), and WorkerClaim yields that refusal.
 func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim.Token, error) {
 	if row := PhaseRowOf(rows, role); row.StepTask != "" && row.Claim != "" {
-		return row.Claim, nil
+		if of, ok := row.Claim.Project(); ok && of == project {
+			return row.Claim, nil
+		}
 	}
 	return claim.NewToken(project, issue, role)
 }
