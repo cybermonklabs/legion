@@ -89,10 +89,12 @@ import (
 // conflict afresh. This is the one place an issue leaves the workflow, so it is the one clear of
 // a departure.
 //
-// If openCheck will not replace an earlier run's open production check, the leave closes it as
-// not run before closing any claim (closeCheckOfARunThatLeft). Closing the check does not write
-// Dispatch status, close the issue, or suspend the pod. The leave decides those as it does for an
-// issue with no check.
+// The leave closes an earlier run's open production check as not run before closing any
+// claim, unless closeCheckOfARunThatLeft leaves it open for openCheck to replace.
+// A root whose tree an operator holds leaves through leaveUnderOperator, which skips
+// openCheckIfMerged. A check kept for replacement stays open in that branch.
+// Closing the check does not write Dispatch status, close the issue, or suspend the pod.
+// The leave decides those as it does for an issue with no check.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
@@ -427,11 +429,13 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 	return e.openCheck(ctx, tx, issue, *path.carrier, wake)
 }
 
-// closeCheckOfARunThatLeft closes an open production check as not run if the issue ran again and
-// this leave does not give openCheck a different merge. On done, openCheck can replace the earlier
-// check on a direct merge to the default branch or on a later merge of its base that reached the
-// default branch. If the close only records a wait for a base or has no check path, this function
-// closes the earlier check as not run.
+// closeCheckOfARunThatLeft closes an earlier run's open production check as not run.
+// On done, it keeps the check open for replacement if the pull request is merged and both
+// its merge and the check path's merge differ from the earlier check's merge.
+// The check path can use a direct merge to the default branch or a later merge of the base
+// that reaches the default branch. A wait for a base or a missing path cannot replace the check.
+// A root whose tree an operator holds leaves through leaveUnderOperator, which skips
+// openCheckIfMerged. A check kept for replacement stays open in that branch.
 //
 // markCheckClosed ends the check and its look's task, but does not write Dispatch status, close
 // the issue, or suspend the pod. The leave decides those. An issue whose generation did not
