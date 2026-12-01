@@ -86,6 +86,8 @@ packages/daemon:
       - internal/bootprobe
       - internal/testtmp
       - internal/redact
+      - internal/fleetalert
+      - internal/timewords
       - internal/runtime
       - internal/registry
       - internal/store/storetext
