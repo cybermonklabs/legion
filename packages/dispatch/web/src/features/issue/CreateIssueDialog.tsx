@@ -159,7 +159,12 @@ export function CreateIssueDialog({
 
   return (
     <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
+      <div
+        aria-hidden="true"
+        className={`fixed inset-0 z-40 ${backdrop50}`}
+        data-testid="dialog-backdrop"
+        onClick={onClose}
+      />
       <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
         {/* The dialog scrolls: the related section grows with what the check finds, and below
             `xl` the dialog is a full-bleed sheet, so without this the Create row - and the

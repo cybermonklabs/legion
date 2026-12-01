@@ -4,6 +4,7 @@ import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 import { RELATED_DEBOUNCE_MS } from "../web/src/features/issue/related-timing";
 import { SAME_KEY_RETRY_WORDS } from "../web/src/features/writes/write-words";
 import { createIssue, createProject, listIssues } from "./api";
+import { pressDialogBackdrop } from "./dialog-backdrop";
 import { iconRail } from "./issue-page";
 import { pendingWrites } from "./keyed-writes";
 import { stopOfflineWrite } from "./offline-writes";
@@ -319,7 +320,7 @@ test("every way out of the New issue dialog opened from the issue page's rail wh
       } else if (way === "escape") {
         await page.keyboard.press("Escape");
       } else {
-        await page.locator("div.fixed.inset-0.z-40").click({ position: { x: 4, y: 4 } });
+        await pressDialogBackdrop(page);
       }
       await expect(dialog).toHaveCount(0);
       await expect(

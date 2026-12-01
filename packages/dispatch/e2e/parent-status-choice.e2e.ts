@@ -1,287 +1,31 @@
-import type { Issue, StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
 import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
-import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { statusText } from "../web/src/features/project/board-model";
 import { placeNotKeptMessage } from "../web/src/features/project/board-place";
 import { STOPPED_WRITE_WORDS } from "../web/src/features/writes/write-words";
-import {
-  changeIssueStatus,
-  createIssue,
-  createProject,
-  getIssue,
-  listIssues,
-  patchIssue,
-} from "./api";
+import { changeIssueStatus, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { mouseDrag } from "./board-drag";
 import { listTrigger, pickFromList } from "./filters";
-import { gotoIssue } from "./issue-page";
-import { type KeyedWrite, keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
+import { keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { goOffline, stopOfflineWrite } from "./offline-writes";
+import {
+  choiceLabel,
+  entryLine,
+  expectQuestion,
+  holdChosenChange,
+  isStatusChange,
+  laneDropLeftOut,
+  madeChanges,
+  placeBodies,
+  question,
+  seedTree,
+  sorted,
+  standing,
+} from "./parent-status";
 import { holdIssuePatches, listRead, logReads, readAnsweredSince, stopTrying } from "./pick-writes";
 import { navigateInApp } from "./sends";
-import { settledState } from "./settled";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expect, test } from "./test";
 import { asUser } from "./users";
-
-/** What each choice's button says (`CHOICE_LABELS`, ParentStatusDialog.tsx), as a person reads
- *  it and clicks it. */
-const choiceLabel: Readonly<Record<ParentStatusOption, string>> = {
-  include_children: "Move them with it",
-  include_parent: "Move the parents into work too",
-  unlink_children: "Unlink them",
-};
-
-/** An issue as Dispatch holds it: its status and its parent. */
-interface Standing {
-  readonly parent: string | null;
-  readonly status: string;
-}
-
-/** The issues `seedTree` seeds: a parent in work with open issues two levels under it - a child
- *  in `todo` over a grandchild in `in_progress`, and a child in `backlog` - and how each was
- *  seeded. */
-interface SeededTree {
-  readonly grandchild: Issue;
-  readonly parent: Issue;
-  readonly seeded: Record<string, Standing>;
-  readonly waiting: Issue;
-  readonly working: Issue;
-}
-
-/** A parent with open issues two levels under it (`SeededTree`), named for `name`. The parent is
- *  left in work, or in `parentStatus` where the caller names another: the board's rows seed it
- *  in Todo, one status away from the Backlog they move it to. */
-async function seedTree(name: string, parentStatus = "in_progress"): Promise<SeededTree> {
-  const parent = await createIssue({ project: "CORE", title: `${name} parent` });
-  const working = await createIssue({
-    parent: parent.key,
-    project: "CORE",
-    title: `${name} child in todo`,
-  });
-  const grandchild = await createIssue({
-    parent: working.key,
-    project: "CORE",
-    title: `${name} grandchild`,
-  });
-  const waiting = await createIssue({
-    parent: parent.key,
-    project: "CORE",
-    title: `${name} child in backlog`,
-  });
-  await Promise.all([
-    patchIssue(parent.key, { status: parentStatus }),
-    patchIssue(working.key, { status: "todo" }),
-    patchIssue(grandchild.key, { status: "in_progress" }),
-    patchIssue(waiting.key, { status: "backlog" }),
-  ]);
-  const seeded: Record<string, Standing> = {
-    [parent.key]: { parent: null, status: parentStatus },
-    [working.key]: { parent: parent.key, status: "todo" },
-    [grandchild.key]: { parent: working.key, status: "in_progress" },
-    [waiting.key]: { parent: parent.key, status: "backlog" },
-  };
-  return { grandchild, parent, seeded, waiting, working };
-}
-
-/** Each issue of CORE, or each of `keys`, as Dispatch holds it now. */
-async function standing(keys?: readonly string[]): Promise<Record<string, Standing>> {
-  const issues = await listIssues("CORE");
-  return Object.fromEntries(
-    issues
-      .filter((issue) => keys === undefined || keys.includes(issue.key))
-      .map((issue) => [issue.key, { parent: issue.parent, status: issue.status }])
-  );
-}
-
-/** Whether a body the page sent to the status-change route is one. */
-function isStatusChange(body: unknown): body is StatusChangeInput {
-  return typeof body === "object" && body !== null && "status" in body;
-}
-
-/** The status changes of `posts` that are no dry run: what the page wrote, not what it checked. */
-function madeChanges(posts: readonly KeyedWrite<StatusChangeInput>[]): StatusChangeInput[] {
-  return posts.map(({ input }) => input).filter((input) => input.dry_run !== true);
-}
-
-/** The question a status write of `key` to `status` asks while Dispatch's rule would refuse it
- *  (`ParentStatusDialog`). */
-function question(page: Page, key: string, status: string): Locator {
-  return page.getByRole("dialog", { name: `Move ${key} to ${statusText(status)}?` });
-}
-
-/** One issue as a choice's list says the change leaves it (`entryText`, ParentStatusDialog.tsx). */
-function entryLine(entry: Pick<StatusChangeEntry, "key" | "parent" | "status">): string {
-  const parent = entry.parent === null ? "no parent" : `under ${entry.parent}`;
-  return `${entry.key}: ${statusText(entry.status)}, ${parent}`;
-}
-
-/** `lines` in one order, so two lists are compared for what they hold. */
-function sorted(lines: readonly string[]): string[] {
-  return [...lines].sort();
-}
-
-/**
- * Holds `dialog`, the question of `key`'s move to `status`, to what Dispatch says of that move
- * now: it names `holders` as the issues that stop the move, each with its relation to `key` and
- * its status; it offers `options` and no other choice; and under each choice it lists what the
- * test's own call of the API's dry run of that option answers. Answers those dry runs' entries.
- */
-async function expectQuestion(
-  dialog: Locator,
-  key: string,
-  status: string,
-  holders: readonly { readonly key: string; readonly relation: "child" | "parent" }[],
-  options: readonly ParentStatusOption[]
-): Promise<Partial<Record<ParentStatusOption, readonly StatusChangeEntry[]>>> {
-  const named = await Promise.all(
-    holders.map(async ({ key: holder, relation }) => {
-      const issue = await getIssue(holder);
-      return `${issue.key} ${issue.title} (${relation}, ${statusText(issue.status)})`;
-    })
-  );
-  await expect(
-    dialog.getByRole("list", { name: "Issues that stop this change" }).getByRole("listitem")
-  ).toHaveText(named);
-  await expect(dialog.getByRole("list", { name: "Choices" }).getByRole("button")).toHaveText(
-    options.map((option) => choiceLabel[option])
-  );
-  const answers: Partial<Record<ParentStatusOption, readonly StatusChangeEntry[]>> = {};
-  for (const option of options) {
-    const input: StatusChangeInput = { dry_run: true, status };
-    input[option] = true;
-    const changed = (await changeIssueStatus(key, input)).changed ?? [];
-    await expect(
-      dialog
-        .getByRole("list", { name: `What ${choiceLabel[option]} changes` })
-        .getByRole("listitem")
-    ).toHaveText(changed.map(entryLine));
-    answers[option] = changed;
-  }
-  return answers;
-}
-
-/** The chosen change `holdChosenChange` holds at the route: let through to Dispatch (`land`), or
- *  answered with a refusal (`refuse`), and the hold taken off the route once that change has gone
- *  through it (`release`), so no handler of a past change is left on the page. */
-interface HeldChange {
-  readonly land: () => void;
-  readonly refuse: (message: string) => void;
-  readonly release: () => Promise<void>;
-}
-
-/** Holds each status change of `key` the page makes that is no dry run - a chosen change - at the
- *  route, until the row lets it through to Dispatch (`land`) or answers it with a refusal whose
- *  message is `message` (`refuse`). */
-async function holdChosenChange(page: Page, key: string): Promise<HeldChange> {
-  const answer = Promise.withResolvers<string | undefined>();
-  const gone = Promise.withResolvers<void>();
-  const url = `**/api/v1/issues/${key}/status-change`;
-  await page.route(url, async (route) => {
-    const request = route.request();
-    if (request.method() !== "POST" || (request.postDataJSON() as StatusChangeInput).dry_run) {
-      return route.fallback();
-    }
-    const refusal = await answer.promise;
-    await (refusal === undefined
-      ? route.fallback()
-      : route.fulfill({ json: { error: refusal }, status: 403 }));
-    gone.resolve();
-  });
-  return {
-    land: () => answer.resolve(undefined),
-    refuse: (message) => answer.resolve(message),
-    release: async () => {
-      await gone.promise;
-      await page.unroute(url);
-    },
-  };
-}
-
-/** Watches the PATCHes of `key` the page has out, and answers a wait for a quiet window of two
- *  seconds with none out: a card's late place goes within a moment of its change's landing, so a
- *  row that waits for the window reads Dispatch as that place left it, whether it wrote or not. */
-function patchesQuiet(page: Page, key: string): () => Promise<void> {
-  let out = 0;
-  let movedAt = Date.now();
-  const isPatch = (request: Request) =>
-    request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1/issues/${key}`;
-  const ended = (request: Request) => {
-    if (!isPatch(request)) return;
-    out -= 1;
-    movedAt = Date.now();
-  };
-  page.on("request", (request) => {
-    if (!isPatch(request)) return;
-    out += 1;
-    movedAt = Date.now();
-  });
-  page.on("requestfinished", ended);
-  page.on("requestfailed", ended);
-  return () =>
-    expect.poll(() => out === 0 && Date.now() - movedAt > 2_000, { timeout: 15_000 }).toBe(true);
-}
-
-/** The lane drop `laneDropLeftOut` leaves a row at, once its question has closed. */
-interface LaneDropLeftOut {
-  readonly card: Locator;
-  readonly cell: Locator;
-  readonly change: HeldChange;
-  readonly p0Backlog: Locator;
-  readonly patches: KeyedWrite<unknown>[];
-  readonly quiet: () => Promise<void>;
-  readonly tree: SeededTree;
-}
-
-/**
- * The lane drop the five rows below begin with, its question closed while its chosen change is
- * out: the P0 lane's anchor and the tree `name`, with `seeded` run on that tree before the board
- * loads for a row that seeds more; that tree's parent's chosen change held at the route
- * (`holdChosenChange`); the board with Show lanes; the parent's card dragged from the No priority
- * lane into the P0 lane's Backlog; Move them with it, which puts the change out; and Escape once
- * the question says Saving…, which closes it while the change is still held. Answers that card,
- * the cell of the No priority lane it is drawn in, the held change, the P0 lane's Backlog it was
- * dropped in, the card's PATCHes from before the board loaded (`watchWrites`), a wait for a
- * window with none of them out (`patchesQuiet`) and the tree.
- */
-async function laneDropLeftOut(
-  page: Page,
-  name: string,
-  seeded?: (tree: SeededTree) => Promise<void>
-): Promise<LaneDropLeftOut> {
-  await createProject({ key: "CORE", name: "Core" });
-  // The P0 lane is drawn for the issue in it.
-  const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
-  await patchIssue(anchor.key, { priority: 0, status: "todo" });
-  const tree = await seedTree(name);
-  await seeded?.(tree);
-  const parent = tree.parent.key;
-  await page.setViewportSize({ width: 1920, height: 900 });
-  // The chosen change, which is no dry run, waits at the route until the row lets it through.
-  const change = await holdChosenChange(page, parent);
-  const patches = watchWrites(page, "PATCH", `/api/v1/issues/${parent}`);
-  const quiet = patchesQuiet(page, parent);
-  await page.goto("/projects/CORE");
-  await page.getByRole("button", { name: "Board", exact: true }).click();
-  await page.getByRole("button", { name: "Show lanes" }).click();
-  const cell = page
-    .getByRole("region", { name: "No priority lane" })
-    .getByRole("region", { name: "In progress", exact: true });
-  const card = cell.getByRole("article", { name: `${parent} ${tree.parent.title}` });
-  const p0Backlog = page
-    .getByRole("region", { name: "P0 lane" })
-    .getByRole("region", { name: "Backlog", exact: true });
-  await mouseDrag(page, card, p0Backlog);
-  const shelving = question(page, parent, "backlog");
-  await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-  await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-  // Escape closes the question while the change is out, and the change goes on.
-  await page.keyboard.press("Escape");
-  await expect(shelving).toHaveCount(0);
-  return { card, cell, change, p0Backlog, patches, quiet, tree };
-}
 
 // R24 (INFRA-4731, k40): a status write that Dispatch's rule would refuse asks first, on the issue
 // page, on the board and on the issues table. The e2e server keeps DISPATCH_PARENT_STATUS_RULE off
@@ -672,7 +416,7 @@ test("parent-status-choice: a lane drop whose question closed while its chosen c
 // the change. Then the change lands, and the card's late place (`placeOnceChanged`,
 // board-moves.ts) must not put back the dropped lane's priority over the P2 the reader set after
 // the drop. The priority assertion fails where the late place yields only to a newer board move
-// of the card (`boardMovesOf(client).isNewest`, features/project/board-drop.ts): its PATCH of
+// of the card (`boardMovesOf(client).isNewest`, features/project/card-moves.ts): its PATCH of
 // `priority: 0` goes after the reader's `priority: 2`, and the issue ends at P0 with nothing
 // said.
 test("parent-status-choice: a priority set on the card while its closed question's change is out is kept once the change lands", async ({
@@ -965,12 +709,7 @@ test("parent-status-choice: a status set on the issue page while a closed questi
 
     await quiet();
     expect(
-      patches
-        .map(({ input }) => input)
-        .filter(
-          (input) =>
-            typeof input === "object" && input !== null && ("rank" in input || "priority" in input)
-        ),
+      placeBodies(patches),
       "the card's late place wrote the drop's rank and priority under the status set after it"
     ).toEqual([]);
     const standsAt = await getIssue(parent);
@@ -1069,12 +808,7 @@ test("parent-status-choice: a write that lands through the API between the drop 
       "the late place wrote the drop's rank over a card that had changed since the drop"
     ).toBe(dropped.rank);
     expect(
-      patches
-        .map(({ input }) => input)
-        .filter(
-          (input) =>
-            typeof input === "object" && input !== null && ("rank" in input || "priority" in input)
-        ),
+      placeBodies(patches),
       "a PATCH of the card's place went out for a card that had changed since the drop"
     ).toEqual([]);
     await expect(
@@ -1086,669 +820,148 @@ test("parent-status-choice: a write that lands through the API between the drop 
   }
 });
 
-// The question gives the focus back to the control the reader came from as it closes
-// (`ParentStatusDialog`), and it closes while a chosen change is out too: the reader presses Close
-// with the change held at the route, and the focus goes back to Close issue, from which the
-// question opened, rather than to the page's body. The focus assertion fails where the focus
-// drops onto the body as the question closes, whichever way out the reader takes.
-// SLOW(>=2s): a seeded tree of four issues, the question's dry runs, and the held change's landing.
-test("parent-status-choice: Close while the chosen change is out gives the focus back to Close issue", async ({
+// A drop whose press could record no standing writes no place at all. A chosen change held at
+// the route is a write of this page live on the issue's line, so the press of the next drop of
+// that card reads a list holding neither what that change writes nor what Dispatch will hold
+// once it lands, and records none (`commit`, board-moves.ts). Here the reader drops the
+// parent's card into the P0 lane's Backlog, chooses Move them with it and closes the question
+// while that change is held; then they drop the same card into the P0 lane's Todo. That second
+// drop writes the status the reader chose and nothing else: its rank and its lane's priority go
+// not at all, the rank another writer sets through the API between the drop and its writes
+// stands, and the board says the place was not kept. The rank assertion fails where a press
+// that recorded no standing places the card all the same: the drop's place goes as a plain
+// PATCH of its status, its rank and its priority, which writes over the rank set after it.
+// SLOW(>=2s): a seeded tree of four issues on the board's lanes, two whole-card drags, the
+// question's dry runs, the held change's landing and a quiet window of two seconds for the
+// second drop's writes.
+test("parent-status-choice: a drop made while an earlier drop's chosen change is out writes its status alone, and the board says the place was not kept", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const tree = await seedTree("Focus");
-  const parent = tree.parent.key;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    const change = await holdChosenChange(page, parent);
-    await page.goto(`/issues/${parent}`);
-    await expect(page.getByRole("heading", { level: 1, name: tree.parent.title })).toBeVisible();
-    const closeIssue = page.getByRole("button", { name: "Close issue", exact: true });
-    await closeIssue.click();
-    const closing = question(page, parent, "done");
-    await closing.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-    await expect(closing.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-    await closing.getByRole("button", { exact: true, name: WAY_OUT_LABELS.close }).click();
-    await expect(closing).toHaveCount(0);
-    await expect(closeIssue, "the focus dropped onto the page's body").toBeFocused();
-    change.land();
-    await expect.poll(async () => (await getIssue(parent)).status).toBe("done");
-  } finally {
-    await context.close();
-  }
-});
+    const { card, change, patches, quiet, tree } = await laneDropLeftOut(page, "Second");
+    const parent = tree.parent.key;
+    const p0Todo = page
+      .getByRole("region", { name: "P0 lane" })
+      .getByRole("region", { name: "Todo", exact: true });
 
-/** Which way out of the question a focus row below takes: the two that close it before any
- *  choice, which write nothing, and the three that close it while the chosen change is out. */
-type FocusWayOut = "keep" | "cancel" | "escape" | "backdrop" | "close";
-
-/** Every way out of the question. */
-const WAYS_OUT: readonly FocusWayOut[] = ["keep", "cancel", "escape", "backdrop", "close"];
-
-/** Whether `way` is taken after a choice, so it closes the question with that chosen change out
- *  and leaves it going. The other two are taken before any choice: they write nothing and leave
- *  the issue and the page as they were. */
-function leavesChangeOut(way: FocusWayOut): boolean {
-  return way !== "keep" && way !== "cancel";
-}
-
-/** What each way out is called in a row's message, so a failure says which one dropped the
- *  focus. */
-const wayOutSaid: Readonly<Record<FocusWayOut, string>> = {
-  backdrop: "the backdrop while the chosen change is out",
-  cancel: `${WAY_OUT_LABELS.cancel} before a choice`,
-  close: `${WAY_OUT_LABELS.close} while the chosen change is out`,
-  escape: "Escape while the chosen change is out",
-  keep: `${WAY_OUT_LABELS.keep} before a choice`,
-};
-
-/**
- * Takes `way` out of `dialog`, the question of a move whose chosen change is held at the route
- * (`holdChosenChange`). Keep as it is and Cancel close it before any choice, so nothing is
- * written; Escape, the backdrop and Close close it once the chosen change `choice` names is out
- * and still held. The backdrop is the sheet the question draws under itself (`ParentStatusDialog`,
- * `fixed inset-0 z-40`), pressed at its own top left corner, which is outside the dialog's box.
- */
-async function leaveQuestion(
-  page: Page,
-  dialog: Locator,
-  way: FocusWayOut,
-  choice: string
-): Promise<void> {
-  if (way === "keep" || way === "cancel") {
-    const label = way === "keep" ? WAY_OUT_LABELS.keep : WAY_OUT_LABELS.cancel;
-    await dialog.getByRole("button", { exact: true, name: label }).click();
-    return;
-  }
-  await dialog.getByRole("button", { exact: true, name: choice }).click();
-  await expect(dialog.getByRole("button", { exact: true, name: "Saving…" })).toBeVisible();
-  if (way === "escape") {
-    await page.keyboard.press("Escape");
-  } else if (way === "backdrop") {
-    await page.locator("div.fixed.inset-0.z-40").click({ position: { x: 4, y: 4 } });
-  } else {
-    await dialog.getByRole("button", { exact: true, name: WAY_OUT_LABELS.close }).click();
-  }
-}
-
-/** Opens `issue`'s page, drawn far enough for the header's controls to be there. */
-async function openIssuePage(page: Page, issue: Issue): Promise<void> {
-  await page.goto(`/issues/${issue.key}`);
-  await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
-}
-
-/** The new issue page's Issue actions control, which opens its one group of actions. The header
- *  it stands in holds the status select and the question a status write of either asks
- *  (`features/issue-page/IssueHeader.tsx`). */
-function issueActions(page: Page): Locator {
-  return page.getByTestId("issue-header").getByRole("button", {
-    exact: true,
-    name: CONTROL_LABELS.issue_actions,
-  });
-}
-
-/** Opens `issue`'s new page at the address that draws it for a reader who has not turned it on
- *  (`?issue_page=new`), drawn far enough for the header's controls to be there. */
-async function openNewIssuePage(page: Page, issue: Issue): Promise<void> {
-  await gotoIssue(page, `/issues/${issue.key}?issue_page=new`);
-  await expect(issueActions(page)).toBeVisible();
-}
-
-/** Opens the new page's Issue actions group and presses the action `id` in it, as a reader does,
- *  and answers the group's own control. The group closes under that press and hands the focus to
- *  that control before the action runs (`features/issue-page/IssueActionsMenu.tsx`), so the
- *  question the action asks opens from it. */
-async function pressIssueAction(page: Page, id: "close" | "reopen"): Promise<Locator> {
-  const control = issueActions(page);
-  await control.click();
-  await page.locator(`button[data-issue-action="${id}"]`).click();
-  return control;
-}
-
-/** Runs the palette's row `label` on `page`: `$mod+k` opens the bar, the row's own words find it
- *  among the Actions, and Enter runs it. The bar gives the focus back to whatever held it as it
- *  opened and goes, and the row runs after that (`SearchPalette.tsx`). */
-async function runPaletteRow(page: Page, label: string): Promise<void> {
-  await page.keyboard.press("Control+k");
-  await page.getByRole("combobox", { name: "Search" }).fill(label);
-  await expect(
-    page
-      .getByRole("dialog", { name: "Search" })
-      .getByRole("group", { name: "Actions" })
-      .getByRole("option", { name: label })
-  ).toBeVisible();
-  await page.keyboard.press("Enter");
-}
-
-/** One focus row: the control the question is opened from, named as the row's title names it;
- *  the choice a way out taken after a choice answers the question with; the ways out the row
- *  takes; how it seeds an issue the question is asked of, named for `name`; how it opens that
- *  question from the control, which it answers with both; and the row's budget, which holds its
- *  whole run of the ways out. A row whose question something other than the control itself opens
- *  - the palette's row for the same move - names that in `openedBy`, which its title reads. */
-interface FocusRow {
-  readonly choice: string;
-  readonly control: string;
-  readonly open: (page: Page, opened: Issue) => Promise<{ control: Locator; dialog: Locator }>;
-  /** What opened the question, where the control itself did not: the row's title names it, so
-   *  two rows that watch one control are told apart by what opened the question. */
-  readonly openedBy?: string;
-  /** How the row loads the page it opens the question from, where that is not today's issue
-   *  page: the new page's own address (`openNewIssuePage`). */
-  readonly openPage?: (page: Page, opened: Issue) => Promise<void>;
-  readonly seed: (name: string) => Promise<Issue>;
-  readonly timeout: number;
-  readonly ways: readonly FocusWayOut[];
-}
-
-/** The title `row` runs under: what opened the question, where that was not the control itself
- *  (`openedBy`), and the control every way out gives the focus back to. */
-function focusRowTitle(row: FocusRow): string {
-  const opened =
-    row.openedBy === undefined ? "the question" : `the question ${row.openedBy} opened`;
-  return `parent-status-choice: every way out of ${opened} gives the focus back to ${row.control}`;
-}
-
-/**
- * One way out, on a `page` already loaded on `opened`: `row.open` opens the question from the
- * control it answers, and `way` closes it. Asserts that the control keeps the focus, which is
- * what each row below proves.
- */
-async function focusAfterWayOut(
-  page: Page,
-  row: FocusRow,
-  way: FocusWayOut,
-  opened: Issue
-): Promise<void> {
-  const { control, dialog } = await row.open(page, opened);
-  await expect(dialog).toBeVisible();
-  await leaveQuestion(page, dialog, way, row.choice);
-  await expect(dialog).toHaveCount(0);
-  await expect(
-    control,
-    `${wayOutSaid[way]}: the focus did not come back to ${row.control}`
-  ).toBeFocused();
-}
-
-/** A done child under a done parent: reopening the child is a move Dispatch's rule stops, since
- *  it would leave the parent done over an open child, so the question offers moving that parent
- *  into work. */
-async function seedClosedUnderDone(name: string): Promise<Issue> {
-  const parent = await createIssue({ project: "CORE", title: `${name} parent` });
-  const child = await createIssue({
-    parent: parent.key,
-    project: "CORE",
-    title: `${name} child`,
-  });
-  await patchIssue(child.key, { status: "done" });
-  await patchIssue(parent.key, { status: "done" });
-  return child;
-}
-
-const FOCUS_ROWS: readonly FocusRow[] = [
-  // Close issue is held while the question is checking, asking and writing, never disabled
-  // (`heldPress`, `features/issue/IssueHeader.tsx`), so it keeps the focus the reader's press
-  // left on it and the question gives that focus back at every way out, not at Close alone: the
-  // two that write nothing - Keep as it is and Cancel - and the two that close the question while
-  // the chosen change is out - Escape and the backdrop. Close while the change is out is the row
-  // "parent-status-choice: Close while the chosen change is out gives the focus back to Close
-  // issue", which this row leaves that way out to. The focus assertion, "the focus dropped onto
-  // the page's body", fails for each of the four where Close issue disables itself under the
-  // press: Chromium takes the focus off a control that turns disabled, and the question then has
-  // nothing to give the focus back to. The row seeds one tree of four issues for the two ways out
-  // that write nothing and the first that leaves a change going, and one for the other; both
-  // changes chosen are held at the route.
-  {
-    choice: choiceLabel.include_children,
-    control: "Close issue",
-    open: async (page, opened) => {
-      const control = page.getByRole("button", { exact: true, name: "Close issue" });
-      await control.click();
-      return { control, dialog: question(page, opened.key, "done") };
-    },
-    seed: async (name) => (await seedTree(`Close ${name}`)).parent,
-    timeout: 90_000,
-    ways: WAYS_OUT.filter((way) => way !== "close"),
-  },
-  // The status select is held while the question is checking, asking and writing -
-  // `aria-disabled` and a pick that writes nothing - never disabled, so the question gives the
-  // focus back to it at every way out. The focus assertion fails for each way out where the
-  // select disables itself under the pick, which drops a keyboard reader's focus onto the page's
-  // body. The row seeds one tree of four issues for the two ways out that write nothing and the
-  // first that leaves a change going, and one for each of the other two; every change chosen is
-  // held at the route.
-  {
-    choice: choiceLabel.include_children,
-    control: "the status select",
-    open: async (page, opened) => {
-      const control = page.getByRole("combobox", { exact: true, name: "Status" });
-      await control.focus();
-      await control.selectOption("backlog");
-      return { control, dialog: question(page, opened.key, "backlog") };
-    },
-    seed: async (name) => (await seedTree(`Pick ${name}`)).parent,
-    timeout: 120_000,
-    ways: WAYS_OUT,
-  },
-  // Reopen, the closed issue's one way back, is held the same way as Close issue, so the question
-  // a reopen asks - its parent is done, and would be left done over an open child - gives the
-  // focus back to Reopen at every way out. The focus assertion fails for each way out where
-  // Reopen disables itself under the press. The row seeds one pair for the two ways out that
-  // write nothing and the first that leaves a change going, and one for each of the other two;
-  // every change chosen is held at the route.
-  {
-    choice: choiceLabel.include_parent,
-    control: "Reopen",
-    open: async (page, opened) => {
-      const control = page.getByRole("button", { exact: true, name: "Reopen issue" });
-      await control.click();
-      return { control, dialog: question(page, opened.key, "backlog") };
-    },
-    seed: (name) => seedClosedUnderDone(`Reopen ${name}`),
-    timeout: 120_000,
-    ways: WAYS_OUT,
-  },
-  // The palette's Close issue row runs with the palette gone and the focus wherever the palette
-  // gave it back - on no control, where the reader opened the palette from the page itself - so
-  // the row hands the focus to the header's Close issue before it asks (`openFromControl`,
-  // `features/issue/IssueHeader.tsx`), and the question gives it back there at every way out.
-  // Close while the change is out is the row "parent-status-choice: Close while a change chosen
-  // from the palette's Close issue is out gives the focus back to Close issue", which this row
-  // leaves that way out to. The focus assertion, "the focus dropped onto the page's body", fails
-  // for each of the four where the row asks with the focus still on the body: the question
-  // records no opener then and leaves the focus where it found it. The row seeds one tree of
-  // four issues for the two ways out that write nothing and the first that leaves a change
-  // going, and one for the other; both changes chosen are held at the route.
-  {
-    choice: choiceLabel.include_children,
-    control: "Close issue",
-    open: async (page, opened) => {
-      const control = page.getByRole("button", { exact: true, name: "Close issue" });
-      await runPaletteRow(page, "Close issue");
-      return { control, dialog: question(page, opened.key, "done") };
-    },
-    openedBy: "the palette's Close issue",
-    seed: async (name) => (await seedTree(`Palette ${name}`)).parent,
-    timeout: 120_000,
-    ways: WAYS_OUT.filter((way) => way !== "close"),
-  },
-  // The palette's Reopen issue row, the same way: it hands the focus to the header's Reopen, the
-  // closed issue's one way back, before it asks the question its parent being done raises. The
-  // focus assertion fails for each way out where the row asks with the focus on the page's body.
-  // The row seeds one closed issue under a done parent for the two ways out that write nothing
-  // and the first that leaves a change going, and one for each of the other two; every change
-  // chosen is held at the route.
-  {
-    choice: choiceLabel.include_parent,
-    control: "Reopen",
-    open: async (page, opened) => {
-      const control = page.getByRole("button", { exact: true, name: "Reopen issue" });
-      await runPaletteRow(page, "Reopen issue");
-      return { control, dialog: question(page, opened.key, "backlog") };
-    },
-    openedBy: "the palette's Reopen issue",
-    seed: (name) => seedClosedUnderDone(`Palette reopen ${name}`),
-    timeout: 150_000,
-    ways: WAYS_OUT,
-  },
-  // The new page's status select is held while the question is checking, asking and writing:
-  // only a closed issue disables it (`features/issue-page/IssuePropertiesRow.tsx`), since the
-  // browser takes the focus off a control that turns disabled. So the pick leaves the focus on
-  // the select, and the question gives it back there at every way out. The focus assertion fails
-  // for each way out where the select disables itself under the pick: the question then opens
-  // from the page's body, and the header's keeper lands the reader on Issue actions
-  // (`HEADER_FOCUS_FALLBACKS`, `features/issue-page/IssueHeader.tsx`) rather than on the select.
-  // The row seeds one tree of four issues for the two ways out that write nothing and the first
-  // that leaves a change going, and one for each of the other two; every change chosen is held
-  // at the route.
-  {
-    choice: choiceLabel.include_children,
-    control: "the new page's status select",
-    open: async (page, opened) => {
-      const control = page.getByTestId("issue-header").getByRole("combobox", {
-        exact: true,
-        name: PROPERTY_LABELS.status,
-      });
-      await control.focus();
-      await control.selectOption("backlog");
-      return { control, dialog: question(page, opened.key, "backlog") };
-    },
-    openPage: openNewIssuePage,
-    seed: async (name) => (await seedTree(`Pick ${name}`)).parent,
-    timeout: 150_000,
-    ways: WAYS_OUT,
-  },
-  // Close issue stands in the new page's one group of actions, which closes under the press and
-  // hands the focus to its own control, Issue actions, before the action runs
-  // (`features/issue-page/IssueActionsMenu.tsx`): the pressed action is hidden with the closed
-  // group, so Issue actions is the control the question opens from and gives the focus back to
-  // at every way out. Where the question gives it back to nothing, the header's keeper lands the
-  // reader on that same control (`HEADER_FOCUS_FALLBACKS`,
-  // `features/issue-page/IssueHeader.tsx`), save after a press on the backdrop, which is the
-  // reader putting the focus on the page and no loss the keeper owes them. The focus assertion
-  // fails for each way out where the question leaves the focus on the page's body. The row seeds
-  // one tree of four issues for the two ways out that write nothing and the first that leaves a
-  // change going, and one for each of the other two; every change chosen is held at the route.
-  {
-    choice: choiceLabel.include_children,
-    control: "the new page's Issue actions",
-    open: async (page, opened) => ({
-      control: await pressIssueAction(page, "close"),
-      dialog: question(page, opened.key, "done"),
-    }),
-    openedBy: "the new page's Issue actions Close issue",
-    openPage: openNewIssuePage,
-    seed: async (name) => (await seedTree(`Group ${name}`)).parent,
-    timeout: 150_000,
-    ways: WAYS_OUT,
-  },
-  // Reopen into Backlog, the closed issue's one way back, stands in the same group and is
-  // pressed the same way, and the question a reopen asks - its parent is done, and would be left
-  // done over an open child - gives the focus back to Issue actions at every way out. The focus
-  // assertion fails for each way out where the question leaves the focus on the page's body. The
-  // row seeds one closed issue under a done parent for the two ways out that write nothing and
-  // the first that leaves a change going, and one for each of the other two; every change chosen
-  // is held at the route.
-  {
-    choice: choiceLabel.include_parent,
-    control: "the new page's Issue actions",
-    open: async (page, opened) => ({
-      control: await pressIssueAction(page, "reopen"),
-      dialog: question(page, opened.key, "backlog"),
-    }),
-    openedBy: "the new page's Issue actions Reopen into Backlog",
-    openPage: openNewIssuePage,
-    seed: (name) => seedClosedUnderDone(`Back ${name}`),
-    timeout: 150_000,
-    ways: WAYS_OUT,
-  },
-  // The new page's palette Close issue row runs with the palette gone and the focus wherever the
-  // palette gave it back, which is nowhere at all where the reader opened the palette from the
-  // page itself. So the row hands the focus to the control that opens the Issue actions group,
-  // where Close issue stands, before it asks (`openFromControl`, `moveControl`,
-  // `features/issue-page/useIssuePalette.ts`); never to the action's own button, which takes a
-  // press only while that group is open and which the question hides, since the question's own
-  // focus closes the group behind it. The question gives the focus back to the group's control
-  // at every way out. The focus assertion fails for each way out where the row asks with the
-  // focus still on the body: the question records no opener then and leaves the reader on the
-  // page's body. The header's keeper does not stand in for the hand-off, since it leaves a focus
-  // the reader's own press put on the page (`pressedOntoPage`, `focus-keeper.ts`) and a press on
-  // the backdrop is one. The row seeds one tree of four issues for the two ways out that write
-  // nothing and the first that leaves a change going, and one for each of the other two; every
-  // change chosen is held at the route.
-  {
-    choice: choiceLabel.include_children,
-    control: "the new page's Issue actions",
-    open: async (page, opened) => {
-      await runPaletteRow(page, "Close issue");
-      return { control: issueActions(page), dialog: question(page, opened.key, "done") };
-    },
-    openedBy: "the new page's palette Close issue",
-    openPage: openNewIssuePage,
-    seed: async (name) => (await seedTree(`Bar ${name}`)).parent,
-    timeout: 150_000,
-    ways: WAYS_OUT,
-  },
-  // The new page's palette Reopen issue row, the same way: it hands the focus to the control
-  // that opens the Issue actions group, where Reopen into Backlog stands, before it asks the
-  // question its parent being done raises. The focus assertion fails for each way out where the
-  // row asks with the focus on the page's body. The row seeds one closed issue under a done
-  // parent for the two ways out that write nothing and the first that leaves a change going, and
-  // one for each of the other two; every change chosen is held at the route.
-  {
-    choice: choiceLabel.include_parent,
-    control: "the new page's Issue actions",
-    open: async (page, opened) => {
-      await runPaletteRow(page, "Reopen issue");
-      return { control: issueActions(page), dialog: question(page, opened.key, "backlog") };
-    },
-    openedBy: "the new page's palette Reopen issue",
-    openPage: openNewIssuePage,
-    seed: (name) => seedClosedUnderDone(`Band ${name}`),
-    timeout: 150_000,
-    ways: WAYS_OUT,
-  },
-];
-
-for (const row of FOCUS_ROWS) {
-  // SLOW(>=2s): one seeded issue for the ways out that write nothing and the first that leaves a
-  // change going, and one for each way out after that - what each row seeds stands beside its
-  // entry above - each with the question's dry runs, and every held change's landing.
-  test(focusRowTitle(row), async ({ browser }) => {
-    test.setTimeout(row.timeout);
-    await createProject({ key: "CORE", name: "Core" });
-    const context = await asUser(browser, "alice");
-    try {
-      const page = await context.newPage();
-      await page.setViewportSize({ width: 1920, height: 900 });
-      // Keep as it is and Cancel close the question before any choice, so they leave the seeded
-      // issue and the page as they were: they share one seeding and one load, the second of them
-      // opens the question again on that issue, and so does the first way out that leaves a
-      // change going, below.
-      const kept = await row.seed("kept");
-      await (row.openPage ?? openIssuePage)(page, kept);
-      for (const way of row.ways.filter((each) => !leavesChangeOut(each))) {
-        await focusAfterWayOut(page, row, way, kept);
-      }
-      // Escape, the backdrop and Close leave the chosen change going, and it writes the issue.
-      // The first of them takes the issue and the page the two above left as they were, with its
-      // change held at the route; each way out after that takes an issue of its own, that change
-      // held, and a load of the page.
-      for (const [taken, way] of row.ways.filter(leavesChangeOut).entries()) {
-        const opened = taken === 0 ? kept : await row.seed(way);
-        const change = await holdChosenChange(page, opened.key);
-        if (taken > 0) await (row.openPage ?? openIssuePage)(page, opened);
-        await focusAfterWayOut(page, row, way, opened);
-        change.land();
-        await change.release();
-      }
-    } finally {
-      await context.close();
-    }
-  });
-}
-
-// The palette's Close issue row opens the question too, and the palette goes as it runs the row,
-// so the question has no palette to give the focus back to: it gives it to Close issue, the
-// header's own control for the same move. Here the reader opens the palette, enters Close issue,
-// chooses Move them with it and presses Close while the change is held at the route. The focus
-// assertion fails where the focus drops onto the page's body, as it does after every way out of
-// a question the palette opened.
-// SLOW(>=2s): a seeded tree of four issues, the question's dry runs, and the held change's landing.
-test("parent-status-choice: Close while a change chosen from the palette's Close issue is out gives the focus back to Close issue", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const tree = await seedTree("Palette");
-  const parent = tree.parent.key;
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    const change = await holdChosenChange(page, parent);
-    await page.goto(`/issues/${parent}`);
-    await expect(page.getByRole("heading", { level: 1, name: tree.parent.title })).toBeVisible();
-    await page.keyboard.press("Control+k");
-    await page.getByRole("combobox", { name: "Search" }).fill("Close issue");
+    // The reader drops the card again while the first drop's chosen change is still held at the
+    // route. The rule stops no move of this parent into work, so the drop asks nothing, and its
+    // status joins the issue's line behind that change.
+    await mouseDrag(page, card, p0Todo);
     await expect(
-      page
-        .getByRole("dialog", { name: "Search" })
-        .getByRole("group", { name: "Actions" })
-        .getByRole("option", { name: "Close issue" })
+      p0Todo.getByRole("article", { name: `${parent} ${tree.parent.title}` })
     ).toBeVisible();
-    await page.keyboard.press("Enter");
-    const closing = question(page, parent, "done");
-    await closing.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-    await expect(closing.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-    await closing.getByRole("button", { exact: true, name: WAY_OUT_LABELS.close }).click();
-    await expect(closing).toHaveCount(0);
-    await expect(
-      page.getByRole("button", { name: "Close issue", exact: true }),
-      "the focus dropped onto the page's body"
-    ).toBeFocused();
+
+    // Another writer ranks the card through the API, before anything of that drop has gone out.
+    const ranked = await patchIssue(parent, { rank: { after: tree.waiting.key } });
     change.land();
-    await expect.poll(async () => (await getIssue(parent)).status).toBe("done");
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("todo");
+
+    // The second drop's writes go within a moment of the landing: a quiet window of two seconds
+    // with no PATCH of the card out covers them.
+    await quiet();
+    const standsAt = await getIssue(parent);
+    expect(
+      standsAt.rank,
+      "the drop's place wrote the drop's rank over the one the API set after it"
+    ).toBe(ranked.rank);
+    expect(
+      standsAt.priority,
+      "the drop's place wrote its lane's priority though its press recorded no standing"
+    ).toBeNull();
+    expect(
+      placeBodies(patches),
+      "a PATCH of the card's place went out for a drop whose press recorded no standing"
+    ).toEqual([]);
+    await expect(
+      page.getByRole("region", { name: "Project board" }).getByRole("alert"),
+      "the board said nothing of the place it did not keep"
+    ).toHaveText(placeNotKeptMessage(parent, "outstanding"));
   } finally {
     await context.close();
   }
 });
 
-/** One board focus row: what made the move the rule's question stopped, the board it was made
- *  on, and the row's budget, which holds its whole run of the ways out. Each row moves a card
- *  from Todo to Backlog, a move Dispatch's rule stops while an issue under that card is in
- *  work. */
-interface BoardFocusRow {
-  /** Whether the board is drawn with Show lanes on: the drop by pointer aims at a cell of the
-   *  P0 lane, and the move by key is made on the flat board. */
-  readonly lanes: boolean;
-  /** What made the move, as the row's title names it. */
-  readonly made: string;
-  /** Moves `card`, the card of the seeded parent, into Backlog. */
-  readonly move: (page: Page, card: Locator) => Promise<void>;
-  /** The one word the row's seeded issues are named for. Dispatch refuses a create whose title
-   *  shares four terms with an issue of the project as a possible duplicate, so each way out's
-   *  tree is told from the others by this word and the way's own, and by nothing longer. */
-  readonly seeded: string;
-  readonly timeout: number;
-}
+// A move's late place waits its turn in the board's scope, here behind another card's PATCH that
+// has not answered. The card is drawn where the chosen change put it, at the rank that place has
+// not written, so a drag of it made while the place waits holds its own place to the card as
+// Dispatch holds it. That drag is a newer move of the card, and the waiting place asks again at
+// its turn and writes nothing (`yieldsToNewerMove`, board-place.ts), so the drag's place goes
+// whole. Here the reader drops the parent's card into Backlog, chooses Move them with it and
+// closes the question while that change is held; another card's move is pressed and its PATCH
+// held, which holds the board's scope; the change lands, so the late place waits behind that
+// PATCH; the reader drags the parent's card into Todo; and the held PATCH is let through. The
+// status poll fails where the waiting place writes its rank all the same: the card then stands
+// at a rank the reader's own drag never read, and that drag is refused as changed since they
+// moved it and rolled back.
+// SLOW(>=2s): a seeded tree of four issues, three whole-card drags, the question's dry runs, the
+// held change's landing and another card's PATCH held at the route for at least three seconds.
+test("parent-status-choice: a drag made while a late place waits in the board's scope is placed, and that place writes nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Waiting");
+  const parent = tree.parent.key;
+  const lone = await createIssue({ project: "CORE", title: "Lone card" });
+  await patchIssue(lone.key, { status: "todo" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    const patches = watchWrites(page, "PATCH", `/api/v1/issues/${parent}`);
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board", exact: true }).click();
+    const backlog = page.getByRole("region", { name: "Backlog", exact: true });
+    const inProgress = page.getByRole("region", { name: "In progress", exact: true });
+    const todo = page.getByRole("region", { name: "Todo", exact: true });
+    const card = page.locator(`[data-board-card="${parent}"]`);
+    await mouseDrag(page, card, backlog);
+    const shelving = question(page, parent, "backlog");
+    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(shelving).toHaveCount(0);
 
-/** The title `row` runs under: what made the move whose question the ways out close, and the
- *  card every one of them gives the focus back to. */
-function boardFocusRowTitle(row: BoardFocusRow): string {
-  return `parent-status-choice: every way out of the question ${row.made} opened gives the focus back to the card`;
-}
+    // The reader moves the lone card, whose PATCH is held at the route: that move holds the
+    // board's scope, so the late place the landing below makes waits behind it.
+    const loneSaves = await holdIssuePatches(page, lone.key);
+    await mouseDrag(
+      page,
+      todo.getByRole("article", { name: `${lone.key} ${lone.title}` }),
+      inProgress
+    );
+    await expect.poll(() => loneSaves.holding()).toBe(1);
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
+    // The card is drawn in Backlog by the late place, which has planned its place and waits.
+    await expect(
+      backlog.getByRole("article", { name: `${parent} ${tree.parent.title}` })
+    ).toBeVisible();
 
-/** A parent in Todo with open issues two levels under it, named for `name`: one move of that
- *  parent to Backlog - dropped into a Backlog cell, or moved there by the board's own key - is a
- *  move Dispatch's rule stops, since a child of it is in work. */
-async function seedBoardTree(name: string): Promise<Issue> {
-  return (await seedTree(name, "todo")).parent;
-}
-
-/** Opens CORE's board, with the lanes on where the row is drawn with them. The board keeps the
- *  reader's choice of lanes (`project.board-lanes`, `features/project/ProjectPage.tsx`), so a
- *  later load of it draws them on already and its one control reads Hide lanes. */
-async function openBoard(page: Page, lanes: boolean): Promise<void> {
-  await page.goto("/projects/CORE");
-  await page.getByRole("button", { exact: true, name: "Board" }).click();
-  if (!lanes) return;
-  const show = page.getByRole("button", { exact: true, name: "Show lanes" });
-  const hide = page.getByRole("button", { exact: true, name: "Hide lanes" });
-  const lanesOn = await settledState("the board's lanes control", [
-    ["on", hide],
-    ["off", show],
-  ]);
-  if (lanesOn === "off") await show.click();
-  await expect(hide).toBeVisible();
-}
-
-/**
- * One way out, on a board already drawn: `row.move` moves `opened`'s card to Backlog, which asks
- * the question, and `way` closes it. Asserts that the focus is back in the card the reader
- * moved - on the card itself, or on a control inside it, which is where the press that moved it
- * left the focus (`focusAfterMove`, `features/project/IssueBoard.tsx`) - and not on the page's
- * body, which matches neither. That is what each board row below proves.
- */
-async function boardFocusAfterWayOut(
-  page: Page,
-  row: BoardFocusRow,
-  way: FocusWayOut,
-  opened: Issue
-): Promise<void> {
-  const card = page.locator(`[data-board-card="${opened.key}"]`);
-  await expect(card).toBeVisible();
-  await row.move(page, card);
-  const dialog = question(page, opened.key, "backlog");
-  await expect(dialog).toBeVisible();
-  await leaveQuestion(page, dialog, way, choiceLabel.include_children);
-  await expect(dialog).toHaveCount(0);
-  await expect(
-    page.locator(
-      `[data-board-card="${opened.key}"]:focus, [data-board-card="${opened.key}"] :focus`
-    ),
-    `${wayOutSaid[way]}: the focus did not come back to the card`
-  ).toHaveCount(1);
-}
-
-const BOARD_FOCUS_ROWS: readonly BoardFocusRow[] = [
-  // A card pressed with the mouse takes the focus as the press goes down - it is the drag's own
-  // activator and takes the focus like any other target (`IssueCard`, tabIndex -1) - so the drop
-  // is made with the focus in the card, and the question the rule's refusal raises opens from
-  // there and gives the focus back there at every way out. The card is drawn where it stood
-  // until a chosen change lands, so there is a card to come back to. The focus assertion fails
-  // for each way out where the question leaves the focus on the page's body: the board draws no
-  // keeper of its own, so nothing else would put the reader back in the card they moved, and
-  // the board's keys reach no card from the body.
-  {
-    lanes: true,
-    made: "a board drop by pointer",
-    move: (page, card) =>
-      mouseDrag(
-        page,
-        card,
-        page
-          .getByRole("region", { name: "P0 lane" })
-          .getByRole("region", { exact: true, name: "Backlog" })
-      ),
-    seeded: "Drag",
-    timeout: 240_000,
-  },
-  // The board's own keyboard move - `Shift+H`, the previous status - is made from the focused
-  // card, and the question opens from that card the same way. The focus assertion fails for each
-  // way out where the question leaves the focus on the page's body, from which the next
-  // `Shift+H` would move nothing.
-  {
-    lanes: false,
-    made: "a board move by key",
-    move: async (page, card) => {
-      await card.focus();
-      await page.keyboard.press("Shift+H");
-    },
-    seeded: "Keys",
-    timeout: 180_000,
-  },
-];
-
-for (const row of BOARD_FOCUS_ROWS) {
-  // SLOW(>=2s): one seeded tree of five issues for the ways out that write nothing and the first
-  // that leaves a change going, and one for each way out after that, each with a load of the
-  // board, the move's dry runs and every held change's landing.
-  test(boardFocusRowTitle(row), async ({ browser }) => {
-    test.setTimeout(row.timeout);
-    await createProject({ key: "CORE", name: "Core" });
-    const context = await asUser(browser, "alice");
-    try {
-      const page = await context.newPage();
-      await page.setViewportSize({ width: 1920, height: 900 });
-      // The P0 lane is drawn for the issue in it, which the drop by pointer aims at.
-      if (row.lanes) {
-        const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
-        await patchIssue(anchor.key, { priority: 0, status: "todo" });
-      }
-      // Keep as it is and Cancel close the question before any choice, so the card is left where
-      // it stood and nothing is written: they share one seeding and one load of the board with
-      // the first way out that leaves a change going, below.
-      const kept = await seedBoardTree(`${row.seeded} kept`);
-      await openBoard(page, row.lanes);
-      for (const way of WAYS_OUT.filter((each) => !leavesChangeOut(each))) {
-        await boardFocusAfterWayOut(page, row, way, kept);
-      }
-      // Escape, the backdrop and Close leave the chosen change going, and it writes the issues.
-      // The first of them takes the tree and the board the two above left as they were, with its
-      // change held at the route; each way out after that takes a tree of its own, that change
-      // held, and a load of the board.
-      for (const [taken, way] of WAYS_OUT.filter(leavesChangeOut).entries()) {
-        const opened = taken === 0 ? kept : await seedBoardTree(`${row.seeded} ${way}`);
-        const change = await holdChosenChange(page, opened.key);
-        if (taken > 0) await openBoard(page, row.lanes);
-        await boardFocusAfterWayOut(page, row, way, opened);
-        change.land();
-        await change.release();
-      }
-    } finally {
-      await context.close();
-    }
-  });
-}
+    // The reader drags the card again while that place waits, and the held PATCH goes.
+    await mouseDrag(page, card, todo);
+    loneSaves.release();
+    await expect
+      .poll(async () => (await getIssue(parent)).status, {
+        message: "the waiting place wrote its rank, and the drag after it was refused as changed",
+        timeout: 15_000,
+      })
+      .toBe("todo");
+    await expect(
+      page.getByRole("region", { name: "Project board" }).getByRole("alert"),
+      "the board spoke against the drag the reader made while the place waited"
+    ).toHaveCount(0);
+    await expect(
+      todo.getByRole("article", { name: `${parent} ${tree.parent.title}` })
+    ).toBeVisible();
+    expect(
+      placeBodies(patches),
+      "the waiting place wrote a place of its own beside the drag's"
+    ).toHaveLength(1);
+  } finally {
+    await context.close();
+  }
+});

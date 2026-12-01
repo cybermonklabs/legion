@@ -138,6 +138,7 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
       <div
         aria-hidden="true"
         className={`fixed inset-0 z-40 ${backdrop50}`}
+        data-testid="dialog-backdrop"
         onClick={question.close}
       />
       <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
