@@ -60,6 +60,22 @@ func (w GoWorkspace) InTree(ctx context.Context, tree string) (GoWorkspace, erro
 	return workspace(ctx, tree, w.root, w.roots...)
 }
 
+// A path resolution follows at most this many links, as filepath.EvalSymlinks does.
+const maxReplacementLinks = 255
+
+// components splits path text into its parts, keeping each "..". A link's text
+// is followed one part at a time, so a ".." in it goes up from where the parts
+// before it point, which is where the kernel goes up from.
+func components(path string) []string {
+	var parts []string
+	for _, part := range strings.Split(path, string(filepath.Separator)) {
+		if part != "" && part != "." {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
 func workspace(ctx context.Context, root, original string, modules ...string) (GoWorkspace, error) {
 	result := GoWorkspace{modulePaths: map[string]string{}, links: map[string]string{}, roots: modules}
 	root, err := filepath.Abs(root)
@@ -71,6 +87,9 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 		return result, err
 	}
 	result.root = root
+	outside := func(path string) error {
+		return fmt.Errorf("Go module %s is outside the repository", path)
+	}
 	relocate := func(path string) (string, error) {
 		if original != "" && filepath.IsAbs(path) && Within(original, path) {
 			local, err := filepath.Rel(original, path)
@@ -80,13 +99,17 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 			path = filepath.Join(root, local)
 		}
 		if !Within(root, filepath.Clean(path)) {
-			return "", fmt.Errorf("Go module %s is outside the repository", path)
+			return "", outside(path)
 		}
 		return path, nil
 	}
-	active := map[string]bool{}
-	var resolve func(string) (string, error)
-	resolve = func(path string) (string, error) {
+	// resolve follows a path one component at a time, as the kernel and
+	// filepath.EvalSymlinks do: a link's text stands in place of the link, and
+	// the components after it are read from where that text leads. Joining the
+	// text instead would clean away a ".." before the link it follows and read
+	// another module. Every link passed through is an input of the model, and
+	// every step stays inside the repository.
+	resolve := func(path string) (string, error) {
 		path, err := relocate(path)
 		if err != nil {
 			return "", err
@@ -95,46 +118,51 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 		if err != nil {
 			return "", err
 		}
-		current := root
-		for _, part := range strings.Split(local, string(filepath.Separator)) {
-			current = filepath.Join(current, part)
-			info, err := os.Lstat(current)
+		current, rest := root, components(local)
+		for followed := 0; len(rest) > 0; {
+			part := rest[0]
+			rest = rest[1:]
+			if part == ".." {
+				current = filepath.Dir(current)
+				if !Within(root, current) {
+					return "", outside(current)
+				}
+				continue
+			}
+			next := filepath.Join(current, part)
+			info, err := os.Lstat(next)
 			if err != nil {
 				return "", err
 			}
 			if info.Mode()&os.ModeSymlink == 0 {
+				current = next
 				continue
 			}
-			if active[current] {
-				return "", fmt.Errorf("cyclic Go replacement symlink: %s", current)
+			followed++
+			if followed > maxReplacementLinks {
+				return "", fmt.Errorf("cyclic Go replacement symlink: %s", next)
 			}
-			target, err := os.Readlink(current)
+			target, err := os.Readlink(next)
 			if err != nil {
 				return "", err
 			}
-			destination := target
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(current), target)
-			} else {
-				target, err = relocate(target)
-				if err != nil {
+			destination, from := target, filepath.Dir(next)
+			if filepath.IsAbs(target) {
+				if target, err = relocate(target); err != nil {
 					return "", err
 				}
-				destination, err = filepath.Rel(filepath.Dir(current), target)
-				if err != nil {
+				if destination, err = filepath.Rel(from, target); err != nil {
 					return "", err
 				}
+				if target, err = filepath.Rel(root, target); err != nil {
+					return "", err
+				}
+				from = root
 			}
-			active[current] = true
-			target, err = resolve(target)
-			delete(active, current)
-			if err != nil {
-				return "", err
-			}
-			link, _ := filepath.Rel(root, current)
+			link, _ := filepath.Rel(root, next)
 			result.Inputs = append(result.Inputs, link)
 			result.links[link] = destination
-			current = target
+			current, rest = from, append(components(target), rest...)
 		}
 		return current, nil
 	}

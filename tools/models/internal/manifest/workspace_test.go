@@ -3,39 +3,48 @@ package manifest
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
+func put(t *testing.T, root, path, text string) {
+	t.Helper()
+	full := filepath.Join(root, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func link(t *testing.T, root, name, target string) {
+	t.Helper()
+	full := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, full); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWorkspaceBoundaryAndClosureControls(t *testing.T) {
 	root := t.TempDir()
-	put := func(path, text string) {
-		t.Helper()
-		p := filepath.Join(root, path)
-		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put("app/go.mod", "module example.com/app\ngo 1.22\nreplace example.com/lib => ../lib\n")
-	put("lib/go.mod", "module example.com/lib\ngo 1.24\nreplace example.com/dep => ../dep\n")
-	put("dep/go.mod", "module example.com/dep\ngo 1.23\nreplace example.com/app => ../app\n")
-	put("go.work", "go 1.23\n")
+	put(t, root, "app/go.mod", "module example.com/app\ngo 1.22\nreplace example.com/lib => ../lib\n")
+	put(t, root, "lib/go.mod", "module example.com/lib\ngo 1.24\nreplace example.com/dep => ../dep\n")
+	put(t, root, "dep/go.mod", "module example.com/dep\ngo 1.23\nreplace example.com/app => ../app\n")
+	put(t, root, "go.work", "go 1.23\n")
 	w, err := Workspace(t.Context(), root, "app")
 	if err != nil || len(w.Directories) != 3 || w.Go != "1.24" {
 		t.Fatalf("closure/version control: %+v %v", w, err)
 	}
 	outside := t.TempDir()
-	if err := os.WriteFile(filepath.Join(outside, "go.mod"), []byte("module example.com/lib\ngo 1.23\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
-		t.Fatal(err)
-	}
+	put(t, outside, "go.mod", "module example.com/lib\ngo 1.23\n")
+	link(t, root, "escape", outside)
 	for _, replacement := range []string{"../../outside", outside, "../escape"} {
-		put("app/go.mod", "module example.com/app\ngo 1.22\nreplace example.com/lib => "+replacement+"\n")
+		put(t, root, "app/go.mod", "module example.com/app\ngo 1.22\nreplace example.com/lib => "+replacement+"\n")
 		_, err := Workspace(t.Context(), root, "app")
 		if err == nil || !strings.Contains(err.Error(), "outside the repository") {
 			t.Errorf("boundary %s not refused: %v", replacement, err)
@@ -69,5 +78,59 @@ func TestWorkspaceCopiesImmediateLinkTargets(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("copied link %s targets %q (%v), want immediate target %q", name, got, err, want)
 		}
+	}
+}
+
+// A ".." in link text goes up from where the text before it leads, so
+// "sub/../lib" with sub -> deep/dir is deep/lib. Discovery must read the module
+// the kernel reads, and must record the link it passed through, so a change to
+// that link selects the model.
+func TestWorkspaceFollowsLinksBeforeDotDot(t *testing.T) {
+	f := newFixture(t)
+	f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../linkedlib\n")
+	f.write("lib/go.mod", "module example.com/lib\ngo 1.23\n")
+	f.write("deep/lib/go.mod", "module example.com/lib\ngo 1.24\n")
+	f.write("deep/dir/keep", "")
+	link(t, f.root, "sub", "deep/dir")
+	link(t, f.root, "linkedlib", "sub/../lib")
+	kernel, err := os.ReadFile(filepath.Join(f.root, "linkedlib", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(kernel), "go 1.24") {
+		t.Fatalf("kernel control: linkedlib/go.mod is %q, want deep/lib", kernel)
+	}
+	w, err := Workspace(t.Context(), f.root, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w.Directories) != 2 || w.Directories[1] != "deep/lib" || w.Go != "1.24" {
+		t.Errorf("discovery read %v at go %s, want deep/lib, the module the kernel reads", w.Directories, w.Go)
+	}
+	if !slices.Contains(w.Inputs, "sub") {
+		t.Errorf("Inputs are %v, want the passed link sub among them", w.Inputs)
+	}
+}
+
+// The boundary holds for every step of the walk, not for the cleaned text: the
+// kernel leaves the repository through "up/../lib" when up points outside it.
+func TestWorkspaceRefusesDotDotThroughOutsideLink(t *testing.T) {
+	f := newFixture(t)
+	outside := t.TempDir()
+	put(t, outside, "inner/keep", "")
+	put(t, outside, "lib/go.mod", "module example.com/lib\ngo 1.24\n")
+	f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../linkedlib\n")
+	f.write("lib/go.mod", "module example.com/lib\ngo 1.23\n")
+	link(t, f.root, "up", filepath.Join(outside, "inner"))
+	link(t, f.root, "linkedlib", "up/../lib")
+	kernel, err := filepath.EvalSymlinks(filepath.Join(f.root, "linkedlib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Within(f.root, kernel) {
+		t.Fatalf("kernel control: linkedlib resolves to %s, want a path outside %s", kernel, f.root)
+	}
+	if _, err := Workspace(t.Context(), f.root, "app"); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+		t.Errorf("replacement through an outside link not refused: %v", err)
 	}
 }

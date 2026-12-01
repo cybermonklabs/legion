@@ -55,3 +55,32 @@ func TestFaultRetargetsChainedReplacement(t *testing.T) {
 		t.Fatalf("chained replacement fault not caught: %+v", rows)
 	}
 }
+
+// The runner must check the module the source program reads. "sub/../lib" with
+// sub -> deep/dir is deep/lib for the kernel and for Go; a tree built on lib
+// would report a PASS about another module.
+func TestReplacementFollowsLinkBeforeDotDot(t *testing.T) {
+	s, m := replacementFixture(t)
+	file(t, s.Root, "deep/lib/go.mod", "module example.com/lib\ngo 1.23\n")
+	file(t, s.Root, "deep/lib/lib.go", "package lib\nfunc Value() int { return 2 }\n")
+	file(t, s.Root, "deep/dir/keep", "")
+	m.Code = append(m.Code, "deep")
+	if err := os.Symlink("deep/dir", filepath.Join(s.Root, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub/../lib", filepath.Join(s.Root, "linkedlib")); err != nil {
+		t.Fatal(err)
+	}
+	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../linkedlib\n")
+	env := checker.Environment()
+	env["GOWORK"] = "off"
+	source := checker.Capture(t.Context(), checker.Command{Args: []string{"go", "test", "./checks"}, Dir: filepath.Join(s.Root, "mod"), Env: env})
+	if source.Code == 0 || source.Incomplete() {
+		t.Fatalf("source control must fail TestLib against deep/lib: %+v", source)
+	}
+	t.Logf("source reads deep/lib and fails: %s", source.Text)
+	row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+	if err != nil || row.Verdict.Status != verdict.Fail {
+		t.Fatalf("the runner says %+v (%v) where the source program fails: it must read deep/lib too", row.Verdict, err)
+	}
+}
