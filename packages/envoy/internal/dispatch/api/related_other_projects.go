@@ -116,8 +116,14 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 func (s *server) relatedOtherProjects(
 	ctx context.Context, vector []float32, project, identity string, reader *displayTreeReader,
 ) ([]model.SearchResult, error) {
-	// The test seam: a case holds this leg past its grace, or makes it fail, here (server
-	// beforeCrossProjectRead). Nothing but a test sets it.
+	// The cross-project read takes its own related slot within ctx, which ends at the grace.
+	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
+	defer slot.release()
+	if err := slot.take(ctx); err != nil {
+		return nil, err
+	}
+	// The test seam: a case holds this leg past its grace, in its slot as a read still running
+	// holds it, or makes it fail, here (server beforeCrossProjectRead). Nothing but a test sets it.
 	if s.beforeCrossProjectRead != nil {
 		if err := s.beforeCrossProjectRead(ctx); err != nil {
 			return nil, err
