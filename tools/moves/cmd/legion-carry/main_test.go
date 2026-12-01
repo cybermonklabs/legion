@@ -1,0 +1,254 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/moves/internal/check"
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+)
+
+const (
+	moveID = "20261201120000-asks"
+	oldDir = "internal/asks"
+	newDir = "internal/modules/asks"
+	aBase  = "package asks\n\n// one\nfunc One() int { return 1 }\n\n// two\nfunc Two() int { return 2 }\n"
+)
+
+func asksMap() manifest.Manifest {
+	return manifest.Manifest{
+		ID: moveID, Kind: manifest.FileRename,
+		Sources: []string{oldDir}, Destinations: []string{newDir},
+		Writes: []string{oldDir, newDir, "api"},
+	}
+}
+
+func baseFiles() map[string]string {
+	return map[string]string{
+		"go.mod":          "module example.com/m\n\ngo 1.27\n",
+		oldDir + "/a.go":  aBase,
+		"api/api.go":      "package api\n\nimport \"example.com/m/internal/asks\"\n\nvar N = asks.One()\n",
+		"README.md":       "readme\n",
+		"other/other.txt": "o\n",
+	}
+}
+
+type cli struct {
+	code           int
+	stdout, stderr string
+}
+
+func (c cli) String() string {
+	return "exit " + string(rune('0'+c.code)) + "\nstdout:\n" + c.stdout + "stderr:\n" + c.stderr
+}
+
+func legionCarry(args ...string) cli {
+	var stdout, stderr bytes.Buffer
+	code := execute(args, &stdout, &stderr)
+	return cli{code: code, stdout: stdout.String(), stderr: stderr.String()}
+}
+
+func repoOf(t *testing.T, dir string) *gitx.Repo {
+	t.Helper()
+	r, err := gitx.Open(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// The clean carry's commit is a merge whose first parent is H and second U, so pushing it is a
+// fast-forward of the branch; with no map in B..U the same command makes an ordinary merge.
+func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
+	testrepo.Isolate(t)
+	for _, withMove := range []bool{true, false} {
+		name := "over a move"
+		if !withMove {
+			name = "with no map in B..U, an ordinary merge"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := testrepo.Init(t, baseFiles())
+			base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+			upstream := testrepo.Commit(t, dir, map[string]string{"other/other.txt": "main\n"}, nil, "main work")
+			testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+			if withMove {
+				upstream = testrepo.MoveCommit(t, repoOf(t, dir), upstream, asksMap())
+				testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+			}
+			head := testrepo.Commit(t, dir, map[string]string{oldDir + "/a.go": strings.Replace(aBase, "// two", "// two, by the branch", 1)}, nil, "branch work")
+
+			out := legionCarry("-C", dir, "main")
+			if out.code != 0 {
+				t.Fatalf("legion-carry did not carry clean:\n%s", out)
+			}
+			if p1, p2 := testrepo.Git(t, dir, "rev-parse", "HEAD^1"), testrepo.Git(t, dir, "rev-parse", "HEAD^2"); p1 != head || p2 != upstream {
+				t.Fatalf("the carried commit has parents %s %s, want H %s then U %s", p1, p2, head, upstream)
+			}
+			if _, err := testrepo.Try(dir, "git", "merge-base", "--is-ancestor", head, "HEAD"); err != nil {
+				t.Fatalf("the carried commit does not descend from H: %v", err)
+			}
+			file := oldDir + "/a.go"
+			if withMove {
+				file = newDir + "/a.go"
+			}
+			if content := testrepo.Show(t, dir, "HEAD", file); !strings.Contains(content, "by the branch") {
+				t.Fatalf("%s lost the branch's edit:\n%s", file, content)
+			}
+			if !withMove && !strings.Contains(out.stdout, "no move map") {
+				t.Fatalf("the report does not say it made an ordinary merge:\n%s", out)
+			}
+		})
+	}
+}
+
+// A stacked child carries onto its parent's carried head P', with B = merge-base(P_old, C), after
+// the parent carried onto main.
+func TestLocalCarryStackedParentFirst(t *testing.T) {
+	testrepo.Isolate(t)
+	dir := testrepo.Init(t, baseFiles())
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "parent")
+	parentOld := testrepo.Commit(t, dir, map[string]string{oldDir + "/a.go": strings.Replace(aBase, "// one", "// one, by the parent", 1)}, nil, "parent work")
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "child")
+	child := testrepo.Commit(t, dir, map[string]string{
+		oldDir + "/a.go":     strings.Replace(strings.Replace(aBase, "// one", "// one, by the parent", 1), "// two", "// two, by the child", 1),
+		oldDir + "/child.go": "package asks\n\nfunc Child() {}\n",
+	}, nil, "child work")
+	upstream := testrepo.MoveCommit(t, repoOf(t, dir), base, asksMap())
+	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+
+	testrepo.Git(t, dir, "checkout", "-q", "parent")
+	if out := legionCarry("-C", dir, "main"); out.code != 0 {
+		t.Fatalf("the parent did not carry clean:\n%s", out)
+	}
+	parentNew := testrepo.Git(t, dir, "rev-parse", "HEAD")
+
+	testrepo.Git(t, dir, "checkout", "-q", "child")
+	if b := testrepo.Git(t, dir, "merge-base", child, parentNew); b != parentOld {
+		t.Fatalf("merge-base(C, P') is %s, want P_old %s", b, parentOld)
+	}
+	out := legionCarry("-C", dir, parentNew)
+	if out.code != 0 {
+		t.Fatalf("the child did not carry clean onto its parent's carried head:\n%s", out)
+	}
+	if p1, p2 := testrepo.Git(t, dir, "rev-parse", "HEAD^1"), testrepo.Git(t, dir, "rev-parse", "HEAD^2"); p1 != child || p2 != parentNew {
+		t.Fatalf("the child's carry has parents %s %s, want C %s then P' %s", p1, p2, child, parentNew)
+	}
+	a := testrepo.Show(t, dir, "HEAD", newDir+"/a.go")
+	if !strings.Contains(a, "by the parent") || !strings.Contains(a, "by the child") {
+		t.Fatalf("%s/a.go lost an edit:\n%s", newDir, a)
+	}
+	if !strings.Contains(strings.Join(testrepo.Paths(t, dir, "HEAD"), "\n"), newDir+"/child.go") {
+		t.Fatalf("the child's new file is not at %s/child.go", newDir)
+	}
+}
+
+// After the parent squash-merged into main and main edited the parent's lines, the child carries
+// onto main over --base <the parent's last head it holds>; over merge-base(main, C) it would
+// re-merge the parent's commits against their squash and conflict.
+func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
+	testrepo.Isolate(t)
+	dir := testrepo.Init(t, baseFiles())
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	withParent := strings.Replace(aBase, "// one", "// one, by the parent", 1)
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "parent")
+	parentOld := testrepo.Commit(t, dir, map[string]string{oldDir + "/a.go": withParent}, nil, "parent work")
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "child")
+	child := testrepo.Commit(t, dir, map[string]string{oldDir + "/a.go": strings.Replace(withParent, "// two", "// two, by the child", 1)}, nil, "child work")
+
+	testrepo.Git(t, dir, "checkout", "-q", "main")
+	testrepo.Git(t, dir, "merge", "-q", "--squash", "parent")
+	testrepo.Git(t, dir, "commit", "-q", "-m", "the parent, squashed")
+	testrepo.Commit(t, dir, map[string]string{oldDir + "/a.go": strings.Replace(aBase, "// one", "// one, by the parent, edited on main", 1)}, nil, "main edits the parent's line")
+	mainTip := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	testrepo.Git(t, dir, "checkout", "-q", "child")
+	upstream := testrepo.MoveCommit(t, repoOf(t, dir), mainTip, asksMap())
+	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+	if b := testrepo.Git(t, dir, "merge-base", child, upstream); b != base {
+		t.Fatalf("merge-base(C, main) is %s, want the base before the parent %s", b, base)
+	}
+
+	out := legionCarry("-C", dir, "--base", parentOld, "main")
+	if out.code != 0 {
+		t.Fatalf("the child did not carry clean over --base %s:\n%s", parentOld, out)
+	}
+	if p1, p2 := testrepo.Git(t, dir, "rev-parse", "HEAD^1"), testrepo.Git(t, dir, "rev-parse", "HEAD^2"); p1 != child || p2 != upstream {
+		t.Fatalf("the carry has parents %s %s, want C %s then U %s", p1, p2, child, upstream)
+	}
+	a := testrepo.Show(t, dir, "HEAD", newDir+"/a.go")
+	if !strings.Contains(a, "edited on main") || !strings.Contains(a, "by the child") || strings.Count(a, "// one") != 1 {
+		t.Fatalf("%s/a.go is not main's edit with the child's:\n%s", newDir, a)
+	}
+}
+
+// apply makes a move's moved files from its map, and takes main forward as the merge of main into
+// the move: each head passes the move's own map test.
+func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	dir := testrepo.Init(t, baseFiles())
+	r := repoOf(t, dir)
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
+	m := asksMap()
+	testrepo.Write(t, dir, map[string]string{manifest.RegistryDir + "/" + moveID + "/manifest.json": mapJSON(t, m)})
+	testrepo.Git(t, dir, "add", "-A")
+	testrepo.Git(t, dir, "commit", "-q", "-m", "the move's map")
+
+	out := legionCarry("apply", "-C", dir, moveID)
+	if out.code != 0 {
+		t.Fatalf("apply failed:\n%s", out)
+	}
+	testrepo.Git(t, dir, "commit", "-q", "-m", "the move")
+	move := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	loaded := manifest.Loaded{Manifest: m, Dir: manifest.RegistryDir + "/" + moveID}
+	if err := check.CheckRegenerates(ctx, r, move, "main", loaded); err != nil {
+		t.Fatalf("the move apply made fails its map test: %v", err)
+	}
+
+	testrepo.Git(t, dir, "checkout", "-q", "main")
+	mainNext := testrepo.Commit(t, dir, map[string]string{oldDir + "/late.go": "package asks\n\nfunc Late() {}\n", "api/late.go": "package api\n\nimport \"example.com/m/internal/asks\"\n\nvar L = asks.Late\n"}, nil, "main adds under the source")
+	testrepo.Git(t, dir, "checkout", "-q", "move")
+	out = legionCarry("apply", "-C", dir, moveID, "main")
+	if out.code != 0 {
+		t.Fatalf("apply onto main failed:\n%s", out)
+	}
+	if got := testrepo.Git(t, dir, "rev-parse", "MERGE_HEAD"); got != mainNext {
+		t.Fatalf("apply onto main left MERGE_HEAD %s, want main %s", got, mainNext)
+	}
+	testrepo.Git(t, dir, "commit", "-q", "--no-edit")
+	refreshed := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	if p1, p2 := testrepo.Git(t, dir, "rev-parse", "HEAD^1"), testrepo.Git(t, dir, "rev-parse", "HEAD^2"); p1 != move || p2 != mainNext {
+		t.Fatalf("the refreshed move has parents %s %s, want the move %s then main %s", p1, p2, move, mainNext)
+	}
+	if err := check.CheckRegenerates(ctx, r, refreshed, "main", loaded); err != nil {
+		t.Fatalf("the move refreshed by apply fails its map test: %v", err)
+	}
+	if late := testrepo.Show(t, dir, "HEAD", "api/late.go"); !strings.Contains(late, "internal/modules/asks") {
+		t.Fatalf("main's new caller was not carried to the new path:\n%s", late)
+	}
+}
+
+// A command line the program does not take is refused like any other refusal: exit 1, with a
+// Next line, never exit 2, which means conflicts left.
+func TestUsageIsARefusal(t *testing.T) {
+	for _, args := range [][]string{{"a", "b"}, {"--no-such-flag"}, {"apply"}} {
+		out := legionCarry(args...)
+		if out.code != 1 || !strings.Contains(out.stderr, "legion-carry: REFUSED [usage]") || !strings.Contains(out.stderr, "\nNext: ") {
+			t.Fatalf("legion-carry %v:\n%s", args, out)
+		}
+	}
+}
+
+func mapJSON(t *testing.T, m manifest.Manifest) string {
+	t.Helper()
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data) + "\n"
+}
