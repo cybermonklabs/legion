@@ -16,6 +16,7 @@ import {
 } from "./api";
 import {
   askNow,
+  badgeOf,
   callsOf,
   DEFINE_PROMPT,
   DEFINING_PARAGRAPH,
@@ -24,9 +25,11 @@ import {
   editsOf,
   framesTo,
   type Hand,
+  keptRewrite,
   openSurface,
   PROJECT,
   QUESTION,
+  rewriteRule,
   type Seeded,
   SURFACES,
   type Surface,
@@ -188,6 +191,53 @@ for (const surface of SURFACES) {
     }
   });
 }
+
+/** Words of the agent's own question that the surfaces' rewrite (`keptRewrite`, `REWRITTEN`)
+ *  leaves out: the card shows them again in place while the badge reads Original. */
+const ORIGINAL_WORDS = "run before the ledger moves";
+const ORIGINAL_MEANING = "The order the agent asked about: the audit first, the ledger move after.";
+
+// SLOW(>=2s): a seed, a rewrite, and a definition.
+test("Define answers beside words of a rewritten question's original wording, which the badge shows in place", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  await setModelRules([
+    rewriteRule(await keptRewrite(seeded.askId)),
+    defineRule(ORIGINAL_WORDS, ORIGINAL_MEANING, []),
+  ]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "reading pane", seeded);
+    await hand.grab();
+    await page.keyboard.press("r");
+    const badge = badgeOf(hand.frame);
+    await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
+    expect(QUESTION).toContain(ORIGINAL_WORDS);
+    await expect(hand.question).not.toContainText(ORIGINAL_WORDS);
+
+    // The badge shows the agent's own wording in place; the reader selects words of it and
+    // presses d, as on any open question.
+    await badge.click();
+    await expect(badge).toHaveText("Original");
+    await expect(hand.question).toContainText(ORIGINAL_WORDS);
+    const defined = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/api/v1/definitions"
+    );
+    await hand.grab();
+    await selectWords(hand.question, ORIGINAL_WORDS);
+    await page.keyboard.press("d");
+    const response = await defined;
+    expect(response.status(), await response.text()).toBe(201);
+    await expect(popover(page)).toContainText(ORIGINAL_MEANING);
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): two definitions, and an answer past the side question's wait.
 test("an unresponsive asking session gets no side question, and an answer past the wait is not shown", async ({
