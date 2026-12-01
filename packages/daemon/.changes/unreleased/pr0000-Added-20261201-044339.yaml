@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A start can name a session its claim must not resume (`record.SuperviseRequest.LeaveSession`,
+  carried to the supervisor in `supervise.StartWork.LeaveSession`). Where the claim still records
+  that session, the spawn, the rule's resume or the retry the start asks for forgets it once the
+  claim is admitted, so the agent starts in a session of its own and the claim records the one it
+  left as abandoned; a claim still running that session is suspended for the daemon first, and the
+  start waits until it runs nothing. A claim that records another session resumes that one. Each
+  plan step keeps the session its agent leaves (`plan_steps.leave_session`,
+  `record.PlanStep.LeaveSession`, store migration `20261201044339_plan_step_leave_session`), which
+  a plan's write, read and carry to the next generation keep. Nothing sets either yet, so every
+  start resumes as before. A rollback past this release runs that migration's way back, the last
+  paragraph of its header, with every daemon of the database stopped.
+time: 2026-12-01T04:43:39.000000000Z
+custom:
+  Issue: pr0000

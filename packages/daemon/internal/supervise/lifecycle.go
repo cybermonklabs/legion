@@ -32,9 +32,36 @@ import (
 // and where each wait of the launch it raised ends (startLeftWhileParked), for which the claim
 // keeps it, written with its launching write (Claim.Start). The zero StartWork — an operator's
 // request, a start of no phase — is judged by nothing.
+//
+// LeaveSession is the session the start's claim must not resume (record.SuperviseRequest's
+// LeaveSession): the session of a key's agent, recorded by the claim of a name that agent held,
+// which a step's agent of a later generation took. The claim leaves it where it still records it,
+// so that agent starts in a session of its own (revive); a claim that records another session has
+// left it already, and resumes that one. The claim keeps none of it (Claim.Start): revive leaves
+// the session before the launch it raises, so no wait of that launch has a session left to leave.
 type StartWork struct {
-	Phase      phase.Phase
-	Generation uint64
+	Phase        phase.Phase
+	Generation   uint64
+	LeaveSession string
+}
+
+// Leaves is whether start asks the claim to leave the session it records now (StartWork's
+// LeaveSession): the one test of it, which the machine's own resume and retry ask before they
+// refuse a session the claim does not hold (resumeByRule, retry) and the outbox's start asks
+// before it suspends a claim that still runs that session (internal/daemon's suspendToLeave). A
+// start that leaves no session waits for no decision in flight.
+func (m *Machine) Leaves(start StartWork) bool {
+	if start.LeaveSession == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.leaves(start)
+}
+
+// leaves is Leaves under the machine's lock, which every caller inside the machine already holds.
+func (m *Machine) leaves(start StartWork) bool {
+	return start.LeaveSession != "" && m.claim.Session == start.LeaveSession
 }
 
 // ErrStartLeft is a start the machine judged no longer the work of its claim's issue
@@ -69,6 +96,14 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // judged where it ends (startLeftWhileParked), and an admission the lifecycle refuses leaves the
 // claim's own as it was.
 //
+// A start that leaves the session the claim records (leaves, StartWork's LeaveSession) forgets it
+// once the admission has bound the claim, so the launch spawns a fresh agent, as retry's fresh
+// session does: no agent but the key whose session it is resumes it. Whether the claim may clear
+// it is asked first (mayForget), and a refusal there, as a refused admission, leaves the claim
+// exactly as it was. Every caller reaches it with a claim that runs nothing — queued, suspended,
+// failed or retired — since the outbox suspends a running claim first (internal/daemon's
+// suspendToLeave), so the forget writes no record of a process that still runs.
+//
 // admitted, where a caller gives one, runs once the admission has bound the claim and before
 // anything else of the start: it is where a caller puts what it may change only for a claim
 // that is being run again, since an admission the lifecycle refuses leaves the claim exactly as
@@ -91,6 +126,12 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // A revive in the window after a refused claim write's read makes no write and is made again at the
 // window's end (reviveAfterWindow).
 func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place, start StartWork, admitted func()) error {
+	leave := m.leaves(start)
+	if leave {
+		if err := m.mayForget(ctx, "start"); err != nil {
+			return err
+		}
+	}
 	if until, waits := m.writesWait(); waits {
 		m.reviveAfterWindow(until, exempt, start, admitted)
 		return nil
@@ -101,7 +142,11 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 		return err
 	}
 	c := m.stored()
-	c.Start = start
+	// The claim keeps the start's work, which the end of each wait of the launch judges, and not
+	// the session it leaves, which this decision spends (StartWork).
+	kept := start
+	kept.LeaveSession = ""
+	c.Start = kept
 	// A refusal this decision met stands for the admission too, which reaches no store.
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
@@ -120,9 +165,15 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 		m.settleOwedWrite(ctx, "AdmitClaim")
 	}
 	m.recorded(ctx, nil)
-	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start
+	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, kept
 	if admitted != nil {
 		admitted()
+	}
+	// A retry in a new session has forgotten the session in admitted already (retry), so the start
+	// has nothing left to leave.
+	if leave && m.leaves(start) {
+		m.log.Info("supervise: the start leaves the session a key's agent ran in, so it spawns a fresh agent", "session", m.claim.Session)
+		m.forgetSession("its step's agent took a name a key's agent held in an earlier generation, so it starts in a session of its own: this session was that key's")
 	}
 	return m.launchAfter(ctx, false, exempt, true, place, noEnd)
 }

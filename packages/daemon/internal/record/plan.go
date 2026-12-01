@@ -196,7 +196,8 @@ type PlanTask struct {
 }
 
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
-// role's work (plan.Type) and the agent key the plan names for it ("" for none).
+// role's work (plan.Type), the agent key the plan names for it ("" for none) and the session the
+// step's agent leaves (LeaveSession).
 type PlanStep struct {
 	Issue      string
 	Generation uint64
@@ -205,6 +206,13 @@ type PlanStep struct {
 	Role       string
 	Type       plan.Type
 	AgentKey   string
+	// LeaveSession is the session the claim of the step's agent recorded when the step was
+	// written, where that agent took a name a key's agent held in an earlier generation, so the
+	// claim's session is that key's: every start of the step's agent carries it
+	// (SuperviseRequest.LeaveSession), and the claim leaves it where it still records it
+	// (supervise's revive). Nothing sets it yet, so every step holds "" (plan_steps.leave_session,
+	// 20261201044339_plan_step_leave_session).
+	LeaveSession string
 }
 
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
@@ -390,9 +398,9 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	for _, step := range steps {
-		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key)
-			values ($1, $2, $3, $4, $5, $6, $7)`,
-			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey); err != nil {
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, leave_session)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, step.LeaveSession); err != nil {
 			return fmt.Errorf("%s: step %d of task %s: %w", describe, step.Position, step.Task, err)
 		}
 	}
@@ -440,7 +448,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	if plan.Tasks, err = scanPlanTasks(rows); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	steps, err := tx.Query(ctx, `select task, position, role, type, agent_key
+	steps, err := tx.Query(ctx, `select task, position, role, type, agent_key, leave_session
 		from plan_steps where issue = $1 and generation = $2 order by task, position`, issue, int64(generation))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -448,7 +456,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	defer steps.Close()
 	for steps.Next() {
 		step := PlanStep{Issue: issue, Generation: generation}
-		if err := steps.Scan(&step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey); err != nil {
+		if err := steps.Scan(&step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.LeaveSession); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		plan.Steps[step.Task] = append(plan.Steps[step.Task], step)
@@ -642,8 +650,11 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers)
 			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers from issue_plans where issue = $1 and generation = $2`,
 		tasks,
-		`insert into plan_steps (issue, generation, task, position, role, type, agent_key)
-			select issue, $3, task, position, role, type, agent_key
+		// Every column of plan_steps but the generation, leave_session among them: a step whose
+		// agent took a key's name carries the key's session to leave into the generation it is
+		// carried to, or that agent's first start there resumes the key's session.
+		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, leave_session)
+			select issue, $3, task, position, role, type, agent_key, leave_session
 			from plan_steps where issue = $1 and generation = $2`,
 	} {
 		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {

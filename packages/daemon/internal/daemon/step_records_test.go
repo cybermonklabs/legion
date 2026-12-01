@@ -390,17 +390,19 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // ends its header (migrations.WayBack), with <PROJECT> the run's project. A rollback of the
 // release whose owner's plan picks the steps to any release before it takes that way back too
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
-// the plan's tables and columns, so the roll forward creates them again empty. The way back of the
-// givers of a plan version, in the header of the migration whose name ends
-// _plan_earlier_givers.up.sql, runs too, here before it (the guide allows either order), so the
-// roll forward adds its column again to the table it creates.
+// the plan's tables and columns, so the roll forward creates them again empty. The way backs of
+// the givers of a plan version and of the session a step's agent leaves, in the headers of the
+// migrations whose names end _plan_earlier_givers.up.sql and _plan_step_leave_session.up.sql,
+// run too, here before it (the guide allows either order), so the roll forward adds each column
+// again to the table it creates: left recorded, the leave_session migration's version would keep
+// the roll forward from adding its column to plan_steps, and every later write of a plan would fail.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		r.t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, suffix := range []string{"_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+	for _, suffix := range []string{"_plan_earlier_givers.up.sql", "_plan_step_leave_session.up.sql", inFlightPlanMigration} {
 		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
 		if at < 0 {
 			r.t.Fatalf("no embedded migration ends %s", suffix)

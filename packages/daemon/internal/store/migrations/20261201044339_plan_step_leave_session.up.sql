@@ -1,0 +1,49 @@
+-- 20261201044339_plan_step_leave_session.up.sql — the session a step's agent leaves (record's
+-- plan.go).
+--
+-- plan_steps.leave_session is record.PlanStep.LeaveSession: the session the claim of the step's
+-- agent recorded when the step was written, where that agent takes a name a key's agent held in an
+-- earlier generation, so its claim's session is that key's. Every start of the step's agent
+-- carries it (record.SuperviseRequest.LeaveSession), and the claim leaves it where it still
+-- records it (supervise's revive), so the agent starts in a session of its own. record.PutPlan
+-- writes it, record.Plan reads it and record.CarryPlan copies it; nothing at this release sets it,
+-- so every row holds the empty string, and so does every row the table already holds.
+--
+-- The release before this one boots over the column: its plan_steps reads and writes name each
+-- column they touch (record's PutPlan, Plan and CarryPlan), so the column would stand there unread,
+-- and every row that release inserts would take the default.
+--
+-- This release also decodes the key `leaveSession` on a queued supervise row
+-- (record.SuperviseRequest.LeaveSession), which only a start carries. The release before knows no
+-- such key and decodes an outbox payload strictly (record.DecodeOutboxPayload,
+-- DisallowUnknownFields), so a start still queued with it would fail its decode at every attempt
+-- and retry until the roll forward. The update below takes the key off each supervise row that
+-- carries it, and the release before then resumes the session the claim records, as it did.
+--
+-- A rollback past 20261117034837_issue_plans, whose way back drops plan_steps, runs the way back
+-- below too, before or after that one, with every project's daemon on that database stopped: it
+-- drops the column where plan_steps still stands and deletes this migration's row, so that
+-- store.apply runs this file again after that one, on the table the roll forward creates. Each of
+-- its statements runs again with no error. Left out, the row stands, the table comes back without
+-- the column, and the daemon's first write of a plan fails.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. plan_steps holds the
+-- plans of every project that shares the database, and a daemon of this release names the column
+-- in every read and write of a plan's steps, so one still running for another project after the
+-- drop would fail every fact that reads a plan. The update of the outbox is owed to the release
+-- before, the drop and the delete to the roll forward: the delete is what makes the version the
+-- store reports, its highest recorded row (store.SchemaVersionTx), that release's own again, and
+-- with the column dropped and the row deleted, store.apply finds no row of this version and runs
+-- this file again, which adds the column again at its default. What the drop and the update cost is
+-- each session a step was written to leave: after the roll forward, that step's agent resumes the
+-- session its claim records.
+--
+-- begin;
+-- update outbox set payload = payload - 'leaveSession' where kind = 'supervise' and payload ? 'leaveSession';
+-- alter table if exists plan_steps drop column if exists leave_session;
+-- delete from schema_version where version = 20261201044339;
+-- commit;
+alter table plan_steps add column leave_session text not null default '';
