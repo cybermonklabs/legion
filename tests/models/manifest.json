@@ -1558,7 +1558,8 @@
         {
           "name": "toldCurrent",
           "kind": "hold",
-          "temporal": true
+          "temporal": true,
+          "timeout": "25m"
         },
         {
           "name": "toldBeforeTheChange",
@@ -1809,6 +1810,7 @@
           "simulate": {
             "samples": 200000,
             "steps": 120,
+            "timeout": "30m",
             "main": "stall_notice_envoy_checks.qnt",
             "module": "stall_notice_envoy_sim"
           },

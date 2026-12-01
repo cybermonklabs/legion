@@ -344,9 +344,12 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		if depth == "ci" {
 			required = "seed " + required
 		}
-		bounds, err = v.fields(value, field, required, "main module trace_module")
+		bounds, err = v.fields(value, field, required, "main module trace_module timeout")
 		if err != nil {
 			return err
+		}
+		if bounds.has("timeout") && duration(bounds.get("timeout")) <= 0 {
+			return v.error(field+".timeout", "expected a positive Go duration")
 		}
 		if depth == "ci" && !seedPattern.matches(bounds.get("seed")) {
 			return v.error(field+".seed", "expected a nonnegative integer string")

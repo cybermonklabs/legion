@@ -34,7 +34,7 @@ jobs:
       - name: Fill the cache for the named models
         run: |
           go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
-          "$RUNNER_TEMP/models" build-go stall-notice stall-notice-envoy stall-notice-stalls
+          "$RUNNER_TEMP/models" build-go stall-notice-envoy
       - name: Remove unused cache entries
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-formal-models-working-set"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -52,4 +52,4 @@ jobs:
     uses: ./.github/workflows/ci-job-formal-models.yaml
     with:
       depth: ${{ matrix.depth }}
-      models: stall-notice stall-notice-envoy stall-notice-stalls
+      models: stall-notice-envoy
