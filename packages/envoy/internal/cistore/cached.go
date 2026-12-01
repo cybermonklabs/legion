@@ -20,7 +20,6 @@ import (
 // that names what holds a head reads the record at the row's revision (logOwed).
 type cachedRecord struct {
 	contracts.CIHead
-	// Revision is the revision of the record the row was made from.
 	Revision uint64
 	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
 	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with

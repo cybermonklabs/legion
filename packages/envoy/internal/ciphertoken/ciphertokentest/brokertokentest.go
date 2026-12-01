@@ -126,16 +126,12 @@ func (b *StubBroker) Bearers() []string {
 	return slices.Clone(b.bearers)
 }
 
-// capturedRequest keeps the request the helper's DPoP transport signed, instead of sending it.
-type capturedRequest struct {
-	mu   sync.Mutex
-	last *http.Request
-}
+// capturedRequest answers the request the helper's DPoP transport signed instead of sending it:
+// its response carries that request, which http.Client.Do hands back unchanged, so each call's
+// answer holds its own request and calls made at once never share one.
+type capturedRequest struct{}
 
-func (c *capturedRequest) RoundTrip(r *http.Request) (*http.Response, error) {
-	c.mu.Lock()
-	c.last = r
-	c.mu.Unlock()
+func (capturedRequest) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{},
@@ -146,9 +142,8 @@ func (c *capturedRequest) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // Caller is one caller holding one key, producing the proofs its real client produces.
 type Caller struct {
-	client   *http.Client
-	captured *capturedRequest
-	jkt      string
+	client *http.Client
+	jkt    string
 }
 
 // NewCaller mints a caller's key and the transport that proves it.
@@ -169,8 +164,7 @@ func NewCallerWith(t testing.TB, key *ecdsa.PrivateKey) *Caller {
 	if err != nil {
 		t.Fatalf("thumbprint the caller's key: %v", err)
 	}
-	captured := &capturedRequest{}
-	return &Caller{client: &http.Client{Transport: cipherclient.NewDPoPTransport(key, captured)}, captured: captured, jkt: jkt}
+	return &Caller{client: &http.Client{Transport: cipherclient.NewDPoPTransport(key, capturedRequest{})}, jkt: jkt}
 }
 
 // JKT is the thumbprint of the caller's key: what the broker binds a token to, and what a proof
@@ -180,7 +174,8 @@ func (c *Caller) JKT() string { return c.jkt }
 // Signed is the request this caller's client signed for method and url, presenting token under
 // the DPoP scheme: a test sends it, or reads its Authorization and DPoP headers onto a request of
 // its own. Each call signs a fresh proof, as a real client does, and nothing leaves the process —
-// the transport keeps the request rather than making it.
+// the transport answers the request it signed rather than making it — so calls made at once are
+// safe.
 func (c *Caller) Signed(t testing.TB, method, url, token string) *http.Request {
 	t.Helper()
 	signing, err := http.NewRequest(method, url, nil)
@@ -193,9 +188,7 @@ func (c *Caller) Signed(t testing.TB, method, url, token string) *http.Request {
 		t.Fatalf("sign the request: %v", err)
 	}
 	response.Body.Close()
-	c.captured.mu.Lock()
-	defer c.captured.mu.Unlock()
-	return c.captured.last
+	return response.Request
 }
 
 // narrowedAnswersFile is internal/ciphertoken/testdata/narrowed-answers.json, read once for the

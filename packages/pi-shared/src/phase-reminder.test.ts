@@ -302,6 +302,29 @@ test("a claim the daemon says owes nothing is reminded of nothing, at the contin
   expect(asked()).toBe(3);
 });
 
+// An architect works no phase of its own, and the daemon answers its claim that it owes nothing
+// without reading anything (`claimOwed` in packages/daemon/internal/api/owed.go). So the check
+// gives that answer itself, at the continuation and at a timer, and asks the daemon nothing: here
+// a daemon that would answer that the claim owes work is never asked.
+test("an architect's claim is reminded of nothing, and the daemon is never asked what it owes", async () => {
+  const architect: ClaimCapability = {
+    ...implementer,
+    role: "architect",
+    claimToken: "legion-legion-legion-208-architect",
+  };
+  const { reminder, timers, sent, asked, warnings } = rig({ claim: () => architect });
+
+  expect(await reminder.settle(said("Pushed."))).toBeUndefined();
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  expect(await reminder.settle(said("WAITING on the children."))).toBeUndefined();
+  expect(timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.waitingMs]);
+  await fireLast(timers);
+
+  expect(sent).toEqual([]);
+  expect(asked()).toBe(0);
+  expect(warnings).toEqual([]);
+});
+
 // Where the daemon's answer does not arrive, the worker is reminded of nothing, at its settle or
 // at a timer, and the log says why: one warn line per claim per hour, which names the claim, its
 // issue and the cause. Each failure is the real client's, over a daemon that fails that way.
