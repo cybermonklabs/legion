@@ -10,7 +10,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 ## Every phase
 
 1. Read the issue, then your task, then each earlier phase's handoff (`dispatch handoff-read --issue <issue> --phase <plan|implement|test|review>`).
-   Your architect's decisions for you come in your task, and in what its message links: a reply in the thread of the plan task they concern, else a comment on the issue.
+   Your architect's decisions for you come in your task and in what its message links: a reply in the plan task's thread, else a comment on the issue.
    Read no list for your work, even one naming you.
    A record beats your memory.
 
@@ -19,7 +19,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 3. Before you write the handoff, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore every file you copied in that is not your phase's work:
    another role that commits next sets aside whatever the working copy holds.
 
-4. Every role writes the one workspace, so a file can change under your check.
+4. Every role but the reviewer, which has a clone of its own, writes the one workspace, so a file can change under your check.
    Run checks from a copy of the head (`git archive`, or a clone under `$TMPDIR`) unless the check needs the workspace itself, and run `git diff --quiet <head> -- <files the check reads>` before you record a result.
    A script that fails in the workspace is a finding only when it fails again with `sha256sum <script>` unchanged before and after.
    A run whose output you did not capture can be neither confirmed nor cleared.
