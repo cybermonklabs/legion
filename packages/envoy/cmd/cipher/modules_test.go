@@ -274,10 +274,10 @@ func TestABuildWithoutAStoreLinksNoneOfItsSDK(t *testing.T) {
 	env := []string{"CGO_ENABLED=0", "GOOS=linux"}
 	defaultModules := listModules(t, "agent-secrets for linux", ".", env...)
 
-	// The rows run one after another: the first tagged build compiles the packages that no CI
-	// cache holds under CGO_ENABLED=0 GOOS=linux, and the later builds reuse them. At once, each
-	// build would compile them again, with three times the CPU beside the package's other
-	// parallel tests.
+	// The rows run one after another, so that a build cache that lacks the packages they compile
+	// under CGO_ENABLED=0 GOOS=linux, such as a dev box's first run, compiles those packages once:
+	// the first tagged build compiles them, and the later builds reuse them. At once, each build
+	// would compile them again, with three times the CPU beside the package's other parallel tests.
 	for _, b := range backends.All() {
 		t.Run(b.ID(), func(t *testing.T) {
 			sdks := b.ServiceSDKs()
