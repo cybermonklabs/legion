@@ -1,0 +1,1 @@
+ind-step-reconcile||--init=inductiveInit --step=stepReconcile --max-steps=1 --invariant=inductiveInvariant

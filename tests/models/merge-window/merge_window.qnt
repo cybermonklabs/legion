@@ -1,0 +1,1135 @@
+/// The entry window, with native stacks; implementation conformance is a separate test.
+/// `plan-window:N` cites line N of the window plan at version 6 (README).
+module merge_window {
+  // The instance's pull requests and heads. merge_window_full, the fixtures and the tests take requests 1 to 4
+  // and heads 1 to 8; merge_window_deep takes three requests and the heads they can reach.
+  const PRS: Set[int]
+  const HEADS: Set[int]
+  pure val REQUIRED = Set("ci-ok")
+  // GitHub builds at most BUILD_LIMIT groups at once and merges at most MERGE_LIMIT requests from a passed group.
+  pure val BUILD_LIMIT = 3
+  pure val MERGE_LIMIT = 2
+  // One of each environment event per behavior. A passed group result is not counted: a group passes at most once,
+  // and groups are built again only after a queue change, of which a behavior has finitely many. "order" and
+  // "complete" are Dispatch's explicit merge order and an issue's merge completion (README, "Explicit merge order").
+  pure val EVENTS = Set("push", "approve", "dismiss", "checks", "rank", "issue", "close", "reopen", "unread", "group-failed", "group-timed-out", "person", "lost", "main", "stack", "order", "complete")
+  // The one repository's default branch, which is every stack's trunk here (README, "Stacks").
+  pure val TRUNK = "main"
+
+  type DeliveryRank = { known: bool, unread: str, hasIssue: bool, issueKey: str, project: str, priority: int, boardRank: str }
+  // checksHead 0 is the code's ChecksHead "": no checks fact. unread holds "reviews" and "checks" (plan-window:96).
+  type PullRequest = {
+    number: int, head: int, factsHead: int, headRef: str, baseRef: str,
+    draft: bool, queued: bool, status: str, approvals: Set[int], carriedFrom: Set[int],
+    failedChecks: Set[str], checksHead: int, stack: int, stackKnown: bool,
+    rank: DeliveryRank, unread: Set[str],
+  }
+  // conflicts: the conflict worker's answers at base, for every pair (change head, protected head).
+  // unreadConflicts: the pairs whose answer failed in the evaluator's pass.
+  // Explicit merge order, Dispatch's records keyed by issue key (the merge-order plan, "Snapshot
+  // input and transitive rank inheritance"): mergeAfter holds each edge (dependent, predecessor) of `MergeOrders`;
+  // ordersKnown is false after a failed read of the order relations; complete holds each issue whose merge work
+  // completed (`IssueMergeCompletion.Complete`), and completionUnread each issue whose completion read failed. The
+  // members using one check are the open pull requests at its head and the layers their runs land, read from prs.
+  type Facts = {
+    prs: int -> PullRequest, conflicts: Set[(int, int)], unreadConflicts: Set[(int, int)], base: int,
+    mergeAfter: Set[(str, str)], ordersKnown: bool, complete: Set[str], completionUnread: Set[str],
+  }
+  // A pull request's landing run: the layers its merge lands, bottom first; every layer the walk
+  // reached, a broken walk's included; and whether the walk broke.
+  type Chain = { layers: List[int], reach: Set[int], broken: bool }
+  type Readiness = { ready: bool, unread: str }
+  // holders are conflict holders (pull requests); orderHolders are order holders, each an explicit predecessor's issue
+  // key with its reason ("order_pending", "separate_entry" or "unenforceable"); unenforced names each predecessor whose
+  // order this check cannot enforce while a queued request at the same head stays queued (queued_alias).
+  type PullRequestVerdict = {
+    number: int, kind: str, holders: Set[int], orderHolders: Set[(str, str)], unread: Set[str], unenforced: Set[str],
+  }
+  type HeadVerdict = { members: int -> PullRequestVerdict, passes: bool }
+  type Posted = { present: bool, head: int, facts: Facts, verdict: HeadVerdict }
+  type Exit = { members: Set[int], cause: str, actor: str }
+  type Group = { members: List[int], result: str }
+  // facts: the window's inputs as they are: GitHub's facts, Dispatch's ranks, issue links, explicit orders and merge
+  // completions, and failed reads.
+  // recorded: the facts Dispatch holds and the evaluator reads. A lost GitHub event is missing from them
+  // until the reconcile reads GitHub. The properties compare posted verdicts with facts.
+  type State = {
+    facts: Facts, recorded: Facts, posted: int -> Posted, queue: List[int], groups: List[Group],
+    pending: Set[int], ownPush: Set[int], counts: str -> int,
+    entered: bool, wasHeld: Set[int], freed: bool, landed: Set[int], stackLanded: bool,
+    badEntry: bool, badOrderEntry: bool, raceEntry: bool, badWindowExit: bool, lastExit: Exit,
+  }
+  var state: State
+
+  pure def rank(priority: int, project: str, board: str): DeliveryRank = {
+    known: true, unread: "", hasIssue: true, issueKey: project, project: project, priority: priority, boardRank: board,
+  }
+  pure val noPriority = rank(5, "A", "U")
+  pure val noIssue = { ...noPriority, hasIssue: false, issueKey: "", project: "", boardRank: "" }
+  // These finite strings retain the production byte order, including B before a.
+  pure val BOARD = Map("" -> 0, "B" -> 1, "U" -> 2, "V" -> 3, "a" -> 4)
+  pure def compareRank(a: DeliveryRank, b: DeliveryRank): int =
+    if (not(a.hasIssue) and not(b.hasIssue)) 0
+    else if (not(a.hasIssue)) 1
+    else if (not(b.hasIssue)) -1
+    else if (a.priority < b.priority) -1
+    else if (a.priority > b.priority) 1
+    else if (a.project != b.project) 0
+    else if (BOARD.get(a.boardRank) < BOARD.get(b.boardRank)) -1
+    else if (BOARD.get(a.boardRank) > BOARD.get(b.boardRank)) 1
+    else 0
+
+  // plan-window:16 and :171-172: an approval at the head (or carried to it) with no required check failed at
+  // that head, or a place in the queue. "A fact Ready needs and cannot read gives Unread, never Ready": the
+  // rows of TestReadyPullRequest, plan-window:311-325. A pull request with no approval at its head needs no
+  // checks fact, so an unread one gives no Unread; the reconcile reads checks only for a pull request approved
+  // at its head or queued (plan-window:305). Checks read at an older head show no failure at this head
+  // (plan-window:314).
+  pure def readiness(p: PullRequest): Readiness =
+    if (p.status != "open") { ready: false, unread: "" }
+    else if (p.queued) { ready: true, unread: "" }
+    else if (p.factsHead != p.head) { ready: false, unread: "state" }
+    else if (p.unread.contains("reviews")) { ready: false, unread: "reviews" }
+    else if (not(p.approvals.exists(h => h == p.head or p.carriedFrom.contains(h)))) { ready: false, unread: "" }
+    else if (p.checksHead == 0 or p.unread.contains("checks")) { ready: false, unread: "checks" }
+    else { ready: p.checksHead != p.head or p.failedChecks.intersect(REQUIRED).size() == 0, unread: "" }
+  pure def ready(p: PullRequest): bool = readiness(p).ready
+  pure def unreadState(p: PullRequest): bool = readiness(p).unread != ""
+  // plan-window:401, `Evaluate` step 3: a Q holds lower pull requests when it is ready and lands
+  // on the default branch; it is unread when a fact its readiness needs was not read, or it is
+  // ready on a trunk that was not read. A pull request with no approval, no queue place and no
+  // unread review cannot be ready, whatever else is unread.
+  pure def mayHold(p: PullRequest): bool = p.queued or p.approvals.size() > 0 or p.unread.contains("reviews")
+  pure def holds(p: PullRequest): bool = ready(p) and trunkKnown(p) and trunkOf(p) == TRUNK
+  pure def unreadHolder(p: PullRequest): bool =
+    mayHold(p) and (unreadState(p) or (ready(p) and not(trunkKnown(p))))
+  // plan-window:399 and Decision 4: a subject is open, not a draft, approved at some commit or
+  // queued, and lands on the default branch or on a trunk that was not read.
+  pure def subject(p: PullRequest): bool = and {
+    p.status == "open", not(p.draft), p.queued or p.approvals.size() > 0,
+    not(trunkKnown(p)) or trunkOf(p) == TRUNK,
+  }
+  // plan-window:399, `Evaluate` step 1: the branch a pull request lands on. A stack read at its
+  // head and base gives its trunk, here always the default branch; a read that found no stack
+  // gives the pull request's own base; a stack that was not read leaves the trunk unknown, unless
+  // the base is the default branch.
+  pure def trunkKnown(p: PullRequest): bool = p.stackKnown or p.baseRef == TRUNK
+  pure def trunkOf(p: PullRequest): str = if (p.stackKnown and p.stack != 0) TRUNK else p.baseRef
+  // The open pull request a chain steps onto for a branch: the one open pull request whose head branch it
+  // is, or 0 when there is none or more than one, since the code steps onto no ambiguous branch. The window
+  // reads open rows (plan-window:138), so a closed layer is no step and leaves the chain of the layers above
+  // it broken.
+  pure def layerOn(f: Facts, ref: str): int = {
+    val onRef = PRS.filter(q => f.prs.get(q).status == "open" and f.prs.get(q).headRef == ref)
+    if (onRef.size() == 1) onRef.fold(0, (_, q) => q) else 0
+  }
+  // plan-window:400, `Evaluate` step 2: n's landing run, the layers one merge of n lands, bottom
+  // first. The walk steps down by base branch to n's trunk (the default branch while that trunk
+  // was not read) and breaks where a step finds no open pull request or returns to a layer it
+  // already walked. PRS bounds the walk, so a chain longer than the instance stands for the code's
+  // cap of 30 layers (README, "Stacks").
+  pure def chainOf(f: Facts, n: int): Chain = {
+    val target = if (trunkKnown(f.prs.get(n))) trunkOf(f.prs.get(n)) else TRUNK
+    val walk = PRS.fold(
+      { at: n, layers: List(n), reach: Set(n), done: f.prs.get(n).baseRef == target, broken: false },
+      (acc, _) =>
+        if (acc.done or acc.broken) acc
+        else {
+          val below = layerOn(f, f.prs.get(acc.at).baseRef)
+          if (below == 0 or acc.reach.contains(below)) { ...acc, broken: true }
+          else { at: below, layers: List(below).concat(acc.layers), reach: acc.reach.union(Set(below)),
+            done: f.prs.get(below).baseRef == target, broken: false }
+        })
+    { layers: walk.layers, reach: walk.reach, broken: not(walk.done) }
+  }
+  pure def chainsOf(f: Facts): int -> Chain = PRS.mapBy(n => chainOf(f, n))
+  pure def layersOf(layers: List[int]): Set[int] = layers.indices().map(i => layers.nth(i))
+  // Two pull requests are in one stack when they share a stack read at both their heads, or one's
+  // chain reaches the other, so a lower layer needs no stack fact of its own (Decision 16).
+  pure def oneStack(f: Facts, cs: int -> Chain, i: int, j: int): bool = {
+    val a = f.prs.get(i)
+    val b = f.prs.get(j)
+    or { a.stackKnown and b.stackKnown and a.stack != 0 and a.stack == b.stack,
+      cs.get(i).reach.contains(j), cs.get(j).reach.contains(i) }
+  }
+  pure def sameStack(f: Facts, i: int, j: int): bool = oneStack(f, chainsOf(f), i, j)
+  // The run u's stack validates (the code's stackRun): u's chain when it is u alone; else u's chain only when
+  // it is whole, u's stack was read at its head and base, and no layer of it was read in another stack. A run
+  // that is not valid supplies no rank and no stack mate (the window's spec, R7, and R8: a fact that
+  // was not read gives no new success). The model's stacks are 0 and 1, so a layer in another stack is reached
+  // only by the tests.
+  pure def stackRunValid(f: Facts, cs: int -> Chain, u: int): bool = {
+    val p = f.prs.get(u)
+    val c = cs.get(u)
+    not(c.broken) and (c.layers.length() == 1 or and {
+      p.stackKnown, p.stack != 0,
+      layersOf(c.layers).forall(x => not(and { f.prs.get(x).stackKnown, f.prs.get(x).stack != 0, f.prs.get(x).stack != p.stack })),
+    })
+  }
+  // Two pull requests are layers of one stack by facts read now: one stack read at both heads, or one's valid
+  // run lands the other. A stack that was not read and a broken chain give no stack mate, where `oneStack`
+  // still keeps the layers of a subject's own stack apart.
+  pure def stackMates(f: Facts, cs: int -> Chain, i: int, j: int): bool = {
+    val a = f.prs.get(i)
+    val b = f.prs.get(j)
+    or { a.stackKnown and b.stackKnown and a.stack != 0 and a.stack == b.stack,
+      stackRunValid(f, cs, i) and layersOf(cs.get(i).layers).contains(j),
+      stackRunValid(f, cs, j) and layersOf(cs.get(j).layers).contains(i) }
+  }
+  // The open pull requests at head h, subjects or not: GitHub reads the head's one check run for each of them.
+  pure def openAt(f: Facts, h: int): Set[int] = PRS.filter(m => f.prs.get(m).status == "open" and f.prs.get(m).head == h)
+  pure def initialPR(n: int): PullRequest = {
+    number: n, head: n, factsHead: n, headRef: Map(1 -> "p1", 2 -> "p2", 3 -> "p3", 4 -> "p4").get(n), baseRef: "main", draft: false,
+    queued: false, status: "open", approvals: if (n == 2 or n == 3) Set(n) else Set(5),
+    carriedFrom: Set(), failedChecks: Set(), checksHead: n, stack: 0, stackKnown: true,
+    rank: { ...rank(if (n == 1) 0 else 1, if (n == 3) "B" else "A", if (n == 4) "a" else "U"), issueKey: Map(1 -> "ACME-1", 2 -> "ACME-2", 3 -> "EXAMPLE-1", 4 -> "ACME-3").get(n) },
+    unread: Set(),
+  }
+  // No explicit order at the start, every order relation read, and no issue's merge completed.
+  pure val initialFacts: Facts = {
+    prs: PRS.mapBy(initialPR), conflicts: Set((2, 1), (4, 1), (4, 2), (3, 2)), unreadConflicts: Set(), base: 0,
+    mergeAfter: Set(), ordersKnown: true, complete: Set(), completionUnread: Set(),
+  }
+  // The conflict worker's possible answers at a new base: the initial edges, none, or every pair of distinct heads.
+  // A commit never conflicts with itself: git's merge-tree of two identical commits finds no conflict.
+  pure val CATALOG = Set(initialFacts.conflicts, Set(), tuples(HEADS, HEADS).filter(e => e._1 != e._2))
+  // The planted faults, each a change of one field at the evaluator's call and nowhere else
+  // (README, "Planted faults"). `SOUND` is the model's rule.
+  type Faults = {
+    ownPushOnly: bool, approvalOnly: bool, unreadAsNone: bool, ignoreConflicts: bool, dequeue: bool,
+    perMember: bool, perLayerRank: bool, noStacks: bool, topLayerOnly: bool, noInheritance: bool, sameStackAlias: bool,
+    noOrderHold: bool, noOrderInheritance: bool, orderAfterEntry: bool, noOrderRelease: bool,
+  }
+  pure val SOUND: Faults = {
+    ownPushOnly: false, approvalOnly: false, unreadAsNone: false, ignoreConflicts: false, dequeue: false,
+    perMember: false, perLayerRank: false, noStacks: false, topLayerOnly: false, noInheritance: false, sameStackAlias: false,
+    noOrderHold: false, noOrderInheritance: false, orderAfterEntry: false, noOrderRelease: false,
+  }
+  // The window's spec, stacks (R7, version 19), and the native-stack inheritance
+  // decision: a ready upper layer lends its rank
+  // to every open lower layer it still needs, also to a request for the lower layer alone. An upper
+  // layer lends only through the run its stack validates (`stackRunValid`): it holds others (ready, and
+  // landing on the default branch), its stack was read at its head and base, its chain is whole, no
+  // layer of it was read in another stack, and the lower layer is in it. A lower layer needs no stack
+  // read of its own (Decision 16). A closed or landed layer is in no chain, so it lends and inherits nothing.
+  pure def lendersOf(f: Facts, cs: int -> Chain, x: int): Set[int] =
+    PRS.filter(u => and { u != x, holds(f.prs.get(u)), stackRunValid(f, cs, u), layersOf(cs.get(u).layers).contains(x) })
+
+  // ## Explicit merge order
+  //
+  // The window's spec, R16 to R18 (version 20), in the form of the evaluator's contract,
+  // the merge-order plan, "Snapshot input and transitive rank inheritance" (its steps 1 to 7) and
+  // "Approved queued-work rule and its limit" (README, "Explicit merge order").
+  // The issues an explicit order can name: the instance's four issue keys.
+  pure val ORDER_ISSUES = Set("ACME-1", "ACME-2", "EXAMPLE-1", "ACME-3")
+  // A received rank's shortest path visits each of the four issues at most once, one round each, so five rounds
+  // reach the least fixpoint of orderRecv; orderFixpointTest checks that one more round changes nothing.
+  pure val ORDER_ROUNDS = 1.to(5)
+  // p's issue as it is, or "" for a pull request with no issue.
+  pure def issueOf(p: PullRequest): str = if (p.rank.hasIssue) p.rank.issueKey else ""
+  // p's issue as Dispatch read it: also "" when its issue link was not read.
+  pure def readIssueOf(p: PullRequest): str = if (p.rank.unread == "issue") "" else issueOf(p)
+  // The predecessors m's issue must merge after, as they are.
+  pure def orderOf(f: Facts, m: int): Set[str] = {
+    val k = issueOf(f.prs.get(m))
+    if (k == "") Set() else f.mergeAfter.filter(e => e._1 == k).map(e => e._2)
+  }
+  // Dispatch read m's order: the order relations, and m's issue link, without which m's `MergeOrders` entry is
+  // not known (contract step 6).
+  pure def orderKnown(f: Facts, m: int): bool = f.ordersKnown and f.prs.get(m).rank.unread != "issue"
+  pure def readOrderOf(f: Facts, m: int): Set[str] = if (orderKnown(f, m)) orderOf(f, m) else Set()
+  // The check unit at head h (contract step 1): every open request at h and, for each, the landing run its merge
+  // lands. A broken chain is its request alone, whose verdict is Not judged on its stack.
+  pure def unitAt(f: Facts, cs: int -> Chain, h: int): Set[int] =
+    openAt(f, h).map(m => if (cs.get(m).broken) Set(m) else layersOf(cs.get(m).layers)).flatten()
+  // The predecessors of the check at h: the orders of every request of its unit, as they are and as Dispatch read them.
+  pure def unitOrders(f: Facts, cs: int -> Chain, h: int): Set[str] = unitAt(f, cs, h).map(m => orderOf(f, m)).flatten()
+  pure def readUnitOrders(f: Facts, cs: int -> Chain, h: int): Set[str] =
+    unitAt(f, cs, h).map(m => readOrderOf(f, m)).flatten()
+  // A link to x may be pending (contract step 2): its completion was read and is incomplete, or, in the pessimistic
+  // computation (pess), it was not read.
+  pure def mayPend(f: Facts, x: str, pess: bool): bool =
+    if (f.completionUnread.contains(x)) pess else not(f.complete.contains(x))
+  // The ranks that the pairs r give issue k.
+  pure def recvOf(r: Set[(str, DeliveryRank)], k: str): Set[DeliveryRank] = r.filter(e => e._1 == k).map(e => e._2)
+  // Contract step 4: discard only a known rank strictly dominated by another known member. Equal ranks and
+  // equal-priority ranks from different project boards remain separate; an unread rank is never pruned.
+  pure def maximalRanks(rs: Set[DeliveryRank]): Set[DeliveryRank] =
+    rs.filter(r => not(rs.exists(q => r.known and q.known and compareRank(q, r) == -1)))
+  // x's effective ranks when issues receive r: the maximal own and received ranks of x and each upper layer
+  // that lends to it (R7: a lower layer takes a lending upper layer's effective rank).
+  pure def effFrom(f: Facts, lenders: int -> Set[int], r: Set[(str, DeliveryRank)], x: int): Set[DeliveryRank] =
+    maximalRanks(Set(x).union(lenders.get(x))
+      .map(v => Set(f.prs.get(v).rank).union(recvOf(r, readIssueOf(f.prs.get(v))))).flatten())
+  // A request lends through its check while it is ready; in the pessimistic computation a request whose readiness
+  // a fact it could not read decides counts as ready too (contract step 6).
+  pure def readyFor(p: PullRequest, pess: bool): bool = ready(p) or (pess and unreadState(p))
+  // One round of the contract's two rules of step 4, applied to the pairs r.
+  pure def orderRound(f: Facts, cs: int -> Chain, lenders: int -> Set[int], pess: bool,
+      r: Set[(str, DeliveryRank)]): Set[(str, DeliveryRank)] = {
+    // Each waiting check unit (one of its requests ready, none of them queued) lends the effective ranks of its
+    // ready requests to each predecessor of its check that may still be pending.
+    val lent = HEADS.map(h => {
+      val u = unitAt(f, cs, h)
+      val readyHere = u.filter(m => readyFor(f.prs.get(m), pess))
+      if (readyHere.size() == 0 or u.exists(m => f.prs.get(m).queued)) Set()
+      else tuples(readUnitOrders(f, cs, h).filter(x => mayPend(f, x, pess)),
+        readyHere.map(m => effFrom(f, lenders, r, m)).flatten())
+    }).flatten()
+    // Each issue passes what it receives to each predecessor that may still be pending among its own links and
+    // among the orders of every check its own open requests use: their heads, and for a stack member the landing
+    // run its own merge lands, never a longer run above it.
+    val passed = ORDER_ISSUES.map(y => {
+      val own = if (f.ordersKnown) f.mergeAfter.filter(e => e._1 == y).map(e => e._2) else Set()
+      val viaChecks = PRS.filter(m => f.prs.get(m).status == "open" and readIssueOf(f.prs.get(m)) == y)
+        .map(m => readUnitOrders(f, cs, f.prs.get(m).head)).flatten()
+      tuples(own.union(viaChecks).filter(x => mayPend(f, x, pess)), recvOf(r, y))
+    }).flatten()
+    r.union(lent).union(passed)
+  }
+  // recv, contract step 4, as (issue, rank) pairs: the least fixpoint of orderRound, which ORDER_ROUNDS rounds reach.
+  pure def orderRecv(f: Facts, cs: int -> Chain, lenders: int -> Set[int], pess: bool): Set[(str, DeliveryRank)] =
+    ORDER_ROUNDS.fold(Set(), (r, _) => orderRound(f, cs, lenders, pess, r))
+  // Each pull request's effective ranks (contract steps 4 to 6): its native effective rank and the ranks its issue and
+  // its lending upper layers' issues receive, normalized before the optimistic/pessimistic comparison.
+  // Only a difference in these maximal sets adds an unread "order" rank; a lower dominated lender does not
+  // invent uncertainty. Equal-priority ranks from separate project boards stay incomparable. ownOnly reads
+  // no native inheritance (perLayerRank, noInheritance); noOrder reads no order inheritance (noOrderInheritance).
+  pure def effectiveRanksWith(f: Facts, cs: int -> Chain, ownOnly: bool, noOrder: bool): int -> Set[DeliveryRank] = {
+    val lenders = PRS.mapBy(x => if (ownOnly) Set() else lendersOf(f, cs, x))
+    if (noOrder or f.mergeAfter == Set()) PRS.mapBy(x => effFrom(f, lenders, Set(), x))
+    else {
+      val low = orderRecv(f, cs, lenders, false)
+      val high = orderRecv(f, cs, lenders, true)
+      PRS.mapBy(x => {
+        val ranks = effFrom(f, lenders, low, x)
+        if (ranks == effFrom(f, lenders, high, x)) ranks
+        else ranks.union(Set({ ...f.prs.get(x).rank, known: false, unread: "order" }))
+      })
+    }
+  }
+  pure def effectiveRanks(f: Facts, cs: int -> Chain): int -> Set[DeliveryRank] = effectiveRanksWith(f, cs, false, false)
+  // Contract step 6: a failed read of the order relations, or a waiting unit (one with a request that holds others
+  // and none queued) with a request whose order was not read, leaves the ranks it lends unbounded, so every nonqueued
+  // verdict of the pass is Not judged on "order". With the relations read and empty, no request has an order, so an
+  // unread issue link hides none and the pass reads the ranks of the rule before this step.
+  pure def orderBlind(f: Facts, cs: int -> Chain): bool = or {
+    not(f.ordersKnown),
+    f.mergeAfter != Set() and HEADS.exists(h => {
+      val u = unitAt(f, cs, h)
+      and { u.exists(m => holds(f.prs.get(m))), u.forall(m => not(f.prs.get(m).queued)), u.exists(m => not(orderKnown(f, m))) }
+    }),
+  }
+  // One pass's derived facts: the landing runs, the effective ranks, and whether an unknown order blinds the pass.
+  type Ctx = { cs: int -> Chain, er: int -> Set[DeliveryRank], blind: bool }
+  pure def ctxFrom(f: Facts, cs: int -> Chain, faults: Faults): Ctx = {
+    cs: cs, er: effectiveRanksWith(f, cs, faults.perLayerRank or faults.noInheritance, faults.noOrderInheritance),
+    blind: orderBlind(f, cs),
+  }
+  pure def ctxWith(f: Facts, faults: Faults): Ctx = ctxFrom(f, chainsOf(f), faults)
+  pure def ctxOf(f: Facts): Ctx = ctxWith(f, SOUND)
+  // The order part of the verdict at head h: its order holders, its unread facts and the orders it cannot enforce.
+  type OrderPart = { holders: Set[(str, str)], unread: Set[str], unenforced: Set[str] }
+  pure val noOrderPart: OrderPart = { holders: Set(), unread: Set(), unenforced: Set() }
+  // Why the check at h names predecessor x (contract, "Approved queued-work rule and its limit"): an open request of x
+  // shares the head, so the requests cannot enter separately; or it is a lower layer of a run the check lands, whose
+  // shorter run can enter first and which the same entry cannot satisfy; or it waits elsewhere.
+  pure def orderReason(f: Facts, cs: int -> Chain, h: int, x: str): str =
+    if (openAt(f, h).exists(m => readIssueOf(f.prs.get(m)) == x)) "unenforceable"
+    else if (unitAt(f, cs, h).exists(m => readIssueOf(f.prs.get(m)) == x)) "separate_entry"
+    else "order_pending"
+  // The order part of the check at h (R16 and R18; contract, "Approved queued-work rule and its limit"): with the
+  // relations read and no order recorded, no check carries one. Else each predecessor of the unit that has not
+  // completed its merge holds every nonqueued member, with the reason the check names; a predecessor whose
+  // completion was not read, a request of the unit whose order was not read, and a pass the unknown orders blind
+  // give the unread fact "order" instead. While a request at h stays queued the check cannot enforce a new order:
+  // it withdraws nothing and reports each unfinished predecessor in unenforced. Unknown order facts remain
+  // diagnostic on the unqueued alias; the shared conclusion preserves the queued stay's success separately.
+  // noOrderHold drops the hold; orderAfterEntry applies it after entry. Each is a planted fault.
+  pure def orderPartWith(f: Facts, cx: Ctx, h: int, faults: Faults): OrderPart =
+    if (faults.noOrderHold or (f.ordersKnown and f.mergeAfter == Set())) noOrderPart
+    else {
+      val preds = readUnitOrders(f, cx.cs, h)
+      val pending = preds.filter(x => f.completionUnread.contains(x) or not(f.complete.contains(x)))
+      val unreadPreds = preds.filter(x => f.completionUnread.contains(x))
+      val queuedHere = openAt(f, h).exists(m => f.prs.get(m).queued) and not(faults.orderAfterEntry)
+      val unknownHere = unitAt(f, cx.cs, h).exists(m => not(orderKnown(f, m)))
+      val unread = if (cx.blind or unknownHere or (unreadPreds.size() > 0 and not(queuedHere))) Set("order") else Set()
+      if (queuedHere) { holders: Set(), unread: unread, unenforced: pending }
+      else { holders: pending.exclude(unreadPreds).map(x => (x, orderReason(f, cx.cs, h, x))),
+        unread: unread, unenforced: Set() }
+    }
+  pure def verdict(n: int, kind: str, holders: Set[int], unread: Set[str]): PullRequestVerdict =
+    { number: n, kind: kind, holders: holders, orderHolders: Set(), unread: unread, unenforced: Set() }
+
+  // The ranks n's run is judged at: the maximal ranks of every ready layer, inherited ones included, because
+  // a stack merge lands the whole run at once at the rank it enters (R7). None when no layer is ready.
+  pure def runRanksIn(f: Facts, cx: Ctx, n: int): Set[DeliveryRank] =
+    maximalRanks(layersOf(cx.cs.get(n).layers).filter(x => ready(f.prs.get(x))).map(x => cx.er.get(x)).flatten())
+  pure def runRanksWith(f: Facts, cs: int -> Chain, n: int, ownOnly: bool): Set[DeliveryRank] =
+    runRanksIn(f, ctxFrom(f, cs, { ...SOUND, noInheritance: ownOnly }), n)
+  // Q counts against a change compared at rank r: it ranks above r, or either rank was not read.
+  pure def counts(q: DeliveryRank, r: DeliveryRank): bool =
+    not(q.known) or not(r.known) or compareRank(q, r) == -1
+  // Q, with ranks qs, counts against a change compared at ranks rs: one rank of Q counts against
+  // every rank of rs.
+  pure def countsAgainst(qs: Set[DeliveryRank], rs: Set[DeliveryRank]): bool =
+    qs.exists(s => rs.forall(r => counts(s, r)))
+  // Q, with ranks qs, holds against ranks rs: every rank of rs was read, and one rank of Q that was read
+  // ranks strictly above every rank of rs. A holder is compared with every rank the change is judged at,
+  // never with one picked from them by number or by map order.
+  pure def ranksAbove(qs: Set[DeliveryRank], rs: Set[DeliveryRank]): bool =
+    rs.forall(r => r.known) and qs.exists(s => s.known and rs.forall(r => compareRank(s, r) == -1))
+  // The unread facts of the ranks rs.
+  pure def unreadRanks(rs: Set[DeliveryRank]): Set[str] = rs.filter(r => not(r.known)).map(r => r.unread)
+  // plan-window:402-405, `Evaluate`'s steps 4 and 5: subject n's conflict verdict read from its run, with the
+  // change of each layer x compared at the ranks at.get(x), and each Q at its own effective ranks. A Q
+  // at the subject's head or at the layer's head lands in the same commit, and a Q in the subject's
+  // stack lands with it, so neither counts; nor does a Q in excluded. A conflict answer names a holder,
+  // an unknown rank, or the state of an unread Q; a missing answer names an unread Q's state and any
+  // other Q's conflict; a clean answer names nothing.
+  pure def judgeRun(f: Facts, cx: Ctx, n: int, layers: List[int], at: int -> Set[DeliveryRank],
+      excluded: Set[int]): PullRequestVerdict = {
+    val p = f.prs.get(n)
+    val asked = tuples(layersOf(layers), PRS).filter(e => {
+      val x = f.prs.get(e._1)
+      val other = f.prs.get(e._2)
+      and { e._2 != n, other.head != p.head, other.head != x.head, not(oneStack(f, cx.cs, n, e._2)),
+        not(excluded.contains(e._2)), holds(other) or unreadHolder(other),
+        countsAgainst(cx.er.get(e._2), at.get(e._1)) }
+    })
+    val held = asked.filter(e => {
+      val x = f.prs.get(e._1)
+      val other = f.prs.get(e._2)
+      and { holds(other), ranksAbove(cx.er.get(e._2), at.get(e._1)),
+        f.conflicts.contains((x.head, other.head)), not(f.unreadConflicts.contains((x.head, other.head))) }
+    })
+    val unread = asked.exclude(held).map(e => {
+      val x = f.prs.get(e._1)
+      val other = f.prs.get(e._2)
+      val pair = (x.head, other.head)
+      if (f.unreadConflicts.contains(pair)) Set(if (unreadHolder(other)) "state" else "conflict")
+      else if (not(f.conflicts.contains(pair))) Set()
+      else unreadRanks(at.get(e._1)).union(unreadRanks(cx.er.get(e._2)))
+        .union(if (unreadHolder(other)) Set("state") else Set())
+    }).flatten()
+    val holders = held.map(e => e._2)
+    verdict(n, if (holders.size() > 0) "held" else if (unread.size() > 0) "not-judged" else "free", holders, unread)
+  }
+  // A nonqueued subject's conflict verdict v with the order part of its head: held while a conflict or an order
+  // holds it, else Not judged while a fact either needs is unread.
+  pure def withOrder(v: PullRequestVerdict, order: OrderPart): PullRequestVerdict = {
+    val unread = v.unread.union(order.unread)
+    { ...v, kind: if (v.holders.size() > 0 or order.holders.size() > 0) "held" else if (unread.size() > 0) "not-judged" else "free",
+      orderHolders: order.holders, unread: unread, unenforced: order.unenforced }
+  }
+  // A subject's verdict: a queued pull request first, then a trunk or a chain that was not read, then
+  // its run. R7: with a ready layer in the run, every layer's change is compared at the run's ranks;
+  // with no ready layer in it, each change counts at its own layer's effective ranks. perLayerRank is
+  // the rule before the run-rank decision and
+  // noInheritance the rule before the native-stack inheritance decision, each
+  // kept as the control that must fail; neither rule had native inheritance. R7 (version 19): no stack mate of
+  // another open pull request at n's head holds n, since a merge of that head lands the other pull request,
+  // which its stack lands as one of its layers; a stack that was not read and a broken chain take no holder
+  // out (stackMates). sameStackAlias is the rule before that decision, kept as the control that must fail
+  // (faults/same-stack-alias.patch). R16 to R18: the order part of n's head, applied before conflicts; a queued
+  // request keeps Queued for its stay, which orderAfterEntry, the planted fault, takes away.
+  pure def judgeIn(f: Facts, cx: Ctx, order: OrderPart, n: int, faults: Faults): PullRequestVerdict = {
+    val p = f.prs.get(n)
+    val chain = cx.cs.get(n)
+    val runRanks = runRanksIn(f, cx, n)
+    val excluded = if (faults.sameStackAlias) Set()
+      else PRS.filter(q => openAt(f, p.head).exists(m => m != n and stackMates(f, cx.cs, m, q)))
+    if (p.queued and not(faults.orderAfterEntry and order.holders.size() > 0)) verdict(n, "queued", Set(), Set())
+    else if (p.queued) { ...verdict(n, "held", Set(), Set()), orderHolders: order.holders }
+    else if (not(trunkKnown(p)) or chain.broken) withOrder(verdict(n, "not-judged", Set(), Set("stack")), order)
+    else withOrder(judgeRun(f, cx, n, chain.layers,
+      layersOf(chain.layers).mapBy(x => if (faults.perLayerRank or runRanks.size() == 0) cx.er.get(x) else runRanks),
+      excluded), order)
+  }
+  pure def judgeWith(f: Facts, cs: int -> Chain, n: int, faults: Faults): PullRequestVerdict = {
+    val cx = ctxFrom(f, cs, faults)
+    judgeIn(f, cx, orderPartWith(f, cx, f.prs.get(n).head, faults), n, faults)
+  }
+  pure def judge(f: Facts, n: int): PullRequestVerdict = judgeWith(f, chainsOf(f), n, SOUND)
+  pure def judgeAtOwnRanks(f: Facts, n: int): PullRequestVerdict = judgeWith(f, chainsOf(f), n, { ...SOUND, perLayerRank: true })
+  pure def subjectsAt(f: Facts, h: int): Set[int] = PRS.filter(n => f.prs.get(n).head == h and subject(f.prs.get(n)))
+  // The ready requests at head h that no ready request at h ranks strictly above by effective rank: the
+  // ranks the head is judged at. A rank not read is above none and below none.
+  pure def topsIn(f: Facts, cx: Ctx, h: int): Set[int] = {
+    val readyAt = subjectsAt(f, h).filter(n => ready(f.prs.get(n)))
+    readyAt.filter(m => not(readyAt.exists(o => ranksAbove(cx.er.get(o), cx.er.get(m)))))
+  }
+  pure def topsAt(f: Facts, h: int): Set[int] = topsIn(f, ctxOf(f), h)
+  pure def verdictScore(v: PullRequestVerdict): int = if (v.kind == "held") 2 else if (v.kind == "not-judged") 1 else 0
+  // The window's spec, R6 (version 15): a head that several pull requests share is judged once, at the
+  // rank of the highest-ranked ready pull request at it; it is held only by a ready pull request ranked above
+  // that one, and every pull request at the head shows that verdict. When none at the head is ready, each keeps
+  // its own verdict and the head fails when one is held or Not judged. With tied top requests (equal rank across
+  // projects) the head is judged at each: it is held only when every top request is held, which the decided
+  // property "the top ready pull request reaches the queue" (topReachesQueue) requires. perMember is the rule
+  // before that decision, kept as the control that must deadlock (faults/shared-head-per-member.patch).
+  // R7 (version 19): each subject's own verdict already holds nothing by a stack mate of another pull request
+  // at h (judgeIn), so neither does the verdict the head shares. R18: one order part serves every request at h. It
+  // joins each nonqueued member's verdict after the conflict verdicts are shared. A queued member preserves the
+  // one check's success for its stay, even when an unqueued alias is Held or Not judged; its diagnostic stays.
+  pure def evaluateHeadIn(f: Facts, cx: Ctx, h: int, faults: Faults): HeadVerdict = {
+    val order = orderPartWith(f, cx, h, faults)
+    val own = subjectsAt(f, h).mapBy(n => judgeIn(f, cx, noOrderPart, n, faults))
+    val tops = topsIn(f, cx, h)
+    val best = tops.fold(2, (s, m) => if (verdictScore(own.get(m)) < s) verdictScore(own.get(m)) else s)
+    val atBest = tops.filter(m => verdictScore(own.get(m)) == best)
+    val headKind = if (best == 2) "held" else if (best == 1) "not-judged" else "free"
+    val headHolders = if (best == 2) atBest.map(m => own.get(m).holders).flatten() else Set()
+    val headUnread = if (best == 1) atBest.map(m => own.get(m).unread).flatten() else Set()
+    val shared = if (faults.perMember or tops.size() == 0) own
+      else own.keys().mapBy(n => if (f.prs.get(n).queued) own.get(n)
+        else { ...own.get(n), kind: headKind, holders: headHolders, unread: headUnread })
+    val members = shared.keys().mapBy(n =>
+      if (f.prs.get(n).queued) judgeIn(f, cx, order, n, faults) else withOrder(shared.get(n), order))
+    val queuedHere = openAt(f, h).exists(n => f.prs.get(n).queued) and
+      not(faults.orderAfterEntry and (order.holders.size() > 0 or order.unread.size() > 0))
+    { members: members, passes: queuedHere or members.keys().forall(n => {
+      val k = members.get(n).kind
+      k == "free" or k == "queued"
+    }) }
+  }
+  pure def evaluateHeadWith(f: Facts, h: int, faults: Faults): HeadVerdict = evaluateHeadIn(f, ctxWith(f, faults), h, faults)
+  pure def evaluateHead(f: Facts, h: int): HeadVerdict = evaluateHeadWith(f, h, SOUND)
+  // A post for a head with no subject is never read (every reader asks `present` first), so it is kept in one
+  // canonical form: otherwise each pass would leave a different copy of the facts there and multiply the states.
+  pure val absentVerdict: HeadVerdict = { members: Map(), passes: true }
+  pure def postAt(f: Facts, h: int, v: HeadVerdict): Posted =
+    if (subjectsAt(f, h).size() > 0) { present: true, head: h, facts: f, verdict: v }
+    else { present: false, head: h, facts: initialFacts, verdict: absentVerdict }
+  pure def postAll(f: Facts): int -> Posted = {
+    val cx = ctxOf(f)
+    HEADS.mapBy(h => postAt(f, h, evaluateHeadIn(f, cx, h, SOUND)))
+  }
+  pure val emptyExit: Exit = { members: Set(), cause: "none", actor: "none" }
+  pure def heldMembers(posted: int -> Posted): Set[int] = PRS.filter(n => HEADS.exists(h => {
+    val v = posted.get(h)
+    and { v.present, v.verdict.members.keys().contains(n), v.verdict.members.get(n).kind == "held" }
+  }))
+
+  // Each event's write to one pull request, applied to GitHub's facts and, when delivered, to Dispatch's.
+  // An event clears the unread entry for the fact it carries (plan-window:113).
+  pure def approved(p: PullRequest, commit: int): PullRequest = { ...p, approvals: p.approvals.union(Set(commit)), unread: p.unread.exclude(Set("reviews")) }
+  pure def dismissed(p: PullRequest): PullRequest = { ...p, approvals: Set(), carriedFrom: Set(), unread: p.unread.exclude(Set("reviews")) }
+  pure def settled(p: PullRequest, failed: bool, sha: int): PullRequest = {
+    ...p, failedChecks: if (failed) Set("ci-ok") else Set(), checksHead: sha, unread: p.unread.exclude(Set("checks")),
+  }
+  pure def reranked(p: PullRequest, priority: int, board: str): PullRequest = { ...p, rank: { ...p.rank, known: true, priority: priority, boardRank: board } }
+  pure def relinked(p: PullRequest, hasIssue: bool, project: str): PullRequest = { ...p, rank: if (hasIssue) rank(1, project, "U") else noIssue }
+  pure def dequeued(prs: int -> PullRequest, removed: Set[int]): int -> PullRequest = prs.keys().mapBy(n => {
+    val p = prs.get(n)
+    { ...p, queued: if (removed.contains(n)) false else p.queued }
+  })
+  // A failed read is Dispatch's own write, so no transport loses it: Dispatch's facts and the inputs change together.
+  // A refused stack read leaves the membership unread (plan-window:307), here the stack fact itself.
+  pure def unreadIn(f: Facts, n: int, kind: str, pair: (int, int)): Facts =
+    if (kind == "rank" or kind == "issue") { ...f, prs: f.prs.setBy(n, p => { ...p, rank: { ...p.rank, known: false, unread: kind } }) }
+    else if (kind == "conflict") { ...f, unreadConflicts: f.unreadConflicts.union(Set(pair)) }
+    else if (kind == "stack") { ...f, prs: f.prs.setBy(n, p => { ...p, stackKnown: false }) }
+    else { ...f, prs: f.prs.setBy(n, p => { ...p, unread: p.unread.union(Set(kind)) }) }
+
+  // The window's inputs become f. Dispatch records r and its trigger wakes the evaluator (plan-window:113),
+  // unless the event is lost: then nothing is recorded or woken. A later event of another kind carries no lost
+  // fact. An authoritative whole-queue read carries membership only; the reconcile reads every GitHub fact.
+  pure def record(s: State, f: Facts, r: Facts, delivered: bool): State = {
+    ...s, facts: f, recorded: if (delivered) r else s.recorded,
+    pending: if (delivered) PRS else s.pending,
+    counts: if (delivered) s.counts else s.counts.setBy("lost", n => n + 1),
+  }
+  // A successful read triggered by a queue move replaces every membership bit, not just the moved request's.
+  // It carries no review, head, check, rank, stack, order or completion fact missing from Dispatch's records.
+  pure def readQueueMembership(f: Facts, r: Facts): Facts = { ...r, prs: r.prs.keys().mapBy(n =>
+    { ...r.prs.get(n), queued: f.prs.get(n).queued }) }
+  pure def touched(s: State, event: str): State = {
+    ...s, counts: s.counts.setBy(event, n => n + 1), lastExit: emptyExit,
+  }
+  // GitHub's queue loses the queued members of removed, and the inputs with it; the caller's event records it.
+  pure def dropQueued(s: State, removed: Set[int], cause: str, actor: str): State = {
+    val actual = removed.intersect(PRS.filter(n => s.queue.indices().exists(i => s.queue.nth(i) == n)))
+    { ...s,
+      facts: { ...s.facts, prs: dequeued(s.facts.prs, actual) },
+      queue: s.queue.select(n => not(actual.contains(n))), groups: if (actual.size() > 0) List() else s.groups,
+      lastExit: { members: actual, cause: cause, actor: actor },
+    }
+  }
+  // A pull request that leaves the queue other than by landing takes every layer above it out, since
+  // the stack above it can no longer merge (docs.github.com/en/pull-requests/reference/stacked-pull-requests,
+  // "Merging through a merge queue").
+  pure def withLayersAbove(f: Facts, removed: Set[int]): Set[int] =
+    PRS.filter(n => chainOf(f, n).reach.intersect(removed).size() > 0)
+  def budget(event: str): bool = state.counts.get(event) < 1
+  def lossAllowed(delivered: bool): bool = delivered or state.counts.get("lost") < 1
+  // The state before any step: posts computed from f, Dispatch's records equal to f, and an evaluation pending.
+  pure def startState(f: Facts, queue: List[int]): State = {
+    facts: f, recorded: f, posted: postAll(f), queue: queue, groups: List(),
+    pending: PRS, ownPush: Set(), counts: EVENTS.mapBy(_ => 0),
+    entered: false, wasHeld: Set(), freed: false, landed: Set(), stackLanded: false,
+    badEntry: false, badOrderEntry: false, raceEntry: false, badWindowExit: false, lastExit: emptyExit,
+  }
+  action init = all { state' = startState(initialFacts, List()) }
+  action inspect(condition: bool): bool = all { assert(condition), state' = state }
+
+  // A `pr.<n>.review` envelope (plan-window:282) carries the review at GitHub's head.
+  action approve(n: int, delivered: bool): bool = all {
+    budget("approve"), lossAllowed(delivered), state.facts.prs.get(n).status == "open",
+    val commit = state.facts.prs.get(n).head
+    val f = { ...state.facts, prs: state.facts.prs.setBy(n, p => approved(p, commit)) }
+    val r = { ...state.recorded, prs: state.recorded.prs.setBy(n, p => approved(p, commit)) }
+    state' = record(touched(state, "approve"), f, r, delivered),
+  }
+  action dismiss(n: int, delivered: bool): bool = all {
+    budget("dismiss"), lossAllowed(delivered), state.facts.prs.get(n).approvals.size() > 0,
+    val f = { ...state.facts, prs: state.facts.prs.setBy(n, p => dismissed(p)) }
+    val r = { ...state.recorded, prs: state.recorded.prs.setBy(n, p => dismissed(p)) }
+    state' = record(touched(state, "dismiss"), f, r, delivered),
+  }
+  // A `pr.<n>.checks` settlement at GitHub's head (plan-window:283).
+  action checks(n: int, failed: bool, delivered: bool): bool = all {
+    budget("checks"), lossAllowed(delivered),
+    val sha = state.facts.prs.get(n).head
+    val f = { ...state.facts, prs: state.facts.prs.setBy(n, p => settled(p, failed, sha)) }
+    val r = { ...state.recorded, prs: state.recorded.prs.setBy(n, p => settled(p, failed, sha)) }
+    state' = record(touched(state, "checks"), f, r, delivered),
+  }
+  // On GitHub the new head's checks run and none has failed. The `synchronize` envelope writes the head and
+  // takes the request out of the queue (plan-window:285); its checks wait for a settlement or the reconcile.
+  action push(n: int, forward: bool, h: int, delivered: bool): bool = all {
+    budget("push"), lossAllowed(delivered), state.facts.prs.get(n).status == "open", h != state.facts.prs.get(n).head,
+    nondet edges = CATALOG.oneOf()
+    val s = dropQueued(state, withLayersAbove(state.facts, Set(n)), "head-pushed", "github")
+    val conflicts = if (PRS.exists(q => s.facts.prs.get(q).head == h)) s.facts.conflicts
+      else s.facts.conflicts.filter(pair => pair._1 != h and pair._2 != h)
+        .union(edges.filter(pair => pair._1 == h or pair._2 == h))
+    val old = s.facts.prs.get(n)
+    val carried = if (forward) old.carriedFrom.union(Set(old.head)) else Set()
+    val f = { ...s.facts, conflicts: conflicts, prs: s.facts.prs.setBy(n, p => {
+      ...p, head: h, factsHead: h, checksHead: h, failedChecks: Set(), carriedFrom: carried,
+    }) }
+    // The worker answers for commits: at the base Dispatch holds, its answers follow GitHub's when that base is GitHub's.
+    val answers = if (state.recorded.base == state.facts.base) conflicts else state.recorded.conflicts
+    val answered = { ...state.recorded, conflicts: answers }
+    val r = { ...answered, prs: answered.prs.setBy(n, p => { ...p, head: h, factsHead: h, queued: false, carriedFrom: carried }) }
+    state' = { ...record({ ...touched(s, "push"), recorded: answered }, f, r, delivered),
+      ownPush: if (delivered) Set(n) else state.ownPush, lastExit: s.lastExit },
+  }
+  // Rank and issue link are Dispatch's own records: api.EventsChannel wakes the evaluator (plan-window:44).
+  action changeRank(n: int, priority: int, board: str): bool = all {
+    budget("rank"),
+    val f = { ...state.facts, prs: state.facts.prs.setBy(n, p => reranked(p, priority, board)) }
+    val r = { ...state.recorded, prs: state.recorded.prs.setBy(n, p => reranked(p, priority, board)) }
+    state' = record(touched(state, "rank"), f, r, true),
+  }
+  action changeIssue(n: int, hasIssue: bool, project: str): bool = all {
+    budget("issue"),
+    val f = { ...state.facts, prs: state.facts.prs.setBy(n, p => relinked(p, hasIssue, project)) }
+    val r = { ...state.recorded, prs: state.recorded.prs.setBy(n, p => relinked(p, hasIssue, project)) }
+    state' = record(touched(state, "issue"), f, r, true),
+  }
+  action closePR(n: int, delivered: bool): bool = all {
+    budget("close"), lossAllowed(delivered), state.facts.prs.get(n).status == "open",
+    val s = dropQueued(state, withLayersAbove(state.facts, Set(n)), "closed", "github")
+    val f = { ...s.facts, prs: s.facts.prs.setBy(n, p => { ...p, status: "closed" }) }
+    val r = { ...state.recorded, prs: dequeued(state.recorded.prs, s.lastExit.members).setBy(n, p => { ...p, status: "closed", queued: false }) }
+    state' = { ...record(touched(s, "close"), f, r, delivered), lastExit: s.lastExit },
+  }
+  action reopen(n: int, delivered: bool): bool = all {
+    budget("reopen"), lossAllowed(delivered), state.facts.prs.get(n).status == "closed",
+    val f = { ...state.facts, prs: state.facts.prs.setBy(n, p => { ...p, status: "open" }) }
+    val r = { ...state.recorded, prs: state.recorded.prs.setBy(n, p => { ...p, status: "open" }) }
+    state' = record(touched(state, "reopen"), f, r, delivered),
+  }
+  // A failed read of n's rank or issue link, of its reviews or checks, or of the conflict answer for the pair
+  // the evaluator asks about n and q: the heads Dispatch holds for them.
+  action failedRead(n: int, kind: str, q: int): bool = all {
+    budget("unread"),
+    kind != "conflict" or state.recorded.prs.get(n).head != state.recorded.prs.get(q).head,
+    val pair = (state.recorded.prs.get(n).head, state.recorded.prs.get(q).head)
+    state' = record(touched(state, "unread"), unreadIn(state.facts, n, kind, pair), unreadIn(state.recorded, n, kind, pair), true),
+  }
+  // A push to the default branch writes base_sha (plan-window:287), and the worker answers at that base.
+  action mainMoves(delivered: bool): bool = all {
+    budget("main"), lossAllowed(delivered),
+    nondet edges = CATALOG.oneOf()
+    val f = { ...state.facts, base: state.facts.base + 1, conflicts: edges }
+    val r = { ...state.recorded, base: f.base, conflicts: edges }
+    state' = record(touched(state, "main"), f, r, delivered),
+  }
+  // A change of a base branch or of a stack: GitHub's `pr edited` and the `stack` object every
+  // `pr` envelope of a stacked pull request carries (plan-window:285-286). A queued pull request
+  // keeps its base here (README, "Stacks").
+  action restack(n: int, base: str, stack: int, delivered: bool): bool = all {
+    budget("stack"), lossAllowed(delivered),
+    state.facts.prs.get(n).status == "open", not(state.facts.prs.get(n).queued),
+    base != state.facts.prs.get(n).baseRef or stack != state.facts.prs.get(n).stack,
+    val f = { ...state.facts, prs: state.facts.prs.setBy(n, p => { ...p, baseRef: base, stack: stack, stackKnown: true }) }
+    val r = { ...state.recorded, prs: state.recorded.prs.setBy(n, p => { ...p, baseRef: base, stack: stack, stackKnown: true }) }
+    state' = record(touched(state, "stack"), f, r, delivered),
+  }
+  // Every edge that the explicit orders e imply, the transitive ones included.
+  pure def orderClosure(e: Set[(str, str)]): Set[(str, str)] = ORDER_ISSUES.fold(e, (acc, _) =>
+    acc.union(tuples(acc, e).filter(t => t._1._2 == t._2._1).map(t => (t._1._1, t._2._2))))
+  // Dispatch records that issue d merges after issue x (`merge_after`, the merge-order spec, R1). It is
+  // Dispatch's own record, so no transport loses it, and its event wakes the evaluator. Dispatch's storage
+  // refuses an order on the issue itself and one that closes a cycle (the merge-order plan, "Lifecycle cycles and
+  // folds").
+  action addOrder(d: str, x: str): bool = all {
+    budget("order"), d != x, not(state.facts.mergeAfter.contains((d, x))),
+    not(orderClosure(state.facts.mergeAfter).contains((x, d))),
+    val f = { ...state.facts, mergeAfter: state.facts.mergeAfter.union(Set((d, x))) }
+    val r = { ...state.recorded, mergeAfter: state.recorded.mergeAfter.union(Set((d, x))) }
+    state' = record(touched(state, "order"), f, r, true),
+  }
+  // Dispatch's attribution records that issue k completed its merge work (contract, "Completion source"). The
+  // environment chooses when: a landing, a close or a lost readiness completes nothing by itself, and an issue may
+  // complete while a pull request of it is still open.
+  action completeIssue(k: str): bool = all {
+    budget("complete"), not(state.facts.complete.contains(k)),
+    val f = { ...state.facts, complete: state.facts.complete.union(Set(k)) }
+    val r = { ...state.recorded, complete: state.recorded.complete.union(Set(k)) }
+    state' = record(touched(state, "complete"), f, r, true),
+  }
+  // A failed read of the order relations (`LoadMergeOrderInputs` returns an error, never a partial result), or of
+  // issue k's completion. Each is the behavior's one failed read, and the reconcile reads it again.
+  action failedOrdersRead: bool = all {
+    budget("unread"),
+    state' = record(touched(state, "unread"), { ...state.facts, ordersKnown: false }, { ...state.recorded, ordersKnown: false }, true),
+  }
+  action failedCompletionRead(k: str): bool = all {
+    budget("unread"),
+    val f = { ...state.facts, completionUnread: state.facts.completionUnread.union(Set(k)) }
+    val r = { ...state.recorded, completionUnread: state.recorded.completionUnread.union(Set(k)) }
+    state' = record(touched(state, "unread"), f, r, true),
+  }
+
+  // Only this call site is changed by planted faults. The properties never read its altered input.
+  action evaluate = evaluateWith(SOUND)
+  action evaluateWith(faults: Faults): bool = all {
+    state.pending.size() > 0, not(faults.ownPushOnly) or state.ownPush.size() > 0,
+    // A pass asks every needed conflict question again (plan-window:409). An answer that failed in the last
+    // pass is read again now; one that failed since that pass is this pass's failure, and asked again next.
+    val asked = HEADS.map(h => state.posted.get(h).facts.unreadConflicts).flatten()
+    val markers = state.recorded.unreadConflicts.exclude(asked)
+    val f = { ...state.recorded, unreadConflicts: markers }
+    val input = { ...f,
+      prs: PRS.mapBy(n => {
+        val p = f.prs.get(n)
+        { ...p,
+          failedChecks: if (faults.approvalOnly) Set() else p.failedChecks,
+          rank: if (faults.unreadAsNone and p.rank.unread == "issue") noIssue else p.rank,
+          // topLayerOnly reads every base as the trunk, so every landing run is the subject alone;
+          // noStacks reads no stack at all, so the layers of one stack count against each other.
+          baseRef: if (faults.topLayerOnly or faults.noStacks) TRUNK else p.baseRef,
+          stack: if (faults.noStacks) 0 else p.stack,
+        }
+      }),
+      conflicts: if (faults.ignoreConflicts) tuples(HEADS, HEADS) else f.conflicts,
+      // noOrderRelease reads no predecessor's merge as completed, so a hold the completion should release stays,
+      // and the rank it lends stays with it.
+      complete: if (faults.noOrderRelease) Set() else f.complete,
+    }
+    val cx = ctxWith(input, faults)
+    val posted = HEADS.mapBy(h =>
+      if (not(faults.ownPushOnly) or state.ownPush.exists(n => f.prs.get(n).head == h)) postAt(f, h, evaluateHeadIn(input, cx, h, faults))
+      else state.posted.get(h))
+    val held = heldMembers(posted)
+    val freed = state.freed or state.wasHeld.exclude(held).size() > 0
+    val s = if (faults.dequeue) dropQueued(state, PRS, "window", "window") else { ...state, lastExit: emptyExit }
+    state' = {
+      ...s, posted: posted,
+      facts: { ...s.facts, unreadConflicts: markers },
+      recorded: { ...f, prs: dequeued(f.prs, s.lastExit.members) },
+      pending: if (markers.size() > 0) PRS else Set(), ownPush: Set(),
+      // Once a held member is freed, the witness someFreed holds for good and the held members are no longer
+      // needed, so they are dropped: a behavior's past holds no longer tell apart states that are otherwise equal.
+      wasHeld: if (freed) Set() else state.wasHeld.union(held), freed: freed,
+      badWindowExit: state.badWindowExit or state.queue.indices().exists(i => not(s.queue.indices().exists(j => s.queue.nth(j) == state.queue.nth(i)))),
+    },
+  }
+  // The window reconcile (plan-window:300-307) and the delivery reconcile's head pass (delivery/reconcile.go,
+  // reconcilePullRequestHeads) read GitHub every 5 minutes, and Dispatch's own records with them. A read records
+  // GitHub's facts and clears the unread entries it covers; a read that fails is failedRead, failedOrdersRead or
+  // failedCompletionRead.
+  pure def readGitHub(f: Facts): Facts = { ...f, ordersKnown: true, completionUnread: Set(), prs: f.prs.keys().mapBy(n => {
+    val p = f.prs.get(n)
+    { ...p, unread: Set(), stackKnown: true, rank: { ...p.rank, known: true, unread: "" } }
+  }) }
+  action reconcile: bool = all {
+    state.recorded != state.facts or readGitHub(state.facts) != state.facts,
+    val f = readGitHub(state.facts)
+    state' = { ...state, facts: f, recorded: f, pending: PRS, lastExit: emptyExit },
+  }
+  def stale: bool = HEADS.exists(h => state.posted.get(h).present and state.posted.get(h).facts != state.facts)
+  pure def current(s: State, h: int): bool = s.posted.get(h).present and s.posted.get(h).facts == s.facts
+  // The layers of n's run meet the stack base's rules, the window's own check apart: GitHub merges
+  // a layer only when it and every layer below it are open, not drafts, approved or queued, with
+  // no failed required check, on a chain that is linear
+  // (docs.github.com/en/pull-requests/reference/stacked-pull-requests, "Merge requirements", read
+  // 2026-11-30). REQUIRED never holds the window's own check (plan-window Decision 5), so a hold
+  // of the window cannot make this false.
+  pure def layerMergeable(f: Facts, x: int): bool = {
+    val p = f.prs.get(x)
+    and { p.status == "open", not(p.draft), p.queued or p.approvals.size() > 0,
+      p.failedChecks.intersect(REQUIRED).size() == 0 }
+  }
+  pure def runMergeable(f: Facts, n: int): bool = {
+    val chain = chainOf(f, n)
+    and { trunkKnown(f.prs.get(n)), not(chain.broken), layersOf(chain.layers).forall(x => layerMergeable(f, x)) }
+  }
+  // GitHub admits n to the queue: a subject that is not queued, with no failed required check,
+  // whose run it would merge, and whose every layer's head carries a passing check, the window's
+  // among them once that check is required (plan-window Decision 15). Other GitHub requirements
+  // are assumed satisfied at that entry.
+  def admissible(n: int): bool = {
+    val p = state.facts.prs.get(n)
+    and { subject(p), not(p.queued), p.failedChecks.intersect(REQUIRED).size() == 0,
+      runMergeable(state.facts, n),
+      layersOf(chainOf(state.facts, n).layers).forall(x => {
+        val h = state.facts.prs.get(x).head
+        state.posted.get(h).present and state.posted.get(h).verdict.passes }) }
+  }
+  def eligible(n: int): bool = admissible(n) and ready(state.facts.prs.get(n))
+  // Entry at head h breaks the explicit order (R16): h's post is current, no request at h is queued, so the order
+  // is enforceable there (R18), and a predecessor of h's check, as the facts are, has not completed its merge.
+  pure def orderEntryUnsafe(s: State, cs: int -> Chain, h: int): bool = and {
+    current(s, h), not(openAt(s.facts, h).exists(m => s.facts.prs.get(m).queued)),
+    unitOrders(s.facts, cs, h).exists(k => not(s.facts.complete.contains(k))),
+  }
+  // GitHub adds every layer of the run to the queue in order ("Merging through a merge queue").
+  // A delivered `enqueued` envelope wakes a successful whole-queue read. Admission and race classification
+  // use the pre-entry snapshot, before that read; it cannot undo a race GitHub already admitted.
+  action enter(n: int, delivered: bool): bool = all {
+    admissible(n), lossAllowed(delivered),
+    val cx = ctxOf(state.facts)
+    val chain = cx.cs.get(n)
+    val layers = layersOf(chain.layers)
+    val entering = layers.filter(x => not(state.facts.prs.get(x).queued))
+    val truth = layers.forall(x => evaluateHeadIn(state.facts, cx, state.facts.prs.get(x).head, SOUND).passes)
+    val f = { ...state.facts, prs: state.facts.prs.keys().mapBy(m =>
+      { ...state.facts.prs.get(m), queued: state.facts.prs.get(m).queued or entering.contains(m) }) }
+    val r = readQueueMembership(f, state.recorded)
+    state' = {
+      ...record(state, f, r, delivered),
+      queue: state.queue.concat(chain.layers.select(x => entering.contains(x))), entered: true, lastExit: emptyExit,
+      badEntry: state.badEntry or layers.exists(x => {
+        val h = state.facts.prs.get(x).head
+        current(state, h) and not(evaluateHeadIn(state.facts, cx, h, SOUND).passes) }),
+      badOrderEntry: state.badOrderEntry or entering.exists(x => orderEntryUnsafe(state, cx.cs, state.facts.prs.get(x).head)),
+      raceEntry: state.raceEntry or not(truth),
+    },
+  }
+  // A merger's entry of request n, whose `enqueued` event is delivered or lost. Each request has its own fair entry.
+  action enterN(n: int): bool = { nondet delivered = Set(true, false).oneOf() enter(n, delivered) }
+  action enterAny = { nondet n = PRS.oneOf() enterN(n) }
+  // Groups are consecutive prefixes, each extending the queued changes already under it.
+  action build: bool = all {
+    state.queue.length() > 0, state.groups.length() < BUILD_LIMIT,
+    state.groups.length() < state.queue.length(),
+    val prefixSize = state.groups.length() + 1
+    state' = { ...state, groups: state.groups.append({ members: state.queue.slice(0, prefixSize), result: "building" }), lastExit: emptyExit },
+  }
+  // A group result writes merge_window_merge_groups, whose trigger wakes the evaluator (plan-window:113).
+  action groupResult(index: int, result: str): bool = {
+    val event = if (result == "failed") "group-failed" else "group-timed-out"
+    all {
+      result == "passed" or budget(event), state.groups.indices().contains(index), state.groups.nth(index).result == "building",
+      val s = if (result == "passed") { ...state, lastExit: emptyExit } else touched(state, event)
+      state' = { ...s, pending: PRS, groups: state.groups.replaceAt(index, { ...state.groups.nth(index), result: result }) },
+    }
+  }
+  action resolveGroup = {
+    nondet index = state.groups.indices().oneOf()
+    any { groupResult(index, "passed"), groupResult(index, "failed"), groupResult(index, "timed-out") }
+  }
+  // The requests among the first k of the queue.
+  pure def front(queue: List[int], k: int): Set[int] = {
+    val firsts = queue.slice(0, if (queue.length() < k) queue.length() else k)
+    PRS.filter(n => firsts.indices().exists(i => firsts.nth(i) == n))
+  }
+  // GitHub lands the requests of group, each landed request's close and the push to the default branch being
+  // its events; the worker answers at the new base with edges. A layer that lands rebases the layer above it
+  // onto the trunk, which keeps that layer's approval, since its diff did not change
+  // (docs.github.com/en/pull-requests/reference/stacked-pull-requests, "Rebasing"); the model keeps its head.
+  pure def landing(s: State, group: Set[int], edges: Set[(int, int)], delivered: bool): State = {
+    val d = dropQueued(s, group, "landed", "github")
+    val landedRefs = group.map(n => s.facts.prs.get(n).headRef)
+    val f = { ...d.facts, base: d.facts.base + 1, conflicts: edges, prs: d.facts.prs.keys().mapBy(n => {
+      val p = d.facts.prs.get(n)
+      if (group.contains(n)) { ...p, status: "landed" }
+      else if (landedRefs.contains(p.baseRef)) { ...p, baseRef: TRUNK }
+      else p
+    }) }
+    val r = { ...s.recorded, base: f.base, conflicts: edges, prs: s.recorded.prs.keys().mapBy(n => {
+      val p = s.recorded.prs.get(n)
+      if (group.contains(n)) { ...p, status: "landed", queued: false }
+      else if (landedRefs.contains(p.baseRef)) { ...p, baseRef: TRUNK }
+      else p
+    }) }
+    { ...record(d, f, readQueueMembership(f, r), delivered), landed: s.landed.union(group),
+      // A run of layers that landed as one: the witness that a stack lands.
+      stackLanded: s.stackLanded or group.exists(a => group.exists(b =>
+        a != b and s.facts.prs.get(a).baseRef == s.facts.prs.get(b).headRef)) }
+  }
+  // GitHub ejects the requests of removed from the queue for cause.
+  pure def ejection(s: State, removed: Set[int], cause: str, delivered: bool): State = {
+    val d = dropQueued(s, removed, cause, "github")
+    record(d, d.facts, readQueueMembership(d.facts, s.recorded), delivered)
+  }
+  // GitHub merges the front of a passed group, at most MERGE_LIMIT requests.
+  action mergeGroup: bool = {
+    nondet index = state.groups.indices().filter(i => state.groups.nth(i).result == "passed").oneOf()
+    nondet edges = CATALOG.oneOf()
+    nondet delivered = Set(true, false).oneOf()
+    all { lossAllowed(delivered), state' = landing(state, front(state.groups.nth(index).members, MERGE_LIMIT), edges, delivered) }
+  }
+  // A failed or timed-out group ejects its final request, and the layers above it with it.
+  action ejectGroup: bool = {
+    nondet index = state.groups.indices().filter(i => state.groups.nth(i).result == "failed" or state.groups.nth(i).result == "timed-out").oneOf()
+    nondet delivered = Set(true, false).oneOf()
+    val group = state.groups.nth(index)
+    val removed = withLayersAbove(state.facts, Set(group.members.nth(group.members.length() - 1)))
+    all { lossAllowed(delivered), state' = ejection(state, removed, if (group.result == "failed") "group-failed" else "group-timed-out", delivered) }
+  }
+  action removeByPerson(n: int, delivered: bool): bool = all {
+    budget("person"), lossAllowed(delivered), state.queue.indices().exists(i => state.queue.nth(i) == n),
+    val s = dropQueued(state, withLayersAbove(state.facts, Set(n)), "person", "person")
+    state' = { ...record(touched(s, "person"), s.facts, readQueueMembership(s.facts, state.recorded), delivered),
+      lastExit: s.lastExit },
+  }
+  // The environment's actions. With orders false it leaves out the four explicit merge order events (addOrder,
+  // completeIssue, failedOrdersRead, failedCompletionRead): the projection the window's conflict-only replay samples
+  // (packages/envoy/internal/dispatch/mergewindow, conflictOnlyWindow). Every other branch is in both.
+  action environmentWith(orders: bool): bool = {
+    nondet delivered = Set(true, false).oneOf()
+    any {
+      { nondet n = PRS.oneOf() approve(n, delivered) },
+      { nondet n = PRS.oneOf() dismiss(n, delivered) },
+      { nondet n = PRS.oneOf() nondet failed = Set(true, false).oneOf() checks(n, failed, delivered) },
+      { nondet n = PRS.oneOf() nondet forward = Set(true, false).oneOf()
+        nondet nextHead = HEADS.oneOf() push(n, forward, nextHead, delivered) },
+      { nondet n = PRS.oneOf() nondet priority = Set(0, 1, 5).oneOf()
+        nondet board = Set("B", "U", "V", "a").oneOf() changeRank(n, priority, board) },
+      { nondet n = PRS.oneOf() nondet hasIssue = Set(true, false).oneOf()
+        nondet project = Set("A", "B").oneOf() changeIssue(n, hasIssue, project) },
+      { nondet n = PRS.oneOf() closePR(n, delivered) },
+      { nondet n = PRS.oneOf() reopen(n, delivered) },
+      { nondet n = PRS.oneOf() nondet q = PRS.oneOf()
+        nondet kind = Set("rank", "issue", "reviews", "checks", "conflict", "stack").oneOf() failedRead(n, kind, q) },
+      { nondet n = PRS.oneOf() nondet base = Set("main", "p1", "p2", "p3", "p4").oneOf()
+        nondet stack = Set(0, 1).oneOf() restack(n, base, stack, delivered) },
+      { nondet n = PRS.oneOf() removeByPerson(n, delivered) },
+      mainMoves(delivered),
+      all { orders, { nondet d = ORDER_ISSUES.oneOf() nondet x = ORDER_ISSUES.oneOf() addOrder(d, x) } },
+      all { orders, { nondet k = ORDER_ISSUES.oneOf() completeIssue(k) } },
+      all { orders, failedOrdersRead },
+      all { orders, { nondet k = ORDER_ISSUES.oneOf() failedCompletionRead(k) } },
+    }
+  }
+  action environment = environmentWith(true)
+  action stutter = all { state' = state }
+  // One step of the model, its environment with or without explicit merge order. `step` is the full model.
+  action stepWith(orders: bool): bool =
+    any { environmentWith(orders), evaluate, reconcile, enterAny, build, resolveGroup, mergeGroup, ejectGroup, stutter }
+  action step = stepWith(true)
+
+  // History flags are captured on the firing step, not checked against an exit label that can lag.
+  val entryRespectsCurrent = not(state.badEntry)
+  val windowNeverDequeues = not(state.badWindowExit)
+  // The conflict holders: an order holder is an issue, which the explicit order properties check (R3).
+  val holdersReady = HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
+    state.posted.get(h).verdict.members.get(n).holders.forall(q => ready(state.facts.prs.get(q)))))
+  // The rank sets a verdict of n compares changes against: the ranks of its run when a layer of the run is
+  // ready, or, with no ready layer in the run, each layer's own effective ranks (R7).
+  pure def judgedRankSets(f: Facts, cx: Ctx, n: int): Set[Set[DeliveryRank]] = {
+    val runRanks = runRanksIn(f, cx, n)
+    if (runRanks.size() > 0) Set(runRanks) else layersOf(cx.cs.get(n).layers).map(x => cx.er.get(x))
+  }
+  // The pull requests a verdict of member n at head h was judged for: the head's top ready requests when one
+  // is ready (the window's spec, R6, version 15), else the member itself.
+  pure def judgedFor(f: Facts, cx: Ctx, h: int, n: int): Set[int] = {
+    val tops = topsIn(f, cx, h)
+    if (tops.size() > 0) tops else Set(n)
+  }
+  // q ranks strictly above ranks rs by effective rank: one of q's ranks ranks above every rank of rs.
+  pure def rankedAboveAll(cx: Ctx, q: int, rs: Set[DeliveryRank]): bool =
+    cx.er.get(q).exists(s => rs.forall(r => compareRank(s, r) == -1))
+  // q ranks strictly above n by effective rank.
+  pure def rankedAbove(cx: Ctx, q: int, n: int): bool = rankedAboveAll(cx, q, cx.er.get(n))
+  // Holder q of member n at head h ranks strictly above, by effective rank, every rank of a set that the
+  // verdict was judged at: of one top ready request at the head (with tied tops each is held, each by a
+  // holder above it), else of the member, and for a stack the ranks of its run (R7).
+  pure def holderHigherIn(f: Facts, cx: Ctx, h: int, n: int, q: int): bool =
+    judgedFor(f, cx, h, n).exists(m => judgedRankSets(f, cx, m).exists(rs => rankedAboveAll(cx, q, rs)))
+  pure def holderHigher(f: Facts, h: int, n: int, q: int): bool = holderHigherIn(f, ctxOf(f), h, n, q)
+  // Holder q of member n at head h receives the conflict from a layer that the merge of a pull request the
+  // verdict was judged for lands: its landing run (R7), its own head outside a stack.
+  pure def holderConflictsIn(f: Facts, cx: Ctx, h: int, n: int, q: int): bool =
+    judgedFor(f, cx, h, n).exists(m => layersOf(cx.cs.get(m).layers).exists(x =>
+      f.conflicts.contains((f.prs.get(x).head, f.prs.get(q).head))))
+  pure def holderConflicts(f: Facts, h: int, n: int, q: int): bool = holderConflictsIn(f, ctxOf(f), h, n, q)
+  // R7: holder q of member n at head h is outside the stack of a pull request the verdict was judged for, so the
+  // layers of one stack hold nothing against each other; and (version 19) q is a stack mate, by facts read now,
+  // of no open pull request at h, so another pull request at a layer's head imports no holder from that layer's
+  // stack. A stack that was not read gives no such exclusion, so it is not asked of one here.
+  pure def holderOutsideStacksIn(f: Facts, cx: Ctx, h: int, n: int, q: int): bool =
+    and { judgedFor(f, cx, h, n).exists(m => not(oneStack(f, cx.cs, m, q))), openAt(f, h).forall(m => not(stackMates(f, cx.cs, m, q))) }
+  pure def holderOutsideStacks(f: Facts, h: int, n: int, q: int): bool = holderOutsideStacksIn(f, ctxOf(f), h, n, q)
+  // n holds others (ready, and landing on the default branch, so a subject with a posted verdict) and no pull
+  // request that holds others ranks strictly above it by effective rank. A ready pull request on another
+  // trunk holds nobody and gets no verdict, so it is on neither side of this.
+  pure def isTop(f: Facts, cx: Ctx, n: int): bool =
+    holds(f.prs.get(n)) and PRS.forall(q => not(holds(f.prs.get(q))) or not(rankedAbove(cx, q, n)))
+  pure def topIn(f: Facts, n: int): bool = isTop(f, ctxOf(f), n)
+  val holdersHigher = {
+    val cx = ctxOf(state.facts)
+    HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
+      state.posted.get(h).verdict.members.get(n).holders.forall(q => holderHigherIn(state.facts, cx, h, n, q))))
+  }
+  val holdersConflict = {
+    val cx = ctxOf(state.facts)
+    HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
+      state.posted.get(h).verdict.members.get(n).holders.forall(q => holderConflictsIn(state.facts, cx, h, n, q))))
+  }
+  val stackNeverHoldsItself = {
+    val cx = ctxOf(state.facts)
+    HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
+      state.posted.get(h).verdict.members.get(n).holders.forall(q => holderOutsideStacksIn(state.facts, cx, h, n, q))))
+  }
+  // A top pull request (topIn) has no conflict holder. An unfinished explicit predecessor can still hold it
+  // (the window's spec, R6, version 20); the explicit order properties check that hold (R3).
+  val highestNeverHeld = {
+    val cx = ctxOf(state.facts)
+    PRS.forall(n => {
+      val p = state.facts.prs.get(n)
+      and { isTop(state.facts, cx, n), current(state, p.head) }
+        implies and {
+          state.posted.get(p.head).verdict.members.keys().contains(n),
+          state.posted.get(p.head).verdict.members.get(n).holders == Set(),
+        }
+    })
+  }
+  // R13 and the window's spec, R16: no request enters at a current post where its explicit order is
+  // enforceable while a predecessor of its check has not completed its merge (orderEntryUnsafe, on the entry step).
+  val orderEntrySafe = not(state.badOrderEntry)
+  // The waits of one current snapshot (R13, with an enforceable explicit order): a ready pull request waits for each
+  // conflict holder its current post names, and any subject waits for each open pull request of each predecessor
+  // its current post holds it for, unless the check names that order as one it cannot enforce: an `unenforceable`
+  // holder is the check's report that no entry can meet the order (R18), a diagnostic and not a wait. A subject that
+  // is not ready waits for no conflict holder, since it cannot enter whatever its verdict.
+  pure def waitsOf(s: State): Set[(int, int)] = HEADS.filter(h => current(s, h)).map(h => {
+    val v = s.posted.get(h).verdict
+    v.members.keys().map(n => {
+      val m = v.members.get(n)
+      val conflict = if (holds(s.facts.prs.get(n))) m.holders.map(q => (n, q)) else Set()
+      val order = m.orderHolders.filter(o => o._2 != "unenforceable").map(o => PRS.filter(x =>
+        s.facts.prs.get(x).status == "open" and issueOf(s.facts.prs.get(x)) == o._1)).flatten().map(x => (n, x))
+      conflict.union(order)
+    }).flatten()
+  }).flatten()
+  // Every wait that the waits e imply, the transitive ones included.
+  pure def waitClosure(e: Set[(int, int)]): Set[(int, int)] = PRS.fold(e, (acc, _) =>
+    acc.union(tuples(acc, e).filter(t => t._1._2 == t._2._1).map(t => (t._1._1, t._2._2))))
+  // R13: on one current snapshot, the combined order and conflict waits contain no cycle.
+  val orderConflictAcyclic = {
+    val c = waitClosure(waitsOf(state))
+    PRS.forall(n => not(c.contains((n, n))))
+  }
+  // R4, R16 and R18: every current post preserves the queued member's Queued verdict and the actual shared
+  // check's success, even when an unqueued alias remains Held or Not judged. Known unfinished orders appear
+  // in unenforced instead of orderHolders; unread diagnostics remain visible, never claimed to be enforced.
+  val queuedWorkPreserved = HEADS.forall(h => current(state, h) implies {
+    val v = state.posted.get(h).verdict
+    val queuedHere = openAt(state.facts, h).exists(m => state.facts.prs.get(m).queued)
+    and {
+      v.members.keys().forall(n => state.facts.prs.get(n).queued implies v.members.get(n).kind == "queued"),
+      queuedHere implies v.passes,
+      queuedHere implies v.members.keys().forall(n => v.members.get(n).orderHolders == Set()),
+    }
+  })
+  val safety = and { entryRespectsCurrent, holdersReady, holdersHigher, holdersConflict, highestNeverHeld,
+    windowNeverDequeues, stackNeverHoldsItself }
+  val orderSafety = and { orderEntrySafe, orderConflictAcyclic, queuedWorkPreserved }
+  val noRace = not(state.raceEntry)
+  // Witnesses: each step must be reached, as an observation.
+  val someEntered = state.entered
+  val someHeld = state.wasHeld.size() > 0 or state.freed
+  val someFreed = state.freed
+  val someLanded = state.landed.size() > 0
+  // A run of layers landed as one merge.
+  val someStackLanded = state.stackLanded
+  // A posted verdict that holds a pull request whose merge lands more than one layer: the run rule at work.
+  val someStackHeld = HEADS.exists(h => {
+    val v = state.posted.get(h)
+    v.present and v.verdict.members.keys().exists(n => and {
+      v.verdict.members.get(n).kind == "held", chainOf(v.facts, n).layers.length() > 1 })
+  })
+  // A current post holds an entry for an explicit predecessor.
+  val someOrderHeld = HEADS.exists(h => current(state, h) and state.posted.get(h).verdict.members.keys().exists(n =>
+    state.posted.get(h).verdict.members.get(n).orderHolders.size() > 0))
+  // A current post frees a member of a check whose explicit predecessor has completed its merge.
+  val someOrderReleased = {
+    val cs = chainsOf(state.facts)
+    HEADS.exists(h => and {
+      current(state, h), unitOrders(state.facts, cs, h).exists(k => state.facts.complete.contains(k)),
+      state.posted.get(h).verdict.members.keys().exists(n => state.posted.get(h).verdict.members.get(n).kind == "free"),
+    })
+  }
+  // A request that holds others and that no such request ranks strictly above by effective rank (topIn).
+  def top(n: int): bool = topIn(state.facts, n)
+  // The checks n's run needs have no unfinished explicit predecessor, as the facts are. An unfinished predecessor
+  // can still hold the top ready request (the window's spec, R6, version 20), and orderHolderReleased
+  // checks that hold instead (R3).
+  pure def orderClear(f: Facts, n: int): bool = {
+    val cs = chainsOf(f)
+    layersOf(cs.get(n).layers).forall(x => unitOrders(f, cs, f.prs.get(x).head).forall(k => f.complete.contains(k)))
+  }
+  // A top ready request whose run GitHub would merge, the window's own check apart: the stack base's rules
+  // hold for every layer below it, and its explicit order is met.
+  def topReady(n: int): bool = top(n) and runMergeable(state.facts, n) and orderClear(state.facts, n)
+
+  def namesHolder(p: int, q: int): bool = HEADS.exists(h => {
+    val v = state.posted.get(h)
+    and { v.present, v.verdict.members.keys().contains(p), v.verdict.members.get(p).holders.contains(q) }
+  })
+  // A posted verdict names issue k as an order holder.
+  def namesOrderHolder(k: str): bool = HEADS.exists(h => {
+    val v = state.posted.get(h)
+    v.present and v.verdict.members.keys().exists(n => v.verdict.members.get(n).orderHolders.exists(o => o._1 == k))
+  })
+  // The temporal properties' bodies, each checked under the fairness of the module that runs it.
+  temporal staleSettles = leadsTo(stale, not(stale))
+  temporal readyEnters = PRS.forall(n => always(always(eligible(n)) implies eventually(state.facts.prs.get(n).queued)))
+  // A lost approval must not leave a permanent conflict hold. If the holder becomes ready
+  // again before any new verdict, its current readiness can still justify the hold.
+  temporal holderReleased = leadsTo(
+    and { namesHolder(4, 2), not(ready(state.facts.prs.get(2))) },
+    or { not(namesHolder(4, 2)), ready(state.facts.prs.get(2)) })
+  // The window's spec, R6 (version 15): the top ready pull request reaches the merge queue, unless it
+  // stops being the top ready request first.
+  temporal topEnters = PRS.forall(n => leadsTo(topReady(n), state.facts.prs.get(n).queued or not(topReady(n))))
+  // R13: once predecessor k has completed its merge, no posted verdict names it as an order holder. A close
+  // without a merge and a lost readiness complete nothing, so neither releases the hold.
+  temporal orderHolderReleased = ORDER_ISSUES.forall(k =>
+    leadsTo(and { namesOrderHolder(k), state.facts.complete.contains(k) }, not(namesOrderHolder(k))))
+
+  temporal fairEvaluate = weakFair(evaluate, state)
+  temporal fairReconcile = weakFair(reconcile, state)
+  temporal fairMerger = PRS.forall(n => weakFair(enterN(n), state))
+  temporal fairQueue = and { weakFair(build, state), weakFair(resolveGroup, state), weakFair(mergeGroup, state), weakFair(ejectGroup, state) }
+  temporal fair = and { fairEvaluate, fairReconcile, fairMerger, fairQueue }
+  temporal staleBecomesCurrent = fair implies staleSettles
+  temporal staleWithoutEvaluator = and { fairReconcile, fairMerger, fairQueue } implies staleSettles
+  temporal staleWithoutReconcile = and { fairEvaluate, fairMerger, fairQueue } implies staleSettles
+  temporal readyReachesQueue = fair implies readyEnters
+  temporal readyWithoutMerger = and { fairEvaluate, fairReconcile, fairQueue } implies readyEnters
+  temporal holderEventuallyReleased = fair implies holderReleased
+  temporal holderWithoutEvaluator = and { fairReconcile, fairMerger, fairQueue } implies holderReleased
+  temporal topReachesQueue = fair implies topEnters
+  temporal topWithoutMerger = and { fairEvaluate, fairReconcile, fairQueue } implies topEnters
+  temporal orderHolderEventuallyReleased = fair implies orderHolderReleased
+  temporal orderHolderWithoutEvaluator = and { fairReconcile, fairMerger, fairQueue } implies orderHolderReleased
+}

@@ -1,0 +1,2 @@
+h-init||--init=init --max-steps=0 --invariant=holdersInvariant
+h-implies||--init=holdersInit --max-steps=0 --invariants holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues

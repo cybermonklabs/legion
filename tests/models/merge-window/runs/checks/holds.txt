@@ -1,0 +1,1 @@
+holds||--invariants entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues noRaceInOneTransition

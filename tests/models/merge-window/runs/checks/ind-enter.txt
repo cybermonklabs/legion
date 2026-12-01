@@ -1,0 +1,1 @@
+ind-step-enter||--init=inductiveInit --step=stepEnter --max-steps=1 --invariant=inductiveInvariant

@@ -1,0 +1,2 @@
+scenario-failed-holder||--init=scenarioInit --step=failedHolderStep --temporal=staleBecomesCurrent,holderEventuallyReleased,readyReachesQueue
+scenario-queue-only||--init=queueOnlyInit --step=queueOnlyStep --temporal=staleBecomesCurrent,holderEventuallyReleased,readyReachesQueue

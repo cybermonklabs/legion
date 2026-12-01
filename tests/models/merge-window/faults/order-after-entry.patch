@@ -1,0 +1,7 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -708,3 +708,3 @@
+   // Only this call site is changed by planted faults. The properties never read its altered input.
+-  action evaluate = evaluateWith(SOUND)
++  action evaluate = evaluateWith({ ...SOUND, orderAfterEntry: true })
+   action evaluateWith(faults: Faults): bool = all {

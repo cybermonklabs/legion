@@ -1,0 +1,1 @@
+ind-step-evaluate||--init=inductiveInit --step=stepEvaluate --max-steps=1 --invariant=inductiveInvariant

@@ -1,0 +1,3 @@
+race-depth-one||--init=boundedInit --step=depthOne --invariant=noRace
+race-depth-two||--init=boundedInit --step=depthTwo --invariant=noRace
+safety-depth-three||--init=boundedInit --step=depthThree --invariants entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues

@@ -1,0 +1,9 @@
+order-holds||--init=orderInit --invariants entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues stackNeverHoldsItself orderEntrySafe orderConflictAcyclic queuedWorkPreserved noRaceInOneTransition
+order-temporal||--init=orderInit --temporal=orderHolderEventuallyReleased,topReachesQueue,readyReachesQueue,staleBecomesCurrent
+order-control-without-evaluator||--init=orderInit --temporal=orderHolderWithoutEvaluator
+order-witness-held||--init=orderInit --invariant=someOrderHeld
+order-witness-released||--init=orderInit --invariant=someOrderReleased
+order-fault-no-order-hold|no-order-hold|--init=orderInit --invariant=orderEntrySafe
+order-fault-no-order-inheritance|no-order-inheritance|--init=orderInit --invariant=orderConflictAcyclic
+order-fault-order-after-entry|order-after-entry|--init=orderInit --invariant=queuedWorkPreserved
+order-fault-no-order-release|no-order-release|--init=orderInit --temporal=orderHolderEventuallyReleased

@@ -1,0 +1,1034 @@
+module merge_window_test {
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)).* from "./merge_window"
+
+  // Each literal expectation catches a wrong decision in the model's pure rule.
+  run rankTest = all {
+    assert(compareRank(rank(0, "A", "V"), rank(1, "A", "U")) == -1),
+    assert(compareRank(rank(1, "A", "U"), rank(1, "A", "V")) == -1),
+    assert(compareRank(rank(1, "A", "B"), rank(1, "A", "a")) == -1),
+    assert(compareRank(rank(1, "A", "U"), rank(1, "B", "V")) == 0),
+    assert(compareRank(rank(1, "A", "U"), noPriority) == -1),
+    assert(compareRank(rank(3, "A", "U"), noPriority) == -1),
+    assert(compareRank(noPriority, noIssue) == -1),
+    assert(compareRank(noIssue, noIssue) == 0),
+  }
+
+  // The rows of plan-window's TestReadyPullRequest (plan-window:311-325) that the model's records carry.
+  // `ci-ok` stands for the required set; checksHead 0 is ChecksHead "".
+  run readinessTest = {
+    val p = initialPR(2)
+    val moved = { ...p, head: 6, factsHead: 6, checksHead: 6 }
+    all {
+      assert(readiness(p) == { ready: true, unread: "" }),
+      assert(readiness(moved) == { ready: false, unread: "" }),
+      assert(readiness({ ...p, failedChecks: Set("ci-ok") }) == { ready: false, unread: "" }),
+      assert(readiness({ ...moved, approvals: Set(6), checksHead: 2, failedChecks: Set("ci-ok") }) == { ready: true, unread: "" }),
+      assert(ready({ ...p, failedChecks: Set("merge-window", "optional") })),
+      assert(ready({ ...p, queued: true, approvals: Set(), failedChecks: Set("ci-ok") })),
+      assert(ready({ ...moved, carriedFrom: Set(p.head) })),
+      assert(readiness({ ...p, approvals: Set() }) == { ready: false, unread: "" }),
+      assert(readiness({ ...p, unread: Set("reviews") }) == { ready: false, unread: "reviews" }),
+      assert(readiness({ ...p, queued: true, unread: Set("reviews") }) == { ready: true, unread: "" }),
+      assert(readiness({ ...p, checksHead: 0 }) == { ready: false, unread: "checks" }),
+      assert(readiness({ ...p, unread: Set("checks") }) == { ready: false, unread: "checks" }),
+      assert(readiness({ ...p, unread: Set("checks"), failedChecks: Set("ci-ok") }) == { ready: false, unread: "checks" }),
+      assert(readiness({ ...p, factsHead: 6 }) == { ready: false, unread: "state" }),
+      // No approval stands at the head, so Ready needs no checks fact.
+      assert(readiness({ ...moved, unread: Set("checks") }) == { ready: false, unread: "" }),
+      assert(readiness({ ...moved, checksHead: 0 }) == { ready: false, unread: "" }),
+    }
+  }
+
+  run verdictTest = {
+    val f = initialFacts
+    val q = { ...f.prs.get(1), approvals: Set(1) }
+    val active = { ...f, prs: f.prs.set(1, q) }
+    all {
+      assert(judge(f, 2).kind == "free"),
+      assert(judge(active, 2).holders == Set(1)),
+      assert(judge(active, 1).kind == "free"),
+      assert(judge({ ...active, conflicts: Set() }, 2).kind == "free"),
+      assert(judge({ ...active, prs: active.prs.setBy(1, p => { ...p, rank: rank(1, "B", "U") }) }, 2).kind == "free"),
+      assert(judge({ ...active, prs: active.prs.setBy(1, p => { ...p, approvals: Set(5) }) }, 2).kind == "free"),
+      assert(judge({ ...active, prs: active.prs.setBy(2, p => { ...p, queued: true }) }, 2).kind == "queued"),
+    }
+  }
+
+  // Not judged only where a fact the verdict needs is unread (plan-window:399-405).
+  run unreadTest = {
+    val f = { ...initialFacts, prs: initialFacts.prs.setBy(1, p => { ...p, approvals: Set(1) }) }
+    all {
+      assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, rank: { ...p.rank, known: false, unread: "issue" } }) }, 2).kind == "not-judged"),
+      assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, rank: noIssue }) }, 2).kind == "held"),
+      assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, rank: { ...p.rank, known: false, unread: "rank" } }) }, 2).kind == "not-judged"),
+      assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, unread: Set("checks") }) }, 2) == verdict(2, "not-judged", Set(), Set("state"))),
+      assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, unread: Set("reviews") }) }, 2).kind == "not-judged"),
+      assert(judge({ ...f, unreadConflicts: Set((2, 1)) }, 2) == verdict(2, "not-judged", Set(), Set("conflict"))),
+      assert(judge({ ...f, conflicts: Set(), prs: f.prs.setBy(1, p => { ...p, unread: Set("checks") }) }, 2).kind == "free"),
+      // A missing answer about an unread Q names Q's state (plan-window:402).
+      assert(judge({ ...f, unreadConflicts: Set((2, 1)), prs: f.prs.setBy(1, p => { ...p, unread: Set("checks") }) }, 2).unread == Set("state")),
+      // Request 1 is approved only at old head 5: no approval at its head, so its unread checks hold nothing back.
+      assert(judge({ ...initialFacts, prs: initialFacts.prs.setBy(1, p => { ...p, unread: Set("checks") }) }, 2).kind == "free"),
+      // A queued request is ready whatever is unread, so it holds.
+      assert(judge({ ...initialFacts, prs: initialFacts.prs.setBy(1, p => { ...p, queued: true, unread: Set("checks") }) }, 2).holders == Set(1)),
+    }
+  }
+
+  run sharedHeadTest = {
+    val f = { ...initialFacts, prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(1) })
+      .setBy(4, p => { ...p, head: 2, rank: rank(0, "B", "U") }) }
+    val v = evaluateHead(f, 2)
+    all {
+      assert(v.members.keys() == Set(2, 4)),
+      assert(v.members.get(2).holders == Set(1)),
+      // R6 (spec version 15): 4 is not ready, so the head is judged at 2's rank and 4 shows 2's verdict.
+      assert(v.members.get(4) == verdict(4, "held", Set(1), Set())),
+      assert(not(v.passes)),
+    }
+  }
+
+  // The deadlock the model found under R6 before the decision: 1 closed, every pair of distinct heads conflicts,
+  // 4 shares 2's head, and 3 ranks between 2 and 4. Under the decided rule the head is judged at 2's rank, so 2
+  // enters; under the old rule (each member keeps its own verdict) 2's head fails and 2 holds 3, so nothing enters.
+  pure val deadlockFacts = { ...initialFacts,
+    conflicts: tuples(HEADS, HEADS).filter(e => e._1 != e._2),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, status: "closed" })
+      .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", boardRank: "V" } })
+      .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2 }) }
+  action deadlockInit = all { state' = startState(deadlockFacts, List()) }
+  run sharedHeadTopEntersTest = deadlockInit
+    .then(evaluate)
+    .then(inspect(and {
+      top(2), current(state, 2), state.posted.get(2).verdict.passes,
+      state.posted.get(2).verdict.members.get(4).kind == "free", admissible(2),
+      state.posted.get(3).verdict.members.get(3).holders == Set(2),
+    }))
+    .then(enter(2, true))
+    .then(inspect(state.facts.prs.get(2).queued))
+  run sharedHeadOldRuleDeadlocksTest = deadlockInit
+    .then(evaluateWith({ ...SOUND, perMember: true }))
+    .then(inspect(and {
+      top(2), not(state.posted.get(2).verdict.passes),
+      state.posted.get(2).verdict.members.get(4).holders == Set(3),
+      not(admissible(2)), not(admissible(3)), not(admissible(4)),
+      state.pending == Set(), state.recorded == state.facts,
+    }))
+
+  // No catalog answer lets a commit conflict with itself.
+  run catalogHasNoSelfConflictTest = assert(CATALOG.forall(edges => edges.forall(e => e._1 != e._2)))
+
+  run sharedQueuedHeadTest = {
+    val f = { ...initialFacts, prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(1) })
+      .setBy(4, p => { ...p, head: 2, queued: true }) }
+    val v = evaluateHead(f, 2)
+    all {
+      assert(v.members.get(4).kind == "queued"),
+      assert(v.members.get(2).kind == "held"),
+      assert(v.passes),
+    }
+  }
+
+  // A lost approval stays out of Dispatch's records: a later event of another kind does not carry it,
+  // and only the reconcile's read of GitHub records it (plan-window:32-37).
+  run lostEventNeedsReconcileTest = init.then(evaluate)
+    .then(approve(1, false))
+    .then(inspect(and { state.pending == Set(), state.facts.prs.get(1).approvals.contains(1), not(state.recorded.prs.get(1).approvals.contains(1)) }))
+    .then(checks(3, false, true))
+    .then(evaluate)
+    .then(inspect(and { state.posted.get(2).verdict.members.get(2).kind == "free", not(current(state, 2)) }))
+    .then(reconcile)
+    .then(evaluate)
+    .then(inspect(and { current(state, 2), state.posted.get(2).verdict.members.get(2).holders == Set(1) }))
+
+  run sustainedApprovalLossReleasesConflictHoldTest = init
+    .then(inspect(namesHolder(4, 2)))
+    .then(dismiss(2, true))
+    .then(inspect(namesHolder(4, 2) and not(ready(state.facts.prs.get(2)))))
+    .then(evaluate)
+    .then(inspect(current(state, 4) and not(namesHolder(4, 2))))
+
+  run restoredApprovalBeforeEvaluationKeepsConflictHoldTest = init
+    .then(inspect(namesHolder(4, 2)))
+    .then(dismiss(2, true))
+    .then(approve(2, true))
+    .then(addOrder("ACME-2", "ACME-1"))
+    .then(evaluate)
+    .then(inspect(and { current(state, 4), namesHolder(4, 2), not(admissible(2)), not(admissible(4)) }))
+
+  // A failed conflict read marks the pair the evaluator asked, and the next pass asks it again.
+  run failedConflictReadTest = init.then(evaluate)
+    .then(failedRead(4, "conflict", 2))
+    .then(inspect(and { state.recorded.unreadConflicts == Set((4, 2)), state.facts.unreadConflicts == Set((4, 2)) }))
+    .then(evaluate)
+    .then(inspect(and { current(state, 4), state.posted.get(4).verdict.members.get(4).unread == Set("conflict"), state.pending == PRS }))
+    .then(evaluate)
+    .then(inspect(and { current(state, 4), state.facts.unreadConflicts == Set(), state.posted.get(4).verdict.members.get(4).holders == Set(2) }))
+
+  run queueTest = init
+    .then(enter(2, true))
+    .then(build)
+    .then(inspect(and { state.queue == List(2), state.groups == List({ members: List(2), result: "building" }) }))
+    .then(groupResult(0, "passed"))
+    .then(mergeGroup)
+    .then(inspect(and { state.queue == List(), state.lastExit.cause == "landed", state.facts.prs.get(2).status == "landed" }))
+
+  run queuedNotRemovedByEvaluationTest = init
+    .then(enter(2, true))
+    .then(approve(1, true))
+    .then(evaluate)
+    .then(inspect(and { state.queue == List(2), state.posted.get(2).verdict.members.get(2).kind == "queued" }))
+
+  run groupResultsIndependentTest = init.then(enter(2, true)).then(enter(3, true)).then(build).then(build)
+    .then(groupResult(0, "failed"))
+    .then(inspect(state.groups.nth(0).result != state.groups.nth(1).result))
+
+  // Request 4 rises above 1 and 2, so all four can enter; a fourth group exceeds the build limit.
+  run buildLimitTest = init.then(enter(1, true)).then(enter(2, true)).then(enter(3, true))
+    .then(changeRank(4, 0, "B")).then(evaluate).then(enter(4, true))
+    .then(build).then(build).then(build)
+    .then(inspect(and { state.queue.length() == 4, state.groups.length() == BUILD_LIMIT }))
+    .then(build).fail()
+
+  // A passed group of three merges only the first MERGE_LIMIT requests; the third stays queued.
+  run mergeLimitTest = init.then(enter(1, true)).then(enter(2, true)).then(enter(3, true))
+    .then(build).then(build).then(build)
+    .then(groupResult(2, "passed"))
+    .then(mergeGroup)
+    .then(inspect(and {
+      state.landed == Set(1, 2), state.queue == List(3),
+      state.facts.prs.get(3).queued, state.facts.prs.get(3).status == "open", state.groups == List(),
+    }))
+
+  run staleApprovalMayEnterButDoesNotHoldTest = init
+    .then(inspect(and { not(ready(state.facts.prs.get(1))), admissible(1) }))
+    .then(enter(1, true))
+    .then(inspect(ready(state.facts.prs.get(1))))
+
+  run pushKeepsUnchangedConflictInputsTest = init.then(push(2, false, 6, true))
+    .then(inspect(state.facts.conflicts.contains((4, 1))))
+
+  run closedExitTest = init.then(enter(2, true)).then(closePR(2, true)).then(inspect(state.lastExit.cause == "closed"))
+  run pushedExitTest = init.then(enter(2, true)).then(push(2, false, 6, true)).then(inspect(state.lastExit.cause == "head-pushed"))
+  run personExitTest = init.then(enter(2, true)).then(removeByPerson(2, true)).then(inspect(state.lastExit.cause == "person"))
+  run failedGroupExitTest = init.then(enter(2, true)).then(build).then(groupResult(0, "failed")).then(ejectGroup).then(inspect(state.lastExit.cause == "group-failed"))
+  run timedOutGroupExitTest = init.then(enter(2, true)).then(build).then(groupResult(0, "timed-out")).then(ejectGroup).then(inspect(state.lastExit.cause == "group-timed-out"))
+
+  // ## Stacks
+  //
+  // The window's spec, stacks (R7), and plan-window:399-402 with Decisions 4 and 16:
+  // a stack is a run of layers that one merge lands, read from the chain of base branches, and
+  // judged at the rank of its highest ready layer, because the run lands at the rank it enters.
+  // The layers of one stack hold nothing against each other.
+
+  // Requests `lower` and `upper` become a stack: the upper layer's base is the lower layer's head
+  // branch, and both carry stack `number`, read at their head and base.
+  pure def stackOf(f: Facts, lower: int, upper: int, number: int): Facts = { ...f, prs: f.prs
+    .setBy(lower, p => { ...p, stack: number })
+    .setBy(upper, p => { ...p, baseRef: f.prs.get(lower).headRef, stack: number }) }
+  // Requests 1 and 2 are a two-layer stack, both ready; 3 and 4 are closed.
+  pure val twoLayerFacts: Facts = stackOf({ ...initialFacts, prs: initialFacts.prs
+    .setBy(1, p => { ...p, approvals: Set(1) })
+    .setBy(3, p => { ...p, status: "closed" })
+    .setBy(4, p => { ...p, status: "closed" }) }, 1, 2, 1)
+  action twoLayerInit = all { state' = startState(twoLayerFacts, List()) }
+
+  // plan-window:399, `Evaluate` step 1: the branch a pull request lands on.
+  run stackTrunkTest = {
+    val p = initialPR(2)
+    all {
+      assert(trunkKnown(p) and trunkOf(p) == "main"),
+      assert(trunkKnown({ ...p, baseRef: "p1", stack: 1 }) and trunkOf({ ...p, baseRef: "p1", stack: 1 }) == "main"),
+      // A read that found no stack leaves the pull request on its own base, which is no trunk of
+      // the window: it gets no verdict and holds nothing.
+      assert(trunkKnown({ ...p, baseRef: "p1" }) and trunkOf({ ...p, baseRef: "p1" }) == "p1"),
+      assert(not(subject({ ...p, baseRef: "p1" }))),
+      // A stack not read at the head and base leaves the trunk unknown, unless the base is main.
+      assert(not(trunkKnown({ ...p, baseRef: "p1", stackKnown: false }))),
+      assert(subject({ ...p, baseRef: "p1", stackKnown: false })),
+      assert(trunkKnown({ ...p, stackKnown: false })),
+    }
+  }
+
+  // plan-window:400, `Evaluate` step 2: the landing run, bottom first.
+  run stackChainTest = {
+    val f = twoLayerFacts
+    val closedBelow = { ...f, prs: f.prs.setBy(1, p => { ...p, status: "closed" }) }
+    val cycle = { ...f, prs: f.prs.setBy(1, p => { ...p, baseRef: "p2" }) }
+    // Decision 16: every layer the chain reaches is in the stack, so a lower layer needs no stack
+    // fact of its own.
+    val noFactBelow = { ...f, prs: f.prs.setBy(1, p => { ...p, stack: 0, stackKnown: false }) }
+    all {
+      assert(chainOf(f, 2).layers == List(1, 2)),
+      assert(chainOf(f, 1).layers == List(1)),
+      assert(chainOf(f, 2).reach == Set(1, 2) and not(chainOf(f, 2).broken)),
+      assert(closedBelow.prs.get(2).baseRef == "p1" and chainOf(closedBelow, 2).broken),
+      assert(chainOf(cycle, 2).broken),
+      assert(chainOf(noFactBelow, 2).layers == List(1, 2)),
+      assert(sameStack(noFactBelow, 1, 2)),
+      assert(sameStack(f, 1, 2) and not(sameStack(f, 1, 3))),
+    }
+  }
+
+  // R7: the layers of one stack hold nothing against each other, whichever way they conflict.
+  run stackNoninteractionTest = {
+    val f = { ...twoLayerFacts, conflicts: tuples(HEADS, HEADS).filter(e => e._1 != e._2) }
+    all {
+      assert(judge(f, 1).kind == "free"),
+      assert(judge(f, 2).kind == "free"),
+      assert(evaluateHead(f, 2).passes),
+    }
+  }
+
+  // The case of the run-rank decision: a ready top
+  // layer (2) on a lower layer (1) of lower rank, and a ready pull request (3) between them whose
+  // change conflicts with the lower layer's. The run is judged at the top layer's rank, so 3 does
+  // not hold it, and 3 waits for the top layer.
+  pure def rankStack(lowerApproved: bool): Facts = stackOf({ ...initialFacts,
+    conflicts: Set((1, 3), (3, 2)),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, rank: rank(1, "A", "U"), approvals: if (lowerApproved) Set(1) else Set() })
+      .setBy(2, p => { ...p, rank: rank(0, "A", "U"), approvals: Set(2) })
+      .setBy(3, p => { ...p, rank: rank(1, "A", "B"), approvals: Set(3) })
+      .setBy(4, p => { ...p, status: "closed" }) }, 1, 2, 1)
+  action rankStackInit = all { state' = startState(rankStack(true), List()) }
+
+  run stackRunRankTest = {
+    val approved = rankStack(true)
+    val unapproved = rankStack(false)
+    all {
+      assert(compareRank(rank(0, "A", "U"), rank(1, "A", "B")) == -1),
+      assert(compareRank(rank(1, "A", "B"), rank(1, "A", "U")) == -1),
+      // Strictly dominated lower-layer ranks are removed from the run's effective rank.
+      assert(runRanksWith(approved, chainsOf(approved), 2, false) == Set(rank(0, "A", "U"))),
+      assert(runRanksWith(unapproved, chainsOf(unapproved), 2, false) == Set(rank(0, "A", "U"))),
+      assert(judge(approved, 2).kind == "free"),
+      assert(judge(unapproved, 2).kind == "free"),
+      assert(judge(approved, 3).holders == Set(2)),
+      assert(judge(unapproved, 3).holders == Set(2)),
+      // The rule before the decision compared each layer at its own rank, and the two held each
+      // other: nothing merged.
+      assert(judgeAtOwnRanks(approved, 2).holders == Set(3)),
+      assert(judgeAtOwnRanks(approved, 3).holders == Set(2)),
+      // With no ready layer in the run, each layer counts at its own rank (R7), so 3 holds the run.
+      assert(judge({ ...approved, prs: approved.prs.setBy(2, p => { ...p, approvals: Set() }) }, 2).holders == Set(3)),
+    }
+  }
+
+  // Control: the saved state of finding 1 (the findings report)
+  // under the rule before the native-stack inheritance decision
+  // (noInheritance). The lower layer's own merge lands only itself, so that rule judges it at its own rank and 3
+  // holds it. GitHub merges a layer only when every layer below it also meets the stack base's rules
+  // (docs.github.com/en/pull-requests/reference/stacked-pull-requests, "Merge requirements"), so the free top
+  // layer cannot enter while its lower layer is held, and with every fair action disabled the behavior stutters
+  // here: TLC's three-state counterexample to topReachesQueue on the `stack-rank` fixture.
+  run stackLowerLayerBlocksTheRunTest = rankStackInit.then(evaluateWith({ ...SOUND, noInheritance: true }))
+    .then(inspect(and {
+      state.posted.get(2).verdict.members.get(2).kind == "free",
+      state.posted.get(1).verdict.members.get(1).holders == Set(3),
+      state.posted.get(3).verdict.members.get(3).holders == Set(2),
+      top(2), runMergeable(state.facts, 2),
+      not(admissible(2)), not(admissible(1)), not(admissible(3)),
+      state.pending == Set(), state.recorded == state.facts, readGitHub(state.facts) == state.facts, state.queue == List(),
+    }))
+
+  // A stack not read at a layer's head and base gives Not judged, never a pass; a queued layer
+  // keeps Queued (plan-window:402).
+  run stackUnreadTest = {
+    val unread = { ...twoLayerFacts, prs: twoLayerFacts.prs.setBy(2, p => { ...p, stackKnown: false }) }
+    all {
+      assert(judge(unread, 2) == verdict(2, "not-judged", Set(), Set("stack"))),
+      assert(not(evaluateHead(unread, 2).passes)),
+      assert(judge({ ...unread, prs: unread.prs.setBy(2, p => { ...p, queued: true }) }, 2).kind == "queued"),
+      // A broken chain gives the same unread fact.
+      assert(judge({ ...twoLayerFacts, prs: twoLayerFacts.prs.setBy(1, p => { ...p, status: "closed" }) }, 2)
+        == verdict(2, "not-judged", Set(), Set("stack"))),
+    }
+  }
+
+  // A failed read of the stack is Not judged until the reconcile reads GitHub (plan-window:307).
+  run stackReadRecoversTest = twoLayerInit.then(evaluate)
+    .then(failedRead(2, "stack", 1))
+    .then(evaluate)
+    .then(inspect(and { current(state, 2), state.posted.get(2).verdict.members.get(2).unread == Set("stack") }))
+    .then(reconcile)
+    .then(evaluate)
+    .then(inspect(and { current(state, 2), state.posted.get(2).verdict.members.get(2).kind == "free" }))
+
+  // GitHub adds every layer of the run to the queue, in order, and merges them as one
+  // ("Merging through a merge queue").
+  run stackEntersAndLandsAsOneRunTest = twoLayerInit.then(evaluate)
+    .then(inspect(admissible(2)))
+    .then(enter(2, true))
+    .then(inspect(and { state.queue == List(1, 2), state.facts.prs.get(1).queued, state.facts.prs.get(2).queued }))
+    .then(build).then(build)
+    .then(groupResult(1, "passed"))
+    .then(mergeGroup)
+    .then(inspect(and { state.landed == Set(1, 2), state.stackLanded, state.lastExit.cause == "landed" }))
+
+  // The merge queue merges the front of a passed group, so a group of the bottom layer alone lands
+  // it; GitHub then rebases the layer above onto the trunk ("Rebasing").
+  run stackLowerLayerLandsFirstTest = twoLayerInit.then(evaluate).then(enter(2, true))
+    .then(build)
+    .then(groupResult(0, "passed"))
+    .then(mergeGroup)
+    .then(inspect(and {
+      state.landed == Set(1), state.facts.prs.get(2).baseRef == "main", state.facts.prs.get(2).queued,
+      chainOf(state.facts, 2).layers == List(2), not(state.stackLanded),
+    }))
+
+  // A layer that leaves the queue takes every queued layer above it with it
+  // ("Merging through a merge queue").
+  run stackEjectionTakesTheLayersAboveTest = twoLayerInit.then(evaluate).then(enter(2, true))
+    .then(removeByPerson(1, true))
+    .then(inspect(and {
+      state.queue == List(), state.lastExit.members == Set(1, 2), state.lastExit.cause == "person",
+      not(state.facts.prs.get(2).queued),
+    }))
+
+  // A change of a base branch or of a stack is an event like any other (plan-window:286), and the
+  // run it makes is judged as one.
+  run restackMakesARunTest = init.then(evaluate)
+    .then(restack(2, "p1", 1, true))
+    .then(evaluate)
+    .then(inspect(and {
+      chainOf(state.facts, 2).layers == List(1, 2), sameStack(state.facts, 1, 2),
+      current(state, 2), state.posted.get(2).verdict.members.get(2).holders == Set(),
+    }))
+
+  // Control: the saved state of finding 2 (the findings report)
+  // under the rule before R7 (version 19) (sameStackAlias): a head that a stack layer shares with another pull
+  // request. 4 and 3 share head 4; 4 is ready and 2, which ranks above it and conflicts with it, holds it; 3 is
+  // the layer under 2 and is not ready, so R6 gives it 4's verdict, which names 2 — a holder in 3's own stack.
+  // The rule itself holds nothing of 3 against 2. GitHub then merges neither: 2's merge lands 3, whose head's
+  // check fails, and 4 waits for 2. `sharedHeadLayerNamesNoStackHolderTest` is the decided rule on this state.
+  pure val sharedHeadLayerFacts: Facts = { ...initialFacts,
+    conflicts: Set((4, 2)),
+    prs: initialFacts.prs
+      .setBy(2, p => { ...p, baseRef: "p3", stack: 1, rank: rank(1, "A", "U") })
+      .setBy(3, p => { ...p, head: 4, factsHead: 4, checksHead: 4, approvals: Set(3), rank: rank(1, "B", "U") })
+      .setBy(4, p => { ...p, approvals: Set(4, 5), rank: { ...noPriority, issueKey: "ACME-3", boardRank: "V" } }) }
+  run sharedHeadLayerTest = {
+    val f = sharedHeadLayerFacts
+    val v = evaluateHeadWith(f, 4, { ...SOUND, sameStackAlias: true })
+    all {
+      assert(chainOf(f, 2).layers == List(3, 2) and sameStack(f, 2, 3)),
+      assert(not(ready(f.prs.get(3))) and ready(f.prs.get(4)) and ready(f.prs.get(2))),
+      // The rule names no holder of 3: 2 is in its stack.
+      assert(judge(f, 3).holders == Set()),
+      // The old rule names 2 as 4's holder, though 3, the layer under 2, is at 4's head.
+      assert(judgeWith(f, chainsOf(f), 4, { ...SOUND, sameStackAlias: true }).holders == Set(2)),
+      // The old rule gives 3 the top ready subject's verdict, which names 2.
+      assert(v.members.get(3).holders == Set(2)),
+      assert(sameStack(f, 3, 2)),
+    }
+  }
+
+  // Control: the same state with 1 closed, under the old rule. Head 4 names 2, so neither 2's run, which lands
+  // 3, nor 3 nor 4 can enter, while 2 is the top ready request and GitHub would merge its run: every fair action
+  // is disabled, and the behavior that stutters here violates topReachesQueue (the `shared-layer` fixture). Its
+  // first post already names, at head 4, a holder in 3's stack, which stackNeverHoldsItself refuses.
+  run sharedHeadLayerOldRuleDeadlocksTest = sharedLayerInit.then(evaluateWith({ ...SOUND, sameStackAlias: true }))
+    .then(inspect(and {
+      top(2), runMergeable(state.facts, 2),
+      state.posted.get(4).verdict.members.get(3).holders == Set(2),
+      state.posted.get(4).verdict.members.get(4).holders == Set(2),
+      current(state, 4), not(holderOutsideStacks(state.facts, 4, 3, 2)),
+      not(admissible(2)), not(admissible(3)), not(admissible(4)),
+      state.pending == Set(), state.recorded == state.facts, readGitHub(state.facts) == state.facts, state.queue == List(),
+    }))
+
+  // The alias takes out only a stack mate by facts read now. With 2's stack not read at its head and base, 2's
+  // trunk is unknown and 2 might hold 4, so head 4 is Not judged on 2's state, not free (R8). A layer at the head
+  // that is no subject still counts: with 3 unapproved, 4 alone gets a verdict at head 4, and 2 holds nothing of
+  // it, since 2's chain, read and whole, lands 3.
+  run sharedHeadLayerAliasReadsOnlyCurrentStacksTest = {
+    val unread = { ...sharedHeadLayerFacts, prs: sharedHeadLayerFacts.prs.setBy(2, p => { ...p, stackKnown: false }) }
+    val u = evaluateHead(unread, 4)
+    val unapproved = { ...sharedHeadLayerFacts, prs: sharedHeadLayerFacts.prs.setBy(3, p => { ...p, approvals: Set() }) }
+    val w = evaluateHead(unapproved, 4)
+    all {
+      assert(sameStack(unread, 3, 2) and not(stackMates(unread, chainsOf(unread), 3, 2))),
+      assert(u.members.get(4) == verdict(4, "not-judged", Set(), Set("state"))),
+      assert(u.members.get(3).kind == "not-judged" and not(u.passes)),
+      assert(w.members.keys() == Set(4) and w.members.get(4).kind == "free" and w.passes),
+    }
+  }
+
+  // ## Native stacks: the native-stack inheritance decision
+  //
+  // The window's spec, stacks (R7, version 19): each open lower layer takes the
+  // highest effective rank of any ready upper layer that still needs it, also when the lower
+  // layer is requested alone; the rank is computed again when readiness or the stack changes; and
+  // another pull request at a layer's head imports no holder from that layer's stack. In
+  // `rankStack`, 1 (P1 `U`) is the lower layer, 2 (P0) the ready upper layer, and 3 (P1 `B`)
+  // ranks between them, with 1's change conflicting with 3 and 3's with 2: the A, B and C of the
+  // decision.
+
+  // The lower layer requested alone takes the ready upper layer's rank, so 3 holds neither
+  // request, and the lower layer can enter alone.
+  run nativeStackLowerAloneTakesTheUpperRankTest = rankStackInit.then(evaluate)
+    .then(inspect(and {
+      state.posted.get(1).verdict.members.get(1).kind == "free",
+      state.posted.get(2).verdict.members.get(2).kind == "free",
+      state.posted.get(3).verdict.members.get(3).holders == Set(2),
+      admissible(1), admissible(2), not(admissible(3)),
+    }))
+    .then(enter(1, true))
+    .then(inspect(and { state.queue == List(1), state.facts.prs.get(1).queued, not(state.facts.prs.get(2).queued) }))
+
+  // The complete run enters at the upper layer's rank, its layers in order.
+  run nativeStackFullRunEntersTest = rankStackInit.then(evaluate)
+    .then(enter(2, true))
+    .then(inspect(and { state.queue == List(1, 2), state.facts.prs.get(1).queued, state.facts.prs.get(2).queued }))
+
+  // The lower layer's rank is its own again, and 3 holds it, when the upper layer stops being
+  // ready (its approval dismissed, or its required check failed), when it no longer needs the
+  // lower layer (it moves to the trunk), or when its stack was not read at its head and base.
+  run nativeStackRankLossTest = {
+    val f = rankStack(true)
+    all {
+      assert(judge(f, 1).kind == "free"),
+      assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, approvals: Set() }) }, 1).holders == Set(3)),
+      assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, failedChecks: Set("ci-ok") }) }, 1).holders == Set(3)),
+      assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, baseRef: "main", stack: 0 }) }, 1).holders == Set(3)),
+      assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, stackKnown: false }) }, 1).holders == Set(3)),
+    }
+  }
+
+  // Equal priorities in two projects stay unordered. 1 (P1 `V`, project A) is the lower layer of
+  // 2 (P1 `U`, project B), and 3 (P1 `B`, project A) ranks above 1's own rank and equal to 2's.
+  // 1's ranks are its own and 2's, and 3 ranks above only one of them, so it holds nothing: the
+  // lower layer's own project rank gives 3 no order over 2. A holder above both, 3 at P0, still
+  // holds the lower layer and the run.
+  pure def mixedStack(holder: DeliveryRank): Facts = { ...rankStack(true), prs: rankStack(true).prs
+    .setBy(1, p => { ...p, rank: rank(1, "A", "V") })
+    .setBy(2, p => { ...p, rank: rank(1, "B", "U") })
+    .setBy(3, p => { ...p, rank: holder }) }
+  run nativeStackMixedProjectsTest = {
+    val tied = mixedStack(rank(1, "A", "B"))
+    val above = mixedStack(rank(0, "A", "B"))
+    all {
+      assert(compareRank(rank(1, "A", "B"), rank(1, "A", "V")) == -1),
+      assert(compareRank(rank(1, "A", "B"), rank(1, "B", "U")) == 0),
+      assert(judge(tied, 1).kind == "free"),
+      assert(judge(tied, 2).kind == "free"),
+      assert(judge(tied, 3).kind == "free"),
+      assert(judge(above, 1).holders == Set(3)),
+      assert(judge(above, 2).holders == Set(3)),
+    }
+  }
+
+  // A holder's rank is its effective rank too. 1 (P1 `V`) is the lower layer of a ready P0 layer
+  // 2, and 3 (P1 `U`) ranks above 1's own rank but below 2's. 3's change conflicts with 1, which
+  // 2's run lands, so 1 holds 3.
+  pure val holderStackFacts: Facts = stackOf({ ...initialFacts,
+    conflicts: Set((3, 1)),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, rank: rank(1, "A", "V"), approvals: Set(1) })
+      .setBy(2, p => { ...p, rank: rank(0, "A", "U"), approvals: Set(2) })
+      .setBy(3, p => { ...p, rank: rank(1, "A", "U"), approvals: Set(3) })
+      .setBy(4, p => { ...p, status: "closed" }) }, 1, 2, 1)
+  run nativeStackHolderTakesTheUpperRankTest = all {
+    assert(judge(holderStackFacts, 3).holders == Set(1)),
+    assert(judge(holderStackFacts, 1).kind == "free"),
+    assert(judge(holderStackFacts, 2).kind == "free"),
+  }
+
+  // Work already in the queue keeps Queued (R4): the lower layer enters alone, the upper layer's
+  // approval is then dismissed, and the next pass leaves the lower layer queued and frees 3, since
+  // the queued lower layer holds at its own rank only.
+  run nativeStackQueuedLowerStaysQueuedTest = rankStackInit.then(evaluate)
+    .then(enter(1, true))
+    .then(dismiss(2, true))
+    .then(evaluate)
+    .then(inspect(and {
+      state.queue == List(1), state.facts.prs.get(1).queued,
+      current(state, 1), state.posted.get(1).verdict.members.get(1).kind == "queued",
+      current(state, 3), state.posted.get(3).verdict.members.get(3).kind == "free",
+    }))
+
+  // Finding 2 answered: at head 4, which 3 (the layer under 2) and 4 share, 2 is in 3's stack, so
+  // it holds nothing there, and the head passes. A genuine holder outside the stack, 1 made ready
+  // at P0 with a conflict from head 4, still holds the head, and is the only holder named.
+  run sharedHeadLayerNamesNoStackHolderTest = {
+    val f = sharedHeadLayerFacts
+    val v = evaluateHead(f, 4)
+    val g = { ...f, conflicts: f.conflicts.union(Set((4, 1))), prs: f.prs.setBy(1, p => { ...p, approvals: Set(1) }) }
+    val w = evaluateHead(g, 4)
+    all {
+      assert(v.members.keys() == Set(3, 4)),
+      assert(v.members.get(3).kind == "free" and v.members.get(4).kind == "free"),
+      assert(v.passes),
+      assert(w.members.get(3).holders == Set(1) and w.members.get(4).holders == Set(1)),
+      assert(not(w.passes)),
+    }
+  }
+
+  // The same state with 1 closed, so nothing outside the stack can enter: under the decided rule
+  // 2's run, which lands 3, and 4 can each enter.
+  pure val sharedLayerFacts: Facts = { ...sharedHeadLayerFacts, prs: sharedHeadLayerFacts.prs.setBy(1, p => { ...p, status: "closed" }) }
+  action sharedLayerInit = all { state' = startState(sharedLayerFacts, List()) }
+  run sharedHeadLayerStackEntersTest = sharedLayerInit.then(evaluate)
+    .then(inspect(and { top(2), runMergeable(state.facts, 2), admissible(2), admissible(4), state.posted.get(4).verdict.passes }))
+    .then(enter(2, true))
+    .then(inspect(and { state.queue == List(3, 2), state.facts.prs.get(3).queued, state.facts.prs.get(2).queued }))
+
+  // A run the upper layer's stack does not validate lends nothing and makes no stack mate. Here the lower
+  // layer was read in another stack (2), so 1 keeps its own rank and 3 holds it, while 2's run, which its
+  // chain still lands, stays free at 2's rank, and its layers still hold nothing against each other.
+  run nativeStackOtherStackLendsNothingTest = {
+    val f = { ...rankStack(true), prs: rankStack(true).prs.setBy(1, p => { ...p, stack: 2 }) }
+    all {
+      assert(not(stackRunValid(f, chainsOf(f), 2)) and sameStack(f, 1, 2) and not(stackMates(f, chainsOf(f), 1, 2))),
+      assert(judge(f, 1).holders == Set(3)),
+      assert(judge(f, 2).kind == "free"),
+    }
+  }
+
+  // A head branch that two open pull requests carry is ambiguous: the code steps onto neither, so the chain
+  // above it is broken, Not judged on its stack, and lends nothing. The model's head branches are distinct
+  // and fixed, so only this test reaches the case.
+  run stackAmbiguousBranchBreaksTheChainTest = {
+    val f = { ...twoLayerFacts, prs: twoLayerFacts.prs.setBy(3, p => { ...p, status: "open", headRef: "p1" }) }
+    all {
+      assert(layerOn(f, "p1") == 0 and chainOf(f, 2).broken),
+      assert(judge(f, 2) == verdict(2, "not-judged", Set(), Set("stack"))),
+      assert(lendersOf(f, chainsOf(f), 1) == Set()),
+    }
+  }
+
+  // ## Explicit merge order
+  //
+  // The window's spec, R16 to R18 (version 20), and the model's spec, R13, in the form of the
+  // evaluator's contract (the merge-order plan, "Snapshot input and transitive rank
+  // inheritance" and "Approved queued-work rule and its limit"). An explicit order is Dispatch's own
+  // `merge_after` record between two issues (the merge-order spec, R1); it is not a native stack
+  // dependency, which the section above checks, and the two are read from different facts.
+
+  // B (request 2, ACME-2) must merge after A (request 1, ACME-1). Nothing conflicts; 3 and 4 are closed.
+  pure val orderPairFacts: Facts = { ...initialFacts,
+    conflicts: Set(), mergeAfter: Set(("ACME-2", "ACME-1")),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(1) })
+      .setBy(3, p => { ...p, status: "closed" })
+      .setBy(4, p => { ...p, status: "closed" }) }
+  action orderPairInit = all { state' = startState(orderPairFacts, List()) }
+
+  // R16: the check holds the dependent until its predecessor has completed its merge; a close without a merge
+  // and a lost readiness complete nothing; an unread predecessor, unread order relations and an unread issue
+  // link each give Not judged, never a new success.
+  run explicitOrderEntryTest = {
+    val f = orderPairFacts
+    val closedUnmerged = { ...f, prs: f.prs.setBy(1, p => { ...p, status: "closed" }) }
+    val landed = { ...f, complete: Set("ACME-1"), prs: f.prs.setBy(1, p => { ...p, status: "landed" }) }
+    val unreadCompletion = { ...f, completionUnread: Set("ACME-1") }
+    val unreadOrders = { ...f, ordersKnown: false }
+    val unreadIssue = { ...f, prs: f.prs.setBy(2, p => { ...p, rank: { ...p.rank, known: false, unread: "issue" } }) }
+    all {
+      assert(judge(f, 2) == { ...verdict(2, "held", Set(), Set()), orderHolders: Set(("ACME-1", "order_pending")) }),
+      assert(not(evaluateHead(f, 2).passes)),
+      // The predecessor itself is free, and its own check carries no order.
+      assert(judge(f, 1) == verdict(1, "free", Set(), Set())),
+      assert(evaluateHead(f, 1).passes),
+      // Closing the predecessor without a merge does not complete it, and neither does the dependent losing
+      // its readiness.
+      assert(judge(closedUnmerged, 2).orderHolders == Set(("ACME-1", "order_pending"))),
+      assert(judge({ ...f, prs: f.prs.setBy(2, p => dismissed(p)) }, 2).orderHolders == Set(("ACME-1", "order_pending"))),
+      // Its completed merge frees the entry, whether its own pull request is still open or has landed.
+      assert(judge({ ...f, complete: Set("ACME-1") }, 2) == verdict(2, "free", Set(), Set())),
+      assert(judge(landed, 2) == verdict(2, "free", Set(), Set())),
+      assert(evaluateHead(landed, 2).passes),
+      // An unread fact the order needs gives Not judged and names no holder.
+      assert(judge(unreadCompletion, 2) == verdict(2, "not-judged", Set(), Set("order"))),
+      assert(judge(unreadOrders, 2).unread == Set("order") and judge(unreadOrders, 1).unread == Set("order")),
+      assert(judge(unreadIssue, 2).unread.contains("order") and not(evaluateHead(unreadIssue, 2).passes)),
+    }
+  }
+
+  // The hold is posted, the predecessor's completed merge releases it, and the dependent then enters.
+  run explicitOrderReleaseTest = orderPairInit.then(evaluate)
+    .then(inspect(and {
+      current(state, 2), state.posted.get(2).verdict.members.get(2).orderHolders == Set(("ACME-1", "order_pending")),
+      someOrderHeld, not(someOrderReleased), admissible(1), not(admissible(2)),
+    }))
+    .then(completeIssue("ACME-1"))
+    .then(evaluate)
+    .then(inspect(and {
+      current(state, 2), state.posted.get(2).verdict.members.get(2) == verdict(2, "free", Set(), Set()),
+      someOrderReleased, admissible(2),
+    }))
+    .then(enter(2, true))
+    .then(inspect(state.queue == List(2)))
+
+  // The planted fault withholds the release: the evaluator reads no completed merge, so the hold stays after the
+  // predecessor has merged, which `orderHolderEventuallyReleased` refuses.
+  run orderReleaseFaultTest = orderPairInit.then(evaluate)
+    .then(completeIssue("ACME-1"))
+    .then(evaluateWith({ ...SOUND, noOrderRelease: true }))
+    .then(inspect(and {
+      current(state, 2), namesOrderHolder("ACME-1"),
+      state.posted.get(2).verdict.members.get(2).orderHolders == Set(("ACME-1", "order_pending")),
+      not(admissible(2)),
+    }))
+
+  // The three requests of the explicit-order decision:
+  // B (2, P1 board B) must merge after A (1, P1 board V); A's change conflicts with C (3, P1 board U) and C's
+  // with B. 4 is closed. R17: while ready B waits for A, A takes B's rank, so C holds neither, A enters, and
+  // the waits make up no cycle.
+  pure val orderCycleFacts: Facts = { ...initialFacts,
+    conflicts: Set((1, 3), (3, 2)), mergeAfter: Set(("ACME-2", "ACME-1")),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(1), rank: { ...p.rank, project: "A", priority: 1, boardRank: "V" } })
+      .setBy(2, p => { ...p, rank: { ...p.rank, project: "A", priority: 1, boardRank: "B" } })
+      .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", priority: 1, boardRank: "U" } })
+      .setBy(4, p => { ...p, status: "closed" }) }
+  action orderCycleInit = all { state' = startState(orderCycleFacts, List()) }
+  // A chain: C (3, P1 board B) must merge after B (2), which must merge after A (1, P1 board V). B is approved
+  // only at an older head, so it is not ready and lends nothing of its own; C's rank passes through it to A.
+  // A's change conflicts with D (4, P1 board U) and D's with C. R17: inheritance passes through every
+  // unfinished link, so D holds neither A nor C.
+  pure val orderChainFacts: Facts = { ...initialFacts,
+    conflicts: Set((1, 4), (4, 3)), mergeAfter: Set(("EXAMPLE-1", "ACME-2"), ("ACME-2", "ACME-1")),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(1), rank: { ...p.rank, project: "A", priority: 1, boardRank: "V" } })
+      .setBy(2, p => { ...p, approvals: Set(5), rank: { ...p.rank, project: "A", priority: 1, boardRank: "a" } })
+      .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", priority: 1, boardRank: "B" } })
+      .setBy(4, p => { ...p, approvals: Set(4), rank: { ...p.rank, project: "A", priority: 1, boardRank: "U" } }) }
+  // The dependent is in another project: B (2) is project B, A (1) project A, and the holder C (3) project A at
+  // the same priority. An inherited rank from another project ties with C's, so C holds nothing; a holder above
+  // both still holds A.
+  pure def orderProjectFacts(holderPriority: int): Facts = { ...initialFacts,
+    conflicts: Set((1, 3)), mergeAfter: Set(("ACME-2", "ACME-1")),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(1), rank: { ...p.rank, project: "A", priority: 1, boardRank: "V" } })
+      .setBy(2, p => { ...p, rank: { ...p.rank, project: "B", priority: 1, boardRank: "U" } })
+      .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", priority: holderPriority, boardRank: "B" } })
+      .setBy(4, p => { ...p, status: "closed" }) }
+  run inheritedRankCycleTest = {
+    val f = orderCycleFacts
+    val g = orderChainFacts
+    val tied = orderProjectFacts(1)
+    val above = orderProjectFacts(0)
+    all {
+      // The unfinished predecessor takes the ready dependent's rank, which strictly dominates its own.
+      assert(effectiveRanks(f, chainsOf(f)).get(1) == Set(f.prs.get(2).rank)),
+      assert(effectiveRanks(f, chainsOf(f)).get(2) == Set(f.prs.get(2).rank)),
+      assert(judge(f, 1) == verdict(1, "free", Set(), Set())),
+      assert(judge(f, 3).holders == Set(2)),
+      assert(judge(f, 2).orderHolders == Set(("ACME-1", "order_pending"))),
+      // The rule before the decision holds A by C, and the three waits close a cycle.
+      assert(judgeWith(f, chainsOf(f), 1, { ...SOUND, noOrderInheritance: true }).holders == Set(3)),
+      // The chain: C's rank reaches A through B, which is not ready and lends nothing of its own.
+      assert(not(ready(g.prs.get(2)))),
+      assert(effectiveRanks(g, chainsOf(g)).get(1) == Set(g.prs.get(3).rank)),
+      assert(judge(g, 1) == verdict(1, "free", Set(), Set())),
+      assert(judgeWith(g, chainsOf(g), 1, { ...SOUND, noOrderInheritance: true }).holders == Set(4)),
+      assert(judge(g, 3).orderHolders == Set(("ACME-2", "order_pending"))),
+      // Separate project boards: an inherited rank of one project makes up no order against another's board.
+      assert(effectiveRanks(tied, chainsOf(tied)).get(1) == Set(tied.prs.get(1).rank, tied.prs.get(2).rank)),
+      assert(compareRank(tied.prs.get(3).rank, tied.prs.get(2).rank) == 0),
+      assert(judge(tied, 1) == verdict(1, "free", Set(), Set())),
+      assert(judge(above, 1).holders == Set(3)),
+    }
+  }
+
+  // The received ranks are a least fixpoint: one more round of the contract's two rules adds nothing.
+  run orderFixpointTest = {
+    val f = orderChainFacts
+    val cs = chainsOf(f)
+    val lenders = PRS.mapBy(x => lendersOf(f, cs, x))
+    val r = orderRecv(f, cs, lenders, false)
+    all {
+      assert(orderRound(f, cs, lenders, false, r) == r),
+      assert(r.size() > 0),
+    }
+  }
+
+  // The waits of one current snapshot, as `orderConflictAcyclic` reads them: with inheritance there is no cycle;
+  // with the rule before the decision the same three requests wait in a ring.
+  run orderCycleTraceTest = orderCycleInit.then(evaluate)
+    .then(inspect(and {
+      orderConflictAcyclic, waitsOf(state) == Set((3, 2), (2, 1)), admissible(1), not(admissible(2)), not(admissible(3)),
+    }))
+    .then(enter(1, true))
+    .then(inspect(state.queue == List(1)))
+  run orderCycleWithoutInheritanceTest = orderCycleInit.then(evaluateWith({ ...SOUND, noOrderInheritance: true }))
+    .then(inspect(and {
+      not(orderConflictAcyclic), waitsOf(state) == Set((1, 3), (3, 2), (2, 1)),
+      not(admissible(1)), not(admissible(2)), not(admissible(3)),
+      state.pending == Set(), state.recorded == state.facts, readGitHub(state.facts) == state.facts, state.queue == List(),
+    }))
+
+  // R18, one check for several requests at a head: 2 and 4 share head 2. 1 and 3 are their predecessors' open
+  // requests; nothing conflicts.
+  pure val sharedOrderFacts: Facts = { ...initialFacts,
+    conflicts: Set(), mergeAfter: Set(("ACME-2", "ACME-1"), ("ACME-3", "EXAMPLE-1")),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(1) })
+      .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2, approvals: Set(2) }) }
+  run sharedOrderCasesTest = {
+    val f = sharedOrderFacts
+    val v = evaluateHead(f, 2)
+    // One predecessor completed, the other unread: the head still gives no new success and names no holder for
+    // the unread one.
+    val part = { ...f, complete: Set("ACME-1"), completionUnread: Set("EXAMPLE-1") }
+    val w = evaluateHead(part, 2)
+    // An order that the same entry cannot satisfy: 4 must merge after 2's issue, and both are at head 2.
+    val impossible = { ...f, mergeAfter: Set(("ACME-3", "ACME-2")) }
+    val i = evaluateHead(impossible, 2)
+    all {
+      // Each request's order applies to the one check, and both members show both holders.
+      assert(v.members.keys() == Set(2, 4)),
+      assert(v.members.get(2).orderHolders == Set(("ACME-1", "order_pending"), ("EXAMPLE-1", "order_pending"))),
+      assert(v.members.get(4).orderHolders == v.members.get(2).orderHolders),
+      assert(v.members.get(2).kind == "held" and v.members.get(4).kind == "held" and not(v.passes)),
+      assert(w.members.get(2).kind == "not-judged" and w.members.get(2).unread == Set("order")),
+      assert(w.members.get(2).orderHolders == Set() and not(w.passes)),
+      // The requests cannot enter separately, so the check names the order it cannot enforce and gives no pass.
+      assert(i.members.get(4).orderHolders == Set(("ACME-2", "unenforceable"))),
+      assert(i.members.get(2).orderHolders == Set(("ACME-2", "unenforceable")) and not(i.passes)),
+    }
+  }
+
+  // R13 reads enforceable waits only. At the impossible shared head the check names an order it cannot enforce;
+  // that is a diagnostic, not a wait, so the snapshot has no cycle. An enforceable order next to it still waits.
+  action impossibleOrderInit = all { state' = startState({ ...sharedOrderFacts, mergeAfter: Set(("ACME-3", "ACME-2")) }, List()) }
+  run orderUnenforceableWaitIsNoCycleTest = impossibleOrderInit.then(evaluate)
+    .then(inspect(and {
+      current(state, 2),
+      state.posted.get(2).verdict.members.get(2).orderHolders == Set(("ACME-2", "unenforceable")),
+      state.posted.get(2).verdict.members.get(4).orderHolders == Set(("ACME-2", "unenforceable")),
+      not(state.posted.get(2).verdict.passes),
+      waitsOf(state) == Set(), orderConflictAcyclic,
+    }))
+  action impossibleAndPendingInit = all {
+    state' = startState({ ...sharedOrderFacts, mergeAfter: Set(("ACME-3", "ACME-2"), ("ACME-2", "ACME-1")) }, List()),
+  }
+  run orderEnforceableWaitBesideUnenforceableTest = impossibleAndPendingInit.then(evaluate)
+    .then(inspect(and {
+      state.posted.get(2).verdict.members.get(2).orderHolders == Set(("ACME-2", "unenforceable"), ("ACME-1", "order_pending")),
+      waitsOf(state) == Set((2, 1), (4, 1)), orderConflictAcyclic,
+    }))
+
+  // R18's queued limit: 2 is queued at head 2 and 4 shares that head. An order added afterwards neither removes
+  // nor rejudges the queued request, and the check reports the order it cannot enforce while that stay lasts.
+  pure val queuedAliasFacts: Facts = { ...initialFacts,
+    conflicts: Set(),
+    prs: initialFacts.prs
+      .setBy(2, p => { ...p, queued: true })
+      .setBy(3, p => { ...p, status: "closed" })
+      .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2, approvals: Set(2) }) }
+  action queuedAliasInit = all { state' = startState(queuedAliasFacts, List(2)) }
+  run orderQueuedAliasTest = queuedAliasInit.then(evaluate)
+    .then(addOrder("ACME-3", "ACME-1"))
+    .then(evaluate)
+    .then(inspect(and {
+      current(state, 2), queuedWorkPreserved,
+      state.posted.get(2).verdict.members.get(2).kind == "queued",
+      state.posted.get(2).verdict.members.get(4).orderHolders == Set(),
+      state.posted.get(2).verdict.members.get(4).unenforced == Set("ACME-1"),
+      state.queue == List(2), state.facts.prs.get(2).queued,
+    }))
+  // The planted fault applies the order to work that already entered: the queued request is held and the alias
+  // named, which `queuedWorkPreserved` refuses.
+  run orderAfterEntryFaultTest = queuedAliasInit.then(evaluate)
+    .then(addOrder("ACME-3", "ACME-1"))
+    .then(evaluateWith({ ...SOUND, orderAfterEntry: true }))
+    .then(inspect(and {
+      not(queuedWorkPreserved), state.posted.get(2).verdict.members.get(2).kind == "held",
+      state.posted.get(2).verdict.members.get(4).orderHolders == Set(("ACME-1", "order_pending")),
+    }))
+
+  // R18: a blind order read leaves the unqueued alias Not judged/order, but cannot withdraw the shared
+  // check's success during request 2's queued stay. The diagnostic remains visible rather than claiming enforcement.
+  run orderBlindQueuedAliasStaysGreenTest = queuedAliasInit.then(failedOrdersRead).then(evaluate)
+    .then(inspect(and {
+      current(state, 2), queuedWorkPreserved,
+      state.posted.get(2).verdict.members.get(2).kind == "queued",
+      state.posted.get(2).verdict.members.get(4) == verdict(4, "not-judged", Set(), Set("order")),
+      state.posted.get(2).verdict.passes,
+      // The blind pass still gives no new success to a head with no queued request.
+      state.posted.get(1).verdict.members.get(1).unread == Set("order"),
+    }))
+  // Control: the planted fault applies the order part to work that already entered, so the blind pass fails the
+  // queued request's check through its alias, which `queuedWorkPreserved` refuses.
+  run orderBlindQueuedAliasFaultTest = queuedAliasInit.then(failedOrdersRead)
+    .then(evaluateWith({ ...SOUND, orderAfterEntry: true }))
+    .then(inspect(and {
+      current(state, 2), not(queuedWorkPreserved),
+      state.posted.get(2).verdict.members.get(2).kind == "queued",
+      state.posted.get(2).verdict.members.get(4).unread == Set("order"),
+      not(state.posted.get(2).verdict.passes),
+    }))
+
+  // The queued member's one check stays successful even when the unqueued alias has a known conflict.
+  // Its conflict holder and its unenforced order remain visible. Once the queued member leaves, both holds apply.
+  pure val queuedConflictAliasFacts: Facts = { ...initialFacts, prs: initialFacts.prs
+    .setBy(1, p => { ...p, approvals: Set(1) })
+    .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2, queued: true }) }
+  action queuedConflictAliasInit = all { state' = startState(queuedConflictAliasFacts, List(4)) }
+  run orderQueuedConflictAliasPreservesSuccessAndHoldTest = queuedConflictAliasInit
+    .then(addOrder("ACME-2", "ACME-1")).then(evaluate)
+    .then(inspect(and {
+      current(state, 2), queuedWorkPreserved, state.posted.get(2).verdict.passes,
+      state.posted.get(2).verdict.members.get(4).kind == "queued",
+      state.posted.get(2).verdict.members.get(2) ==
+        { ...verdict(2, "held", Set(1), Set()), unenforced: Set("ACME-1") },
+    }))
+    .then(removeByPerson(4, true)).then(evaluate)
+    .then(inspect(and {
+      current(state, 2), state.queue == List(), not(state.posted.get(2).verdict.passes),
+      state.posted.get(2).verdict.members.get(2).holders == Set(1),
+      state.posted.get(2).verdict.members.get(2).orderHolders == Set(("ACME-1", "order_pending")),
+      state.posted.get(2).verdict.members.get(2).unenforced == Set(), not(admissible(2)),
+    }))
+  // An unread conflict-holder readiness remains Not judged/state on the unqueued alias, not Free.
+  run queuedNotJudgedAliasPreservesSuccessAndDiagnosticTest = queuedConflictAliasInit
+    .then(failedRead(1, "checks", 1)).then(evaluate)
+    .then(inspect(and {
+      current(state, 2), queuedWorkPreserved, state.posted.get(2).verdict.passes,
+      state.posted.get(2).verdict.members.get(4).kind == "queued",
+      state.posted.get(2).verdict.members.get(2) == verdict(2, "not-judged", Set(), Set("state")),
+    }))
+  // Control for the strong property: the exact same held alias cannot make a known queued stay's check fail.
+  // Fault injection changes only the posted conclusion, not the inputs or member diagnostics the property reads.
+  action failQueuedConclusion = all {
+    state' = { ...state, posted: state.posted.setBy(2, p => { ...p, verdict: { ...p.verdict, passes: false } }) },
+  }
+  run queuedSharedConclusionPropertyControlTest = queuedConflictAliasInit
+    .then(evaluate).then(failQueuedConclusion)
+    .then(inspect(and {
+      current(state, 2), state.posted.get(2).verdict.members.get(4).kind == "queued",
+      state.posted.get(2).verdict.members.get(2).holders == Set(1), not(queuedWorkPreserved),
+    }))
+
+  // R18 with a native stack: 1 is the lower layer of 2, both in stack 1; 3 is an unrelated open pull request
+  // whose issue is a predecessor, and 4 is closed. The run at head 2 lands both layers, so it applies the orders
+  // of both; the lower layer's own check applies only its own.
+  pure def stackOrderFacts(orders: Set[(str, str)]): Facts = stackOf({ ...initialFacts,
+    conflicts: Set(), mergeAfter: orders,
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(1) })
+      .setBy(4, p => { ...p, status: "closed" }) }, 1, 2, 1)
+  run stackOrderCasesTest = {
+    // An external predecessor of the lower layer holds the run and the lower layer alike.
+    val lower = stackOrderFacts(Set(("ACME-1", "EXAMPLE-1")))
+    // A predecessor of the upper layer alone: the shorter run, the lower layer by itself, keeps its own verdict.
+    val upper = stackOrderFacts(Set(("ACME-2", "EXAMPLE-1")))
+    // A predecessor that the same entry cannot satisfy: the upper layer must merge after the lower layer's issue.
+    val within = stackOrderFacts(Set(("ACME-2", "ACME-1")))
+    all {
+      assert(chainOf(lower, 2).layers == List(1, 2)),
+      assert(unitAt(lower, chainsOf(lower), 2) == Set(1, 2) and unitAt(lower, chainsOf(lower), 1) == Set(1)),
+      assert(judge(lower, 2).orderHolders == Set(("EXAMPLE-1", "order_pending"))),
+      assert(judge(lower, 1).orderHolders == Set(("EXAMPLE-1", "order_pending"))),
+      // The shorter run uses another check, so it does not take the longer run's order.
+      assert(judge(upper, 2).orderHolders == Set(("EXAMPLE-1", "order_pending"))),
+      assert(judge(upper, 1) == verdict(1, "free", Set(), Set()) and evaluateHead(upper, 1).passes),
+      // The run's own entry cannot satisfy a predecessor it would land, so that order holds it for a separate entry.
+      assert(judge(within, 2).orderHolders == Set(("ACME-1", "separate_entry"))),
+      assert(judge(within, 1) == verdict(1, "free", Set(), Set()) and evaluateHead(within, 1).passes),
+    }
+  }
+
+  // B3: an unread completion can add only B's lower rank to A's known P0 rank. Strictly dominated
+  // ranks do not change the effective rank, so the known conflict with C is Held, not Not judged/order.
+  pure val dominatedOrderRankFacts: Facts = { ...initialFacts,
+    conflicts: Set((1, 3)), mergeAfter: Set(("ACME-2", "ACME-1")), completionUnread: Set("ACME-1"),
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, approvals: Set(1), rank: { ...p.rank, project: "A", priority: 0, boardRank: "U" } })
+      .setBy(2, p => { ...p, rank: { ...p.rank, project: "A", priority: 1, boardRank: "U" } })
+      .setBy(3, p => { ...p, rank: { ...p.rank, project: "A", priority: 0, boardRank: "B" } })
+      .setBy(4, p => { ...p, status: "closed" }) }
+  run orderUnreadDominatedRankKeepsKnownConflictTest = {
+    val f = dominatedOrderRankFacts
+    val v = evaluateHead(f, 1)
+    all {
+      assert(v.members.get(1) == verdict(1, "held", Set(3), Set())),
+      assert(not(v.passes)),
+      assert(effectiveRanks(f, chainsOf(f)).get(1) == Set(f.prs.get(1).rank)),
+    }
+  }
+  // Control: a genuinely higher lent rank can change the comparison, so unread completion still fails closed.
+  run orderUnreadHigherRankStillNotJudgedTest = {
+    val f = { ...dominatedOrderRankFacts,
+      prs: dominatedOrderRankFacts.prs.setBy(2, p => { ...p, rank: { ...p.rank, priority: 0, boardRank: "B" } }) }
+    all {
+      assert(evaluateHead(f, 1).members.get(1) == verdict(1, "not-judged", Set(), Set("order"))),
+      assert(not(evaluateHead(f, 1).passes)),
+      assert(judge({ ...f, completionUnread: Set(), complete: Set("ACME-1") }, 1).holders == Set(3)),
+      assert(judge({ ...f, completionUnread: Set() }, 1).kind == "free"),
+    }
+  }
+  // A rank on another project's board is incomparable at equal priority, not dominated by A's board position.
+  // Removing it would turn an unread comparison into a known conflict and the known pending case into Held.
+  run orderUnreadIncomparableRankStillNotJudgedTest = {
+    val f = { ...dominatedOrderRankFacts,
+      prs: dominatedOrderRankFacts.prs.setBy(2, p => { ...p, rank: { ...p.rank, project: "B", priority: 0 } }) }
+    val pending = { ...f, completionUnread: Set() }
+    all {
+      assert(evaluateHead(f, 1).members.get(1) == verdict(1, "not-judged", Set(), Set("order"))),
+      assert(not(evaluateHead(f, 1).passes)),
+      assert(effectiveRanks(pending, chainsOf(pending)).get(1) == Set(f.prs.get(1).rank, f.prs.get(2).rank)),
+      assert(judge(pending, 1) == verdict(1, "free", Set(), Set())),
+      assert(judge({ ...pending, complete: Set("ACME-1") }, 1).holders == Set(3)),
+    }
+  }
+
+  // ## Queue reads
+  //
+  // A delivered `enqueued` or `dequeued` envelope schedules an authoritative read of GitHub's whole queue
+  // (the window plan, "T3 final-review corrections"). When that read succeeds,
+  // Dispatch's queue membership is GitHub's, and no other fact a lost event left out comes with it.
+
+  // The saved race: request 1 enters and its `enqueued` event is lost, then request 2 enters on its stale Free
+  // post. Entry happens before the refresh, so the race stands; the refresh that 2's queue move wakes reads GitHub's
+  // whole queue, 1 and 2.
+  run acceptedRaceQueueReadTest = init
+    .then(enter(1, false))
+    .then(inspect(and {
+      state.facts.prs.get(1).queued, not(state.recorded.prs.get(1).queued), not(state.raceEntry),
+      state.counts.get("lost") == 1, state.posted.get(2).verdict.passes, not(current(state, 2)),
+      not(evaluateHead(state.facts, 2).passes), admissible(2),
+    }))
+    .then(enter(2, true))
+    .then(inspect(and {
+      state.raceEntry, not(state.badEntry), not(state.badOrderEntry), state.queue == List(1, 2),
+      state.counts.get("lost") == 1, state.recorded == state.facts, state.pending == PRS,
+      PRS.forall(n => state.recorded.prs.get(n).queued == state.facts.prs.get(n).queued),
+    }))
+    .then(evaluate)
+    .then(inspect(and {
+      current(state, 2), state.posted.get(2).verdict.members.get(2).kind == "queued",
+      state.posted.get(2).verdict.passes, state.raceEntry, not(state.badEntry), not(state.badOrderEntry),
+    }))
+  // A dequeue reads the whole queue too: 2 enters, 1 enters with its event lost, and a person removes 2.
+  run dequeueReadsTheWholeQueueTest = init
+    .then(enter(2, true))
+    .then(enter(1, false))
+    .then(removeByPerson(2, true))
+    .then(inspect(and {
+      state.queue == List(1), state.recorded.prs.get(1).queued, not(state.recorded.prs.get(2).queued),
+    }))
+  // The queue read carries no other fact: a lost approval stays out of Dispatch's records after a delivered entry.
+  run queueReadCarriesNoOtherFactTest = init
+    .then(approve(1, false))
+    .then(enter(2, true))
+    .then(inspect(and {
+      state.recorded.prs.get(2).queued, state.facts.prs.get(1).approvals.contains(1),
+      not(state.recorded.prs.get(1).approvals.contains(1)),
+    }))
+  // A whole-queue read clears obsolete positives as well as filling missed enqueues. Losing a departure is
+  // an old recorded snapshot, not an explicitly refused queue read; the latter is outside this model's schema.
+  run queueReadClearsLostDepartureTest = queuedConflictAliasInit
+    .then(removeByPerson(4, false))
+    .then(inspect(and { not(state.facts.prs.get(4).queued), state.recorded.prs.get(4).queued }))
+    .then(enter(3, true))
+    .then(inspect(and {
+      state.queue == List(3), not(state.recorded.prs.get(4).queued), state.recorded.prs.get(3).queued,
+      PRS.forall(n => state.recorded.prs.get(n).queued == state.facts.prs.get(n).queued),
+    }))
+}

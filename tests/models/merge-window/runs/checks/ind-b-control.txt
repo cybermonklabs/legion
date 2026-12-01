@@ -1,0 +1,1 @@
+ind-step-approval-only|approval-only|--init=inductiveInit --step=step --max-steps=1 --invariant=inductiveInvariant

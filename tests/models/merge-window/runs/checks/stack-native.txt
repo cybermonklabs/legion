@@ -1,0 +1,9 @@
+stack-holds||--init=stackInit --invariants entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues stackNeverHoldsItself noRaceInOneTransition
+stack-topReachesQueue||--init=stackInit --temporal=topReachesQueue
+stack-fault-no-inheritance|no-inheritance|--init=stackInit --temporal=topReachesQueue
+stack-fault-same-stack-alias|same-stack-alias|--init=stackInit --invariant=stackNeverHoldsItself
+stack-fault-same-stack-alias-top|same-stack-alias|--init=stackInit --temporal=topReachesQueue
+stack-fault-per-layer-rank|per-layer-rank|--init=stackInit --invariant=holdersHigher
+stack-fault-no-stacks|no-stacks|--init=stackInit --invariant=stackNeverHoldsItself
+stack-fault-top-layer-only|top-layer-only|--init=stackInit --invariant=entryRespectsCurrent
+stack-temporal||--init=stackInit --temporal=staleBecomesCurrent,holderEventuallyReleased,readyReachesQueue,topReachesQueue
