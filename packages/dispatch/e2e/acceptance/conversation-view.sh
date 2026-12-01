@@ -23,7 +23,9 @@
 #               in its thread; a pre-mortem lens on the requirement, with a finding and a risk under
 #               it, and a constraint of the issue; the person's approval of the spec; and a child
 #               issue. It reads back from the store that the issue carries a node of each of those
-#               kinds.
+#               kinds, and, from the current tuples, that the criterion stands under a block of the
+#               thread's head, the requirement under the criterion, the decision shapes the
+#               requirement, and the check and the plan task serve it.
 #   kinds       the read with no view answers, as nodes, the comments, the replies, the agent's reply
 #               in the person's thread, the ask with its answer held on its node, the result and the
 #               reading, the remark, the criterion, the requirement, the decision, the check and the
@@ -440,6 +442,39 @@ done
 [[ -z "$kinds_missing" ]] ||
   fail seed "the issue $key carries every node kind this model holds" "the store holds no node of${kinds_missing} among the seed's; it holds: $answer"
 pass seed "the issue $key carries every node kind this model holds: $answer"
+# The typed blocks of that exchange stand as the seed wrote them, each read back from the store's
+# current tuples (the newest of each, kept while it asserts): the criterion part_of a block of the
+# person's thread, the requirement part_of the criterion, the decision's shaped tuple to the
+# requirement, and the serves tuple of the check and of the plan task to it. A block is named by
+# its id after `#`, whichever document of the issue holds it.
+with_vars seed "read the current part_of, shaped and serves tuples of the blocks of $key" "
+  with current as (
+    select distinct on (t.from_id, t.kind, t.to_kind, t.to_id) t.from_id, t.kind, t.to_kind, t.to_id, t.asserted
+    from graph_tuples t
+    where t.from_kind = 'block' and split_part(t.from_id, '/', 1) = :'key' and t.kind in ('part_of', 'shaped', 'serves')
+    order by t.from_id, t.kind, t.to_kind, t.to_id, t.seq desc
+  ), held (from_block, kind, to_what) as (
+    select split_part(c.from_id, '#', 2), c.kind,
+      case when c.to_kind = 'block' and split_part(c.to_id, '/', 1) = :'key' then split_part(c.to_id, '#', 2)
+           when c.to_kind = 'comment_block' and starts_with(c.to_id, 'comment/' || :'head' || '#') then 'the thread head ' || :'head'
+           else c.to_kind || ' ' || c.to_id end
+    from current c where c.asserted
+  ), wanted (what, from_block, kind, to_what) as (values
+    ('the criterion part_of a block of the thread head', 'k-discussion', 'part_of', 'the thread head ' || :'head'),
+    ('the requirement part_of the criterion', 'r-discussion', 'part_of', 'k-discussion'),
+    ('the decision''s shaped tuple to the requirement', 'd-discussion', 'shaped', 'r-discussion'),
+    ('the check''s serves tuple to the requirement', 'c-discussion', 'serves', 'r-discussion'),
+    ('the plan task''s serves tuple to the requirement', 't-discussion', 'serves', 'r-discussion'))
+  select coalesce(string_agg(w.what, ', ' order by w.from_block, w.kind), '') || ' | ' || coalesce((
+      select string_agg(h.from_block || ' ' || h.kind || ' ' || h.to_what, ', ' order by h.from_block, h.kind, h.to_what)
+      from held h where h.from_block in ('k-discussion', 'r-discussion', 'd-discussion', 'c-discussion', 't-discussion')), '')
+  from wanted w
+  where not exists (select 1 from held h where (h.from_block, h.kind, h.to_what) = (w.from_block, w.kind, w.to_what))" \
+  key="$key" head="$head"
+[[ "$answer" == " | "* ]] ||
+  fail seed "the criterion stands under a block of the thread head $head, the requirement under the criterion, the decision shapes the requirement and the check and the plan task serve it" \
+    "the store holds none of ${answer%% | *}; the tuples of those blocks it holds: ${answer#* | }"
+pass seed "the criterion stands under a block of the thread head $head, the requirement under the criterion, the decision shapes the requirement and the check and the plan task serve it"
 
 # --- what the conversation graph answers --------------------------------------------------------------
 
