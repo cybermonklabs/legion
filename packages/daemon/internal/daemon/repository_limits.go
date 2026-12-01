@@ -35,20 +35,14 @@ type limitedRead struct {
 // gives as the least to wait.
 const unnamedLimitWait = time.Minute
 
-// answerLimit is whether answer, GitHub's answer other than 2xx to a call, is GitHub's rate limit,
-// with how long GitHub asks the caller to wait: an answer githubrest reads as the limit
-// (Answer.RateLimited: a 429, or a 403 its headers or the secondary limit's message name a limit
-// on), waited its RetryAfter, or a 403 whose body names the primary limit (fault.GitHubRepositoryLimit)
-// while its headers do not, waited unnamedLimitWait. GitHub has refused an installation's reads of
-// a repository with that 403 while the same installation's other requests were answered with
-// thousands of calls left in x-ratelimit-remaining. The body is read here, for the reads of a
-// default branch and the start's App calls alone, and not in githubrest, whose other callers each
-// decide what such an answer means for their own reads.
+// answerLimit gives the wait for an installation limit or a repository-scoped
+// refusal. The latter can name the primary limit in its body even while the
+// installation's headers show calls left.
 func answerLimit(answer *githubrest.Answer) (time.Duration, bool) {
 	switch {
 	case answer.RateLimited:
 		return answer.RetryAfter, true
-	case fault.GitHub(fault.GitHubRepositoryLimit, answer.Status, nil, answer.Body) == fault.Transient:
+	case answer.Fault(fault.GitHubRepositoryLimit).Class == fault.Transient:
 		return unnamedLimitWait, true
 	}
 	return 0, false

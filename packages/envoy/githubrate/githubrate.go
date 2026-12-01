@@ -188,22 +188,63 @@ const longestSecondaryWait = time.Hour
 // read.
 const limitPeek = 64 << 10
 
-// secondaryWording is what GitHub's secondary limit says in its refusal's message: "You have
-// exceeded a secondary rate limit", and the older wording of the same limit, "You have triggered
-// an abuse detection mechanism". GitHub writes those sentences for nothing else.
-var secondaryWording = []string{"secondary rate limit", "abuse detection mechanism"}
+// LimitKind separates limits on the whole installation from refusals that
+// leave its reported primary budget available.
+type LimitKind uint8
 
-// noteSecondary notes the secondary limit GitHub answered request with, a 403 or 429 refusal,
-// under the installation of the registered token it carries, as GitHub's REST documentation
-// describes one: a refusal whose message names the secondary limit, whatever
-// X-RateLimit-Remaining says, as GitHub's own client (octokit's throttling plugin) reads it first;
-// else, with requests remaining (X-RateLimit-Remaining is not 0), one that carries Retry-After, is
-// a 429, or whose message names a rate limit. A refusal with no requests remaining and no such
-// message is the primary limit, whose refusal still names the spent counter, and is not noted; a
-// 403 that is none of these is GitHub refusing that request, not limiting the installation. The
-// wait is Retry-After's, in seconds or as an HTTP date, else the minute GitHub asks for when it
-// gives none, bounded by longestSecondaryWait, and the end noted is the latest any answer asked
-// for. The head of the body is read for the message and put back whole for the caller.
+const (
+	NoLimit LimitKind = iota
+	SpentPrimaryLimit
+	PrimaryLimitWithoutRemaining
+	SecondaryLimit
+	RepositoryLimit
+	PossibleSecondaryLimit
+)
+
+// NamesSecondaryLimit recognizes GitHub's current and older wording, including
+// the hyphenated form accepted by the daemon's archive reader.
+func NamesSecondaryLimit(text string) bool {
+	return namesSecondaryLimit(strings.ToLower(text))
+}
+
+func namesSecondaryLimit(lower string) bool {
+	return strings.Contains(lower, "secondary rate limit") || strings.Contains(lower, "secondary rate-limit") ||
+		strings.Contains(lower, "abuse detection mechanism")
+}
+
+// LimitOf classifies a REST refusal. Explicit secondary wording takes
+// precedence over a spent primary counter. If the body names the primary
+// limit but the counter reports calls left, the refusal is repository-scoped.
+// The counter still acts cautiously on less specific rate-limit wording.
+func LimitOf(status int, remaining, retryAfter, body string) LimitKind {
+	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
+		return NoLimit
+	}
+	lower := strings.ToLower(body)
+	switch {
+	case namesSecondaryLimit(lower):
+		return SecondaryLimit
+	case remaining == "0":
+		return SpentPrimaryLimit
+	case status == http.StatusTooManyRequests || retryAfter != "":
+		return SecondaryLimit
+	case strings.Contains(lower, "api rate limit exceeded"):
+		if remaining == "" {
+			return PrimaryLimitWithoutRemaining
+		}
+		return RepositoryLimit
+	case strings.Contains(lower, "rate limit"):
+		return PossibleSecondaryLimit
+	default:
+		return NoLimit
+	}
+}
+
+// noteSecondary records the wait for an answer LimitOf recognizes, unless the
+// answer already identifies a spent primary counter. A repository refusal or
+// a limit without a reported remaining count still warrants a wait here.
+// The wait comes from Retry-After or defaults to a minute. The head of the
+// body is put back for the caller.
 func (c *Counter) noteSecondary(request *http.Request, response *http.Response) {
 	token, ok := bearer(request.Header.Get("Authorization"))
 	if !ok {
@@ -217,17 +258,10 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	if !registered || at.Sub(held.at) > tokenLife {
 		return
 	}
-	message := strings.ToLower(peekBody(response))
-	named := false
-	for _, wording := range secondaryWording {
-		named = named || strings.Contains(message, wording)
-	}
+	remaining := response.Header.Get("X-RateLimit-Remaining")
 	retryAfter := response.Header.Get("Retry-After")
-	switch {
-	case named:
-	case response.Header.Get("X-RateLimit-Remaining") == "0":
-		return
-	case retryAfter == "" && response.StatusCode == http.StatusForbidden && !strings.Contains(message, "rate limit"):
+	switch LimitOf(response.StatusCode, remaining, retryAfter, peekBody(response)) {
+	case NoLimit, SpentPrimaryLimit:
 		return
 	}
 	until := at.Add(secondaryWait(retryAfter, at))

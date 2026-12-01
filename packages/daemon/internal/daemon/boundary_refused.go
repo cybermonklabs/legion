@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -48,9 +47,17 @@ func (w *workflowRuntime) tellRefusal(ctx context.Context, target string, failur
 }
 
 func (w *workflowRuntime) tellGitHubRefusal(ctx context.Context, issue string, err error) {
-	var answer *githubrest.Answer
-	if errors.As(err, &answer) {
-		w.tellRefusal(ctx, issue, answer.Fault(fault.GitHubREST))
+	tellGitHubStop(ctx, fault.GitHubREST, err, w.boundaryRefusals(issue))
+}
+
+// tellGitHubStop is called only when a GitHub operation stops, not when a
+// transport receives an answer that the caller can still use or retry.
+func tellGitHubStop(ctx context.Context, op fault.Op, err error, tell func(context.Context, *fault.Error)) {
+	if tell == nil {
+		return
+	}
+	if failure := githubrest.FaultOf(op, err); failure != nil && failure.Class == fault.Permanent {
+		tell(ctx, failure)
 	}
 }
 
