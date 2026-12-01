@@ -78,7 +78,18 @@
 #      the name it can carry, not by its condition's text, so no drift of a condition, a name or
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
 #      its condition fails (the `ci-ok (dispatch)` name of the main CI workflow) is evaluated wherever its job runs, and
-#      a skipped one posts the expression's text, so it is held to nothing here. And a workflow
+#      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
+#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF,
+#      `.github/workflows/ci.yaml#private-names`) is held to its own `if:` but sets no condition for the other jobs of its
+#      file, since such a check holds no pull request out of the queue. A job that can carry such a
+#      check's name, plainly or as a literal of its name expression, is refused unless it is that
+#      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
+#      for private-names) or ci.yaml's job of that id, or its workflow runs only when another calls
+#      it, whose check runs carry the caller job's name in front: any other job a pull request runs,
+#      if: or none, would post a passing check of that name. A name built another way (a format()
+#      call, a matrix value, `private-${{ 'names' }}`) is not read, and a pull request runs its own
+#      copy of this rule, so the rule holds for a pull request that leaves it as main has it, and the
+#      review of a pull request's workflow files holds back a hostile one. And a workflow
 #      that calls ci.yaml must name a job for ci-ok: its call posts `<job> / ci-ok`, which no
 #      ruleset reads, so only a job of its own holds the queue while the call runs.
 #      .github/workflows/large-pr-lanes.yaml is the file this was written for, where a `lead` that
@@ -134,7 +145,8 @@ from pathlib import Path
 
 import yaml
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
-from workflow_paths import REQUIRED_CHECKS, mapping_get, one_line, repeated_keys, scalar
+from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
+                            one_line, repeated_keys, scalar)
 
 WORKFLOWS = Path(".github/workflows")
 SUFFIXES = {".yaml", ".yml"}
@@ -351,6 +363,39 @@ def unquote(literal: str) -> str:
     return literal.replace("''", "'")
 
 
+def job_name(job_id, job: dict) -> str:
+    """The job's name as GitHub gives it: its `name:`, or its job id where it has none."""
+    return str(job.get("name", job_id)).strip()
+
+
+def carried_names(name: str) -> set[str]:
+    """The names a job of that `name:` can carry, as this rule reads them: the plain name, or each
+    quoted literal of a name expression. A name built another way (`private-${{ 'names' }}`, a
+    `format()` call, a matrix value) is not read, so the rule holds only in a pull request that
+    leaves it as main has it, beside the review of the pull request's workflow files."""
+    if "${{" not in name:
+        return {name}
+    return {unquote(q) for q in QUOTED_LITERAL.findall(name)}
+
+
+def check_check_posters(path: Path, jobs: dict) -> None:
+    """Rule 9's poster rule, which the header says: of the jobs that can carry a MERGE_GROUP_CHECKS
+    name, only that check's job in the workflow MERGE_GROUP_CHECKS maps it to, and ci.yaml's job of
+    the same id, may; any other job a pull request runs would post a passing check of that name. A
+    workflow that runs only when another calls it is not read: its check runs carry the caller
+    job's name in front."""
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        for check in sorted(carried_names(job_name(job_id, job)) & set(MERGE_GROUP_CHECKS)):
+            posters = {(MERGE_GROUP_CHECKS[check], check), (str(WORKFLOWS / "ci.yaml"), check)}
+            if (path.as_posix(), str(job_id)) not in posters:
+                problem(path, f"{path}: job '{job_id}' can carry the name {check}, which only "
+                              f"{MERGE_GROUP_CHECKS[check]}'s job {check} and .github/workflows/ci.yaml's job "
+                              f"{check} may post: a job of any other workflow a pull request runs would post "
+                              f"a passing check of that name, which main's ruleset requires." + limits(path))
+
+
 def check_one_condition(path: Path, jobs: dict) -> None:
     """Rule 9, which the header says in full. Every job is read: its name is its `name:`, or its job
     id where it has none, as GitHub names it; a plain name that is a required check, or an
@@ -363,7 +408,7 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         if not isinstance(job, dict):
             continue
         own = condition_text(job.get("if", ""))
-        name = str(job.get("name", job_id)).strip()
+        name = job_name(job_id, job)
         given = "its `name:`" if "name" in job else "its job id, which GitHub names a job by when it has no `name:`"
         if "${{" not in name:
             if name in REQUIRED_CHECKS and own:
@@ -373,7 +418,7 @@ def check_one_condition(path: Path, jobs: dict) -> None:
                               f"the `if:` into the name: `${{{{ <if> && '{name}' || '<another "
                               f"name>' }}}}`." + limits(path))
             continue
-        yields = {unquote(q) for q in QUOTED_LITERAL.findall(name)} & set(REQUIRED_CHECKS)
+        yields = carried_names(name) & set(REQUIRED_CHECKS)
         if not yields:
             continue
         match = NAMED_CHECK.match(name)
@@ -397,7 +442,10 @@ def check_one_condition(path: Path, jobs: dict) -> None:
                           f"GitHub evaluates the name only where the job runs, so the two must be "
                           f"one text, or the check is posted where it should not be, or "
                           f"missing where it should." + limits(path))
-        if holder is None:
+        # A check posted on a merge group alone (workflow_paths.MERGE_GROUP_CHECK_IF) holds no pull
+        # request out of the queue, so it sets no condition for the other jobs of its file: the
+        # merge group is held by every required check.
+        if holder is None and wanted != condition_text(MERGE_GROUP_CHECK_IF):
             held, holder = own, str(job_id)
     calls_ci = any(isinstance(job, dict) and str(job.get("uses", "")).strip() == CI_WORKFLOW for job in jobs.values())
     if calls_ci and not verdict_named:
@@ -758,6 +806,8 @@ for path in targets:
     if isinstance(jobs, dict):
         check_call_permissions(path, document, jobs)
         check_one_condition(path, jobs)
+        if set(map(str, events(document))) != {"workflow_call"}:
+            check_check_posters(path, jobs)
 
 # Rule 10's last refusal, once: the action every such job keeps its reports with.
 if census.jobs:
