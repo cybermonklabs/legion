@@ -97,6 +97,10 @@ type Runtime interface {
 	// with, in the place the working copy actually lives (which under a sandbox is not a
 	// directory the daemon can see).
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity) error
+	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
+	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
+	// refusal of the shim's own is ErrStartAtRefused.
+	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
 	// provisions and removes none on its own host.
@@ -554,9 +558,11 @@ type IssueVolumeReader interface {
 // the close of a left pod with a live claim make it before they take the pod, and take it only
 // when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The role
 // named must be one whose process runs in the issue's pod:
-// its shim reads the workspace with the jj it already works with. The read keeps nothing of the
-// work; the one thing it writes is jj's snapshot of the working copy (Conn.WorkspaceWork). A
-// runtime whose processes share no workspace implements nothing here.
+// its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
+// clone of its own, which holds none of that workspace's work, so a read through the reviewer is
+// made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The read keeps
+// nothing of the work; the one thing it writes is jj's snapshot of the working copy
+// (Conn.WorkspaceWork). A runtime whose processes share no workspace implements nothing here.
 type WorkspaceWorkReader interface {
 	WorkspaceWork(ctx context.Context, issue string, role claim.Role) (WorkspaceWork, error)
 }
@@ -596,6 +602,41 @@ type WorkspaceWork struct {
 	// the runtime cannot say. A read is evidence of that pod alone: a pod that took its place since
 	// holds another disk (R6 of #5285, Sol's point 2).
 	PodUID string
+}
+
+// StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
+// at its branch (Runtime.StartAtBranch): a fetch of two branches and up to seven more jj commands
+// (workspace.StartAtBranch). It is the runtimes' budget for the request, not a setting: a start
+// that cannot finish in this long fails, since the shim ends its commands at the budget and the
+// stream waits no longer than the budget and the RPC timeout for the answer
+// (stream.Conn.StartAtBranch).
+const StartAtBranchTimeout = 2 * time.Minute
+
+// StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
+// Bookmark, the issue's branch, Base, the branch the issue's last pull request merged into, and
+// MergedHead, the pull request's final head, not the merge or squash commit GitHub writes on the
+// base. The start subtracts MergedHead's ancestry from the work a move would leave behind, so the
+// merged head, a commit the branch no longer reaches once a fetch has moved the branch off it, is
+// not named as work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the
+// merged head: without it the start cannot tell that pull request's commits from work only the
+// workspace holds, so an empty MergedHead is refused, and a caller that holds no merged head sends
+// no start.
+type StartAt struct {
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead"`
+}
+
+// StartedAt is what the shim did with the working copy (Runtime.StartAtBranch): whether it started
+// a new working copy on the branch (Moved), the working copy's commit before (From), the branch's
+// commit the working copy stands on now (At), and whether origin's base holds a commit the branch
+// does not (BehindBase). From and At are commit ids: the shim's answer is held to that shape
+// (shimwire.StartAtBranchResult.Validate).
+type StartedAt struct {
+	Moved      bool   `json:"moved"`
+	From       string `json:"from"`
+	At         string `json:"at"`
+	BehindBase bool   `json:"behindBase"`
 }
 
 // HoldsWork is whether the read found work: a change in the working copy, or a commit origin does
@@ -799,9 +840,17 @@ func (k Known) Validate() error {
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). Model is the model the harness runs, the `model` the settings
-// give a role of the deployment (`roles.<name>.model`); "" is the profile's own: Oh My Pi's
-// `@default` role (OhMyPiModel), and no model named to Claude Code.
+// Backends); "" is Oh My Pi (Of). ReviewHead is the commit a reviewer's launch is given to review,
+// the head of the issue's pull request the daemon records (internal/daemon's specs reads it): a
+// pod's reviewer is told it as workspace.ReviewHeadEnv, and its role-init refuses to start it
+// where its own clone cannot stand there (workspace.ProvisionReviewClone); "" for every other
+// role and for a reviewer whose issue the daemon records no head for. The tmux runtime ignores
+// it: the daemon makes a tmux reviewer's clone itself, at that head, before the launch. It is the
+// head of this launch alone: a reviewer whose record's head has moved since is started again, on
+// its session, by a launch that reads the head again (supervise's ReviewHeadMoved). Model is the
+// model the harness runs, the `model` the settings give a role of the deployment
+// (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
+// no model named to Claude Code.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -823,6 +872,7 @@ type SpawnSpec struct {
 	Variants          []Variant
 	IssueTrailer      string
 	Backend           Backend
+	ReviewHead        string
 	Model             string
 }
 
