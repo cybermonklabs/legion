@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    `pgdsn.Setting(dsn, key)` answers the value libpq reads for one setting of a Postgres
+    connection string, a URL or keyword pairs, the last of a repeated key winning. The daemon's
+    boot probe of a tmux pane user reads the connection's `passfile` and `sslkey` through it, so
+    it asks about the file the connection itself opens.
+time: 2026-12-01T01:00:00Z
+custom:
+    Issue: INFRA-3930
