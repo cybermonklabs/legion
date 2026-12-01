@@ -8,7 +8,8 @@ The merge of step 1 of *Reintegrating the base*: one new commit of the bookmark 
 The block fetches the base and lists the structural-move maps (`tools/moves/registry/<id>/manifest.json`) that the branch adds and that the base gained since the branch forked.
 With none, it merges with a plain `jj new`.
 With one the base gained, it builds `legion-carry` from the base's `tools/` (the branch's own copy may predate the maps) in a temporary directory outside the workspace, which jj would snapshot into `@`, and carries the branch across the moves.
-With one the branch adds, the branch is a move: it applies that map to the base's tree with `legion-carry apply`, as the move's map test requires.
+With one the branch adds and the base lacks, the branch is a move: it applies that map to the base's tree with `legion-carry apply`, as the move's map test requires.
+A map both list is the base's move, which a branch stacked on the move already holds: the branch is carried, not applied, since `apply` keeps none of the branch's own work.
 
 1. Run the block whole, as one shell command: it derives all it uses, and a command that fails stops it before the merge.
    Put the pull request's number for `<n>`, and for `<message>` a message in the repository's own commit convention (its commit-lint configuration, else its recent commits on the base), such as `chore(<scope>): merge <base> into <branch>`, or `Merge <base> into <branch>` where none shows.
@@ -26,7 +27,8 @@ With one the branch adds, the branch is a move: it applies that map to the base'
      maps=(--name-only --diff-filter=A -- 'tools/moves/registry/*/manifest.json')
      own=$("${g[@]}" diff "$fork" "legion/$key" "${maps[@]}")
      new=$("${g[@]}" diff "$fork" "origin/$ref" "${maps[@]}")
-     echo "maps the branch adds: ${own:-none}; maps the base gained: ${new:-none}"
+     [ -z "$new" ] || own=$(grep -vxF "$new" <<<"$own" || true)
+     echo "maps the branch adds and the base lacks: ${own:-none}; maps the base gained: ${new:-none}"
      if [ -z "$own$new" ]; then
        jj -R "$ws" new "legion/$key" "${base}@origin" -m "$msg"
        exit 0
