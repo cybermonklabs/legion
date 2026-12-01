@@ -29,7 +29,9 @@ type MeasureEvent struct {
 	Path string
 	// State is the encoded consumer state involved (the bytes being written), if any.
 	State []byte
-	// Seq is the sequence involved, if any: at stream.apply, the stream sequence the entry stores.
+	// Seq is the sequence involved, if any: at stream.apply, the stream sequence the entry stores;
+	// at stream.signal, the stream sequence of the stored message whose signal the stream is about to
+	// hand its consumers.
 	Seq uint64
 	// Err is the error result, if any.
 	Err error
@@ -40,11 +42,11 @@ type MeasureEvent struct {
 	ServerID string
 	// Account is the account's name, at a server point.
 	Account string
-	// Subject is the request's subject at api.worker, the message's at client.publish and
-	// stream.apply.
+	// Subject is the request's subject at api.worker, the message's at client.publish, stream.apply
+	// and stream.signal.
 	Subject string
-	// Stream is the stream's name at stream.apply, meta.apply, msgget.timeSelected and the
-	// duplicate-window points (dedupe.reset, dedupe.purged).
+	// Stream is the stream's name at stream.apply, stream.signal, meta.apply, msgget.timeSelected and
+	// the duplicate-window points (dedupe.reset, dedupe.purged).
 	Stream string
 	// Client is the publishing connection's name at client.publish, and Kind its kind (CLIENT,
 	// JETSTREAM, SYSTEM, ACCOUNT).
@@ -115,7 +117,9 @@ func measurePublish(c *client, acc *Account, point string) {
 		Subject: string(c.pa.subject), Client: c.opts.Name, Kind: c.kindString()})
 }
 
-// measureApply reports one committed stream entry its server is about to store.
+// measureApply reports one committed stream entry its server is about to store (stream.apply), or
+// one stored message whose signal its stream is about to hand the stream's consumers
+// (stream.signal, in signalConsumersLoop, with recovering false).
 func measureApply(s *Server, mset *stream, subject string, seq uint64, recovering bool, point string) {
 	if MeasureHook.Load() == nil {
 		return

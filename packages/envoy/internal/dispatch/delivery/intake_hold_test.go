@@ -643,17 +643,36 @@ func awaitAckPending(t *testing.T, publisher *bus.Client, want int) {
 }
 
 // awaitEverythingAcknowledged waits for the delivery durable to have nothing left to hand anybody:
-// no message outstanding with its subscriber, none waiting to be delivered, and its ack floor
-// level with what it has delivered (consumer sequences, which a take-over's recreate starts afresh
-// from, rather than stream sequences). Past that point no redelivery is still on its way, so what
-// each process has handled no longer changes.
+// no message outstanding with its subscriber, none waiting to be delivered, its ack floor level
+// with what it has delivered (consumer sequences, which a take-over's recreate starts afresh from,
+// rather than stream sequences), and that floor at or past the stream's last sequence as the wait
+// begins. Past that point no redelivery is still on its way, so what each process has handled no
+// longer changes.
+//
+// It reads the stream's last sequence first because the durable's own counts can pass before a
+// message the test has just published is counted at all. nats-server v2.15.1 stores a published
+// message (server/stream.go:7380), which makes it the stream's last sequence, the one StreamInfo
+// reports; then it answers the publish (:7517), and only after that does it queue the signal to the
+// stream's consumers (:7522). The stream's signalConsumersLoop (:8416) hands that signal on from a
+// goroutine of its own, and only the signal counts the message pending (consumer.go:7096). A
+// ConsumerInfo read between the answer and the signal shows the message neither pending nor
+// delivered, so the three counts above hold while it is still to be delivered. A read of the
+// stream after the publish has returned names the message, and the ack floor reaches it only once
+// the message has been delivered and acknowledged. internal/testnats/hooktest's
+// TestForcedOrderAPublishIsAnsweredBeforeItsConsumersCountIt holds that signal and reads both
+// conditions.
 func awaitEverythingAcknowledged(t *testing.T, publisher *bus.Client) {
 	t.Helper()
+	stream, err := publisher.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	last := stream.State.LastSeq
 	waitFor(t, func() bool {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return err == nil && info.NumAckPending == 0 && info.NumPending == 0 && info.AckFloor.Consumer == info.Delivered.Consumer
+		return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0 && info.AckFloor.Consumer == info.Delivered.Consumer
 	}, func() string {
-		return "the durable still has messages to hand out or to be acknowledged: " + consumerState(publisher)
+		return fmt.Sprintf("the durable has not acknowledged through stream sequence %d, or still has messages to hand out or to be acknowledged: %s", last, consumerState(publisher))
 	})
 }
 
