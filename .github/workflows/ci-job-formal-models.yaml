@@ -78,10 +78,9 @@ jobs:
           fi
           models=$("$RUNNER_TEMP/models" select --depth "$MODELS_DEPTH" "${args[@]}")
           # A colon ends the model ID so one model can't restore another model's corpus.
-          models=$(jq -c --arg prefix "$FUZZ_KEY_PREFIX" --arg run "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" '
+          models=$(jq -c --arg prefix "$FUZZ_KEY_PREFIX" '
             map(if .fuzz then
               .fuzz_cache_prefix = ($prefix + .id + ":")
-              | .fuzz_cache_key = (.fuzz_cache_prefix + $run)
             else . end)
           ' <<< "$models")
           # GitHub's expressions compare strings case-insensitively.
@@ -172,7 +171,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}
-          key: ${{ matrix.model.fuzz_cache_key }}
+          # A failed-only rerun can reuse the selection from an earlier attempt.
+          key: ${{ matrix.model.fuzz_cache_prefix }}${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ matrix.model.fuzz_cache_prefix }}
       - name: Run the formal models
         env:

@@ -52,7 +52,7 @@ jobs:
           REF: ${{ github.ref }}
         shell: bash
         run: |
-          jq -r '.[] | select(.fuzz) | [.fuzz_cache_prefix, .fuzz_cache_key] | @tsv' <<< "$MODELS" |
-            while IFS=$'\t' read -r prefix key; do
-              KEEP="$key" .github/scripts/cache-superseded.sh fuzz "$prefix"
+          jq -r '.[] | select(.fuzz) | .fuzz_cache_prefix' <<< "$MODELS" |
+            while IFS= read -r prefix; do
+              KEEP="${prefix}${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" .github/scripts/cache-superseded.sh fuzz "$prefix"
             done

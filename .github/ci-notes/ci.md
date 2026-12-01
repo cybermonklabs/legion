@@ -1654,9 +1654,11 @@ github.ref = the base branch, so the number is the only key that names the pull 
 event. A reopen within about a minute of the close can race tests-closed.yaml's run:
 tests-closed.yaml says what happens and what to do. A merge group is a group of its own per
 commit (its head) and is never cancelled: the queue waits for its ci-ok. A `formal-models-deep`
-dispatch uses its run ID in the workflow's concurrency key and cancels nothing. Other dispatches
-of a ref other than main key on that ref (`ci-refs/heads/<branch>`) and cancel the ref's older
-dispatched run, waiting or running: the newer dispatch tests the ref's newer state, and the
+dispatch uses its run ID in the workflow-level concurrency key, so that group cancels nothing.
+See [the deep dispatch section](#a-dispatch-can-run-the-formal-models-at-deep-depth) for the
+legs' own groups. Other dispatches of a ref other than main key on that ref
+(`ci-refs/heads/<branch>`) and cancel the ref's older dispatched run, waiting or running:
+the newer dispatch tests the ref's newer state, and the
 older run's `ci-ok (dispatch)` is required by nothing
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own), so a
 cancelled one blocks no merge. A re-run of an older dispatched run of the branch (`gh run rerun`)

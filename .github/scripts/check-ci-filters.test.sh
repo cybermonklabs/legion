@@ -140,10 +140,19 @@ def check_fuzz_cache(repo):
     legs = reusable["formal-models-legs"]
     restore = next(s for s in legs["steps"] if s.get("name") == "Restore the Go fuzz corpus")
     save = next(s for s in legs["steps"] if s.get("name") == "Save the Go fuzz corpus")
+    cleanup_job = jobs("formal-models-deep")["fuzz-corpus-superseded"]
     assert reusable["formal-models"]["runs-on"] == legs["runs-on"]
-    assert restore["with"]["key"] == "${{ matrix.model.fuzz_cache_key }}"
+    assert restore["with"]["key"] == "${{ matrix.model.fuzz_cache_prefix }}${{ github.run_id }}-${{ github.run_attempt }}"
     assert restore["with"]["restore-keys"] == "${{ matrix.model.fuzz_cache_prefix }}"
     assert save["with"]["key"] == "${{ steps." + restore["id"] + ".outputs.cache-primary-key }}"
+    main_guard = "needs.formal-models.outputs.save-fuzz-corpus == 'true'"
+    assert save.get("if") == (
+        f"always() && {main_guard} && steps.{restore['id']}.outputs.cache-primary-key != ''"
+    ), "fuzz corpus save must require the deep-main gate and a primary key, even after a failure"
+    assert cleanup_job.get("if") == (
+        "${{ !cancelled() && " + main_guard
+        + " && contains(fromJSON(needs.formal-models.outputs.models || '[]').*.fuzz, true) }}"
+    ), "fuzz corpus cleanup must require the deep-main gate and a fuzz model, unless cancelled"
 
     main = "refs/heads/main"
     with TemporaryDirectory() as scratch:
@@ -158,7 +167,7 @@ printf '%s\\n' '[{"id":"airlock","fuzz":true},{"id":"airlock-v2","fuzz":true},{"
         prefix = select["env"]["FUZZ_KEY_PREFIX"].replace("${{ runner.os }}", "Linux").replace("${{ runner.arch }}", "ARM64")
         env = dict(os.environ, RUNNER_TEMP=scratch, GITHUB_OUTPUT=str(output), FUZZ_KEY_PREFIX=prefix,
                    MODEL_IDS="", MERGE_GROUP_BASE="", GITHUB_EVENT_NAME="workflow_dispatch",
-                   GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="2")
+                   GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1")
         for depth, ref, can_save in (("ci", main, False), ("deep", "refs/heads/topic", False),
                                      ("deep", "refs/heads/Main", False), ("deep", main, True)):
             output.write_text("")
@@ -169,12 +178,12 @@ printf '%s\\n' '[{"id":"airlock","fuzz":true},{"id":"airlock-v2","fuzz":true},{"
         airlock, airlock_v2, fixture = json.loads(outputs["models"])
         airlock_prefix = airlock["fuzz_cache_prefix"]
         assert airlock_prefix == "formal-models-fuzz-Linux-ARM64-airlock:"
-        assert airlock["fuzz_cache_key"] == airlock_prefix + "100-2"
         assert airlock_v2["fuzz_cache_prefix"] == "formal-models-fuzz-Linux-ARM64-airlock-v2:"
-        assert not airlock_v2["fuzz_cache_key"].startswith(airlock_prefix)
-        assert "fuzz_cache_key" not in fixture
+        assert "fuzz_cache_prefix" not in fixture
+        assert all("fuzz_cache_key" not in model for model in (airlock, airlock_v2, fixture))
 
-        entries = [(1, airlock_prefix + "101-1", main), (2, airlock["fuzz_cache_key"], main),
+        # A failed-only rerun can keep the matrix from attempt 1 and run cleanup in attempt 2.
+        entries = [(1, airlock_prefix + "101-1", main), (2, airlock_prefix + "100-2", main),
                    (3, airlock_prefix + "100-1", main), (4, airlock_v2["fuzz_cache_prefix"] + "99-1", main),
                    (5, airlock_prefix + "99-1", "refs/heads/topic"), (6, airlock_prefix + "wrong", main)]
         fake_gh = tmp / "gh"
@@ -188,14 +197,15 @@ esac
 """)
         fake_gh.chmod(0o755)
         deleted = tmp / "deleted"
-        cleanup = jobs("formal-models-deep")["fuzz-corpus-superseded"]["steps"][-1]
+        cleanup = cleanup_job["steps"][-1]
         result = subprocess.run(["bash", "-eo", "pipefail", "-c", cleanup["run"]], check=True,
                                 capture_output=True, text=True, cwd=repo,
-                                env=dict(env, GH_READ_GH=str(fake_gh), REF=main, MODELS=outputs["models"],
+                                env=dict(env, GITHUB_RUN_ATTEMPT="2", GH_READ_GH=str(fake_gh),
+                                         REF=main, MODELS=outputs["models"],
                                          DELETED=str(deleted), ENTRIES=json.dumps([
                                              dict(id=i, key=k, ref=r) for i, k, r in entries])))
         assert deleted.read_text().splitlines() == ["3"], result.stdout
-    print("fuzz cache: only deep main saves; cleanup keeps other models, refs and newer entries")
+    print("fuzz cache: only deep main saves and prunes; cleanup keeps this attempt, other models, refs and newer entries")
 
 
 def check_formal_models(filters):

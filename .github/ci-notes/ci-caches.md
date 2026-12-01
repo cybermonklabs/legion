@@ -715,15 +715,16 @@ The elan job runs on ubuntu-24.04-arm, the runner formal-models uses at both dep
 
 ## What fuzz-corpus-superseded deletes
 
-The formal-models select job publishes each fuzz model's cache prefix and this run's key.
-The prefix includes the runner OS, architecture and model ID. A colon ends the ID, so
-`airlock:` cannot match `airlock-v2:`. The key appends the run ID and attempt to the prefix.
+The formal-models select job publishes each fuzz model's cache prefix. The prefix includes the
+runner OS, architecture and model ID. A colon ends the ID, so `airlock:` cannot match
+`airlock-v2:`. Each leg appends its own run ID and attempt to the prefix. A failed-only rerun
+can reuse the select job's output but still saves under the new attempt's key.
 Legs at both depths can restore the newest corpus under that prefix. Only a `deep` leg on
 `refs/heads/main` saves, using the restore step's `cache-primary-key`. A branch dispatch restores
 but leaves no entry. After the standalone deep workflow's legs finish on main,
-`fuzz-corpus-superseded` uses the same published prefix and key to delete older entries for that
-model on main. It keeps this run's entry and any newer entries. If this run saved nothing for a
-model, it deletes nothing for that model.
+`fuzz-corpus-superseded` appends its own run ID and attempt to the published prefix. It keeps
+that attempt's entry and any newer entries for the model on main, and deletes the older ones.
+If that attempt saved nothing for a model, it deletes nothing for that model.
 Only the cleanup job has `actions: write`, and it uses cache-superseded.sh like the other fills.
 
 ## The two entries the changes job restores
