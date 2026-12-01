@@ -519,6 +519,88 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 	}
 }
 
+// ClearExcerpts runs as the owner inside the write's transaction, as QueueRecordExcerpts does, so
+// a version with no rendering clears the excerpt of a document's reference whose far end the
+// writer does not see.
+func TestClearExcerptsClearsAReferenceWhoseFarEndTheWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "OPEN")
+	createReferenceProject(t, tx, "HUSH")
+	if _, err := tx.Exec(ctx, `update projects set visibility = 'private' where key = 'HUSH'`); err != nil {
+		t.Fatalf("make HUSH private: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('OPEN-1', 'OPEN', 1, 'Open', '{"kind":"user","id":"alice"}', 'U1'),
+			('HUSH-1', 'HUSH', 1, 'Hush', '{"kind":"user","id":"alice"}', 'U1')
+	`); err != nil {
+		t.Fatalf("seed issues: %v", err)
+	}
+	document, _ := createReferenceArtifact(t, tx, "OPEN-1", "OPEN", "spec")
+	if _, err := tx.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version, excerpt_block_id, excerpt_text) values
+			('artifact', $1, 'issue', 'OPEN-1', 1, 'b1', 'open cut'),
+			('artifact', $1, 'issue', 'HUSH-1', 1, 'b2', 'hush cut')
+	`, document); err != nil {
+		t.Fatalf("seed refs with excerpts: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bob sees OPEN alone while HUSH is private: under the request role, refs' policy hides the
+	// row to HUSH-1, so ClearExcerpts must clear it as the owner.
+	bobCtx := store.WithViewer(ctx, model.Viewer{Person: "bob", Open: true, Sees: []string{"OPEN"}, AnyPrivate: true})
+	request := storetest.Request(t, database)
+	reqTx, err := request.Pool.Begin(bobCtx)
+	if err != nil {
+		t.Fatalf("begin as bob: %v", err)
+	}
+	defer reqTx.Rollback(bobCtx)
+	if err := store.RunWrite(bobCtx, reqTx, func(b *store.WriteBatch) error {
+		ClearExcerpts(b, document)
+		return nil
+	}); err != nil {
+		t.Fatalf("clear excerpts as bob: %v", err)
+	}
+	if err := reqTx.Commit(bobCtx); err != nil {
+		t.Fatalf("commit bob's clear: %v", err)
+	}
+
+	rows, err := database.Pool.Query(ctx, `
+		select to_id, excerpt_version from refs
+		where from_kind = 'artifact' and from_id = $1 order by to_id
+	`, document)
+	if err != nil {
+		t.Fatalf("read refs: %v", err)
+	}
+	defer rows.Close()
+	var left []string
+	for rows.Next() {
+		var toID string
+		var version *int
+		if err := rows.Scan(&toID, &version); err != nil {
+			t.Fatalf("scan ref: %v", err)
+		}
+		if version != nil {
+			left = append(left, toID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	if len(left) != 0 {
+		t.Errorf("ClearExcerpts left excerpt_version set on %v, want every mention of the document cleared", left)
+	}
+}
+
 // clearExcerptsOnPool marks fromID's excerpts owed from a transaction of its own, as a caller
 // holding no write phase would: ClearExcerpts puts its statement on a batch, which a transaction
 // sends.

@@ -1322,13 +1322,13 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
-	// R3 and R5 for what a write cites (the architect's ruling 1 on review 6109973196): while HUSH
-	// is private, bob writes a visible issue's spec and a remark on it, each citing a key nobody
-	// holds, HUSH-1, which he does not see, and OPEN-1, which he does. Each write succeeds and
-	// answers as on main, naming nothing of HUSH: the reference rows and the spec's mention
-	// tuples a write derives from its own text are written as the owner inside its transaction
-	// (store.WriteBatch.AsOwner). Bob reads OPEN-1's citation alone, alice, who sees HUSH, reads
-	// the backlink HUSH-1 gains, and once bob edits the citations out that backlink is gone.
+	// R3 and R5 for what a write cites: while HUSH is private, bob writes a visible issue's spec
+	// and a remark on it, each citing a key nobody holds, HUSH-1, which he does not see, and
+	// OPEN-1, which he does. Each write succeeds and answers as on main, naming nothing of HUSH:
+	// the reference rows and the spec's mention tuples a write derives from its own text are
+	// written as the owner inside its transaction (store.QueueAsOwner). Bob reads OPEN-1's
+	// citation alone, alice, who sees HUSH, reads the backlink HUSH-1 gains, and once bob edits
+	// the citations out that backlink is gone.
 	t.Run("a_write_citing_a_missing_a_hidden_and_a_visible_issue_succeeds_and_its_edit_drops_the_hidden_backlink", func(t *testing.T) {
 		cites := "The missing dispatch://" + rlsMissingIssue + ".\n\nThe hidden dispatch://" + hush.issue + ".\n\nThe visible dispatch://" + open.issue + ".\n"
 		filed := bob(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": rlsOpen, "title": "Bob's citing issue", "spec": "# Spec\n\n" + cites, "force": true})
@@ -1416,6 +1416,127 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if links := countAs(t, aliceSees, assertedLinks, issue.PrimaryArtifactID, hush.issue); links != 0 {
 			t.Errorf("alice reads %d links of bob's spec's blocks to %s once he edited the citation out, want none", links, hush.issue)
 		}
+	})
+	// Bare issue keys resolve existence as the owner on every path (Reader.Issues), matching
+	// dispatch:// and the re-index paths: editing a bare-key comment written while the target's
+	// project was public keeps its refs row after the project turns private, writing a bare key
+	// while the project is private stores the same row as dispatch://, and bob's write answer and
+	// reads afterwards are identical whether the bare key names a hidden issue or no issue at all.
+	t.Run("a_bare_issue_key_keeps_its_row_across_privacy_and_answers_as_missing_to_a_blind_writer", func(t *testing.T) {
+		const targetProject = "VEILED"
+		w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/projects", map[string]any{"key": targetProject, "name": "The VEILED project"}, http.StatusCreated)
+		target := createdIssue(t, "file VEILED's issue", w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": targetProject, "title": "The veiled target", "force": true,
+		})).Key
+		// While VEILED is public, bob writes a bare-key comment on OPEN's issue.
+		created := bob(t, http.MethodPost, "/api/v1/issues/"+open.issue+"/comments", map[string]any{
+			"body": "Written while public: see " + target + ".",
+		})
+		if created.Code != http.StatusCreated {
+			t.Fatalf("bob's bare-key comment while %s is public: status=%d body=%s", targetProject, created.Code, cutBody(created.Body.String()))
+		}
+		preComment := decodeBody[model.Comment](t, created).ID
+		const hasRef = `select count(*) from refs where from_kind = 'comment' and from_id = $1 and to_kind = 'issue' and to_id = $2`
+		var before int
+		if err := w.database.Pool.QueryRow(ctx, hasRef, preComment, target).Scan(&before); err != nil || before != 1 {
+			t.Fatalf("before %s turns private, bob's bare-key comment holds %d refs to %s (%v), want 1", targetProject, before, target, err)
+		}
+		// VEILED becomes private, bob is not listed, and bob fixes a typo in the comment.
+		makeRLSPrivate(t, w.database, w.deps.Events, targetProject)
+		edited := bob(t, http.MethodPatch, "/api/v1/comments/"+preComment, map[string]any{
+			"body": "Edited after private: still see " + target + ".",
+		})
+		if edited.Code != http.StatusOK {
+			t.Fatalf("bob's edit of his bare-key comment after %s turned private: status=%d body=%s", targetProject, edited.Code, cutBody(edited.Body.String()))
+		}
+		var after int
+		if err := w.database.Pool.QueryRow(ctx, hasRef, preComment, target).Scan(&after); err != nil || after != 1 {
+			t.Errorf("after bob edited his comment while %s is private, refs to %s = %d (%v), want 1 kept", targetProject, target, after, err)
+		}
+		aliceBacklinks := w.asOK(t, rlsOwner, http.MethodGet, "/api/v1/references?to="+url.QueryEscape("dispatch://"+target), nil, http.StatusOK).Body.String()
+		requireHolds(t, "alice's backlinks of "+target+" after bob's edit", aliceBacklinks, preComment)
+
+		// While HUSH is private, a bare HUSH-1 from bob stores the same row as dispatch://HUSH-1.
+		bareWrite := bob(t, http.MethodPost, "/api/v1/issues/"+open.issue+"/comments", map[string]any{
+			"body": "Bare citation of " + hush.issue + ".",
+		})
+		if bareWrite.Code != http.StatusCreated {
+			t.Fatalf("bob's bare %s comment: status=%d body=%s", hush.issue, bareWrite.Code, cutBody(bareWrite.Body.String()))
+		}
+		bareID := decodeBody[model.Comment](t, bareWrite).ID
+		fullWrite := bob(t, http.MethodPost, "/api/v1/issues/"+open.issue+"/comments", map[string]any{
+			"body": "Full citation of dispatch://" + hush.issue + ".",
+		})
+		if fullWrite.Code != http.StatusCreated {
+			t.Fatalf("bob's dispatch://%s comment: status=%d body=%s", hush.issue, fullWrite.Code, cutBody(fullWrite.Body.String()))
+		}
+		fullID := decodeBody[model.Comment](t, fullWrite).ID
+		var bareCount, fullCount int
+		if err := w.database.Pool.QueryRow(ctx, hasRef, bareID, hush.issue).Scan(&bareCount); err != nil {
+			t.Fatalf("count bare ref: %v", err)
+		}
+		if err := w.database.Pool.QueryRow(ctx, hasRef, fullID, hush.issue).Scan(&fullCount); err != nil {
+			t.Fatalf("count full ref: %v", err)
+		}
+		if bareCount != 1 || fullCount != 1 {
+			t.Errorf("stored refs to %s: bare=%d dispatch://=%d, want 1 and 1", hush.issue, bareCount, fullCount)
+		}
+
+		// Bob's write answer and every read he makes afterwards are identical whether the bare
+		// key names a hidden issue (HUSH-1) or a key no issue holds (HUSH-999).
+		const nonexistent = "HUSH-999"
+		missingWrite := bob(t, http.MethodPost, "/api/v1/issues/"+open.issue+"/comments", map[string]any{
+			"body": "Bare citation of " + nonexistent + ".",
+		})
+		if missingWrite.Code != http.StatusCreated {
+			t.Fatalf("bob's bare %s comment: status=%d body=%s", nonexistent, missingWrite.Code, cutBody(missingWrite.Body.String()))
+		}
+		missingID := decodeBody[model.Comment](t, missingWrite).ID
+		var missingCount int
+		if err := w.database.Pool.QueryRow(ctx, hasRef, missingID, nonexistent).Scan(&missingCount); err != nil || missingCount != 0 {
+			t.Errorf("stored refs to nonexistent bare key %s = %d (%v), want 0", nonexistent, missingCount, err)
+		}
+
+		normalize := func(body, id, key string) *httptest.ResponseRecorder {
+			s := strings.ReplaceAll(body, id, "COMMENT-ID")
+			s = strings.ReplaceAll(s, key, "CITED-KEY")
+			return &httptest.ResponseRecorder{Code: http.StatusOK, Body: bytes.NewBufferString(s)}
+		}
+		commentVolatile := []volatileMember{
+			{"created_at", "distinct write times"},
+			{"updated_at", "distinct write times"},
+		}
+		if diff := allPublicDifference(
+			normalize(bareWrite.Body.String(), bareID, hush.issue),
+			normalize(missingWrite.Body.String(), missingID, nonexistent),
+			commentVolatile,
+		); diff != "" {
+			t.Errorf("bob's write answer for bare %s differs from bare %s: %s", hush.issue, nonexistent, diff)
+		}
+		// Bob reads back each comment, its outbound references, the issue's references, and the
+		// issue's events (including reference_changes) — each must match.
+		bareRead := bob(t, http.MethodGet, "/api/v1/comments/"+bareID, nil)
+		missingRead := bob(t, http.MethodGet, "/api/v1/comments/"+missingID, nil)
+		if diff := allPublicDifference(
+			normalize(bareRead.Body.String(), bareID, hush.issue),
+			normalize(missingRead.Body.String(), missingID, nonexistent),
+			[]volatileMember{{"comment.created_at", "distinct write times"}, {"comment.updated_at", "distinct write times"}},
+		); diff != "" {
+			t.Errorf("bob's read of his bare %s comment differs from bare %s: %s", hush.issue, nonexistent, diff)
+		}
+		bareOut := bob(t, http.MethodGet, "/api/v1/references?from="+url.QueryEscape("dispatch://"+open.issue+"/comment/"+bareID), nil)
+		missingOut := bob(t, http.MethodGet, "/api/v1/references?from="+url.QueryEscape("dispatch://"+open.issue+"/comment/"+missingID), nil)
+		if diff := allPublicDifference(
+			normalize(bareOut.Body.String(), bareID, hush.issue),
+			normalize(missingOut.Body.String(), missingID, nonexistent),
+			[]volatileMember{{"as_of", "distinct read times"}, {"node.made_at", "distinct write times"}, {"node.changed_at", "distinct write times"}},
+		); diff != "" {
+			t.Errorf("bob's outbound references for bare %s differ from bare %s: %s", hush.issue, nonexistent, diff)
+		}
+		bareRefs := bob(t, http.MethodGet, "/api/v1/issues/"+open.issue+"/references", nil)
+		requireNothingHidden(t, "bob's issue references after bare "+hush.issue, bareRefs.Body.String(), hidden)
+		eventsRead := bob(t, http.MethodGet, "/api/v1/issues/"+open.issue+"/events", nil)
+		requireNothingHidden(t, "bob's issue events after bare "+hush.issue, eventsRead.Body.String(), hidden)
 	})
 }
 

@@ -1094,7 +1094,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return 1, []model.Event{event}, nil
 		}, true
 	case agentMarkV2Input:
-		parsed, err := parseUserAgentStateInput(write.id, userAgentStateInput(input))
+		parsed, err := parseUserAgentStateInput(s.clock().Now(), write.id, userAgentStateInput(input))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, false
@@ -1139,7 +1139,7 @@ func (s *server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		return nil, false
 	}
 	if input.ReadThrough != nil {
-		if _, err := parseAgentStateCutoff("read_through", input.ReadThrough); err != nil {
+		if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", input.ReadThrough); err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}
@@ -1261,7 +1261,7 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		return 0, false
 	}
 	checked := func(name string, mark *string) bool {
-		if _, err := parseAgentStateCutoff(name, mark); err != nil {
+		if _, err := parseAgentStateCutoff(s.clock().Now(), name, mark); err != nil {
 			s.writeHandlerError(w, r, err)
 			return false
 		}

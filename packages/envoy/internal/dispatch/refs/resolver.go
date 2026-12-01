@@ -82,11 +82,15 @@ type prefixKey struct {
 // resolves only among the items writer may see, through the predicate every read of the graph
 // binds (readPrefixCandidates, VisibleKind): an answer that counted an item writer may not see -
 // a prefix it shares with a visible one, left ambiguous - would tell the writer that item exists
-// (R9, R19). The writer is the author the source records and not the credential that made the
-// write, so every path that indexes the stored text again (RebuildAll, ReindexOwed) resolves it
-// for the same person the write did. A source that records no author resolves for the zero actor,
-// which proves nobody and so sees no item reserved for its author. An ask's answer part is the one
-// text of a source that another person wrote, and it resolves for its answerer (writtenBy).
+// (R9, R19). A bare issue key's existence is read as the table owner (Issues,
+// resolveIssueExistenceAsOwner), as the dispatch:// form and the re-index paths already behave, so
+// every path stores the same derived reference rows; the write's answer and every read the writer
+// makes afterwards still see only what the writer may see. The writer is the author the source
+// records and not the credential that made the write, so every path that indexes the stored text
+// again (RebuildAll, ReindexOwed) resolves its short ids for the same person the write did. A
+// source that records no author resolves for the zero actor, which proves nobody and so sees no
+// item reserved for its author. An ask's answer part is the one text of a source that another
+// person wrote, and it resolves for its answerer (writtenBy).
 func NewReader(ctx context.Context, q Queryer, writer model.Actor, fromKind, fromID string, origins text.Origins) *Reader {
 	return &Reader{ctx: ctx, q: q, writer: writer, kind: fromKind, id: fromID, origins: origins, source: &sourceReads{}}
 }
@@ -166,11 +170,12 @@ func (r *Reader) Mentions(body string) []text.Located {
 	return located
 }
 
-// Issues reports which of keys names an issue that exists, so a bare key is stored as a
-// reference only when it has a target. Mentions asks with the distinct keys of one body, and
-// this reads the ones no reader of the write's source has been asked about yet (sourceReads),
-// which is all of them for the first text the write reads and the new ones alone for every text
-// after it.
+// Issues reports which of keys names an issue that exists, read as the table owner
+// (resolveIssueExistenceAsOwner), so a bare key is stored as a reference whenever it has a target
+// on every path (request writes, ReindexOwed and RebuildAll). Mentions asks with the distinct keys
+// of one body, and this reads the ones no reader of the write's source has been asked about yet
+// (sourceReads), which is all of them for the first text the write reads and the new ones alone
+// for every text after it.
 func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 	source := r.source
 	unknown := make([]string, 0, len(keys))
@@ -180,7 +185,7 @@ func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 		}
 	}
 	if len(unknown) > 0 {
-		found, err := resolveIssueTargets(r.ctx, r.q, unknown)
+		found, err := resolveIssueExistenceAsOwner(r.ctx, r.q, unknown)
 		if err != nil {
 			r.failed("read the issues a text writes bare", err)
 			return nil, nil
