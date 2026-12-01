@@ -509,7 +509,9 @@ func withAskBlocks(tree *pmdoc.Node, show func(*pmdoc.Node) (*pmdoc.Node, bool))
 // withBlocksOfTypeChanged is a copy of tree in which each block of blockType is the node show
 // answers for it, where show says it changed one, and whether it did. Each container on the way to
 // such a block is a fresh node, and every other node is the tree's own. A tree none of whose blocks
-// of the type show changes is answered as it is.
+// of the type show changes is answered as it is. show answers a shallow copy whose attributes
+// changed and mutates neither the block it is given nor its children: the walk goes on into the
+// block's own children and sets them on the copy.
 func withBlocksOfTypeChanged(tree *pmdoc.Node, blockType string, show func(*pmdoc.Node) (*pmdoc.Node, bool)) (*pmdoc.Node, bool) {
 	node, changed := tree, false
 	if tree.Type == blockType {

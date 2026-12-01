@@ -1,11 +1,11 @@
 kind: Fixed
 body: |-
-  A person's approval of a document now carries over to a later version when the only change is
-  that a check block gains the mark `subject`, the mark `program`, or both, and the approved
-  version held neither on that block. Before, such an edit made the approval stale, though the
-  check reads the same. The carried review's reason names the marks the check blocks gained. The
-  approval does not carry when the same version changes anything else: the check's words, another
-  of its attributes, a mark the approved block already held, or any other block.
+  A person's approval of a document now carries over to a later version when a check block gains
+  the mark `subject`, the mark `program`, or both, and the approved version held neither on that
+  block. Before, such an edit made the approval stale, though the check reads the same. The carried
+  review's reason says that check blocks gained marks. The approval still does not carry when the
+  version also changes a check's words, another of its attributes, a mark the approved block
+  already held, or anything else that no carry rule covers.
 time: 2026-12-01T16:31:30Z
 custom:
     Issue: pr6716

@@ -62,15 +62,15 @@ func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service
 	return database, service, artifactID
 }
 
-// An edit that only adds the marks does not reword a check (dispatch://INFRA-5610/spec, the
-// Decision of that name). Alice approves version 1 of a document of two check blocks; the live
-// tree takes one edit, and the agent names version 2 from it, which runs the carry. Her approval
-// carries to version 2 where a check block she approved with neither `subject` nor `program` gains
-// one or both and nothing else changes, and the carried review names the marks' case alone
-// (checkMarksCase). It does not carry where the check's words or another of its attributes change
-// beside the marks, where the block she approved already held a mark that the version changes, or
-// where another block's words change beside a check that gains them. Each version is held to the
-// row's text byte for byte, so each row decides on the edit it names.
+// An edit that only adds the marks does not reword a check (the spec's Decision of that name).
+// Alice approves version 1 of a document of two check blocks; the live tree takes one edit, and
+// the agent names version 2 from it, which runs the carry. Her approval carries to version 2 where
+// a check block she approved with neither `subject` nor `program` gains one or both and nothing
+// else changes, beside a check she approved with a mark that keeps it, and the carried review names
+// the marks' case alone (checkMarksCase). It does not carry where the check's words or another of
+// its attributes change beside the marks, where the block she approved already held a mark that the
+// version changes, or where another block's words change beside a check that gains them. Each
+// version is held to the row's text byte for byte, so each row decides on the edit it names.
 func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 	t.Parallel()
 	const reworded = "The first check passes twice."
@@ -87,6 +87,7 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 		{"the check gains both and its words change", approved, checksDocument(firstCheck+gainedMarks, reworded, secondCheck), false},
 		{"the check gains both and its surface changes", approved, checksDocument(`surface="browser" run="go test ./first" when="before_merge"`+gainedMarks, firstWords, secondCheck), false},
 		{"a check approved with subject code changes it", checksDocument(firstCheck+` subject="code"`, firstWords, secondCheck), checksDocument(firstCheck+gainedMarks, firstWords, secondCheck), false},
+		{"a check approved with subject code keeps it while the other gains both", checksDocument(firstCheck+` subject="code"`, firstWords, secondCheck), checksDocument(firstCheck+` subject="code"`, firstWords, secondCheck+gainedMarks), true},
 		{"the second check gains both while the first one's words change", approved, checksDocument(firstCheck, reworded, secondCheck+gainedMarks), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
