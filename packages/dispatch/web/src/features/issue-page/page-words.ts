@@ -1159,10 +1159,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   hide_fields: "Hide fields",
   /** What a handoff's opened fields call the box a list or an object of the session's data is
    *  drawn in, and the box of its JSON text past the levels drawn as lists, while each runs past
-   *  its 16 rem and scrolls, a Tab stop of its own (`HistoryHandoff.tsx`). The Conversation's
-   *  handoff card calls a field's JSON box by the second too, from its own import of
-   *  `HANDOFF_DATA_TEXT_LABEL`, which today's pages may hold and this list they may not
-   *  (`ConversationTab.tsx`). */
+   *  its 16 rem and scrolls, a Tab stop of its own. The second is `HANDOFF_DATA_TEXT_LABEL`, which
+   *  today's pages may hold, as they may not hold this list (`web/scripts/today-chunks.ts`). */
   handoff_data: "Handoff data",
   handoff_data_text: HANDOFF_DATA_TEXT_LABEL,
   /** What the claim says of the moment another agent may take an unresponsive holder's issue,

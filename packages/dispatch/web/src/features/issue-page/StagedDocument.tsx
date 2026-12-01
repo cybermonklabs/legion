@@ -69,9 +69,6 @@ export function StagedDocument({
   // Whether the editor is made, and so the room has answered: `ProofDocument` hands it over as it
   // is made and takes it back as it is torn down.
   const editorMade = useRef(false);
-  // Whether the document in the box takes typing: its editor is made and its article is marked
-  // so. It is read from the article's mark as the admission below is, and `EditorBox` draws the
-  // box by it. A closed issue's mark says read-only for the close, so none takes typing.
   const [takesTyping, setTakesTyping] = useState(false);
   // A layout effect, so the commit that closes the issue takes the observer off before it hears
   // the mark the close sets: `disconnect` drops what it had not yet heard. The observer watches
@@ -81,11 +78,11 @@ export function StagedDocument({
     if (element === null) return;
     // The editor outlives a close and a reopen, so what the box takes is read again as either
     // commits.
-    setTakesTyping(!isClosed && editorMade.current && articleReadOnly(element) === false);
+    setTakesTyping(takesTypingIn(element, isClosed, editorMade.current));
     if (isClosed) return;
     const observer = new MutationObserver(() => {
       const readOnly = articleReadOnly(element);
-      setTakesTyping(readOnly === false && editorMade.current);
+      setTakesTyping(takesTypingIn(element, isClosed, editorMade.current));
       if (readOnly === true || (readOnly === false && editorMade.current)) {
         reportAdmission(artifact.id, readOnly);
       }
@@ -102,7 +99,7 @@ export function StagedDocument({
       handle === undefined || isClosed || box.current === null
         ? undefined
         : articleReadOnly(box.current);
-    setTakesTyping(readOnly === false);
+    setTakesTyping(takesTypingIn(box.current, isClosed, editorMade.current));
     if (readOnly !== undefined) reportAdmission(artifact.id, readOnly);
     onEditorHandle?.(handle);
   };
@@ -235,4 +232,11 @@ const READ_ONLY_ATTRIBUTE = "data-read-only";
 function articleReadOnly(box: HTMLElement): boolean | undefined {
   const mark = box.querySelector(".dispatch-doc")?.getAttribute(READ_ONLY_ATTRIBUTE);
   return mark === undefined || mark === null ? undefined : mark === "true";
+}
+
+/** Whether the document in `box` takes typing (`EditorBox`'s `takesTyping`): the issue is open, the
+ *  editor is made, and the article is marked so. A closed issue's mark says read-only for the
+ *  close, and its editor stays, so none takes typing. */
+function takesTypingIn(box: HTMLElement | null, isClosed: boolean, editorMade: boolean): boolean {
+  return !isClosed && editorMade && box !== null && articleReadOnly(box) === false;
 }

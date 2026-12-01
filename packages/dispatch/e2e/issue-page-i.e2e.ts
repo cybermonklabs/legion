@@ -5070,10 +5070,7 @@ const TABBABLE =
 // holding controls or not.
 // SLOW(>=2s): opening a row's staged document editor on a tall spec, walking every Tab stop on
 // the page, then closing the issue, opening the editor read-only and walking them again.
-test("a tall staged document box makes no unnamed Tab stop @firefox", async ({
-  browser,
-  browserName,
-}) => {
+test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedNoChildren, async (page) => {
     await page.setViewportSize({ height: 720, width: 1280 });
@@ -5185,16 +5182,13 @@ test("a tall staged document box makes no unnamed Tab stop @firefox", async ({
     await expect(box, "moving focus outside the tree closed the read-only editor").toBeVisible();
 
     const readOnlyStops = await walkTabStops(page, { bound: 400 });
-    // Firefox makes a box that scrolls a Tab stop of its own; Chromium does so only for one that
-    // holds no focusable control, as this one holds none, so the stop itself is claimed only in
-    // Firefox, and every engine asserts no unnamed scroll stop.
-    if (browserName === "firefox") {
-      expectMarkedBoxIsNamedStop(
-        readOnlyStops,
-        "[data-editor-box]",
-        "the closed issue's tall staged document box"
-      );
-    }
+    // The box holds no focusable control (read above), so Firefox and Chromium alike make it a
+    // Tab stop of its own.
+    expectMarkedBoxIsNamedStop(
+      readOnlyStops,
+      "[data-editor-box]",
+      "the closed issue's tall staged document box"
+    );
     expectNoUnnamedScrollStop({ "closed issue's tall staged document box at 1280": readOnlyStops });
   });
 });

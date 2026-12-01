@@ -3776,9 +3776,8 @@ const NAMED_TAB_STOP = {
 // A code block in a statement's words that runs past its box has a keyboard path: it is a Tab
 // stop named "Code, scrolls sideways" while the statement holds the focus, the focus on the block
 // itself included, and out of the tab order while another does, as a row of the outline keeps it
-// (`RowText`'s `focused`). A statement whose row never told its words it held the focus took every
-// block to `tabindex="-1"` for good, and no key brought it back. happy-dom lays nothing out, so
-// the block is laid out past its box as `components/scroll-box-names.test.tsx` does.
+// (`RowText`'s `focused`). happy-dom lays nothing out, so the block is laid out past its box as
+// `components/scroll-box-names.test.tsx` does.
 test("the focused statement's wide code block is a Tab stop named Code, scrolls sideways, and another statement's is out of the tab order", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);

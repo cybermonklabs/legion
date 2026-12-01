@@ -367,8 +367,6 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
     return <NoValue />;
   }
   if (value !== null && typeof value === "object" && level > HANDOFF_DATA_LEVELS) {
-    // Its JSON text in a box of its own (`handoffJsonBox`), named for what it holds while the text
-    // runs past the box, as `TopLevelData`'s box is.
     return (
       <ScrollingText className={handoffJsonBox} name={CONTROL_LABELS.handoff_data_text}>
         {jsonText(value)}

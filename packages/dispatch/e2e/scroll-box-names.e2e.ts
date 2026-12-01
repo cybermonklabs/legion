@@ -1,6 +1,6 @@
 /** Every box that scrolls, and so can take the focus, has a fitting role
  *  and an accessible name, or is kept from taking the focus where its content is reachable
- *  without it: through the controls it holds, or through the keys of the row it is in (R1).
+ *  without it: through the controls it holds, or through the keys of the row it is in.
  *
  *  Firefox makes a box that scrolls a Tab stop of its own, whether or not it holds controls
  *  (`e2e/playwright.config.ts`, the clause above the `firefox` project), so a reader on the

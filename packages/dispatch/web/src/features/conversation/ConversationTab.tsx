@@ -418,9 +418,7 @@ function MessageTurn({
   );
 }
 
-/** How a handoff shows JSON: an array or object field, in a box of its own that holds words and
- *  no control, named in the words the issue page calls its own box of a handoff's JSON text by
- *  (`HANDOFF_DATA_TEXT_LABEL`, `ScrollingText`). */
+/** How a handoff shows JSON: an array or object field. */
 const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
 /** A handoff's body, fetched when the reader expands its card: each top-level field a labelled
