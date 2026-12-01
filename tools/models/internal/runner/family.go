@@ -96,7 +96,7 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 	ctx, meter := metered(ctx)
 	defer func() {
 		row.Elapsed = checker.Elapsed(generate, checker.Output{Elapsed: row.Elapsed})
-		q.time(q.model.ID, fmt.Sprintf("exhaustive family %s shard %d/%d", in.Family, shard, in.Shards), row.Bounds, row.Elapsed, meter.usage(since(start), nil))
+		q.time(q.model.ID, fmt.Sprintf("exhaustive family %s shard %d/%d", in.Family, shard, in.Shards), row.Bounds, row.Elapsed, meter.usage(since(start)))
 	}()
 	fail := func(err error) (report.Row, error) {
 		row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))

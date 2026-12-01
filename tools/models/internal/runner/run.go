@@ -515,7 +515,7 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	if err != nil {
 		return "", err
 	}
-	s.time(m.ID, "build", "", out.Elapsed, buildMeter.usage(at, nil))
+	s.time(m.ID, "build", "", out.Elapsed, buildMeter.usage(at))
 	if slices.Contains(model.Stages, "build") {
 		recorded := false
 		for _, prop := range m.Properties {

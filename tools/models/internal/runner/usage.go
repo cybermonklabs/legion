@@ -71,11 +71,11 @@ func (m *meter) transpiled() time.Duration {
 	return *m.transpile
 }
 
-// usage is what the metered check used, with when it ran and its go test split.
-func (m *meter) usage(at report.Span, goTime *report.GoTime) report.Usage {
+// usage is what the metered check used, with when it ran. A go test's row carries its split.
+func (m *meter) usage(at report.Span) report.Usage {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return report.Usage{At: at, CPU: m.cpu, Transpile: m.transpile, Go: goTime}
+	return report.Usage{At: at, CPU: m.cpu, Transpile: m.transpile}
 }
 
 // measure runs one check under a meter of its own and returns what it used.
@@ -83,5 +83,5 @@ func measure[T any](ctx context.Context, check func(context.Context) T) (T, repo
 	ctx, m := metered(ctx)
 	start := time.Now()
 	value := check(ctx)
-	return value, m.usage(since(start), nil)
+	return value, m.usage(since(start))
 }
