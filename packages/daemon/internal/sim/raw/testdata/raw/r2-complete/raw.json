@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-05T10:00:00Z",
+  "to": "2001-03-05T13:00:00Z",
+  "before": "1h0m0s",
+  "after": "30m0s",
+  "parts": [
+    {
+      "start": "2001-03-05T09:00:00Z",
+      "release": "legion-v20.42.5",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "rule": "legion-v20.42.5"
+    }
+  ],
+  "tickInterval": "5m0s",
+  "gateSteps": ["spec"],
+  "defaultAssignee": "person-1",
+  "collector": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "files": {
+    "events/ACME-1.jsonl": "ab11c91f360f7ecdae9f0a8dda5c649de8321ce1293f4c066c3729f7ab6ff3d3",
+    "events/ACME-2.jsonl": "8f53f96bfb5807f9e0baffd11a6a40c7aeb4e23dc8f78525444c15e891670b57",
+    "events/ACME-9.jsonl": "90466114d07fe93dfebd54f0815fec57eee8e6641367bcc3a74567c7e3501156",
+    "git-pairs/acme__repo-1.jsonl": "6c50edfddf0cb471ab55b783e1f07f2cae51690e80385ce5078f26ae5523c6a7",
+    "git/acme__repo-1.jsonl": "9bde485032e1a90477235e60c17dd560a80b87dd5e6e4780fe0250f26c00934c",
+    "launcher/log.jsonl": "644d3eeb6123f644049ef9e189c07af1613b0524dd4df8ba037deba170b10f9b",
+    "log.jsonl": "9fae76179583cda57ed72449a4bb7b7581272152bd19490591d09a837b6b8f13",
+    "merges/acme__repo-1.jsonl": "59f926679f9cc518d9b6809399e8d7bc270362f0aa888663667969fffd04b112",
+    "pulls/acme__repo-1/10.json": "46a7dd7e3348af82b11a8183faffa77891de4d6dd5ab41283869a4119a3074bc",
+    "pulls/acme__repo-1/20.json": "902907e4440c7d7b04696262fcec2a57e1e35212eae35b9cda329563a3feae39",
+    "rulesets/acme__repo-1/main.json": "3fc3712b8d44c7ec4290e890e6016215b7ff3771d663becfd83db3477fda0831",
+    "rulesets/acme__repo-2/main.json": "8f851eeb85622085e00a99c2bd0d065b136636004bdd3f75b5be8d98e9db42bb",
+    "runs/acme__repo-1/merge_group.jsonl": "c6e32c8ebcc2b5f7af67ae6da9f1369241fdbed38a00899508b9cee7fe245a6b",
+    "runs/acme__repo-1/pull_request.jsonl": "2bddd91a4ef6bd87dfa4d2ebd79f88533919b6f714eaa58b7852a1c7c687e102",
+    "runs/acme__repo-2/merge_group.jsonl": "5e4ff01018f0854d73edb782a3fa9747e84ff4ee9a33ad6bf926fb41204ad045",
+    "settings/events.jsonl": "87404fa6d4a5ccef22ab83de96320e0cfc5c8a08a7c668df2c2f2a3b37a7149c",
+    "signals/provider.jsonl": "74459ba4c9b3f0702b84496f2da0f9dbec030af211a3819617ab2752f0f68be0",
+    "timelines/acme__repo-1/10.jsonl": "0a0244269ba83b699c58a6c3a38f6a14a7e26f4b62398e98994113ce39d33ad2",
+    "timelines/acme__repo-1/20.jsonl": "d5a16f66dc37d503a339b71019eb966c37f47ceeca8f232ef16cc174a93a7f2a"
+  }
+}

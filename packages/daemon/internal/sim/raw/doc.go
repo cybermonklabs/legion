@@ -7,10 +7,11 @@
 // (ParseProviderMinute) and the collector's own git lines (ParseGitLine). Routes is the one table
 // of the routes the collector reads and of the log line kinds the reader keeps.
 //
-// It also holds two readings of those facts that the spec asks of the record: the cause of each
-// removal from a merge queue (ClassifyRemoval), and the queue's settings over time with their
-// source (SettingsFromHistory, SettingsTaken, MostGroupsAtOnce).
-//
+// It also holds the raw directory layout (RawManifest, layout.go), the reader that turns a raw
+// directory into a compressed format-1 window file (Build, MatchKills), and two readings of the
+// raw facts that the spec asks of the record: the cause of each removal from a merge queue
+// (ClassifyRemoval), and the queue's settings over time with their source (ReadQueueSettings,
+// MostGroupsAtOnce).
 // Each of those outputs is another system's, so this package imports none of the daemon's own
 // packages: it holds its own copy of each log line's text and of each word another system writes,
 // and the files under testdata/captured, each read once from the real system and neutralized,

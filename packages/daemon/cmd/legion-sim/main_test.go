@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // legionSimBuildDir is where legionSimBuild puts the binary: a directory TestMain makes and
@@ -207,4 +208,35 @@ func listedRules(out string) map[sim.Kind]map[string][]string {
 		}
 	}
 	return listed
+}
+
+// `legion-sim build --raw <dir> [--removal-reasons <file>] --out <file>` reads a raw window
+// directory, writes the gzip-compressed format-1 window file, and prints its sha256 and byte size.
+func TestLegionSimBuildWritesAWindowAndPrintsSha256AndSize(t *testing.T) {
+	t.Parallel()
+	rawDir := filepath.Join("..", "..", "internal", "sim", "raw", "testdata", "raw", "r2-complete")
+	outFile := filepath.Join(t.TempDir(), "window.json.gz")
+
+	cmd := exec.Command(buildLegionSim(t), "build", "--raw", rawDir, "--out", outFile)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil || stderr.Len() > 0 {
+		t.Fatalf("legion-sim build: %v, stderr %q; want exit 0 and empty stderr", err, stderr.String())
+	}
+
+	gotSum, gotSize, err := window.SHA256(outFile)
+	if err != nil {
+		t.Fatalf("window.SHA256: %v", err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, gotSum) || !strings.Contains(out, fmt.Sprintf("%d", gotSize)) {
+		t.Fatalf("legion-sim build printed %q; want sha256 %s and size %d", out, gotSum, gotSize)
+	}
+	w, _, err := window.Read(outFile, gotSum)
+	if err != nil {
+		t.Fatalf("window.Read: %v", err)
+	}
+	if w.Project != "ACME" || w.Format != window.Format {
+		t.Fatalf("built window has project=%q format=%d", w.Project, w.Format)
+	}
 }

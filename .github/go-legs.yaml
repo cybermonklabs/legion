@@ -63,6 +63,7 @@ packages/daemon:
       - cmd/legion-sim
       - internal/sim
       - internal/sim/raw
+      - internal/sim/window
     2:
       - internal/store                          # 274 s
       - internal/cipher                         # 9 s

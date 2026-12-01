@@ -1,0 +1,499 @@
+package raw
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+func rawFixture(name string) string {
+	return filepath.Join("testdata", "raw", name)
+}
+
+func mustAt(t *testing.T, s string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		t.Fatalf("parse %q: %v", s, err)
+	}
+	return parsed.UTC()
+}
+
+// Inventory over every clause of R2's list of inputs: each row names the clause, the format field
+// that holds it, and verifies that Build on testdata/raw/r2-complete fills that field with the
+// hand-written expected value.
+func TestTheInputHoldsEveryFactThatR2Names(t *testing.T) {
+	t.Parallel()
+	w, err := Build(rawFixture("r2-complete"), BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build(r2-complete): %v", err)
+	}
+
+	prByNum := func(repo string, num int) *window.PullRequest {
+		r := w.Repositories[repo]
+		if r == nil {
+			t.Fatalf("missing repository %s", repo)
+		}
+		for i := range r.PullRequests {
+			if r.PullRequests[i].Number == num {
+				return &r.PullRequests[i]
+			}
+		}
+		t.Fatalf("missing PR #%d in %s", num, repo)
+		return nil
+	}
+
+	rows := []struct {
+		clause string
+		field  string
+		check  func(t *testing.T)
+	}{
+		{
+			clause: "arrival with priority and rank over time",
+			field:  "Issues[key].Timeline.Entries, Priority, ResolvedPriority, Rank",
+			check: func(t *testing.T) {
+				iss := w.Issues["ACME-1"]
+				if iss == nil {
+					t.Fatal("missing ACME-1")
+				}
+				wantEntries := []window.Entry{{At: mustAt(t, "2001-03-05T10:00:00Z"), Tree: "ACME-1", Generation: 1}}
+				if !reflect.DeepEqual(iss.Timeline.Entries, wantEntries) {
+					t.Errorf("Entries = %+v, want %+v", iss.Timeline.Entries, wantEntries)
+				}
+				wantPrio := []window.PriorityAt{
+					{At: mustAt(t, "2001-03-05T10:00:00Z"), Priority: "P1"},
+					{At: mustAt(t, "2001-03-05T10:05:00Z"), Priority: "P0"},
+				}
+				if !reflect.DeepEqual(iss.Priority, wantPrio) {
+					t.Errorf("Priority = %+v, want %+v", iss.Priority, wantPrio)
+				}
+				if !reflect.DeepEqual(iss.ResolvedPriority, wantPrio) {
+					t.Errorf("ResolvedPriority = %+v, want %+v", iss.ResolvedPriority, wantPrio)
+				}
+				wantRank := []window.RankAt{
+					{At: mustAt(t, "2001-03-05T10:00:00Z"), Rank: "a0"},
+					{At: mustAt(t, "2001-03-05T10:05:00Z"), Rank: "a1"},
+				}
+				if !reflect.DeepEqual(iss.Rank, wantRank) {
+					t.Errorf("Rank = %+v, want %+v", iss.Rank, wantRank)
+				}
+			},
+		},
+		{
+			clause: "each blocked_by link with its lifetime",
+			field:  "Issues[key].BlockedBy",
+			check: func(t *testing.T) {
+				want := []window.BlockLink{{Blocker: "ACME-9", From: mustAt(t, "2001-03-05T10:05:00Z"), To: mustAt(t, "2001-03-05T10:12:00Z")}}
+				if got := w.Issues["ACME-1"].BlockedBy; !reflect.DeepEqual(got, want) {
+					t.Errorf("BlockedBy = %+v, want %+v", got, want)
+				}
+			},
+		},
+		{
+			clause: "each parent and child with its lifetime",
+			field:  "Issues[key].Parents and Issues[parent].Children",
+			check: func(t *testing.T) {
+				wantParent := []window.ParentLink{{Parent: "ACME-1", From: mustAt(t, "2001-03-05T10:20:00Z"), To: mustAt(t, "2001-03-05T11:00:00Z")}}
+				if got := w.Issues["ACME-2"].Parents; !reflect.DeepEqual(got, wantParent) {
+					t.Errorf("ACME-2.Parents = %+v, want %+v", got, wantParent)
+				}
+				wantChildren := []window.ChildFiling{{Child: "ACME-2", At: mustAt(t, "2001-03-05T10:20:00Z")}}
+				if got := w.Issues["ACME-1"].Children; !reflect.DeepEqual(got, wantChildren) {
+					t.Errorf("ACME-1.Children = %+v, want %+v", got, wantChildren)
+				}
+			},
+		},
+		{
+			clause: "each turn of each role with its start and end",
+			field:  "Issues[key].Timeline.Turns",
+			check: func(t *testing.T) {
+				want := []window.Turn{
+					{Role: "planner", Generation: 1, Start: mustAt(t, "2001-03-05T10:01:00Z"), End: mustAt(t, "2001-03-05T10:10:00Z"), EndedBy: "ended"},
+					{Role: "implementer", Generation: 1, Start: mustAt(t, "2001-03-05T10:16:00Z"), End: mustAt(t, "2001-03-05T10:26:00Z"), EndedBy: "ended"},
+					{Role: "tester", Generation: 1, Start: mustAt(t, "2001-03-05T10:31:00Z"), End: mustAt(t, "2001-03-05T10:38:00Z"), EndedBy: "ended"},
+				}
+				if got := w.Issues["ACME-1"].Timeline.Turns; !reflect.DeepEqual(got, want) {
+					t.Errorf("Turns = %+v, want %+v", got, want)
+				}
+			},
+		},
+		{
+			clause: "each work segment of each phase with its length, role and outcome",
+			field:  "Issues[key].Timeline.Segments",
+			check: func(t *testing.T) {
+				segs := w.Issues["ACME-1"].Timeline.Segments
+				if len(segs) < 3 {
+					t.Fatalf("expected at least 3 segments, got %d: %+v", len(segs), segs)
+				}
+				// Planning segment: 10:00:10 -> 10:15:00, planner, outcome planner_completed.
+				var foundPlanning bool
+				for _, s := range segs {
+					if s.Phase == "planning" {
+						foundPlanning = true
+						if s.Role != "planner" || !s.Start.Equal(mustAt(t, "2001-03-05T10:00:10Z")) || !s.End.Equal(mustAt(t, "2001-03-05T10:15:00Z")) || s.Outcome != "planner_completed" {
+							t.Errorf("planning segment = %+v", s)
+						}
+					}
+				}
+				if !foundPlanning {
+					t.Errorf("no planning segment in %+v", segs)
+				}
+			},
+		},
+		{
+			clause: "each check of a pull request with its length and result",
+			field:  "Repositories[repo].PullRequests[].Checks",
+			check: func(t *testing.T) {
+				pr := prByNum("acme/repo-1", 10)
+				want := []window.CheckRun{{
+					ID: 6001, Name: "CI", HeadSHA: "1111111111111111111111111111111111111111",
+					Status: "completed", Conclusion: "success", Attempt: 1,
+					Created: mustAt(t, "2001-03-05T10:31:00Z"), Started: mustAt(t, "2001-03-05T10:31:10Z"), Ended: mustAt(t, "2001-03-05T10:41:10Z"),
+				}}
+				if !reflect.DeepEqual(pr.Checks, want) {
+					t.Errorf("Checks = %+v, want %+v", pr.Checks, want)
+				}
+			},
+		},
+		{
+			clause: "each review and test send-back with its cause",
+			field:  "Issues[key].Timeline.Moves[].Cause",
+			check: func(t *testing.T) {
+				var causes []string
+				for _, m := range w.Issues["ACME-1"].Timeline.Moves {
+					if m.Cause != "" {
+						causes = append(causes, m.Cause)
+					}
+				}
+				want := []string{"test_failed", "review_changes"}
+				if !reflect.DeepEqual(causes, want) {
+					t.Errorf("send-back causes = %v, want %v", causes, want)
+				}
+			},
+		},
+		{
+			clause: "each merge outcome",
+			field:  "Repositories[repo].PullRequests[].Merged, MergeCommit and BaseCommits",
+			check: func(t *testing.T) {
+				pr := prByNum("acme/repo-1", 10)
+				if pr.Issue != "ACME-1" || !pr.Merged.Equal(mustAt(t, "2001-03-05T12:00:00Z")) || pr.MergeCommit != "3333333333333333333333333333333333333333" {
+					t.Errorf("PR #10 merge = (issue=%q merged=%v commit=%q)", pr.Issue, pr.Merged, pr.MergeCommit)
+				}
+				commits := w.Repositories["acme/repo-1"].BaseCommits
+				if len(commits) != 3 || commits[2].SHA != "3333333333333333333333333333333333333333" || !commits[2].Event {
+					t.Errorf("BaseCommits = %+v", commits)
+				}
+			},
+		},
+		{
+			clause: "each queue entry and exit with its cause",
+			field:  "Repositories[repo].PullRequests[].QueueStays",
+			check: func(t *testing.T) {
+				pr := prByNum("acme/repo-1", 10)
+				want := []window.QueueStay{
+					{Entered: mustAt(t, "2001-03-05T11:25:00Z"), Exited: mustAt(t, "2001-03-05T11:36:00Z"), EventID: 802, ExitCause: "failed-checks", ExitCauseSource: "classifier"},
+					{Entered: mustAt(t, "2001-03-05T11:46:00Z"), Exited: mustAt(t, "2001-03-05T12:00:01Z"), EventID: 805, ExitCause: "merged", ExitCauseSource: "classifier", Merged: true, MergeCommit: "3333333333333333333333333333333333333333"},
+				}
+				if !reflect.DeepEqual(pr.QueueStays, want) {
+					t.Errorf("QueueStays = %+v, want %+v", pr.QueueStays, want)
+				}
+			},
+		},
+		{
+			clause: "other projects' entries",
+			field:  "Repositories[repo].PullRequests[].OtherProject",
+			check: func(t *testing.T) {
+				pr := prByNum("acme/repo-1", 20)
+				if !pr.OtherProject || pr.Issue != "" || len(pr.QueueStays) != 1 || pr.QueueStays[0].ExitCause != "merged" {
+					t.Errorf("other-project PR #20 = %+v", pr)
+				}
+			},
+		},
+		{
+			clause: "each group built on gh-readonly-queue/ with its checks' result",
+			field:  "Repositories[repo].MergeGroups",
+			check: func(t *testing.T) {
+				groups := w.Repositories["acme/repo-1"].MergeGroups
+				if len(groups) != 2 {
+					t.Fatalf("len(MergeGroups) = %d, want 2: %+v", len(groups), groups)
+				}
+				if groups[0].PullRequest != 10 || groups[0].Conclusion != "failure" || groups[1].PullRequest != 10 || groups[1].Conclusion != "success" {
+					t.Errorf("MergeGroups = %+v", groups)
+				}
+			},
+		},
+		{
+			clause: "the queue's settings and their source (history and taken with mostGroupsAtOnce)",
+			field:  "Repositories[repo].QueueSettings and MostGroupsAtOnce",
+			check: func(t *testing.T) {
+				qs1 := w.Repositories["acme/repo-1"].QueueSettings
+				if len(qs1) != 1 || qs1[0].Source != "history" || qs1[0].Params.MaxEntriesToBuild != 5 || qs1[0].Params.MaxEntriesToMerge != 4 {
+					t.Errorf("acme/repo-1 QueueSettings = %+v", qs1)
+				}
+				repo2 := w.Repositories["acme/repo-2"]
+				if repo2 == nil || len(repo2.QueueSettings) != 1 || repo2.QueueSettings[0].Source != "taken" || repo2.QueueSettings[0].Params.GroupingStrategy != "HEADGREEN" {
+					t.Errorf("acme/repo-2 QueueSettings = %+v", repo2)
+				}
+				if repo2.MostGroupsAtOnce == nil || repo2.MostGroupsAtOnce.Count != 2 {
+					t.Errorf("acme/repo-2 MostGroupsAtOnce = %+v, want Count 2", repo2.MostGroupsAtOnce)
+				}
+			},
+		},
+		{
+			clause: "git head-against-base verdicts and pair verdicts without path lists",
+			field:  "Paths, PathSets, PullRequests[].Heads[].Verdicts, Repositories[].PairVerdicts",
+			check: func(t *testing.T) {
+				pr := prByNum("acme/repo-1", 10)
+				if len(pr.Heads) != 1 || pr.Heads[0].PathSet < 0 || len(pr.Heads[0].Verdicts) != 1 || pr.Heads[0].Verdicts[0].Base != 1 {
+					t.Errorf("PR #10 Heads = %+v", pr.Heads)
+				}
+				pairs := w.Repositories["acme/repo-1"].PairVerdicts
+				if len(pairs) != 1 || !pairs[0].Conflict || pairs[0].PathCount != 1 {
+					t.Errorf("PairVerdicts = %+v", pairs)
+				}
+			},
+		},
+		{
+			clause: "signals series (provider, kills, asks) and pod lifetimes",
+			field:  "Signals.Provider, Signals.Kills, Signals.Asks, Issues[key].Timeline.Pods",
+			check: func(t *testing.T) {
+				if len(w.Signals.Provider) != 1 || w.Signals.Provider[0].Uncached != 100000 {
+					t.Errorf("Provider = %+v", w.Signals.Provider)
+				}
+				if len(w.Signals.Kills) != 1 || w.Signals.KillMatch == nil || w.Signals.KillMatch.Both != 1 {
+					t.Errorf("Kills = %+v, KillMatch = %+v", w.Signals.Kills, w.Signals.KillMatch)
+				}
+				if len(w.Signals.Asks) != 1 || w.Signals.Asks[0].AskedOf != "person-1" {
+					t.Errorf("Asks = %+v", w.Signals.Asks)
+				}
+				pods := w.Issues["ACME-1"].Timeline.Pods
+				if len(pods) != 1 || !pods[0].Released || !pods[0].Start.Equal(mustAt(t, "2001-03-05T10:00:06Z")) || !pods[0].End.Equal(mustAt(t, "2001-03-05T11:25:00Z")) {
+					t.Errorf("Pods = %+v", pods)
+				}
+			},
+		},
+	}
+
+	for _, row := range rows {
+		t.Run(row.clause, func(t *testing.T) {
+			if row.field == "" {
+				t.Fatal("row names no field")
+			}
+			row.check(t)
+		})
+	}
+}
+
+// The reader keeps each daemon boot (start, started, stopped, reconcile hold/caught-up) and each
+// down span between one process's stop (or last line) and the next process's start.
+func TestTheReaderKeepsADownSpanAndEachBoot(t *testing.T) {
+	t.Parallel()
+	w, err := Build(rawFixture("boots-and-parts"), BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build(boots-and-parts): %v", err)
+	}
+	wantBoots := []window.Boot{
+		{
+			At:      mustAt(t, "2001-03-05T09:30:00Z"),
+			Started: mustAt(t, "2001-03-05T09:30:10Z"),
+			Stopped: mustAt(t, "2001-03-05T11:00:00Z"),
+		},
+		{
+			At:       mustAt(t, "2001-03-05T11:10:00Z"),
+			Started:  mustAt(t, "2001-03-05T11:10:15Z"),
+			Holding:  mustAt(t, "2001-03-05T11:10:05Z"),
+			CaughtUp: mustAt(t, "2001-03-05T11:10:08Z"),
+		},
+	}
+	if !reflect.DeepEqual(w.Boots, wantBoots) {
+		t.Errorf("Boots =\n  %+v\nwant\n  %+v", w.Boots, wantBoots)
+	}
+	wantDown := []window.Span{{From: mustAt(t, "2001-03-05T11:00:00Z"), To: mustAt(t, "2001-03-05T11:10:00Z")}}
+	if !reflect.DeepEqual(w.DownSpans, wantDown) {
+		t.Errorf("DownSpans = %+v, want %+v", w.DownSpans, wantDown)
+	}
+}
+
+// Where Dispatch recorded no resolved_priority on an issue's events, the reader rebuilds its
+// resolved priority from its ancestors' events across projects (P0 parent OTHERA-1 -> P2 later),
+// and lists an ancestor whose history is missing (OTHERA-99) in MissingAncestors and Unreadable.
+func TestTheReaderRebuildsResolvedPriorityFromTheAncestorsEvents(t *testing.T) {
+	t.Parallel()
+	w, err := Build(rawFixture("ancestors"), BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build(ancestors): %v", err)
+	}
+	iss1 := w.Issues["ACME-1"]
+	if iss1 == nil {
+		t.Fatal("missing ACME-1")
+	}
+	wantResolved := []window.PriorityAt{
+		{At: mustAt(t, "2001-03-05T10:00:00Z"), Priority: "P0"},
+		{At: mustAt(t, "2001-03-05T11:00:00Z"), Priority: "P2"},
+	}
+	if !reflect.DeepEqual(iss1.ResolvedPriority, wantResolved) {
+		t.Errorf("ACME-1.ResolvedPriority = %+v, want %+v", iss1.ResolvedPriority, wantResolved)
+	}
+	if iss1.ResolvedFromDispatch {
+		t.Errorf("ACME-1.ResolvedFromDispatch = true, want false (rebuilt from ancestor)")
+	}
+	if !slices.Contains(w.MissingAncestors, "OTHERA-99") {
+		t.Errorf("MissingAncestors = %v, want OTHERA-99", w.MissingAncestors)
+	}
+	foundUnreadable := slices.ContainsFunc(w.Unreadable, func(u window.UnreadableInput) bool {
+		return u.Kind == "ancestor" && u.Subject == "OTHERA-99"
+	})
+	if !foundUnreadable {
+		t.Errorf("Unreadable = %+v, want entry for missing ancestor OTHERA-99", w.Unreadable)
+	}
+}
+
+// Each part starts at the first `legion daemon started` boot line at or after the part's configured
+// start time, and a part with no boot line in the window's reach is refused.
+func TestTheReaderTakesEachPartsRuleFromItsBootLine(t *testing.T) {
+	t.Parallel()
+	w, err := Build(rawFixture("boots-and-parts"), BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build(boots-and-parts): %v", err)
+	}
+	wantParts := []window.Part{
+		{
+			From:    mustAt(t, "2001-03-05T09:30:10Z"),
+			To:      mustAt(t, "2001-03-05T11:10:15Z"),
+			Release: "legion-v19.57.3",
+			Commit:  "1111111111111111111111111111111111111111",
+			Rule:    "legion-v19.57.3",
+		},
+		{
+			From:    mustAt(t, "2001-03-05T11:10:15Z"),
+			To:      mustAt(t, "2001-03-05T13:00:00Z"),
+			Release: "legion-v20.42.5",
+			Commit:  "2222222222222222222222222222222222222222",
+			Rule:    "legion-v20.42.5",
+		},
+	}
+	if !reflect.DeepEqual(w.Parts, wantParts) {
+		t.Errorf("Parts =\n  %+v\nwant\n  %+v", w.Parts, wantParts)
+	}
+
+	// Now build a raw dir whose configured part has no boot line at or after its Start: must fail.
+	dir := t.TempDir()
+	logData := []byte(`{"time":"2001-03-05T09:30:10Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}` + "\n")
+	if err := os.WriteFile(filepath.Join(dir, "log.jsonl"), logData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(logData)
+	manifest := RawManifest{
+		Format:       RawFormat,
+		Project:      "ACME",
+		From:         mustAt(t, "2001-03-05T10:00:00Z"),
+		To:           mustAt(t, "2001-03-05T12:00:00Z"),
+		Before:       window.Duration(time.Hour),
+		TickInterval: window.Duration(5 * time.Minute),
+		Parts: []RawPart{{
+			Start:   mustAt(t, "2001-03-05T11:00:00Z"),
+			Release: "legion-v20.42.5",
+			Commit:  "2222222222222222222222222222222222222222",
+			Rule:    "legion-v20.42.5",
+		}},
+		Files: map[string]string{"log.jsonl": hex.EncodeToString(sum[:])},
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, RawManifestFile), manifestBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(dir, BuildOptions{}); err == nil || !strings.Contains(err.Error(), "boot") {
+		t.Fatalf("Build with unbooted part returned %v; want refusal naming boot line", err)
+	}
+}
+
+// The reader extracts every reviewed event from a pull request's timeline with its head commit,
+// review state, actor and submission time.
+func TestTheReaderTakesEachReviewFromTheTimeline(t *testing.T) {
+	t.Parallel()
+	w, err := Build(rawFixture("removals-and-reviews"), BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build(removals-and-reviews): %v", err)
+	}
+	repo := w.Repositories["acme/repo-1"]
+	if repo == nil || len(repo.PullRequests) != 1 {
+		t.Fatalf("Repositories[acme/repo-1] = %+v", repo)
+	}
+	want := []window.Review{
+		{ID: 710, At: mustAt(t, "2001-03-05T10:20:00Z"), Actor: "person-1", Head: "1111111111111111111111111111111111111111", State: "changes_requested"},
+		{ID: 711, At: mustAt(t, "2001-03-05T10:35:00Z"), Actor: "person-1", Head: "2222222222222222222222222222222222222222", State: "approved"},
+	}
+	if got := repo.PullRequests[0].Reviews; !reflect.DeepEqual(got, want) {
+		t.Errorf("Reviews =\n  %+v\nwant\n  %+v", got, want)
+	}
+}
+
+// When --removal-reasons is supplied, Build uses GitHub's GraphQL reason where provided (marking
+// ExitCauseSource "github"), falls back to the REST classifier otherwise (marking ExitCauseSource
+// "classifier"), and stores the GraphQL-vs-classifier comparison in Validation, which ForRun
+// strips so no simulation run reads it. Without --removal-reasons, Validation is nil and every
+// removal uses the classifier.
+func TestBuildKeepsTheRemovalReasonsApartFromEveryRun(t *testing.T) {
+	t.Parallel()
+	withReasons, err := Build(rawFixture("removals-and-reviews"), BuildOptions{
+		RemovalReasonsPath: rawFixture("removals-and-reviews-reasons.json"),
+	})
+	if err != nil {
+		t.Fatalf("Build with removal reasons: %v", err)
+	}
+	stays := withReasons.Repositories["acme/repo-1"].PullRequests[0].QueueStays
+	if len(stays) != 2 {
+		t.Fatalf("len(QueueStays) = %d, want 2: %+v", len(stays), stays)
+	}
+	// Stay 1 had GraphQL reason "failed_checks" (even though REST classifier saw no group and said "conflict").
+	if stays[0].ExitCause != "failed-checks" || stays[0].ExitCauseSource != "github" || stays[0].GitHubReason != "failed_checks" {
+		t.Errorf("stay 0 = %+v; want failed-checks from github (failed_checks)", stays[0])
+	}
+	// Stay 2 had no GraphQL reason, so REST classifier gives "dequeued" from "classifier".
+	if stays[1].ExitCause != "dequeued" || stays[1].ExitCauseSource != "classifier" || stays[1].GitHubReason != "" {
+		t.Errorf("stay 1 = %+v; want dequeued from classifier", stays[1])
+	}
+	if withReasons.Validation == nil || len(withReasons.Validation.RemovalReasons) != 1 {
+		t.Fatalf("Validation = %+v, want 1 RemovalReason record", withReasons.Validation)
+	}
+	wantVal := window.ValidationRemovalReason{
+		Repo: "acme/repo-1", PR: 10, EventID: 9002, At: mustAt(t, "2001-03-05T10:45:00Z"),
+		GitHubReason: "failed_checks", GitHubClass: "failed-checks", ClassifierClass: "conflict",
+	}
+	if got := withReasons.Validation.RemovalReasons[0]; got != wantVal {
+		t.Errorf("Validation.RemovalReasons[0] = %+v, want %+v", got, wantVal)
+	}
+	// ForRun strips Validation while preserving run inputs.
+	forRun := withReasons.ForRun()
+	if forRun.Validation != nil {
+		t.Errorf("ForRun().Validation = %+v, want nil", forRun.Validation)
+	}
+	if len(forRun.Repositories["acme/repo-1"].PullRequests[0].QueueStays) != 2 {
+		t.Errorf("ForRun dropped QueueStays")
+	}
+
+	// Without --removal-reasons, Validation is nil and both stays come from the classifier.
+	withoutReasons, err := Build(rawFixture("removals-and-reviews"), BuildOptions{})
+	if err != nil {
+		t.Fatalf("Build without removal reasons: %v", err)
+	}
+	if withoutReasons.Validation != nil {
+		t.Errorf("Validation without --removal-reasons = %+v, want nil", withoutReasons.Validation)
+	}
+	staysNoFile := withoutReasons.Repositories["acme/repo-1"].PullRequests[0].QueueStays
+	if staysNoFile[0].ExitCause != "conflict" || staysNoFile[0].ExitCauseSource != "classifier" {
+		t.Errorf("stay 0 without reasons = %+v; want conflict from classifier", staysNoFile[0])
+	}
+}

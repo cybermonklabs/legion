@@ -1,0 +1,969 @@
+package raw
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// BuildOptions configures how Build reads a raw window directory into a Window.
+type BuildOptions struct {
+	// RemovalReasonsPath is an optional path to a JSON array of RemovalReasonEntry objects
+	// read from GitHub's GraphQL API outside collection.
+	RemovalReasonsPath string
+}
+
+// Build reads the raw window directory rawDir, checks every file against raw.json's sha256
+// manifest, rebuilds the recorded timeline, resolved priorities, merge queue stays and git
+// verdicts, and returns the resulting Format-1 Window.
+func Build(rawDir string, opts BuildOptions) (window.Window, error) {
+	data, err := readRawDir(rawDir)
+	if err != nil {
+		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
+	}
+	var removalReasons []RemovalReasonEntry
+	if opts.RemovalReasonsPath != "" {
+		removalReasons, err = readRemovalReasons(opts.RemovalReasonsPath)
+		if err != nil {
+			return window.Window{}, fmt.Errorf("raw.Build: %w", err)
+		}
+	}
+
+	manifest := data.manifest
+	parts, err := resolveParts(manifest, data.logLines)
+	if err != nil {
+		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
+	}
+
+	trace := buildTrace(manifest, parts, data.logLines, data.events)
+	priorities := resolvePriorities(manifest.Project, manifest.From.UTC(), manifest.To.Add(time.Duration(manifest.After)).UTC(), trace.issues)
+
+	killMatch, err := MatchKills(data.launcher, data.logLines)
+	if err != nil {
+		return window.Window{}, fmt.Errorf("raw.Build: %w", err)
+	}
+
+	w := window.Window{
+		Format:          window.Format,
+		Project:         manifest.Project,
+		From:            manifest.From.UTC(),
+		To:              manifest.To.UTC(),
+		Before:          manifest.Before,
+		After:           manifest.After,
+		Parts:           parts,
+		Caps:            mergeCaps(manifest.Caps, trace.caps),
+		P0Bounds:        slices.Clone(manifest.P0Bounds),
+		TickInterval:    manifest.TickInterval,
+		GateSteps:       slices.Clone(manifest.GateSteps),
+		Boots:           trace.boots,
+		DownSpans:       trace.downSpans,
+		Pauses:          trace.pauses,
+		DefaultAssignee: manifest.DefaultAssignee,
+		Issues:          make(map[string]*window.Issue, len(trace.issues)),
+		RawFiles:        maps.Clone(manifest.Files),
+		Collector:       manifest.Collector,
+	}
+
+	// Settings events -> DefaultAssignees course.
+	if len(data.settings) > 0 {
+		sortedSettings := slices.Clone(data.settings)
+		slices.SortStableFunc(sortedSettings, func(a, b SettingsEvent) int {
+			return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID))
+		})
+		for _, ev := range sortedSettings {
+			if ev.DefaultAssignee != "" {
+				w.DefaultAssignees = append(w.DefaultAssignees, window.AssigneeAt{At: ev.At.UTC(), Assignee: ev.DefaultAssignee})
+			}
+		}
+	}
+
+	// Unreadable inputs: trace unplaced + missing ancestors.
+	w.Unreadable = append(w.Unreadable, trace.unplaced...)
+	missingSet := make(map[string]bool)
+	for _, k := range manifest.MissingAncestors {
+		missingSet[k] = true
+	}
+	for _, k := range priorities.missingAncestors() {
+		missingSet[k] = true
+	}
+	if len(missingSet) > 0 {
+		w.MissingAncestors = slices.Sorted(maps.Keys(missingSet))
+		for _, anc := range w.MissingAncestors {
+			detail := "ancestor events missing from raw directory"
+			if below := priorities.lacking[anc]; len(below) > 0 {
+				detail = fmt.Sprintf("ancestor events missing; needed for %s", strings.Join(below, ", "))
+			}
+			w.Unreadable = append(w.Unreadable, window.UnreadableInput{
+				Kind:    "ancestor",
+				Subject: anc,
+				Reason:  "missing-history",
+				Detail:  detail,
+			})
+		}
+	}
+
+	// Build each Issue and collect PR -> Issue attribution and SignalAsks.
+	prToIssue := make(map[prKey]string)
+	var signalAsks []window.SignalAsk
+	for _, key := range slices.Sorted(maps.Keys(trace.issues)) {
+		iss := trace.issues[key]
+		wi := buildWindowIssue(iss, priorities)
+		w.Issues[key] = wi
+
+		for repo, prNum := range iss.linkedPullRequests {
+			prToIssue[prKey{repo: strings.ToLower(repo), num: prNum}] = key
+		}
+		for _, read := range iss.mergeStateReads {
+			if read.Repo != "" && read.PullRequest > 0 {
+				prToIssue[prKey{repo: strings.ToLower(read.Repo), num: read.PullRequest}] = key
+			}
+		}
+		for _, attr := range iss.attributions {
+			if attr.Repo != "" && attr.Number > 0 {
+				rk := prKey{repo: strings.ToLower(attr.Repo), num: attr.Number}
+				if attr.To != "" {
+					prToIssue[rk] = attr.To
+				} else {
+					delete(prToIssue, rk)
+				}
+			}
+		}
+		for _, ask := range wi.Asks {
+			signalAsks = append(signalAsks, window.SignalAsk{
+				Issue:    key,
+				ID:       ask.ID,
+				Kind:     ask.Kind,
+				AskedOf:  ask.AskedOf,
+				Opened:   ask.Opened,
+				Answered: ask.Answered,
+				State:    ask.State,
+			})
+		}
+	}
+
+	// Build repositories, interning all paths & path sets.
+	intern := window.NewPathInterner()
+	var validationReasons []window.ValidationRemovalReason
+	if len(data.repos) > 0 {
+		w.Repositories = make(map[string]*window.Repository, len(data.repos))
+		for _, repoName := range slices.Sorted(maps.Keys(data.repos)) {
+			repoData := data.repos[repoName]
+			wr, unreadable, valReasons, err := buildWindowRepo(repoName, repoData, manifest.Project, trace.issues, prToIssue, removalReasons, intern)
+			if err != nil {
+				return window.Window{}, fmt.Errorf("raw.Build: repository %s: %w", repoName, err)
+			}
+			w.Repositories[repoName] = wr
+			w.Unreadable = append(w.Unreadable, unreadable...)
+			validationReasons = append(validationReasons, valReasons...)
+		}
+	}
+	w.Paths = intern.Paths
+	w.PathSets = intern.PathSets
+
+	// Signals series.
+	w.Signals = buildSignals(manifest.Signals, data.provider, killMatch, signalAsks, data.launcher != nil)
+
+	// Validation section (only when removal reasons were matched/supplied).
+	if len(validationReasons) > 0 {
+		w.Validation = &window.Validation{RemovalReasons: validationReasons}
+	}
+	return w, nil
+}
+
+type prKey struct {
+	repo string
+	num  int
+}
+
+func readRemovalReasons(path string) ([]RemovalReasonEntry, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read removal reasons %s: %w", path, err)
+	}
+	var entries []RemovalReasonEntry
+	if err := json.Unmarshal(b, &entries); err != nil {
+		return nil, fmt.Errorf("decode removal reasons %s: %w", path, err)
+	}
+	return entries, nil
+}
+
+// resolveParts snaps each configured RawPart's start to the first `legion daemon started` boot
+// line at or after part.Start within the window's reach [Start, End], refusing any part that has
+// no matching boot line in the reach.
+func resolveParts(manifest RawManifest, logLines []LogLine) ([]window.Part, error) {
+	if len(manifest.Parts) == 0 {
+		return nil, errors.New("raw.json names no parts")
+	}
+	reachStart := manifest.From.Add(-time.Duration(manifest.Before)).UTC()
+	reachEnd := manifest.To.Add(time.Duration(manifest.After)).UTC()
+
+	var startedAt []time.Time
+	for _, line := range logLines {
+		if ds, ok := line.(DaemonStarted); ok {
+			t := ds.Time.UTC()
+			if !t.Before(reachStart) && !t.After(reachEnd) {
+				startedAt = append(startedAt, t)
+			}
+		}
+	}
+	slices.SortFunc(startedAt, time.Time.Compare)
+
+	parts := make([]window.Part, len(manifest.Parts))
+	for i, rp := range manifest.Parts {
+		if rp.Rule == "" {
+			return nil, fmt.Errorf("part %d names no rule", i+1)
+		}
+		target := rp.Start.UTC()
+		if i > 0 && target.Before(parts[i-1].From) {
+			target = parts[i-1].From
+		}
+		idx := slices.IndexFunc(startedAt, func(t time.Time) bool { return !t.Before(target) })
+		if idx < 0 {
+			return nil, fmt.Errorf("part %d (%s, rule %s) starting at %s has no boot line in the window's reach [%s, %s]",
+				i+1, rp.Release, rp.Rule, rp.Start.UTC().Format(time.RFC3339),
+				reachStart.Format(time.RFC3339), reachEnd.Format(time.RFC3339))
+		}
+		parts[i] = window.Part{
+			From:    startedAt[idx],
+			Release: rp.Release,
+			Commit:  rp.Commit,
+			Rule:    rp.Rule,
+		}
+	}
+	for i := range parts {
+		if i+1 < len(parts) {
+			parts[i].To = parts[i+1].From
+		} else {
+			parts[i].To = manifest.To.UTC()
+		}
+	}
+	return parts, nil
+}
+
+func mergeCaps(configCaps, logCaps []window.CapAt) []window.CapAt {
+	all := make([]window.CapAt, 0, len(configCaps)+len(logCaps))
+	all = append(all, configCaps...)
+	all = append(all, logCaps...)
+	slices.SortStableFunc(all, func(a, b window.CapAt) int { return a.At.Compare(b.At) })
+	var out []window.CapAt
+	for _, c := range all {
+		if len(out) > 0 && out[len(out)-1].Cap == c.Cap {
+			continue
+		}
+		out = append(out, window.CapAt{At: c.At.UTC(), Cap: c.Cap})
+	}
+	return out
+}
+
+func buildWindowIssue(iss *issueTrace, priorities resolvedPriorities) *window.Issue {
+	wi := &window.Issue{
+		Key:                  iss.key,
+		Project:              iss.project,
+		Repo:                 iss.repo,
+		ResolvedPriority:     priorities.courses[iss.key],
+		ResolvedFromDispatch: priorities.fromDispatch[iss.key],
+		Children:             iss.children,
+		Gates:                iss.gates,
+		Timeline: window.IssueTimeline{
+			Entries:         iss.entries,
+			Slots:           iss.slots,
+			Turns:           iss.turns,
+			Waits:           iss.waits,
+			Pods:            iss.pods,
+			Leaves:          iss.leaves,
+			Lingers:         iss.lingers,
+			Ready:           iss.ready,
+			MergeForwards:   iss.mergeForwards,
+			MergeStateReads: iss.mergeStateReads,
+			QueueDrops:      iss.queueDrops,
+			FreshRetries:    iss.freshRetries,
+		},
+	}
+
+	// Moves and Segments from visits.
+	for _, v := range iss.visits {
+		if v.out != nil {
+			wi.Timeline.Moves = append(wi.Timeline.Moves, window.PhaseMove{
+				At:           v.out.at,
+				From:         string(v.out.from),
+				To:           string(v.out.to),
+				RecordedFrom: string(v.out.recordedFrom),
+				RecordedTo:   string(v.out.recordedTo),
+				Trigger:      string(v.out.trigger),
+				Cause:        v.out.cause,
+				Drop:         v.out.drop,
+			})
+		}
+		if v.segment != nil {
+			wi.Timeline.Segments = append(wi.Timeline.Segments, *v.segment)
+		}
+	}
+
+	// Holds from waits of kind "held".
+	for _, w := range iss.waits {
+		if w.Kind == "held" {
+			wi.Holds = append(wi.Holds, window.HoldSpan{
+				Start:   w.Start,
+				End:     w.End,
+				EndedBy: w.EndedBy,
+				From:    w.From,
+				Role:    w.Role,
+				Reason:  w.Reason,
+			})
+		}
+	}
+
+	// Courses over Dispatch events: priority, rank, status, labels, parent lifetimes, blocked_by lifetimes, asks.
+	var (
+		activeParent   string
+		activeParentIx = -1
+		activeBlockers = make(map[string]int) // blocker -> index in wi.BlockedBy
+		asksByID       = make(map[string]int) // askID -> index in wi.Asks
+	)
+
+	for _, ev := range iss.dispatch {
+		if ev.Issue != nil {
+			st := ev.Issue
+			prio := st.Priority.String()
+			if len(wi.Priority) == 0 || wi.Priority[len(wi.Priority)-1].Priority != prio {
+				wi.Priority = append(wi.Priority, window.PriorityAt{At: ev.At, Priority: prio})
+			}
+			if st.Rank != "" && (len(wi.Rank) == 0 || wi.Rank[len(wi.Rank)-1].Rank != st.Rank) {
+				wi.Rank = append(wi.Rank, window.RankAt{At: ev.At, Rank: st.Rank})
+			}
+			if len(wi.Status) == 0 || wi.Status[len(wi.Status)-1].Status != st.Status {
+				wi.Status = append(wi.Status, window.StatusAt{At: ev.At, Status: st.Status})
+			}
+			labels := slices.Clone(st.Labels)
+			slices.Sort(labels)
+			if len(wi.Labels) == 0 || !slices.Equal(wi.Labels[len(wi.Labels)-1].Labels, labels) {
+				wi.Labels = append(wi.Labels, window.LabelsAt{At: ev.At, Labels: labels})
+			}
+			// Parent link lifetime.
+			if st.Parent != activeParent {
+				if activeParentIx >= 0 {
+					wi.Parents[activeParentIx].To = ev.At
+					activeParentIx = -1
+				}
+				activeParent = st.Parent
+				if activeParent != "" {
+					wi.Parents = append(wi.Parents, window.ParentLink{Parent: activeParent, From: ev.At})
+					activeParentIx = len(wi.Parents) - 1
+				}
+			}
+			// BlockedBy link lifetimes.
+			current := make(map[string]bool, len(st.BlockedBy))
+			for _, bKey := range st.BlockedBy {
+				current[bKey] = true
+				if _, open := activeBlockers[bKey]; !open {
+					wi.BlockedBy = append(wi.BlockedBy, window.BlockLink{Blocker: bKey, From: ev.At})
+					activeBlockers[bKey] = len(wi.BlockedBy) - 1
+				}
+			}
+			for _, bKey := range slices.Sorted(maps.Keys(activeBlockers)) {
+				if !current[bKey] {
+					wi.BlockedBy[activeBlockers[bKey]].To = ev.At
+					delete(activeBlockers, bKey)
+				}
+			}
+		}
+		if ev.Ask != nil {
+			a := ev.Ask
+			idx, ok := asksByID[a.ID]
+			if !ok {
+				wi.Asks = append(wi.Asks, window.Ask{
+					ID:       a.ID,
+					Kind:     a.Kind,
+					Artifact: a.Artifact,
+					AskedOf:  a.AskedOf,
+					Opened:   ev.At,
+					State:    a.State,
+				})
+				idx = len(wi.Asks) - 1
+				asksByID[a.ID] = idx
+			}
+			ask := &wi.Asks[idx]
+			if a.Kind != "" {
+				ask.Kind = a.Kind
+			}
+			if a.Artifact != "" {
+				ask.Artifact = a.Artifact
+			}
+			if a.AskedOf != "" {
+				ask.AskedOf = a.AskedOf
+			}
+			if a.State != "" {
+				ask.State = a.State
+			}
+			if ev.Type == "ask.answered" || ev.Type == "ask.resolved" {
+				ask.Answered = ev.At
+				ask.AnsweredBy = ev.Actor.ID
+			}
+		}
+	}
+
+	return wi
+}
+
+func buildWindowRepo(
+	repoName string,
+	r *rawRepoData,
+	project string,
+	issues map[string]*issueTrace,
+	prToIssue map[prKey]string,
+	removalReasons []RemovalReasonEntry,
+	intern *window.PathInterner,
+) (*window.Repository, []window.UnreadableInput, []window.ValidationRemovalReason, error) {
+	wr := &window.Repository{}
+	var unreadable []window.UnreadableInput
+	var valReasons []window.ValidationRemovalReason
+
+	// 1. Base commits and interned commit path sets.
+	gitCommitPaths := make(map[string][]string, len(r.gitCommits))
+	for _, c := range r.gitCommits {
+		gitCommitPaths[c.SHA] = c.Paths
+	}
+	baseIndexBySHA := make(map[string]int)
+	for _, m := range r.merges {
+		if wr.BaseBranch == "" && m.Branch != "" {
+			wr.BaseBranch = m.Branch
+		}
+		pathSet := -1
+		if paths, ok := gitCommitPaths[m.SHA]; ok {
+			pathSet = intern.Intern(paths)
+		}
+		baseIndexBySHA[m.SHA] = len(wr.BaseCommits)
+		wr.BaseCommits = append(wr.BaseCommits, window.BaseCommit{
+			SHA:       m.SHA,
+			At:        m.At.UTC(),
+			Committed: m.Committed.UTC(),
+			Branch:    m.Branch,
+			PR:        m.PR,
+			Event:     m.Event,
+			PathSet:   pathSet,
+		})
+	}
+	for _, c := range r.gitCommits {
+		if _, exists := baseIndexBySHA[c.SHA]; !exists {
+			baseIndexBySHA[c.SHA] = len(wr.BaseCommits)
+			wr.BaseCommits = append(wr.BaseCommits, window.BaseCommit{
+				SHA:     c.SHA,
+				Branch:  wr.BaseBranch,
+				PathSet: intern.Intern(c.Paths),
+			})
+		}
+	}
+
+	// 2. Queue settings (from ruleset history or taken with refusal + MostGroupsAtOnce).
+	for _, branch := range slices.Sorted(maps.Keys(r.rulesets)) {
+		rs := r.rulesets[branch]
+		if wr.BaseBranch == "" {
+			wr.BaseBranch = branch
+		}
+		bq, hasQueue, err := ParseBranchRules(rs.BranchRules)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("branch rules for %s: %w", branch, err)
+		}
+		if !hasQueue {
+			continue
+		}
+		in := SettingsInputs{Branch: bq, ReadAt: rs.ReadAt.UTC()}
+		if len(rs.Ruleset) > 0 {
+			parsedSet, err := ParseRuleset(rs.Ruleset)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("ruleset for %s: %w", branch, err)
+			}
+			in.Ruleset = &parsedSet
+		}
+		for i, rawVer := range rs.HistoryVersions {
+			ver, err := ParseRulesetVersion(rawVer)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("ruleset history version %d for %s: %w", i+1, branch, err)
+			}
+			in.Versions = append(in.Versions, ver)
+		}
+		if rs.HistoryRefusal != "" {
+			refusal, err := ParseRefusal([]byte(rs.HistoryRefusal))
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("ruleset history refusal for %s: %w", branch, err)
+			}
+			in.Refusal = &refusal
+			unreadable = append(unreadable, window.UnreadableInput{
+				Kind:    "ruleset-history",
+				Subject: repoName + ":" + branch,
+				Reason:  fmt.Sprintf("http-%d", refusal.Status),
+				Detail:  refusal.Message,
+			})
+		}
+		qs, err := ReadQueueSettings(in)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("read queue settings for %s: %w", branch, err)
+		}
+		for _, s := range qs {
+			var params *window.QueueParams
+			if s.Params != nil {
+				p := *s.Params
+				params = &window.QueueParams{
+					MergeMethod:                  p.MergeMethod,
+					MaxEntriesToBuild:            p.MaxEntriesToBuild,
+					MinEntriesToMerge:            p.MinEntriesToMerge,
+					MaxEntriesToMerge:            p.MaxEntriesToMerge,
+					MinEntriesToMergeWaitMinutes: p.MinEntriesToMergeWaitMinutes,
+					GroupingStrategy:             p.GroupingStrategy,
+					CheckResponseTimeoutMinutes:  p.CheckResponseTimeoutMinutes,
+				}
+			}
+			wr.QueueSettings = append(wr.QueueSettings, window.QueueSettings{
+				From:           s.From,
+				Params:         params,
+				Source:         string(s.Source),
+				ReadAt:         s.ReadAt,
+				UnchangedSince: s.UnchangedSince,
+			})
+		}
+		if most := MostGroupsAtOnce(r.mergeGroupRuns, branch); most.Count > 0 {
+			wr.MostGroupsAtOnce = &window.GroupsAtOnce{Count: most.Count, At: most.At}
+		}
+	}
+
+	// 3. MergeGroups from merge_group Actions runs.
+	wr.MergeGroups = buildMergeGroups(r.mergeGroupRuns)
+
+	// 4. PullRequests.
+	prNums := make(map[int]bool)
+	for n := range r.pulls {
+		prNums[n] = true
+	}
+	for n := range r.timelines {
+		prNums[n] = true
+	}
+	for n := range r.gitPulls {
+		prNums[n] = true
+	}
+
+	lowerRepo := strings.ToLower(repoName)
+	for _, num := range slices.Sorted(maps.Keys(prNums)) {
+		pr := buildWindowPR(
+			lowerRepo, repoName, num, project,
+			r.pulls[num], r.timelines[num], r.gitPulls[num],
+			r.pullRequestRuns, r.mergeGroupRuns,
+			issues, prToIssue, removalReasons,
+			baseIndexBySHA, intern, &valReasons,
+		)
+		wr.PullRequests = append(wr.PullRequests, pr)
+	}
+
+	// 5. Pair verdicts (interning head SHAs into Repository.HeadSHAs).
+	headIndex := make(map[string]int)
+	internHead := func(sha string) int {
+		if idx, ok := headIndex[sha]; ok {
+			return idx
+		}
+		idx := len(wr.HeadSHAs)
+		wr.HeadSHAs = append(wr.HeadSHAs, sha)
+		headIndex[sha] = idx
+		return idx
+	}
+	for _, pv := range r.pairVerdicts {
+		wr.PairVerdicts = append(wr.PairVerdicts, window.PairVerdict{
+			PR1:       pv.PR1,
+			Head1:     internHead(pv.Head1),
+			PR2:       pv.PR2,
+			Head2:     internHead(pv.Head2),
+			Conflict:  pv.Conflict,
+			PathCount: pv.PathCount,
+		})
+	}
+
+	// 6. Git missing inputs & pair missing inputs -> Unreadable.
+	for _, m := range r.gitMissing {
+		subject := repoName
+		if m.PR > 0 {
+			subject = fmt.Sprintf("%s#%d", repoName, m.PR)
+		}
+		if m.Head != "" {
+			subject += "@" + m.Head
+		}
+		unreadable = append(unreadable, window.UnreadableInput{
+			Kind:    "git",
+			Subject: subject,
+			Reason:  m.Reason,
+			Detail:  m.Detail,
+		})
+	}
+	for _, m := range r.pairMissing {
+		unreadable = append(unreadable, window.UnreadableInput{
+			Kind:    "git-pair",
+			Subject: fmt.Sprintf("%s#%d+#%d", repoName, m.PR1, m.PR2),
+			Reason:  m.Reason,
+			Detail:  m.Detail,
+		})
+	}
+
+	return wr, unreadable, valReasons, nil
+}
+
+func buildMergeGroups(runs []Run) []window.MergeGroup {
+	byBranch := make(map[string]*window.MergeGroup)
+	for _, run := range runs {
+		if run.Group == nil {
+			continue
+		}
+		mg, ok := byBranch[run.HeadBranch]
+		if !ok {
+			mg = &window.MergeGroup{
+				PullRequest: run.Group.PullRequest,
+				Base:        run.Group.Base,
+				BaseSHA:     run.Group.BaseSHA,
+				HeadBranch:  run.HeadBranch,
+			}
+			byBranch[run.HeadBranch] = mg
+		}
+		start := run.Started
+		if start.IsZero() {
+			start = run.Created
+		}
+		if mg.Start.IsZero() || start.Before(mg.Start) {
+			mg.Start = start
+		}
+		if run.Updated.After(mg.End) {
+			mg.End = run.Updated
+		}
+		mg.Runs = append(mg.Runs, toCheckRun(run))
+	}
+	out := make([]window.MergeGroup, 0, len(byBranch))
+	for _, branch := range slices.Sorted(maps.Keys(byBranch)) {
+		mg := byBranch[branch]
+		slices.SortStableFunc(mg.Runs, func(a, b window.CheckRun) int {
+			return cmp.Or(a.Created.Compare(b.Created), cmp.Compare(a.ID, b.ID))
+		})
+		mg.Conclusion = groupConclusion(mg.Runs)
+		out = append(out, *mg)
+	}
+	slices.SortStableFunc(out, func(a, b window.MergeGroup) int {
+		return cmp.Or(a.Start.Compare(b.Start), strings.Compare(a.HeadBranch, b.HeadBranch))
+	})
+	return out
+}
+
+func groupConclusion(runs []window.CheckRun) string {
+	hasSuccess, hasCancelled := false, false
+	last := ""
+	for _, r := range runs {
+		switch r.Conclusion {
+		case "failure", "timed_out", "action_required":
+			return r.Conclusion
+		case "cancelled":
+			hasCancelled = true
+		case "success":
+			hasSuccess = true
+		}
+		if r.Conclusion != "" {
+			last = r.Conclusion
+		}
+	}
+	if hasCancelled {
+		return "cancelled"
+	}
+	if hasSuccess {
+		return "success"
+	}
+	return last
+}
+
+func toCheckRun(r Run) window.CheckRun {
+	return window.CheckRun{
+		ID:         r.ID,
+		Name:       r.Name,
+		HeadSHA:    r.HeadSHA,
+		Status:     r.Status,
+		Conclusion: r.Conclusion,
+		Attempt:    r.Attempt,
+		Created:    r.Created,
+		Started:    r.Started,
+		Ended:      r.Updated,
+	}
+}
+
+func buildWindowPR(
+	lowerRepo, repoName string,
+	num int,
+	project string,
+	pull PullRequest,
+	timeline []TimelineEvent,
+	gitPull *GitPull,
+	prRuns, mgRuns []Run,
+	issues map[string]*issueTrace,
+	prToIssue map[prKey]string,
+	removalReasons []RemovalReasonEntry,
+	baseIndexBySHA map[string]int,
+	intern *window.PathInterner,
+	valReasons *[]window.ValidationRemovalReason,
+) window.PullRequest {
+	issue := prToIssue[prKey{repo: lowerRepo, num: num}]
+	if issue == "" && strings.HasPrefix(pull.HeadRef, "legion/") {
+		candidate := strings.TrimPrefix(pull.HeadRef, "legion/")
+		if iss, ok := issues[candidate]; ok && iss.project == project {
+			issue = candidate
+		}
+	}
+
+	wpr := window.PullRequest{
+		Number:       num,
+		Issue:        issue,
+		OtherProject: issue == "",
+		State:        pull.State,
+		Author:       pull.Author,
+		Base:         pull.BaseRef,
+		Created:      pull.Created,
+		Closed:       pull.Closed,
+		Merged:       pull.Merged,
+		MergeCommit:  pull.MergeCommit,
+	}
+	if gitPull != nil {
+		if wpr.Base == "" {
+			wpr.Base = gitPull.Base
+		}
+		if wpr.MergeCommit == "" {
+			wpr.MergeCommit = gitPull.Merge
+		}
+		wpr.BaseChanges = slices.Clone(gitPull.BaseChanges)
+	}
+
+	// Heads: from gitPull (with interned PathSet and base-index Verdicts), augmented with timeline
+	// commits/force-pushes and pull.HeadSHA.
+	headSeen := make(map[string]int)
+	if gitPull != nil {
+		for _, gh := range gitPull.Heads {
+			pathSet := -1
+			if gh.Read() {
+				pathSet = intern.Intern(gh.Paths)
+			}
+			var verdicts []window.HeadVerdict
+			for _, v := range gh.Verdicts {
+				baseIdx, ok := baseIndexBySHA[v.Base]
+				if !ok {
+					continue
+				}
+				verdicts = append(verdicts, window.HeadVerdict{
+					Base:      baseIdx,
+					Conflict:  v.Conflict,
+					PathCount: v.PathCount,
+				})
+			}
+			headSeen[gh.SHA] = len(wpr.Heads)
+			wpr.Heads = append(wpr.Heads, window.PRHead{
+				SHA:       gh.SHA,
+				At:        gh.At.UTC(),
+				From:      gh.From,
+				Tip:       gh.Tip,
+				MergeBase: gh.MergeBase,
+				PathSet:   pathSet,
+				Verdicts:  verdicts,
+			})
+		}
+	}
+	for _, ev := range timeline {
+		switch ev.Kind {
+		case EventCommitted, EventForcePushed:
+			if ev.Commit == "" {
+				continue
+			}
+			if _, ok := headSeen[ev.Commit]; !ok {
+				from := GitHeadCommit
+				if ev.Kind == EventForcePushed {
+					from = GitHeadForcePush
+				}
+				headSeen[ev.Commit] = len(wpr.Heads)
+				wpr.Heads = append(wpr.Heads, window.PRHead{
+					SHA:     ev.Commit,
+					At:      ev.At.UTC(),
+					From:    from,
+					PathSet: -1,
+				})
+			}
+		case EventReviewed:
+			wpr.Reviews = append(wpr.Reviews, window.Review{
+				ID:    ev.ID,
+				At:    ev.At.UTC(),
+				Actor: ev.Actor,
+				Head:  ev.Commit,
+				State: ev.State,
+			})
+		case EventMerged:
+			if wpr.Merged.IsZero() {
+				wpr.Merged = ev.At.UTC()
+			}
+			if wpr.MergeCommit == "" && ev.Commit != "" {
+				wpr.MergeCommit = ev.Commit
+			}
+		case EventBaseChanged:
+			if !slices.ContainsFunc(wpr.BaseChanges, ev.At.Equal) {
+				wpr.BaseChanges = append(wpr.BaseChanges, ev.At.UTC())
+			}
+		}
+	}
+	if pull.HeadSHA != "" {
+		if _, ok := headSeen[pull.HeadSHA]; !ok {
+			headSeen[pull.HeadSHA] = len(wpr.Heads)
+			wpr.Heads = append(wpr.Heads, window.PRHead{
+				SHA:     pull.HeadSHA,
+				At:      pull.Created.UTC(),
+				PathSet: -1,
+			})
+		}
+	}
+	slices.SortStableFunc(wpr.Heads, func(a, b window.PRHead) int {
+		return cmp.Or(a.At.Compare(b.At), strings.Compare(a.SHA, b.SHA))
+	})
+	slices.SortFunc(wpr.BaseChanges, time.Time.Compare)
+
+	// Checks from pull_request runs matching this PR number or any of its head SHAs.
+	for _, run := range prRuns {
+		matched := slices.Contains(run.PullRequests, num)
+		if !matched {
+			_, matched = headSeen[run.HeadSHA]
+		}
+		if matched {
+			wpr.Checks = append(wpr.Checks, toCheckRun(run))
+		}
+	}
+	slices.SortStableFunc(wpr.Checks, func(a, b window.CheckRun) int {
+		return cmp.Or(a.Created.Compare(b.Created), cmp.Compare(a.ID, b.ID))
+	})
+
+	// Queue stays from timeline added_to_merge_queue / removed_from_merge_queue events.
+	wpr.QueueStays = buildQueueStays(repoName, lowerRepo, num, wpr.MergeCommit, timeline, mgRuns, removalReasons, valReasons)
+	return wpr
+}
+
+func buildQueueStays(
+	repoName, lowerRepo string,
+	pr int,
+	prMergeCommit string,
+	timeline []TimelineEvent,
+	mgRuns []Run,
+	removalReasons []RemovalReasonEntry,
+	valReasons *[]window.ValidationRemovalReason,
+) []window.QueueStay {
+	var stays []window.QueueStay
+	var open *window.QueueStay
+	for _, ev := range timeline {
+		switch ev.Kind {
+		case EventAddedToQueue:
+			stays = append(stays, window.QueueStay{Entered: ev.At.UTC()})
+			open = &stays[len(stays)-1]
+		case EventRemovedFromQueue:
+			if open == nil {
+				stays = append(stays, window.QueueStay{})
+				open = &stays[len(stays)-1]
+			}
+			classifier := ClassifyRemoval(pr, ev, timeline, mgRuns, "")
+			ghReason := matchRemovalReason(removalReasons, lowerRepo, pr, ev.ID, ev.At)
+
+			open.Exited = ev.At.UTC()
+			open.EventID = ev.ID
+			if ghReason != "" {
+				ghCause := ClassifyRemoval(pr, ev, timeline, mgRuns, ghReason)
+				open.ExitCause = string(ghCause.Class)
+				open.ExitCauseSource = "github"
+				open.GitHubReason = ghReason
+				*valReasons = append(*valReasons, window.ValidationRemovalReason{
+					Repo:            repoName,
+					PR:              pr,
+					EventID:         ev.ID,
+					At:              ev.At.UTC(),
+					GitHubReason:    ghReason,
+					GitHubClass:     string(ghCause.Class),
+					ClassifierClass: string(classifier.Class),
+				})
+			} else {
+				open.ExitCause = string(classifier.Class)
+				open.ExitCauseSource = "classifier"
+			}
+			if open.ExitCause == string(RemovalMerged) {
+				open.Merged = true
+				open.MergeCommit = mergeCommitNear(timeline, ev.At, prMergeCommit)
+			}
+			open = nil
+		}
+	}
+	return stays
+}
+
+func matchRemovalReason(entries []RemovalReasonEntry, lowerRepo string, pr int, eventID int64, at time.Time) string {
+	for _, e := range entries {
+		if strings.ToLower(e.Repo) != lowerRepo || e.PR != pr {
+			continue
+		}
+		if e.EventID != 0 && eventID != 0 {
+			if e.EventID == eventID {
+				return e.Reason
+			}
+			continue
+		}
+		if !e.At.IsZero() && e.At.Sub(at).Abs() <= time.Second {
+			return e.Reason
+		}
+	}
+	return ""
+}
+
+func mergeCommitNear(timeline []TimelineEvent, at time.Time, fallback string) string {
+	for _, ev := range timeline {
+		if ev.Kind == EventMerged && ev.At.Sub(at).Abs() <= mergeAtRemoval && ev.Commit != "" {
+			return ev.Commit
+		}
+	}
+	return fallback
+}
+
+func buildSignals(
+	recorded map[string][]window.Span,
+	provider []ProviderMinute,
+	killMatch KillMatch,
+	asks []window.SignalAsk,
+	hasLauncher bool,
+) window.SignalSeries {
+	s := window.SignalSeries{
+		Recorded: recorded,
+		Asks:     asks,
+	}
+	for _, m := range provider {
+		s.Provider = append(s.Provider, window.ProviderMinute{
+			Minute:      m.Minute.UTC(),
+			Uncached:    m.Uncached,
+			Limit:       m.Limit,
+			LimitSource: m.LimitSource,
+			LimitScope:  m.LimitScope,
+			Own:         m.Own,
+			Provider:    m.Provider,
+		})
+	}
+	for _, k := range killMatch.Both {
+		s.Kills = append(s.Kills, window.GuardKill{At: k.At, Pod: k.Pod, Role: k.Role, PID: k.PID, Source: "both"})
+	}
+	for _, k := range killMatch.LauncherOnly {
+		s.Kills = append(s.Kills, window.GuardKill{At: k.At, Pod: k.Pod, Role: k.Role, PID: k.PID, Source: "launcher"})
+	}
+	for _, k := range killMatch.DaemonOnly {
+		s.Kills = append(s.Kills, window.GuardKill{At: k.At, Pod: k.Pod, Role: k.Role, PID: k.PID, Source: "daemon"})
+	}
+	slices.SortStableFunc(s.Kills, func(a, b window.GuardKill) int { return a.At.Compare(b.At) })
+	if hasLauncher || len(s.Kills) > 0 {
+		s.KillMatch = &window.KillMatchSummary{
+			Both:         len(killMatch.Both),
+			LauncherOnly: len(killMatch.LauncherOnly),
+			DaemonOnly:   len(killMatch.DaemonOnly),
+		}
+	}
+	return s
+}

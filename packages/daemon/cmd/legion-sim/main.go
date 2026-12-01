@@ -1,8 +1,8 @@
 // Command legion-sim simulates a recorded window of a Legion project's work under admission,
 // merge and priority rules picked by name (internal/sim): a dev tool of its own, which the legion
-// CLI neither holds nor imports, with all of its state in memory. Its one command is `rules`,
-// which lists the rules a caller can pick.
-//
+// CLI neither holds nor imports, with all of its state in memory. Its commands include `rules`,
+// which lists the rules a caller can pick, and `build`, which turns a raw directory into a
+// compressed format-1 window file.
 // Its command line keeps the rules cmd/legion's does, which packages/envoy/clitest checks: help
 // on every command, a usage error that names the word it refuses and exits 2, flags read after a
 // positional, and completion for each shell. The helpers below that keep them follow cmd/legion's
@@ -16,9 +16,10 @@ import (
 	"os"
 	"strings"
 
-	"github.com/spf13/cobra"
-
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+	"github.com/spf13/cobra"
 )
 
 func main() {
@@ -57,8 +58,8 @@ func newRoot(stdout, stderr io.Writer, rules *sim.Registry) *cobra.Command {
 		SilenceErrors: true,
 	},
 		newRulesCommand(stdout, rules),
+		newBuildCommand(stdout),
 	)
-	root.SetOut(stdout)
 	root.SetErr(stderr)
 	// cobra's completion command runs nothing of its own, so a word naming none of its shells
 	// would print its help and exit 0: it is a group like every other. Each shell's own NoArgs
@@ -105,6 +106,42 @@ func newRulesCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// newBuildCommand is `legion-sim build --raw <dir> [--removal-reasons <file>] --out <file>`: it
+// reads a raw window directory into a format-1 gzip-compressed window file and prints its sha256
+// and size in bytes.
+func newBuildCommand(stdout io.Writer) *cobra.Command {
+	var rawDir, removalReasons, outPath string
+	cmd := &cobra.Command{
+		Use:   "build",
+		Short: "build a compressed window input file from a raw directory",
+		Long: "Read a raw window directory, verify its manifest and build a single gzip-compressed\n" +
+			"format-1 window file, printing its sha256 digest and size in bytes.",
+		Args: noArguments,
+		RunE: func(*cobra.Command, []string) error {
+			if rawDir == "" {
+				return usageError{errors.New("--raw is required")}
+			}
+			if outPath == "" {
+				return usageError{errors.New("--out is required")}
+			}
+			w, err := raw.Build(rawDir, raw.BuildOptions{RemovalReasonsPath: removalReasons})
+			if err != nil {
+				return err
+			}
+			sum, size, err := window.Write(outPath, w)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "sha256: %s\nsize: %d\n", sum, size)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&rawDir, "raw", "", "path to the raw window directory")
+	cmd.Flags().StringVar(&removalReasons, "removal-reasons", "", "optional JSON file of GraphQL merge queue removal reasons")
+	cmd.Flags().StringVar(&outPath, "out", "", "path to write the gzip-compressed window file")
+	return cmd
 }
 
 // newHelpCommand is `legion-sim help [command]`, cobra's own but for a topic it cannot find:

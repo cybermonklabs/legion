@@ -1,0 +1,128 @@
+package raw
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// RawFormat is the version of the raw window directory layout (raw.json's "format").
+const RawFormat = 1
+
+// Raw directory layout (written by step 10's collector and read by Build):
+//
+//	<raw>/
+//	  raw.json                                 manifest and config (RawManifest), including sha256 of every raw file below
+//	  log.jsonl                                daemon structured log lines, one JSON object per line (ParseLogLine)
+//	  launcher/log.jsonl                       (optional) issue pod launcher lines, one per line (ParseLauncherEntry)
+//	  events/<KEY>.jsonl                       each issue's Dispatch events, oldest first, one per line (ParseDispatchEvent)
+//	  settings/events.jsonl                    (optional) project settings events from Dispatch (ParseSettingsEvent)
+//	  pulls/<owner>__<repo>/<number>.json      (optional) GitHub REST pull request object (ParsePullRequest)
+//	  timelines/<owner>__<repo>/<number>.jsonl (optional) GitHub REST timeline pages, one JSON array page per line (ParseTimeline)
+//	  runs/<owner>__<repo>/merge_group.jsonl   (optional) GitHub Actions merge_group run pages, one page per line (ParseRuns)
+//	  runs/<owner>__<repo>/pull_request.jsonl  (optional) GitHub Actions pull_request run pages, one page per line (ParseRuns)
+//	  rulesets/<owner>__<repo>/<base>.json     (optional) branch rules, ruleset and history/refusal reads (RawRuleset)
+//	  merges/<owner>__<repo>.jsonl             (optional) base branch first-parent commits with merge times (RawMerge)
+//	  git/<owner>__<repo>.jsonl                (optional) git head-against-base verdicts in ParseGitLine format
+//	  git-pairs/<owner>__<repo>.jsonl          (optional) git head-against-head pair verdicts (ParsePairLine)
+//	  signals/provider.jsonl                   (optional) model provider minutes, one per line (ParseProviderMinute)
+const (
+	RawManifestFile = "raw.json"
+	RawLogFile      = "log.jsonl"
+	RawLauncherFile = "launcher/log.jsonl"
+	RawEventsDir    = "events"
+	RawSettingsFile = "settings/events.jsonl"
+	RawPullsDir     = "pulls"
+	RawTimelinesDir = "timelines"
+	RawRunsDir      = "runs"
+	RawRulesetsDir  = "rulesets"
+	RawMergesDir    = "merges"
+	RawGitDir       = "git"
+	RawGitPairsDir  = "git-pairs"
+	RawProviderFile = "signals/provider.jsonl"
+)
+
+// RawManifest is the top-level configuration and file integrity manifest stored in <raw>/raw.json.
+type RawManifest struct {
+	Format           int                      `json:"format"`
+	Project          string                   `json:"project"`
+	From             time.Time                `json:"from"`
+	To               time.Time                `json:"to"`
+	Before           window.Duration          `json:"before,omitempty"`
+	After            window.Duration          `json:"after,omitempty"`
+	Parts            []RawPart                `json:"parts"`
+	Caps             []window.CapAt           `json:"caps,omitempty"`
+	P0Bounds         []window.BoundAt         `json:"p0Bounds,omitempty"`
+	TickInterval     window.Duration          `json:"tickInterval"`
+	GateSteps        []string                 `json:"gateSteps,omitempty"`
+	DefaultAssignee  string                   `json:"defaultAssignee,omitempty"`
+	Collector        string                   `json:"collector,omitempty"`
+	Lines            []string                 `json:"lines,omitempty"`
+	Signals          map[string][]window.Span `json:"signals,omitempty"`
+	MissingAncestors []string                 `json:"missingAncestors,omitempty"`
+	// Files maps every raw input file's slash-separated path relative to the raw directory to its
+	// lower-case hex sha256 digest.
+	Files map[string]string `json:"files"`
+}
+
+// RawPart names one release part configured by the caller or collector.
+// Start is the earliest time for the part; Build aligns the part's actual From to the first
+// `legion daemon started` boot line at or after Start within the window's reach.
+type RawPart struct {
+	Start   time.Time `json:"start"`
+	Release string    `json:"release"`
+	Commit  string    `json:"commit"`
+	Rule    string    `json:"rule"`
+}
+
+// RawMerge is one line of merges/<owner>__<repo>.jsonl: a first-parent commit of a base branch
+// with GitHub's merge time (when Event is true) or committer time (when Event is false).
+type RawMerge struct {
+	SHA       string    `json:"sha"`
+	At        time.Time `json:"at"`
+	Committed time.Time `json:"committed,omitzero"`
+	Branch    string    `json:"branch"`
+	PR        int       `json:"pr,omitempty"`
+	Event     bool      `json:"event,omitempty"`
+}
+
+// RawRuleset is the JSON object stored in rulesets/<owner>__<repo>/<base>.json holding the raw
+// GitHub REST responses read for one base branch's merge queue settings.
+type RawRuleset struct {
+	ReadAt          time.Time         `json:"readAt"`
+	BranchRules     json.RawMessage   `json:"branchRules"`
+	Ruleset         json.RawMessage   `json:"ruleset,omitempty"`
+	HistoryVersions []json.RawMessage `json:"historyVersions,omitempty"`
+	HistoryRefusal  string            `json:"historyRefusal,omitempty"`
+}
+
+// PairLineKind values for git-pairs/<owner>__<repo>.jsonl.
+const (
+	GitPairKind        = "pair"
+	GitPairMissingKind = "missing"
+	GitPairBoundReason = "pair-bound"
+)
+
+// PairVerdictLine is one parsed line of git-pairs/<owner>__<repo>.jsonl.
+type PairVerdictLine struct {
+	Kind      string `json:"kind"`
+	PR1       int    `json:"pr1"`
+	Head1     string `json:"head1"`
+	PR2       int    `json:"pr2"`
+	Head2     string `json:"head2"`
+	Conflict  bool   `json:"conflict,omitempty"`
+	PathCount int    `json:"pathCount,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// RemovalReasonEntry is one entry of the JSON file passed to --removal-reasons (read once outside
+// collection with GitHub GraphQL).
+type RemovalReasonEntry struct {
+	Repo    string    `json:"repo"`
+	PR      int       `json:"pr"`
+	EventID int64     `json:"eventId,omitempty"`
+	At      time.Time `json:"at,omitzero"`
+	Reason  string    `json:"reason"`
+}

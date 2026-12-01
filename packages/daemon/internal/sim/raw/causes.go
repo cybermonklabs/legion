@@ -1,0 +1,170 @@
+package raw
+
+import "slices"
+
+// Send-back cause vocabulary, shared between the reader and the simulator's measures.
+const (
+	CauseReviewChanges       = "review_changes"
+	CauseSendBack            = "send_back"
+	CauseConflict            = "conflict"
+	CauseRedChecksOrConflict = "red_checks_or_conflict"
+	CauseTestFailed          = "test_failed"
+	CauseQueueDrop           = "queue_drop"
+	CauseOtherBackward       = "other_backward"
+)
+
+// Workflow phases as written in daemon log lines.
+const (
+	PhaseAdmitted       Phase = "admitted"
+	PhaseAwaitingPerson Phase = "awaiting_person"
+	PhasePlanning       Phase = "planning"
+	PhaseImplementing   Phase = "implementing"
+	PhaseTesting        Phase = "testing"
+	PhaseReviewing      Phase = "reviewing"
+	PhaseAccepting      Phase = "accepting"
+	PhaseRetro          Phase = "retro"
+	PhaseMerging        Phase = "merging"
+	PhaseAwaitingMerge  Phase = "awaiting_merge"
+	PhaseDone           Phase = "done"
+	PhaseHeld           Phase = "held"
+)
+
+// Workflow triggers as written in daemon log lines.
+const (
+	TriggerGateOpened          Trigger = "gate_opened"
+	TriggerPlannerCompleted    Trigger = "planner_completed"
+	TriggerImplementationReady Trigger = "implementation_ready"
+	TriggerTesterPassed        Trigger = "tester_passed"
+	TriggerTesterFailed        Trigger = "tester_failed"
+	TriggerReviewApproved      Trigger = "review_approved"
+	TriggerReviewRejected      Trigger = "review_rejected"
+	TriggerRetroCompleted      Trigger = "retro_completed"
+	TriggerSignOff             Trigger = "sign_off"
+	TriggerPullRequestMerged   Trigger = "pull_request_merged"
+	TriggerBackward            Trigger = "backward"
+	TriggerConflict            Trigger = "conflict"
+	TriggerChecksRed           Trigger = "checks_red"
+	TriggerReady               Trigger = "ready"
+)
+
+// phaseOrder is the forward line of the seven working phases, matching internal/phase.Order.
+var phaseOrder = []Phase{
+	PhasePlanning,
+	PhaseImplementing,
+	PhaseTesting,
+	PhaseReviewing,
+	PhaseAccepting,
+	PhaseRetro,
+	PhaseMerging,
+}
+
+func foldPhase(p Phase) Phase {
+	if p == PhaseAwaitingMerge {
+		return PhaseMerging
+	}
+	return p
+}
+
+func movesBack(from, to Phase) bool {
+	toIdx := slices.Index(phaseOrder, to)
+	return toIdx >= 0 && toIdx < slices.Index(phaseOrder, from)
+}
+
+func pastImplementing(p Phase) bool {
+	return slices.Index(phaseOrder, p) > slices.Index(phaseOrder, PhaseImplementing)
+}
+
+func beforeReview(p Phase) bool {
+	return p == PhaseAdmitted || p == PhasePlanning || p == PhaseImplementing || p == PhaseTesting || p == PhaseReviewing
+}
+
+func measuredPhase(p Phase) bool {
+	return beforeReview(p) || p == PhaseAwaitingChildren
+}
+
+func phaseRole(p Phase) Role {
+	switch p {
+	case PhaseAdmitted, PhaseAccepting:
+		return "architect"
+	case PhasePlanning:
+		return "planner"
+	case PhaseImplementing:
+		return "implementer"
+	case PhaseTesting:
+		return "tester"
+	case PhaseReviewing:
+		return "reviewer"
+	case PhaseRetro:
+		return "retro"
+	case PhaseMerging:
+		return "merger"
+	default:
+		return ""
+	}
+}
+
+func workerPhase(p Phase) bool {
+	role := phaseRole(p)
+	return role != "" && role != "architect"
+}
+
+func outOfWorkflow(status string) bool {
+	switch status {
+	case "triage", "backlog", "icebox", "done":
+		return true
+	}
+	return false
+}
+
+func hasLegionLabel(labels []string) bool {
+	return slices.Contains(labels, "legion")
+}
+
+// causeOf classifies a backward phase move from its trigger, source phase and whether a merge
+// queue drop occurred during that visit to merging.
+func causeOf(trigger Trigger, from, to Phase, drop string) (string, bool) {
+	if !movesBack(from, to) {
+		return "", false
+	}
+	switch trigger {
+	case TriggerReviewRejected:
+		return CauseReviewChanges, true
+	case TriggerTesterFailed:
+		return CauseTestFailed, true
+	case TriggerConflict:
+		return CauseConflict, true
+	case TriggerChecksRed:
+		return CauseRedChecksOrConflict, true
+	case TriggerBackward:
+		switch from {
+		case PhaseMerging:
+			if drop != "" {
+				return CauseQueueDrop, true
+			}
+			return CauseSendBack, true
+		case PhaseAccepting, PhaseRetro:
+			return CauseSendBack, true
+		case PhasePlanning, PhaseImplementing, PhaseTesting, PhaseReviewing:
+			return CauseOtherBackward, true
+		}
+	}
+	return "", false
+}
+
+// isPassMove reports whether trigger is a move made by the admission pass itself rather than a
+// worker completing its segment.
+func isPassMove(trigger Trigger) bool {
+	return trigger == TriggerGateOpened || trigger == TriggerChildrenOpen || trigger == TriggerChildrenDone
+}
+
+// isKnownTrigger reports whether trigger is a known workflow trigger.
+func isKnownTrigger(trigger Trigger) bool {
+	switch trigger {
+	case TriggerGateOpened, TriggerPlannerCompleted, TriggerImplementationReady,
+		TriggerTesterPassed, TriggerTesterFailed, TriggerReviewApproved, TriggerReviewRejected,
+		TriggerRetroCompleted, TriggerSignOff, TriggerPullRequestMerged, TriggerBackward,
+		TriggerConflict, TriggerChecksRed, TriggerReady, TriggerChildrenOpen, TriggerChildrenDone:
+		return true
+	}
+	return false
+}
