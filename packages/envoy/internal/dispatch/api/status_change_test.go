@@ -2052,7 +2052,8 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 // setRequestKeyLeaseAge at age 0), so the product's written lease is checked and its lease length
 // decides whether the repeat finds the run in flight. The renewal is pastTheRun
 // (requestKeyRenewal), so no renewal moves a lease the test renewed or lapsed; a drained repeat's
-// body is read for pastTheRun (drainReadLimit), so a body sent late is read and judged rather than
+// body is read under a deadline past the run, its drain's clock (Deps.BodyDrainClock) a fake that
+// stands pastTheRun ahead of the wall clock, so a body sent late is read and judged rather than
 // cut off (body_drain_test.go's rows hold the drain to production's bound). The server runs on
 // clock, a fake that only the row which moves a run to its bound (keyedHandlerLimit) moves: no
 // other row waits on a timer of the server's clock. sweeps records each ask sweep of a closed
@@ -2067,9 +2068,10 @@ type repeatRig struct {
 func newRepeatRig(t *testing.T) repeatRig {
 	t.Helper()
 	fake := clocktest.New(time.Now())
-	rig := newStatusChangeRigWith(t, testServerOptions{parentStatusRule: true, clock: fake})
+	rig := newStatusChangeRigWith(t, testServerOptions{
+		parentStatusRule: true, clock: fake, bodyDrainClock: clocktest.New(time.Now().Add(pastTheRun)),
+	})
 	rig.served.requestKeyRenewal = pastTheRun
-	rig.served.drainReadLimit = pastTheRun
 	sweeps := &sweptAsks{API: rig.served.deps.Docs, swept: map[string][][]string{}}
 	rig.served.deps.Docs = sweeps
 	return repeatRig{statusChangeRig: rig, sweeps: sweeps, clock: fake}

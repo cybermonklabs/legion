@@ -96,6 +96,7 @@ func TestARequestIsAnsweredByTheStreamsAcknowledgementAlone(t *testing.T) {
 // row waits for it through the shared wait, so how long after the deadline the answer comes is the
 // machine's load and no verdict of the row's.
 func TestARequestNobodyAnswersIsNotAcknowledgedWithinItsTimeout(t *testing.T) {
+	t.Parallel()
 	const timeout = 300 * time.Millisecond
 	armed := make(chan time.Time, 1)
 	_, _, client := requestClient(t, bus.WithRequestExpiry(func(deadline time.Time) (<-chan time.Time, func()) {
@@ -281,6 +282,7 @@ func TestARequestToASubjectNATSRefusesIsRefusedAtOnce(t *testing.T) {
 // can answer it: a request that waited for its timeout instead would wait until the shared wait
 // gives up, which fails the row naming the answer it waited for.
 func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
+	t.Parallel()
 	const (
 		limit = 16 << 10
 		// timeout is the outbox's own wait for a role forward's answer (roleForwardAckTimeout).
@@ -339,6 +341,7 @@ func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 // flush, ErrUnavailable when the flush runs out of time on a connection that stays connected (a
 // silent server), and ErrUnavailable once the connection is lost.
 func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
+	t.Parallel()
 	server, _, client := requestClient(t)
 	window := client.WindowUntil(nil)
 
@@ -383,6 +386,7 @@ func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 // the deadline. The stream holds nothing it sent once the client is connected again. A window
 // pinned to a live connection answers a send past its deadline the same way, at once.
 func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
+	t.Parallel()
 	windows := clocktest.New(time.Now())
 	server, _, client := requestClient(t, bus.WithWindowClock(windows))
 	subject := contracts.LegacyAgentSubject("ses_window_deadline")
