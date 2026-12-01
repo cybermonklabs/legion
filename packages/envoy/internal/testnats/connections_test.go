@@ -23,7 +23,7 @@ func TestConnectionsNamesEachConnectionTheServerTookOnce(t *testing.T) {
 	server, uri := Start(t)
 	const clients, closed = 5, 3
 	for i := range clients {
-		conn, err := ConnectSeed(t, uri, "", natsgo.Name(fmt.Sprintf("client-%d", i)), SingleConnectTimeout(t))
+		conn, err := ConnectSeed(t, uri, "", natsgo.Name(fmt.Sprintf("client-%d", i)))
 		if err != nil {
 			t.Fatalf("connect client-%d: %v", i, err)
 		}

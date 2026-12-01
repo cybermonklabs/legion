@@ -62,7 +62,7 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 
 	for i, url := range cluster.URLs() {
 		before := requests.Load()
-		unknown, err := testnats.ConnectSeed(t, url, "", testnats.SingleConnectTimeout(t))
+		unknown, err := testnats.ConnectSeed(t, url, "")
 		if err == nil {
 			unknown.Close()
 		}
