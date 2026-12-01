@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -17,22 +16,26 @@ import (
 // answers, recording where the consumer stopped, and the registration that follows makes the
 // consumer again from that resume point (sessionDelivery.deleteAfterAnswer).
 //
-// The "exactly once" is watched for longer than the session consumer's ack wait
-// (bus.SessionConsumerAckWait), which is how long the server waits for a pulled message's
-// acknowledgement before it delivers that message again: a relay that handed the frame over
-// without acknowledging it would show up as a second copy inside that window and nowhere else.
-// The whole test therefore takes a little over 70 seconds, nearly all of it that watch; it needs
-// a -timeout past that.
+// The "exactly once" is read from the server rather than waited out: a relay that handed the frame
+// over without acknowledging it would leave the message pending on the consumer, and the server
+// would deliver it again once the consumer's ack wait (bus.SessionConsumerAckWait, a minute) ran
+// out. So the test waits for the consumer to hold nothing pending with the resumed message acked:
+// the server delivers again only a message it holds pending, so an acknowledged one never comes
+// back. A later marker on the session's agent subject must be the next frame, with no duplicate
+// of the resumed message before it.
 func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
+	t.Parallel()
 	rig := newRelayRig(t)
-	clock := time.Now()
-	known := openKnownSessionsOn(t, rig.harness.client.Conn, func() time.Time { return clock })
+	// The store's own goroutines read its clock too (knownSessionRig's clock says which), so the
+	// test moves it under listenerClock's lock.
+	clock := &listenerClock{now: time.Now()}
+	known := openKnownSessionsOn(t, rig.harness.client.Conn, clock.Now)
 	rig.deps.known = known
 	const sessionID = "ses_stop_and_resume"
 	started := time.Now()
 
 	first := startSessionStandIn(t, rig.url, sessionID, answerDone)
-	rig.register(t, sessionID, map[string]any{"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}})
+	rig.register(t, sessionID, deliveryModes(map[string]any{"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}}))
 
 	connected := sendThroughRoutes(t, rig.mux, sessionID, map[string]any{"message": "while you are here"})
 	if connected.status != http.StatusOK || connected.State != sessionStateConnected || connected.RecipientState != string(session.Live) {
@@ -42,9 +45,9 @@ func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 	if probed := first.probed.Load(); probed != 1 {
 		t.Fatalf("the plugin was probed %d times, want once", probed)
 	}
-	// The message sent while it was there is relayed and answered now, so the one collected
+	// The message sent while it was there is relayed and answered now, so the one received
 	// after the resume below can only be the message stored while it was stopped.
-	frames := first.collect(t, 1, 10*time.Second)
+	frames := first.receive(t, 1)
 	if frames[0].item.EventID != connected.EventID {
 		t.Fatalf("the connected session took %s, want the message just sent, %s",
 			frames[0].item.EventID, connected.EventID)
@@ -56,7 +59,7 @@ func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 
 	// The session shuts down cleanly: its plugin deregisters and its process, and with it the
 	// connection holding its relay subject, goes away.
-	clock = clock.Add(time.Minute)
+	clock.Advance(time.Minute)
 	stopSession(t, rig.mux, sessionID, "")
 	first.close()
 	if _, err := rig.harness.sessions.Get(sessionID); err == nil {
@@ -83,15 +86,15 @@ func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 	// it what it never acknowledged.
 	second := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.register(t, sessionID, map[string]any{"delivery": map[string]any{"consumer": true, "epoch": "epoch-2"}})
-	resumed := second.collect(t, 1, 30*time.Second)
+	resumed := second.receive(t, 1)
 	if resumed[0].item.EventID != stopped.EventID {
 		t.Fatalf("the resumed session took %s, want the message stored while it was stopped, %s",
 			resumed[0].item.EventID, stopped.EventID)
 	}
 
-	// Longer than the ack wait, so a frame the relay never acknowledged would be redelivered
-	// inside this window.
-	second.none(t, bus.SessionConsumerAckWait+10*time.Second)
-	t.Logf("the stop-and-resume test took %s, of which %s was the watch for a second copy",
-		time.Since(started).Round(time.Second), bus.SessionConsumerAckWait+10*time.Second)
+	rig.noneThroughMarker(t, second, sessionID)
+	// A copy the server would send again after its ack wait is one it still holds pending; this one
+	// is acknowledged.
+	awaitAcked(t, rig.consumers, sessionID, resumed[0].seq)
+	t.Logf("the stop-and-resume test took %s", time.Since(started).Round(time.Second))
 }

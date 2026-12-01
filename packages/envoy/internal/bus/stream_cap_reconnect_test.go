@@ -10,6 +10,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 // A connection that is reconnecting reports no server version ((*nats.Conn).ConnectedServerVersion
@@ -27,13 +29,15 @@ import (
 // serverDefaultsAnUnsetCap of what the reconnecting connection reports is false, the older
 // server's answer, on a server that caps such a stream.
 func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.T) {
+	t.Parallel()
 	server, uri := testnats.Start(t)
 	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -60,13 +64,8 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 	go func() { ensured <- client.ensureStreamOn(context.Background(), conn) }()
 	time.Sleep(300 * time.Millisecond)
 	server.Start(t)
-	select {
-	case err := <-ensured:
-		if err == nil || !strings.Contains(err.Error(), "not connected") {
-			t.Fatalf("the ensure hook on a reconnecting connection answered %v, want an error that the connection is not connected: it decided on, or waited for, a version the connection had not reported", err)
-		}
-	case <-time.After(60 * time.Second):
-		t.Fatal("the ensure hook across a reconnect did not return within 60s")
+	if err := testwait.Receive(t, "the ensure hook across a reconnect to return", ensured); err == nil || !strings.Contains(err.Error(), "not connected") {
+		t.Fatalf("the ensure hook on a reconnecting connection answered %v, want an error that the connection is not connected: it decided on, or waited for, a version the connection had not reported", err)
 	}
 	waitConnected(t, conn)
 	info, err := js.StreamInfo(Stream)
@@ -94,23 +93,15 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 // ensure's read of the server version is a flap: an ensure that waited for a version on that
 // goroutine held the second disconnect's callback through the whole second outage. The run of the
 // hooks is off that goroutine (onReconnect) and the ensure looks once, so the second disconnect
-// hook runs at once. The flap is made exact through the version read (connectedVersion): its first
-// call after the reconnect stops the server and waits until the connection is down, then reads the
-// version as the client does, so the read sees the second outage every time.
+// hook runs at once. The flap is made exact through the client's version read
+// (withConnectedVersion): its first call after the reconnect stops the server and waits until the
+// connection is down, then reads the version as the client does, so the read sees the second outage
+// every time.
 func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 	server, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	disconnects := make(chan time.Time, 8)
-	client.AddDisconnectHook(func() { disconnects <- time.Now() })
-
 	var armed atomic.Bool
 	secondOutage := make(chan time.Time, 1)
-	read := connectedVersion
-	connectedVersion = func(ctx context.Context, conn *nats.Conn) (string, error) {
+	read := func(ctx context.Context, conn *nats.Conn) (string, error) {
 		if armed.CompareAndSwap(true, false) {
 			server.Stop(t)
 			for conn.IsConnected() {
@@ -118,53 +109,39 @@ func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 			}
 			secondOutage <- time.Now()
 		}
-		return read(ctx, conn)
+		return natsversion.ConnectedVersion(ctx, conn)
 	}
-	t.Cleanup(func() { connectedVersion = read })
+	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()), withConnectedVersion(read))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	disconnects := make(chan time.Time, 8)
+	client.AddDisconnectHook(func() { disconnects <- time.Now() })
 
 	server.Stop(t)
-	select {
-	case <-disconnects:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first disconnect hook did not run within 10s of the server stopping")
-	}
+	testwait.Receive(t, "the first disconnect hook to run once the server stopped", disconnects)
 	armed.Store(true)
 	server.Start(t)
-	var down time.Time
-	select {
-	case down = <-secondOutage:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the reconnect's ensure did not read the server version within 30s of the restart")
-	}
-	select {
-	case ran := <-disconnects:
-		if late := ran.Sub(down); late > 2*time.Second {
-			t.Fatalf("the second disconnect hook ran %s after the second outage began, want at once: the ensure hook held nats.go's callback goroutine", late)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the second disconnect hook did not run within 10s of the second outage: the ensure hook held nats.go's callback goroutine waiting for a server version")
+	down := testwait.Receive(t, "the reconnect's ensure to read the server version", secondOutage)
+	if late := testwait.Receive(t, "the second disconnect hook to run", disconnects).Sub(down); late > 2*time.Second {
+		t.Fatalf("the second disconnect hook ran %s after the second outage began, want at once: the ensure hook held nats.go's callback goroutine", late)
 	}
 	server.Start(t)
 }
 
 func waitNotConnected(t *testing.T, conn *nats.Conn) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for conn.IsConnected() {
-		if time.Now().After(deadline) {
-			t.Fatal("the connection still reports connected 5s after its server stopped")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "the connection to report not connected after its server stopped", func() (bool, bool) {
+		connected := conn.IsConnected()
+		return connected, !connected
+	})
 }
 
 func waitConnected(t *testing.T, conn *nats.Conn) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for conn.Status() != nats.CONNECTED {
-		if time.Now().After(deadline) {
-			t.Fatalf("the connection is %v 30s after its server started, want connected", conn.Status())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "the connection to report connected after its server started", func() (nats.Status, bool) {
+		status := conn.Status()
+		return status, status == nats.CONNECTED
+	})
 }

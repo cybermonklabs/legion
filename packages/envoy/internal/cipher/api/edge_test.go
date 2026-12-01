@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
@@ -95,6 +96,24 @@ func (m *deviceMachine) edgeLogin(t *testing.T, loginHint string) (*oauth2.Devic
 	return m.authorize(signMachineLoginRequest(t, m.key, m.rig.EdgeURL, loginHint, "example-host-devbox", ""), m.thumbprint(t))
 }
 
+// TestTheEdgeAcceptsADispatchSignIn holds the edge's preflight to the new device scope. Removing
+// dispatch from that preflight makes the broker serve it on its own address only.
+func TestTheEdgeAcceptsADispatchSignIn(t *testing.T) {
+	t.Parallel()
+	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
+	m := newEdgeMachine(t, rig, throughBalancer{client: "203.0.113.201"})
+	m.config.Scopes = []string{oauthwire.ScopeDispatch}
+	request, err := record.Sign(m.key, rig.EdgeURL, []record.AuthorizationDetail{{
+		Type: "launcher_credential", Identifier: "example-host-devbox", Actions: []string{oauthwire.ScopePerson},
+	}}, "an edge Dispatch session", "ada@outside.example", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.authorize(request, m.thumbprint(t)); err != nil {
+		t.Fatalf("edge Dispatch sign-in: %v", err)
+	}
+}
+
 // edgeDeviceForm is a device authorization's form naming loginHint, signed by a key of its own
 // for audience.
 func edgeDeviceForm(t *testing.T, audience, loginHint string) url.Values {
@@ -154,6 +173,7 @@ func refusedWith(t *testing.T, what string, err error, status int, code string) 
 // The named reverts: key the edge on the last entry (clientAddress), and the second client is
 // refused; key it on the first, and the spoofed request is served.
 func TestTheEdgeKeysBucketsOnTheGoogleClientAddress(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	const client = "203.0.113.7"
 	burst := api.DefaultLauncherLimits.PerAddress.Burst
@@ -200,6 +220,7 @@ func TestTheEdgeKeysBucketsOnTheGoogleClientAddress(t *testing.T) {
 // The named revert: read the last line of several, and the client's own trailing line picks a
 // new bucket for each login, so all of them are served past the burst.
 func TestTheEdgeRefusesMoreThanOneForwardedForLine(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	burst := api.DefaultLauncherLimits.PerAddress.Burst
 	login := func(person string, lines ...string) answered {
@@ -256,6 +277,7 @@ func TestTheEdgeRefusesMoreThanOneForwardedForLine(t *testing.T) {
 // The named revert: read the last request value in the gate, and the first row is served and
 // opens a login awaiting the Workspace person.
 func TestTheEdgeGateReadsTheRequestObjectTheLoginIsMadeOf(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	header := map[string]string{"X-Forwarded-For": forwardedFor("", "203.0.113.90")}
 	workspace := "ada@" + ciphertest.SignInDomain
@@ -311,6 +333,7 @@ func TestTheEdgeGateReadsTheRequestObjectTheLoginIsMadeOf(t *testing.T) {
 // The named revert: build the edge's server on the launcher limiter of the broker's own address,
 // and the login on the broker's own address is refused 429.
 func TestAnEdgeFloodLeavesTheTailnetLoginBucket(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	const person = "flooded@outside.example"
 	// 127.0.0.1 is the address the broker's own address keys this test's requests on: the Rig
@@ -355,6 +378,7 @@ func TestAnEdgeFloodLeavesTheTailnetLoginBucket(t *testing.T) {
 // The named revert: take the Workspace check out of the edge's device gate, and every row is
 // served 200.
 func TestTheEdgeRefusesAWorkspaceLoginHint(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	const client = "203.0.113.20"
 	header := map[string]string{"X-Forwarded-For": forwardedFor("", client)}
@@ -417,6 +441,7 @@ func multipartForm(t *testing.T, form url.Values) (*bytes.Buffer, string) {
 // The named revert: take the grant check out of the edge's token gate, and the pod's trade mints a
 // token at the edge.
 func TestTheEdgeTokenRouteRefusesPodAndWorkflowTrades(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	exchange := func(subjectToken, subjectType string) url.Values {
 		return url.Values{
@@ -481,6 +506,7 @@ func TestTheEdgeTokenRouteRefusesPodAndWorkflowTrades(t *testing.T) {
 //
 // The named revert: answer the provider's own verification URL at the edge.
 func TestTheEdgeAnswersTheOutsideVerificationURI(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	da, err := newEdgeMachine(t, rig, throughBalancer{client: "203.0.113.40"}).edgeLogin(t, outsidePerson)
 	if err != nil {
@@ -498,9 +524,20 @@ func TestTheEdgeAnswersTheOutsideVerificationURI(t *testing.T) {
 // TestTheEdgeAnswersTheSameShapeForAKnownAndAnUnknownLoginHint: a device authorization at the edge
 // tells its caller nothing of whether the person it names is one the broker knows. A person whose
 // machine login the broker approved and who holds a launcher credential, and a person the broker
-// has never seen, are each answered 200 with the same members, the same page, the same lifetime
-// and polling interval, and a user code of the same shape.
+// has never seen, are each answered 200 with the same members, the same page and polling
+// interval, a user code of the same shape, and the same lifetime: each device code's stored
+// expiry is the rig's device lifetime from a moment of its own request, truncated to a second as
+// the provider truncates it (askedDeviceLogin.storedLifetime), and each expires_in is one of the
+// values correct for that request's own moments (askedDeviceLogin.lifetimeWindow). The known
+// person's device code takes more than a second longer to be written than the unknown person's
+// (holdDeviceCodeWrites), as a write to a busy database can, so the two answers may differ by the
+// second that write crossed, and each is still read off its own stored expiry and nothing else.
+//
+// The named reverts: compare the two answers' expires_in with each other, which fails whenever one
+// write crosses a second boundary and the other does not; and store and answer a shorter lifetime
+// for the known person than for the unknown one.
 func TestTheEdgeAnswersTheSameShapeForAKnownAndAnUnknownLoginHint(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	const known, unknown = "known@outside.example", "unknown@outside.example"
 	first, err := newEdgeMachine(t, rig, throughBalancer{client: "203.0.113.50"}).edgeLogin(t, known)
@@ -511,27 +548,184 @@ func TestTheEdgeAnswersTheSameShapeForAKnownAndAnUnknownLoginHint(t *testing.T) 
 		t.Fatal("the known person's first login minted no credential")
 	}
 	header := map[string]string{"X-Forwarded-For": forwardedFor("", "203.0.113.51")}
-	answers := map[string]map[string]any{}
+	answers := map[string]askedDeviceLogin{}
 	for _, person := range []string{known, unknown} {
-		status, body := postEdge(t, rig.EdgeURL, "/v1/oauth/device_authorization", edgeDeviceForm(t, rig.EdgeURL, person), header)
-		if status != http.StatusOK {
-			t.Fatalf("an edge login naming %s = %d %v, want 200", person, status, body)
+		var release func() int
+		if person == known {
+			release = holdDeviceCodeWrites(t, rig, 1100*time.Millisecond)
 		}
-		answers[person] = body
+		answers[person] = askDeviceAuthorization(t, rig, rig.EdgeURL, edgeDeviceForm(t, rig.EdgeURL, person), header)
+		if release != nil {
+			if held := release(); held != 1 {
+				t.Fatalf("the edge login naming %s held %d device code writes, want 1", person, held)
+			}
+		}
 	}
-	knownKeys, unknownKeys := slices.Sorted(maps.Keys(answers[known])), slices.Sorted(maps.Keys(answers[unknown]))
+	knownKeys, unknownKeys := slices.Sorted(maps.Keys(answers[known].answer)), slices.Sorted(maps.Keys(answers[unknown].answer))
 	if !slices.Equal(knownKeys, unknownKeys) {
 		t.Fatalf("the edge answers %s with %v and %s with %v, want the same members", known, knownKeys, unknown, unknownKeys)
 	}
-	for _, member := range []string{"verification_uri", "expires_in", "interval"} {
-		if answers[known][member] != answers[unknown][member] {
-			t.Errorf("%s is %v for %s and %v for %s, want the same", member, answers[known][member], known, answers[unknown][member], unknown)
+	for _, member := range []string{"verification_uri", "interval"} {
+		if answers[known].answer[member] != answers[unknown].answer[member] {
+			t.Errorf("%s is %v for %s and %v for %s, want the same", member, answers[known].answer[member], known, answers[unknown].answer[member], unknown)
 		}
 	}
 	for _, person := range []string{known, unknown} {
-		if code, _ := answers[person]["user_code"].(string); !userCodeShape.MatchString(code) {
+		asked := answers[person]
+		if code, _ := asked.answer["user_code"].(string); !userCodeShape.MatchString(code) {
 			t.Errorf("the user code for %s is %q, want one of the shape %s", person, code, userCodeShape)
 		}
+		if earliest, latest := asked.storedLifetime(ciphertest.DeviceLifetime); asked.stored.Before(earliest) || asked.stored.After(latest) {
+			t.Errorf("the device code for %s is stored to expire at %s, want from %s to %s: the device lifetime %s from the send, truncated to a second, to that lifetime from the answer",
+				person, asked.stored.UTC().Format(time.RFC3339Nano), earliest.UTC().Format(time.RFC3339Nano), latest.UTC().Format(time.RFC3339Nano), ciphertest.DeviceLifetime)
+		}
+		low, high := asked.lifetimeWindow()
+		t.Logf("%s: expires_in %v, correct from %d to %d", person, asked.answer["expires_in"], low, high)
+		if got := asked.expiresIn(t); got < low || got > high {
+			t.Errorf("expires_in is %d for %s, want from %d to %d: the whole seconds from the answer and from the send to its stored expiry %s",
+				got, person, low, high, asked.stored.UTC().Format(time.RFC3339Nano))
+		}
+	}
+}
+
+// TestADeviceAuthorizationsLifetimeEndsByItsStoredExpiry: no device authorization answers a
+// lifetime that, counted from the moment its caller sent the request, outlasts the device code the
+// broker stored for it: expires_in is at most the whole seconds from the send to the stored expiry,
+// at the edge and on the broker's own address. Twelve requests are asked, none of them held, so a
+// lifetime one second too long passes only if every one of them crossed a second boundary between
+// its send and its answer.
+//
+// The named reverts: answer the configured lifetime (900 seconds), and answer one second more than
+// the time left.
+func TestADeviceAuthorizationsLifetimeEndsByItsStoredExpiry(t *testing.T) {
+	t.Parallel()
+	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
+	var asked []askedDeviceLogin
+	for i := range 8 {
+		header := map[string]string{"X-Forwarded-For": forwardedFor("", fmt.Sprintf("203.0.113.%d", 70+i))}
+		asked = append(asked, askDeviceAuthorization(t, rig, rig.EdgeURL, edgeDeviceForm(t, rig.EdgeURL, outsidePerson), header))
+	}
+	for range 4 {
+		asked = append(asked, askDeviceAuthorization(t, rig, rig.URL, edgeDeviceForm(t, rig.URL, rig.Operator), nil))
+	}
+	for i, a := range asked {
+		if _, high := a.lifetimeWindow(); a.expiresIn(t) > high {
+			t.Errorf("device authorization %d at %s answered expires_in %d, which from its send at %s ends after its stored expiry %s: want at most %d",
+				i, a.base, a.expiresIn(t), a.sent.UTC().Format(time.RFC3339Nano), a.stored.UTC().Format(time.RFC3339Nano), high)
+		}
+	}
+}
+
+// askedDeviceLogin is one answered device authorization: its answer, the moments just before
+// the request was sent and just after its answer was read, and the expiry the provider stored for
+// the one device code it wrote.
+type askedDeviceLogin struct {
+	base           string
+	answer         map[string]any
+	sent, answered time.Time
+	stored         time.Time
+}
+
+// askDeviceAuthorization posts form to base's device authorization endpoint with headers, reading
+// the clock just before it sends and just after the answer is read, and reads the stored expiry of
+// the device code the request wrote. It fails t unless the answer is 200 and the request wrote
+// exactly one device code.
+func askDeviceAuthorization(t *testing.T, rig *ciphertest.Rig, base string, form url.Values, headers map[string]string) askedDeviceLogin {
+	t.Helper()
+	before := deviceCodeExpiries(t, rig)
+	sent := time.Now()
+	status, body := postEdge(t, base, "/v1/oauth/device_authorization", form, headers)
+	answered := time.Now()
+	if status != http.StatusOK {
+		t.Fatalf("a device authorization at %s = %d %v, want 200", base, status, body)
+	}
+	var written []time.Time
+	for signature, expiry := range deviceCodeExpiries(t, rig) {
+		if _, ok := before[signature]; !ok {
+			written = append(written, expiry)
+		}
+	}
+	if len(written) != 1 {
+		t.Fatalf("a device authorization at %s wrote %d device codes, want 1", base, len(written))
+	}
+	return askedDeviceLogin{base: base, answer: body, sent: sent, answered: answered, stored: written[0]}
+}
+
+// deviceCodeExpiries is the stored expiry of every device code in rig's schema, by its signature.
+func deviceCodeExpiries(t *testing.T, rig *ciphertest.Rig) map[string]time.Time {
+	t.Helper()
+	rows, err := rig.Store.Pool.Query(context.Background(), `select signature, expires_at from oauth_device_codes`)
+	if err != nil {
+		t.Fatalf("read the device codes: %v", err)
+	}
+	defer rows.Close()
+	expiries := map[string]time.Time{}
+	for rows.Next() {
+		var signature string
+		var expiry time.Time
+		if err := rows.Scan(&signature, &expiry); err != nil {
+			t.Fatalf("read a device code: %v", err)
+		}
+		expiries[signature] = expiry
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the device codes: %v", err)
+	}
+	return expiries
+}
+
+// expiresIn is a's expires_in, failing t unless it is a whole number of seconds.
+func (a askedDeviceLogin) expiresIn(t *testing.T) int64 {
+	t.Helper()
+	seconds, ok := a.answer["expires_in"].(float64)
+	if !ok || seconds != float64(int64(seconds)) {
+		t.Fatalf("the device authorization at %s answered expires_in %v, want a whole number of seconds", a.base, a.answer["expires_in"])
+	}
+	return int64(seconds)
+}
+
+// lifetimeWindow is every expires_in correct for a: from the whole seconds left of its stored
+// expiry when its answer was read, to the whole seconds left when it was sent. The provider
+// answers the whole seconds left when it answers, a moment between the two, and no other value is
+// both read off that expiry and true of a moment in the request.
+func (a askedDeviceLogin) lifetimeWindow() (low, high int64) {
+	return int64(a.stored.Sub(a.answered) / time.Second), int64(a.stored.Sub(a.sent) / time.Second)
+}
+
+// storedLifetime is the span a's stored expiry must lie in when the provider gives its device code
+// lifetime: it stores that lifetime from a moment of the request, truncated to a whole second
+// (authelia.com/provider/oauth2 handler/rfc8628/device_authorize_handler.go:55), so from the
+// lifetime after the send, truncated, to the lifetime after the answer was read.
+func (a askedDeviceLogin) storedLifetime(lifetime time.Duration) (earliest, latest time.Time) {
+	return a.sent.Add(lifetime).Truncate(time.Second), a.answered.Add(lifetime)
+}
+
+// holdDeviceCodeWrites holds each device code the provider writes in rig's schema for hold, in a
+// trigger on oauth_device_codes, until the function it answers is called: that drops the trigger
+// and answers how many writes it held.
+func holdDeviceCodeWrites(t *testing.T, rig *ciphertest.Rig, hold time.Duration) func() int {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []string{
+		`create table held_device_code_writes (held_at timestamptz not null default clock_timestamp())`,
+		fmt.Sprintf(`create function hold_device_code_write() returns trigger language plpgsql as $$
+			begin insert into held_device_code_writes default values; perform pg_sleep(%.3f); return new; end $$`, hold.Seconds()),
+		`create trigger hold_device_code_write before insert on oauth_device_codes for each row execute function hold_device_code_write()`,
+	} {
+		if _, err := rig.Store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("hold the device code writes: %v", err)
+		}
+	}
+	return func() int {
+		t.Helper()
+		if _, err := rig.Store.Pool.Exec(ctx, `drop trigger hold_device_code_write on oauth_device_codes`); err != nil {
+			t.Fatalf("release the device code writes: %v", err)
+		}
+		var held int
+		if err := rig.Store.Pool.QueryRow(ctx, `select count(*) from held_device_code_writes`).Scan(&held); err != nil {
+			t.Fatalf("count the held device code writes: %v", err)
+		}
+		return held
 	}
 }
 
@@ -544,6 +738,7 @@ func TestTheEdgeAnswersTheSameShapeForAKnownAndAnUnknownLoginHint(t *testing.T) 
 // for the listener it is sent to: one signed for the broker's own address is refused at the edge,
 // and one signed for the edge on the broker's own address.
 func TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	via := throughBalancer{client: "203.0.113.60"}
 	m := newEdgeMachine(t, rig, via)
@@ -602,7 +797,7 @@ func TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge(t *testing.T) {
 	if err := json.Unmarshal(traded.body, &minted); err != nil {
 		t.Fatal(err)
 	}
-	retraded := tradeAt(t, rig.EdgeURL, cipherclient.NewDPoPTransport(m.key, via), minted.AccessToken, "outside-session-again")
+	retraded := tradeAt(t, rig.EdgeURL, cipherclient.NewDPoPTransport(m.key, via), minted.AccessToken, "outside-session-again", "", nil)
 	if retraded.status != http.StatusBadRequest || strings.Contains(string(retraded.body), `"access_token"`) {
 		t.Fatalf("the trade at the edge of a token another trade minted = %d %s, want 400 and no token", retraded.status, retraded.body)
 	}
@@ -632,16 +827,24 @@ func TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge(t *testing.T) {
 }
 
 // tradeAt trades accessToken, one of the broker's own access tokens, at base through transport,
-// for a token of session, and answers what the broker answered.
-func tradeAt(t *testing.T, base string, transport http.RoundTripper, accessToken, session string) answered {
+// for a token of session, and answers what the broker answered. scope is the trade's scope
+// parameter, none when "", and header holds fields the request also carries, such as a read
+// trade's DPoP-Holder proof; the transport adds its own DPoP proof.
+func tradeAt(t *testing.T, base string, transport http.RoundTripper, accessToken, session, scope string, header map[string]string) answered {
 	t.Helper()
 	form := url.Values{
 		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
 		"subject_token": {accessToken}, oauth.FormSubjectTokenType: {oauthwire.SubjectTokenTypeAccessToken},
 		oauthwire.FormSession: {session},
 	}
-	return send(t, &http.Client{Transport: transport},
-		request(t, http.MethodPost, base+"/v1/oauth/token", strings.NewReader(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"}))
+	if scope != "" {
+		form.Set("scope", scope)
+	}
+	headers := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+	for name, value := range header {
+		headers[name] = value
+	}
+	return send(t, &http.Client{Transport: transport}, request(t, http.MethodPost, base+"/v1/oauth/token", strings.NewReader(form.Encode()), headers))
 }
 
 // TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet: a machine login of a person
@@ -654,6 +857,7 @@ func tradeAt(t *testing.T, base string, transport http.RoundTripper, accessToken
 // The named revert: drop edgeTokenHooks from RegisterEdge, and the edge refreshes the login and
 // trades its token for one acting as the Workspace person.
 func TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	via := throughBalancer{client: "198.51.100.9"}
 	atEdge := func(m *deviceMachine) *deviceMachine {
@@ -674,7 +878,7 @@ func TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet(t *testin
 	if errors.As(err, &re) && re.ErrorCode != "invalid_grant" {
 		t.Errorf("the edge refused the refresh with %q, want invalid_grant", re.ErrorCode)
 	}
-	traded := tradeAt(t, rig.EdgeURL, cipherclient.NewDPoPTransport(m.key, via), tok.AccessToken, "ada-from-the-internet")
+	traded := tradeAt(t, rig.EdgeURL, cipherclient.NewDPoPTransport(m.key, via), tok.AccessToken, "ada-from-the-internet", "", nil)
 	if traded.status != http.StatusBadRequest || !strings.Contains(string(traded.body), `"code":"EDGE_WORKSPACE_LOGIN"`) {
 		t.Errorf("the trade at the edge of %s's access token = %d %s, want 400 EDGE_WORKSPACE_LOGIN", rig.Operator, traded.status, traded.body)
 	}
@@ -694,7 +898,7 @@ func TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet(t *testin
 	if err != nil {
 		t.Fatalf("the refresh on the broker's own address after the edge refused one: %v", err)
 	}
-	ownTrade := tradeAt(t, rig.URL, cipherclient.NewDPoPTransport(m.key, http.DefaultTransport), refreshed.AccessToken, "ada-on-the-tailnet")
+	ownTrade := tradeAt(t, rig.URL, cipherclient.NewDPoPTransport(m.key, http.DefaultTransport), refreshed.AccessToken, "ada-on-the-tailnet", "", nil)
 	if ownTrade.status != http.StatusOK || !strings.Contains(string(ownTrade.body), `"access_token"`) {
 		t.Fatalf("the trade on the broker's own address of %s's access token = %d %s, want a token", rig.Operator, ownTrade.status, ownTrade.body)
 	}

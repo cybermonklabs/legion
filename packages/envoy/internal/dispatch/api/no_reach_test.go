@@ -1,5 +1,8 @@
 package api
 
+//ci:reads packages/contracts/src/dispatch-api*.ts declaredShapesUnchanged reads each version's module (contractsOf: dispatch-api.ts and dispatch-api-v2.ts), runtime-relative to the repository root (repositoryRoot)
+//ci:reads packages/contracts/schemas/dispatch-openapi*.json committedDocument reads each version's committed OpenAPI document (openAPIDocumentPathOf: dispatch-openapi.json and dispatch-openapi-v2.json), runtime-relative to the repository root (repositoryRoot)
+
 import (
 	"bytes"
 	"cmp"
@@ -13,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -25,6 +27,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,13 +50,26 @@ var traversalWords = []string{
 	"node", "nodes", "relation", "relations", "traverse", "via",
 }
 
-// contractsModule and contractsGenerated are the two files the dashboard's wire shapes are
-// declared in, relative to the repository root: the module every consumer imports, and the
-// module generated from the route table that it re-exports whole.
+// contractsModule and contractsModuleV2 are the modules the dashboard's wire shapes are declared
+// in, relative to the repository root, one per version: the module every consumer of /api/v1
+// imports, and the one a client of /api/v2 imports. Each re-exports the module generated from its
+// version's document, which every `bun install` renders and git does not hold
+// (packages/contracts/scripts/gen-api.ts), so this package reads the document instead.
 const (
-	contractsModule    = "packages/contracts/src/dispatch-api.ts"
-	contractsGenerated = "packages/contracts/src/dispatch-api.generated.ts"
+	contractsModule   = "packages/contracts/src/dispatch-api.ts"
+	contractsModuleV2 = "packages/contracts/src/dispatch-api-v2.ts"
 )
+
+// versionContracts is the module of one version's wire shapes and the specifier of the generated
+// module it re-exports whole.
+type versionContracts struct{ module, generated string }
+
+// contractsOf is each version's contracts module: a route is held to that of the version it is
+// mounted under, as it is held to that version's document (openAPIDocumentPathOf).
+var contractsOf = map[apiVersion]versionContracts{
+	apiV1: {module: contractsModule, generated: "./dispatch-api.generated"},
+	apiV2: {module: contractsModuleV2, generated: "./dispatch-api-v2.generated"},
+}
 
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
@@ -103,10 +120,10 @@ func onePersonRead(t *testing.T) {
 	}
 	// What a caller may hand it: the login the path names, and the page. A node kind, a filter
 	// or an edge to walk is what this route exists not to take.
-	shape, shaped := routeShapes[personNodesRoute]
-	if !shaped {
+	if !read.Shape.stated() {
 		t.Fatalf("%s declares no shape", personNodesRoute)
 	}
+	shape := read.Shape
 	keys := queryTagsOf(shape.Params)
 	sort.Strings(keys)
 	if want := []string{"limit", "offset"}; !slices.Equal(keys, want) {
@@ -140,8 +157,8 @@ func personReadReach(t *testing.T) {
 	if shared.Code != http.StatusForbidden {
 		t.Fatalf("the shared agent bearer: status=%d body=%s, want 403", shared.Code, shared.Body.String())
 	}
-	if refusal := decodeBody[refusalAnswer](t, shared); refusal.Code != codeScopeRequired {
-		t.Fatalf("the shared agent bearer is refused %+v, want %s", refusal, codeScopeRequired)
+	if refusal := decodeBody[refusalAnswer](t, shared); refusal.Code != apicode.OAuthScopeRequired.V1Name() {
+		t.Fatalf("the shared agent bearer is refused %+v, want %s", refusal, apicode.OAuthScopeRequired.V1Name())
 	}
 
 	answered := personPageRequest(t, handler, page, personal)
@@ -337,57 +354,44 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 }
 
 // declaredShapesUnchanged walks every route the table held before this child and reads the shape
-// it answers out of what the contracts package declares.
+// it answers out of what the contracts package declares for the version it is mounted under: an
+// /api/v1 route out of `schemas/dispatch-openapi.json`, which `dispatch-api.ts` publishes, an
+// /api/v2 route out of `schemas/dispatch-openapi-v2.json`, which `dispatch-api-v2.ts` publishes.
 //
-// The chain is three links, and the test holds each: the emitter renders the table into
-// `schemas/dispatch-openapi.json`, so a committed document that differs from a fresh render is a
-// table whose shapes nobody published; `dispatch-api.generated.ts` is generated from that
-// document, so every route and every schema of the document must be declared there, field for
-// field; and `dispatch-api.ts` re-exports that module whole, so what a consumer imports is what
-// the table answers. A field dropped from a Go type, or a module left stale beside a table that
-// moved, breaks one of the three.
+// The chain is three links for each version. The emitter renders the version's rows of the table
+// into its document, so a committed document that differs from a fresh render is a table whose
+// shapes nobody published; this test holds that link, and every route below to a path and a
+// method of its version's document. The version's generated module (`dispatch-api.generated.ts`,
+// `dispatch-api-v2.generated.ts`) is rendered from that document by every `bun install` and
+// committed nowhere, so it cannot be left stale beside a table that moved, and
+// packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
+// every schema of each document, field for field. And the version's module re-exports its
+// generated module whole, which this test holds, so what a consumer imports is what the table
+// answers.
 func declaredShapesUnchanged(t *testing.T) {
 	root := repositoryRoot(t)
-	document := committedDocument(t, root)
-	module := readRepositoryFile(t, root, contractsModule)
-	if !strings.Contains(module, `export * from "./dispatch-api.generated";`) {
-		t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
-			contractsModule)
-	}
-	generated := readRepositoryFile(t, root, contractsGenerated)
-	declared := schemasOfGeneratedModule(t, generated)
-	owned := splitOwnedSchemas(generated)
-
-	for _, route := range routesBeforeThisChild(t, true) {
-		operations, held := document.Paths[route.Pattern]
-		if !held {
-			t.Errorf("%s %s is in the table and in no path of the document", route.Method, route.Pattern)
-			continue
+	routes := routesBeforeThisChild(t, true)
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		files := contractsOf[version]
+		documentPath := openAPIDocumentPathOf(version)
+		document := committedDocument(t, root, version)
+		module := readRepositoryFile(t, root, files.module)
+		if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
+			t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
+				files.module)
 		}
-		if _, served := operations[strings.ToLower(route.Method)]; !served {
-			t.Errorf("%s %s is in the table and the document declares no %s for it",
-				route.Method, route.Pattern, strings.ToLower(route.Method))
+		for _, route := range servedAt(version, routes) {
+			operations, held := document.Paths[route.Pattern]
+			if !held {
+				t.Errorf("%s %s is in the table and in no path of %s", route.Method, route.Pattern, documentPath)
+				continue
+			}
+			if _, served := operations[strings.ToLower(route.Method)]; !served {
+				t.Errorf("%s %s is in the table and %s declares no %s for it",
+					route.Method, route.Pattern, documentPath, strings.ToLower(route.Method))
+			}
 		}
-		if !strings.Contains(generated, `  "`+route.Pattern+`": {`) {
-			t.Errorf("%s %s is in the table and %s declares no path for it",
-				route.Method, route.Pattern, contractsGenerated)
-		}
-	}
-	for name, schema := range document.Components.Schemas {
-		fields, held := declared[name]
-		if !held {
-			t.Errorf("the document declares the schema %s, which %s does not", name, contractsGenerated)
-			continue
-		}
-		want := slices.Sorted(maps.Keys(schema.Properties))
-		if !slices.Equal(fields, want) {
-			t.Errorf("%s declares %s as %v, and the route table answers %v", contractsGenerated, name, fields, want)
-		}
-		if !owned[name] && !generatedAlias(name).MatchString(generated) {
-			t.Errorf("%s declares %s, exports no alias for it and does not name it as the split's, so no consumer imports it",
-				contractsGenerated, name)
-		}
-	}
+	})
 }
 
 // committedOpenAPIShapes is the committed document as this test reads it: what each path serves,
@@ -413,107 +417,34 @@ type openAPISchema struct {
 	OneOf      []openAPISchema          `json:"oneOf"`
 }
 
-// committedDocument is the OpenAPI document the contracts package is generated from, held to a
-// fresh render of the route table first: a committed document that differs from the render is a
-// table whose shapes nobody published, and every comparison below would be against the wrong
-// thing.
-func committedDocument(t *testing.T, root string) committedOpenAPIShapes {
+// committedDocument is the committed OpenAPI document of version, which that version's contracts
+// module is generated from, held to a fresh render of the route table first: a committed document
+// that differs from the render is a table whose shapes nobody published, and every comparison
+// below would be against the wrong thing.
+func committedDocument(t *testing.T, root string, version apiVersion) committedOpenAPIShapes {
 	t.Helper()
-	var rendered bytes.Buffer
-	if err := WriteOpenAPI(&rendered); err != nil {
-		t.Fatalf("render the OpenAPI document: %v", err)
-	}
-	committedPath := filepath.Join(root, filepath.FromSlash(OpenAPIDocumentPath))
-	committed, err := os.ReadFile(committedPath)
+	documentPath := openAPIDocumentPathOf(version)
+	rendered := renderOpenAPI(t, version)
+	committed, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(documentPath)))
 	if err != nil {
-		t.Fatalf("read the committed OpenAPI document: %v", err)
+		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
 	}
-	if !bytes.Equal(committed, rendered.Bytes()) {
-		t.Fatalf("%s is not what the table renders: run `envoy-dispatch openapi --out %s`",
-			OpenAPIDocumentPath, OpenAPIDocumentPath)
+	if !bytes.Equal(committed, rendered) {
+		t.Fatalf("%s is not what the table renders: run `envoy-dispatch openapi --version %d`", documentPath, version)
 	}
 	var document committedOpenAPIShapes
 	if err := json.Unmarshal(committed, &document); err != nil {
-		t.Fatalf("decode the committed OpenAPI document: %v", err)
+		t.Fatalf("decode the committed /api/v%d OpenAPI document: %v", version, err)
 	}
 	return document
 }
 
-// generatedAlias matches the exported alias of one schema. Biome wraps a long one onto a
-// second line, so the two halves are matched across whatever whitespace stands between them.
-func generatedAlias(name string) *regexp.Regexp {
-	return regexp.MustCompile(`export type ` + regexp.QuoteMeta(name) + ` =\s+` +
-		regexp.QuoteMeta(`components["schemas"]["`+name+`"];`))
-}
-
-// splitOwnedSchema matches one name of the generated module's SplitOwnedSchemaName union.
-var splitOwnedSchema = regexp.MustCompile(`"([A-Za-z_][A-Za-z0-9_]*)"`)
-
-// splitOwnedSchemas is the schema names the generated module says the hand-written split owns.
-// The generator exports no alias for those: dispatch-api.ts re-exports the generated module and
-// the split together, and one name cannot come from both, so the split's own export is what a
-// consumer imports (packages/contracts/scripts/gen-api.ts). The generator renders the list into
-// the module as that union, and dispatch-api-owned.ts holds the split's reading of each name to
-// the document's reading at compile time, so a Go change that moves one of these shapes reds the
-// typecheck by the name it moved.
-//
-// The list is read out of the module rather than written here, so a name the generator hands
-// back goes straight back to needing an alias of its own, and a module that renders no union at
-// all leaves every name needing one.
-func splitOwnedSchemas(generated string) map[string]bool {
-	owned := map[string]bool{}
-	start := strings.Index(generated, "export type SplitOwnedSchemaName =")
-	if start < 0 {
-		return owned
-	}
-	union := generated[start:]
-	if end := strings.Index(union, ";"); end >= 0 {
-		union = union[:end]
-	}
-	for _, match := range splitOwnedSchema.FindAllStringSubmatch(union, -1) {
-		owned[match[1]] = true
-	}
-	return owned
-}
-
-// generatedSchemaName matches a schema's own line in the generated module: the names sit at one
-// indent inside `components.schemas`, and their fields one further in.
-var (
-	generatedSchemaName  = regexp.MustCompile(`^    ([A-Za-z_][A-Za-z0-9_]*)\??: `)
-	generatedSchemaField = regexp.MustCompile(`^      "?([A-Za-z_][A-Za-z0-9_$-]*)"?\??:(\s|$)`)
-)
-
-// schemasOfGeneratedModule reads the generated module's own declarations: every schema it holds
-// and the field names of each. The module is Biome-formatted, so a schema's name sits at four
-// spaces and its fields at six, and a field whose value is an object nests deeper and is no
-// field of the schema itself.
-func schemasOfGeneratedModule(t *testing.T, source string) map[string][]string {
-	t.Helper()
-	lines := strings.Split(source, "\n")
-	start := slices.Index(lines, "  schemas: {")
-	if start < 0 {
-		t.Fatalf("%s declares no components.schemas block", contractsGenerated)
-	}
-	schemas := map[string][]string{}
-	current := ""
-	for _, line := range lines[start+1:] {
-		if line == "  };" {
-			break
-		}
-		if name := generatedSchemaName.FindStringSubmatch(line); name != nil {
-			current = name[1]
-			schemas[current] = []string{}
-			continue
-		}
-		if field := generatedSchemaField.FindStringSubmatch(line); field != nil && current != "" {
-			schemas[current] = append(schemas[current], field[1])
-		}
-	}
-	if len(schemas) < 100 {
-		t.Fatalf("%s reads as %d schemas, which is too few to be the module", contractsGenerated, len(schemas))
-	}
-	for name := range schemas {
-		sort.Strings(schemas[name])
+// schemaFields is every schema of the document with the sorted names of its own fields: what the
+// module rendered from the document declares for each (gen-api.test.ts holds the two equal).
+func schemaFields(document committedOpenAPIShapes) map[string][]string {
+	schemas := make(map[string][]string, len(document.Components.Schemas))
+	for name, schema := range document.Components.Schemas {
+		schemas[name] = slices.Sorted(maps.Keys(schema.Properties))
 	}
 	return schemas
 }
@@ -536,7 +467,9 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 //   - An undeclared traversal parameter: every word a caller would walk the graph with that the
 //     route does not declare, handed to it at once, at objects the route has a row of. A route
 //     that honoured one would answer something else, so the answer must be the answer it gives
-//     without them, status and rows alike, as the base build answered it.
+//     without them, status and rows alike, as the base build answered it; and a route the /api/v2
+//     decoder reads (decoded), which refuses every query key its row does not declare (R4),
+//     must answer that refusal, 400 QUERY_KEY_UNKNOWN naming one of the words.
 func threeBadRequests(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
@@ -558,6 +491,9 @@ func threeBadRequests(t *testing.T) {
 	}
 
 	owned := seedTwoProjects(t, handler, database)
+	// The coverage route answers 503 SEARCH_COVERAGE_NOT_FILLED until a fill has ended, as a
+	// server's counts loop fills it after it listens.
+	fillCoverageCounts(t, database)
 	var probed []string
 	for _, route := range rows {
 		target, addressable := crossProjectPath(t, route, owned)
@@ -603,10 +539,10 @@ func threeBadRequests(t *testing.T) {
 		// of a kind the route does not write (the rating write's ratingOfKind) only after the
 		// identifier has passed the check of its issue, so a STEP_INPUT is never that check's
 		// refusal.
-		if code := responseCode(t, response); code == codeStepWriter {
+		if code := responseCode(t, response); code == contracts.StepWriterCode {
 			t.Errorf("%s refuses the probe's caller %d %s before it reads the identifier, so the probe proves nothing about it",
 				route.Method+" "+target, response.Code, code)
-		} else if code == codeStepInput {
+		} else if code == contracts.StepInputCode {
 			t.Errorf("%s refuses the probe's body %d %s rather than the identifier's project, so the probe proves nothing about it: %s",
 				route.Method+" "+target, response.Code, code, firstLine(response.Body.String()))
 		} else if refused, why := authRefusal(response); refused {
@@ -634,17 +570,21 @@ func threeBadRequests(t *testing.T) {
 	// and proves nothing; so every route reads a row here, but the few listed in
 	// routesNoSeedAnswers, each of which needs something no seed of this test holds.
 	//
-	// Each route is sent the traversal words it does not declare. No route refuses an
-	// undeclared query parameter, and the base build answered each of them as it answers the
-	// plain read, so the walked read must answer exactly that: a refusal is an answer
-	// production never gave, and fails as any other. A word a route does declare - `kind` on
-	// GET /api/v1/me/replies - is that route's own parameter, which it answers by its own
-	// rule, and is no traversal the caller handed it. A read whose rows can grow between the
-	// two reads (growingReads) is walked under a parameter it declares that holds it to the
-	// rows its plain read answered, so the two answers differ only where the walk did.
+	// Each route is sent the traversal words it does not declare (declaredQueryOf). A route the
+	// /api/v2 decoder reads refuses an undeclared query key before its handler runs (R4), so its
+	// walked read must answer that refusal, naming one of the words it was sent and every key
+	// the route declares, whatever its plain read answered. No other route
+	// refuses an undeclared query parameter, and the base
+	// build answered each of them as it answers the plain read, so the walked read must answer
+	// exactly that: a refusal is an answer production never gave, and fails as any other. A word
+	// a route does declare - `kind` on GET /api/v1/me/replies and GET /api/v2/me/threads - is
+	// that route's own parameter, which it answers by its own rule, and is no traversal the
+	// caller handed it. A read whose rows can grow between the two reads (growingReads) is
+	// walked under a parameter it declares that holds it to the rows its plain read answered, so
+	// the two answers differ only where the walk did.
 	//
-	// The event log answers only the events at or below the server's safe horizon, which a
-	// transaction open anywhere on the Postgres instance holds back (events.Horizon): under
+	// The event log answers only the events at or below the server's safe horizon, which an
+	// event write of the server's database holds back while it is open (events.Horizon): under
 	// load its first read can answer none of the seeded events and its next read every one of
 	// them. Awaiting a horizon proven after the seed puts every seeded event at or below it
 	// before the log is read, and the horizon never falls, so its plain read answers them all
@@ -664,7 +604,7 @@ func threeBadRequests(t *testing.T) {
 			target += "?" + query
 		}
 		plain := dispatchRequest(t, handler, route.Method, target, nil, "alice")
-		walk := undeclaredTraversal(name)
+		walk := undeclaredTraversal(route)
 		if bound, grows := growingReads[name]; grows && plain.Code < 400 {
 			held, readRows := bound(plain.Body.Bytes())
 			if !readRows {
@@ -690,6 +630,18 @@ func threeBadRequests(t *testing.T) {
 		} else {
 			answered++
 		}
+		if route.decoded() {
+			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
+			sent, _ := url.ParseQuery(walk)
+			var refusal queryKeyUnknownBody
+			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
+			if declared := declaredQueryOf(route); walked.Code != http.StatusBadRequest || refusal.Code != code ||
+				!sent.Has(refusal.Key) || !slices.Equal(refusal.Declared, declared) {
+				t.Errorf("%s answers %d at %s with a traversal parameter, want 400 %s naming one of the words it was sent and %v: %s",
+					name, walked.Code, target, code, declared, firstLine(walked.Body.String()))
+			}
+			continue
+		}
 		if plain.Code != walked.Code {
 			t.Errorf("%s answers %d at %s on its own and %d with a traversal parameter: %s",
 				name, plain.Code, target, walked.Code, firstLine(walked.Body.String()))
@@ -703,12 +655,13 @@ func threeBadRequests(t *testing.T) {
 	if answered < 60 {
 		t.Fatalf("only %d read answered a row for the traversal probe, which is too few to prove anything", answered)
 	}
-	t.Logf("%d reads answered a row with and without a traversal parameter alike", answered)
+	t.Logf("%d reads answered a row for the traversal probe", answered)
 }
 
 // routesNoSeedAnswers are the reads no object seedTwoProjects writes lets answer a row, each
-// with what it would need. Their traversal probe still runs, and still has to answer as the
-// plain read answers, but reads nothing.
+// with what it would need, of each version. Their traversal probe still runs, and still has to
+// answer as the plain read answers - or, on a route the /api/v2 decoder reads, the refusal of an
+// undeclared key - but reads nothing.
 var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/github/app-installation/{owner}/{repo}":                 "a GitHub App private key",
 	"GET /api/v1/delivery/timeline":                                      "delivery settings",
@@ -728,11 +681,29 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
 	"GET /api/v1/signins":                                                "the agent-secrets broker",
 	"GET /api/v1/artifacts/{id}/changes":                                 "two stored versions of one document",
+	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which only a CI run's results token writes, and the commit it is read by (?commit=)",
+
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
+	"GET /api/v2/delivery/timeline":                            "delivery settings",
+	"GET /api/v2/delivery/measures":                            "delivery settings",
+	"GET /api/v2/delivery/pipeline":                            "delivery settings",
+	"GET /api/v2/deploy-runs/{id}":                             "a run of the deploy repository",
+	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/handoffs/{id}":                                "a handoff",
+	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
+	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
+	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
+	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
+	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
+	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
+	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
 }
 
-// routeProbeQueries are the queries the reads that require one are sent, each naming the
-// objects seedTwoProjects wrote, so the read answers a row rather than refusing the request
-// that names nothing.
+// routeProbeQueries are the queries the reads of each version that require one are sent, each
+// naming the objects seedTwoProjects wrote, so the read answers a row rather than refusing the
+// request that names nothing.
 func routeProbeQueries(owned crossProject) map[string]string {
 	spec := "dispatch://" + owned.issue + "/spec"
 	return map[string]string{
@@ -746,6 +717,21 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/asks/open":            url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/credential-requests":  url.Values{"approver": {"me"}}.Encode(),
 		"GET /api/v1/near-copy-checks":     url.Values{"project": {"TEST"}}.Encode(),
+		"GET /api/v1/deploys":              url.Values{"repo": {owned.deployRepo}}.Encode(),
+		// The session that opened the seeded ask (createIssueAsk writes it as sessionActor): its
+		// ask.opened event and its follow of the ask are records knownSessionsStatement counts.
+		"GET /api/v1/agents/known": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		// A handoff id no seed writes: the read still reads the issue and its handoffs, and
+		// answers the id null.
+		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
+
+		"GET /api/v2/search-results":    url.Values{"q": {"project"}}.Encode(),
+		"GET /api/v2/references":        url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/reference-targets": url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/block-links":       url.Values{"from": {spec}, "to": {spec}}.Encode(),
+		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
+		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 	}
 }
 
@@ -755,11 +741,12 @@ func routeProbeQueries(owned crossProject) map[string]string {
 // hold it to. All three read the event log. The server's own background work appends to it after
 // the request that caused the work has been answered (a document's settlement, a keyed write
 // whose client left), and the whole log is read only up to the safe horizon, which moves on
-// whenever a transaction open on the Postgres instance ends. Every other read the probe walks
-// either lists rows that only a write request adds - the inbox's open asks, an issue's comments,
-// messages and asks, the broadcasts - and the probe sends only reads, or answers an object,
-// whose shape is its keys (answerShape), which a row added beneath it leaves as they were:
-// search, the replies, the answers, a person's nodes, the related checks.
+// whenever an event write of the server's database that held it ends. Every other read the probe
+// walks either lists rows that only a write request adds - the inbox's open asks, an issue's
+// comments, messages and asks, the broadcasts - and the probe sends only reads, or answers an
+// object, whose shape is its keys (answerShape), which a row added beneath it leaves as they were:
+// search, the replies, the answers, a person's nodes, the related checks. The /api/v2 reads of
+// the event log need no bound: the decoder refuses their walked read before it reads a row.
 var growingReads = map[string]func(answered []byte) (string, bool){
 	"GET /api/v1/events/log":            eventLogBound,
 	"GET /api/v1/issues/{key}/events":   eventFeedBound,
@@ -801,10 +788,11 @@ func eventLogBound(answered []byte) (string, bool) {
 }
 
 // seededProbePath is the route's path at the objects seedTwoProjects wrote under their own
-// project: each wildcard takes the seeded object its place names, and a wildcard no seeded
-// object fills takes routeProbePath's placeholder. A route under /artifacts/{id} reads the
-// project's own document, which every such route answers for; one of an issue's documents is
-// read through the issue's routes, which is where those send a reader.
+// project, in either version: each wildcard takes the seeded object its place names, and a
+// wildcard no seeded object fills takes routeProbePath's placeholder. A route under
+// /artifacts/{id} reads the project's own document, which every such route answers for; one of an
+// issue's documents is read through the issue's routes, which is where those send a reader. The
+// /api/v2 read of one mark reads the caller's mark of the project's own issue.
 func seededProbePath(pattern string, owned crossProject) string {
 	path := pattern
 	for _, replacement := range []struct{ from, to string }{
@@ -820,6 +808,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"/priorities/{id}", "/priorities/" + owned.priority},
 		{"/near-copy-checks/{id}", "/near-copy-checks/" + owned.nearCopyCheck},
 		{"{block_id}", owned.documentBlock},
+		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
 	}
@@ -827,9 +816,10 @@ func seededProbePath(pattern string, owned crossProject) string {
 }
 
 // undeclaredTraversal is the traversal one route is sent: every traversal word the route does
-// not declare as a query parameter of its own, each with a value a traversal would take.
-func undeclaredTraversal(route string) string {
-	declared := queryTagsOf(routeShapes[route].Params)
+// not declare as a query parameter of its own (declaredQueryOf), each with a value a traversal
+// would take.
+func undeclaredTraversal(route apiRoute) string {
+	declared := declaredQueryOf(route)
 	query := url.Values{}
 	for _, word := range traversalWords {
 		if !slices.Contains(declared, word) {
@@ -837,6 +827,18 @@ func undeclaredTraversal(route string) string {
 		}
 	}
 	return query.Encode()
+}
+
+// declaredQueryOf is every query key route declares: for a route the /api/v2 decoder reads
+// (decoded), the keys its refusal of an undeclared one names, session among them
+// (declaredQueryKeys); for every other,
+// the query tags of its shape (its declaration's Shape for the /api/v1 table), as it reads
+// them.
+func declaredQueryOf(route apiRoute) []string {
+	if route.decoded() {
+		return declaredQueryKeys(route.Query)
+	}
+	return queryTagsOf(route.shape().Params)
 }
 
 // probeWithoutCredential sends a mutating route its probe body and no credential.
@@ -893,13 +895,17 @@ type crossProject struct {
 	architectureSource string
 	// nearCopyCheck is the id of the near-copy gate's record of one of the project's creates.
 	nearCopyCheck string
+	// deployRepo is the repository, owner/repo, of the one deploy seedTwoProjects records: the
+	// repository the read of deploys is sent, so that read answers a row.
+	deployRepo string
 }
 
 // seedTwoProjects writes one project with an issue, a document of the issue (design.md), a
 // comment, an ask, a message, a run of a step of the issue and a run of its retro, a project
 // document and a block of each document, an architecture source, and the Legion daemon it names
 // with a read of it; a second project with an issue, which the cross-project probe addresses them
-// under; and one priority, which belongs to neither project and is read at its own id. Under the
+// under; one priority, which belongs to neither project and is read at its own id; and one deploy
+// of a repository, which belongs to no project and is read by its repository. Under the
 // second project's key the probe sends each route the object of the first its path names
 // (crossProjectPath): design.md to a route of an issue document, the project document to a route
 // of a project document, the message to the message read, the run of a step to the step write,
@@ -972,6 +978,11 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	// answers a row only for a priority the store holds: at a placeholder id it answers 404, and
 	// its traversal probe would read nothing.
 	owned.priority = createTestPriority(t, handler, map[string]any{"title": "A priority of the deployment"}, "alice").ID
+	// A deploy is written through its route, as a person writes one, because the read of a
+	// repository's deploys answers an empty list for a repository Dispatch holds none of, and its
+	// traversal probe would read nothing.
+	owned.deployRepo = "acme/widgets"
+	postDeploy(t, handler, map[string]any{"repo": owned.deployRepo, "program": "worker", "commit": headCommit}, http.StatusCreated)
 	// Every create records the near-copy gate's answer (issue_create.go, recordNearCopyCheck), so
 	// the project's own creates above left records; one of them is the row the read of a record
 	// by its id answers, which at a placeholder id answers 404 and reads nothing.
@@ -1007,8 +1018,8 @@ func firstBlockOf(t *testing.T, handler http.Handler, artifactID string) string 
 // crossProjectPath is the route's path under another project's key, each other place of it
 // filled with this project's object of the kind that place names, or false for a route that
 // addresses no object of a project under a key at all. A route under /issues/{key} takes the
-// other project's issue as its key, and every other route the other project's key. What each
-// place takes:
+// other project's issue as its key, and every other route the other project's key. A route of
+// either version is read by its version-free pattern (unversionedRoute). What each place takes:
 //
 //   - {slug} of /issues/{key}/artifacts/{slug}: the issue's design.md, a document of the issue,
 //     where the issue's spec would be every issue's own slug and cross nothing;
@@ -1017,7 +1028,7 @@ func firstBlockOf(t *testing.T, handler http.Handler, artifactID string) string 
 //   - {number} beside either: 1, the first version, which each of the two documents holds;
 //   - {id} of /issues/{key}/messages/{id}: the issue's message;
 //   - {id} of /issues/{key}/steps/{id}: the run of a step of the issue its project's daemon
-//     wrote;
+//     wrote, which the experiment write's path, /issues/{key}/steps/{id}/experiment, takes too;
 //   - {id} of /issues/{key}/steps/{id}/rating: the run of the issue's retro its project's daemon
 //     wrote, the one kind of run the rating write rates;
 //   - {id} of /issues/{key}/plans/{id}: the plan of a run of the issue its project's daemon
@@ -1047,9 +1058,10 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		return "", false
 	}
 	// The source write's {owner}/{repo} is the repository it adds as a source of the key's own
-	// project (putArchitectureSource, an upsert on the key and the repository), so under another
-	// project's key it writes a source of that project and addresses no object of this one.
-	if route.Method+" "+route.Pattern == "PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}" {
+	// project (putArchitectureSourceFrom, an upsert on the key and the repository, which both
+	// versions' PUT runs), so under another project's key it writes a source of that project and
+	// addresses no object of this one.
+	if unversionedRoute(route) == "PUT /projects/{key}/architecture-sources/{owner}/{repo}" {
 		return "", false
 	}
 	for _, place := range []struct{ named, wildcard, object string }{
@@ -1089,31 +1101,45 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 // crossProjectRequest sends one route its cross-project path (crossProjectPath) as a caller the
 // route's own checks admit, with a body that passes what the route checks before it reads the
 // object, so what refuses it is the object and not the caller or the body. Every route is sent
-// as alice, a person, with its probe body (routeProbeBody), but these:
+// as alice, a person, with its probe body (routeProbeBody), but these, read by their version-free
+// pattern (unversionedRoute):
 //
-//   - the step write, its rating and the plan write each record only for the session of the
-//     Legion daemon of the key's project and refuse any other writer 403 STEP_WRITER before they
-//     read the id (putIssueStep, the rating's and putIssuePlan's requireIssueDaemon), so each is
-//     sent over the deployment's shared agent credential, which proves no session, naming the
-//     session of the other project's daemon, with a body each accepts: the rating carries one,
-//     and the plan write the default plan of a run (defaultPlanBody);
+//   - the step write, its rating, its experiment and the plan write each record only for the
+//     session of the Legion daemon of the key's project and refuse any other writer 403
+//     STEP_WRITER before they read the id (putIssueStep, the rating's, the experiment's and
+//     putIssuePlan's requireIssueDaemon, and their /api/v2 handlers alike), so each is sent over
+//     the deployment's shared agent credential, which proves no session, naming the session of
+//     the other project's daemon, with a body each accepts: the rating carries one, the
+//     experiment write an experiment and its variant, and the plan write the default plan of a
+//     run (defaultPlanBody);
 //   - a named version requires a summary and refuses a body without one 400 INVALID_VERSION before
 //     it reads the slug (createNamedVersion), so its body carries one.
 func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
-	switch route.Method + " " + route.Pattern {
-	case "PUT /api/v1/issues/{key}/steps/{id}":
+	switch unversionedRoute(route) {
+	case "PUT /issues/{key}/steps/{id}":
 		return sessionRequest(t, handler, route.Method, target, map[string]any{"actor": daemonSessionOf(owned.otherKey)})
-	case "PUT /api/v1/issues/{key}/steps/{id}/rating":
+	case "PUT /issues/{key}/steps/{id}/rating":
 		return sessionRequest(t, handler, route.Method, target, map[string]any{
 			"actor": daemonSessionOf(owned.otherKey), "rating": 3, "rating_reason": "A rating under another project's key.",
 		})
-	case "PUT /api/v1/issues/{key}/plans/{id}":
+	case "PUT /issues/{key}/steps/{id}/experiment":
+		return sessionRequest(t, handler, route.Method, target, map[string]any{
+			"actor": daemonSessionOf(owned.otherKey), "experiment": "planning", "variant": "b",
+		})
+	case "PUT /issues/{key}/plans/{id}":
 		return sessionRequest(t, handler, route.Method, target, defaultPlanBody(daemonSessionOf(owned.otherKey), 1))
-	case "POST /api/v1/issues/{key}/artifacts/{slug}/versions", "POST /api/v1/projects/{key}/artifacts/{slug}/versions":
+	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
 		return dispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
 	}
 	return dispatchRequest(t, handler, route.Method, target, routeProbeBodyValue(route), "alice")
+}
+
+// unversionedRoute is the route's method and its pattern without the prefix of the version it is
+// mounted under, "PUT /issues/{key}/steps/{id}": the name one route reads by at /api/v1 and at
+// /api/v2 alike.
+func unversionedRoute(route apiRoute) string {
+	return route.Method + " " + strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))
 }
 
 // answerShape renders an answer as what it answered rather than what it said: an object as its
@@ -1245,6 +1271,11 @@ var readRelations = map[string][]string{
 // is, so a field the answer drops fails naming its path however deep it sits, where a check of
 // the top level alone, or of the fields the document requires, passes a nested field and one Go
 // leaves out where it is empty (`omitempty`).
+//
+// Four paths are not the fork point's, and each is named where it stands: deleted_at and
+// deleted_by of the comment and of its replies, which pull request #3512 (INFRA-1523) adds to
+// every comment by its R3 and not this child. Every other path is the fork point's, so a field
+// the store adds to either read still fails here as one the read did not answer.
 var readAnswerPaths = map[string][]string{
 	"GET /api/v1/comments/{id}": {
 		"comment",
@@ -1258,6 +1289,11 @@ var readAnswerPaths = map[string][]string{
 		"comment.answers", "comment.artifact_id", "comment.ask_id",
 		"comment.author", "comment.author.id", "comment.author.kind", "comment.author.proven",
 		"comment.body", "comment.created_at",
+		// INFRA-1523's R3, not #3178: the delete mark every read of a comment carries
+		// (model.Comment's DeletedAt and DeletedBy, no omitempty). A comment that stands, as this
+		// seed's does, answers each as null, and answerWalk.object counts a field it carries as
+		// null.
+		"comment.deleted_at", "comment.deleted_by",
 		"comment.deliveries", "comment.deliveries[].attempt", "comment.deliveries[].comment_id",
 		"comment.deliveries[].created_at", "comment.deliveries[].delivery", "comment.deliveries[].duplicate",
 		"comment.deliveries[].envelope_id", "comment.deliveries[].error", "comment.deliveries[].reply_id",
@@ -1273,6 +1309,9 @@ var readAnswerPaths = map[string][]string{
 		"replies[].anchor", "replies[].answers", "replies[].artifact_id", "replies[].ask_id",
 		"replies[].author", "replies[].author.id", "replies[].author.kind", "replies[].author.proven",
 		"replies[].body", "replies[].created_at", "replies[].deliveries", "replies[].edited_at", "replies[].id",
+		// INFRA-1523's R3, not #3178: the reply's delete mark, null on this seed's reply, as
+		// comment.deleted_at and comment.deleted_by above.
+		"replies[].deleted_at", "replies[].deleted_by",
 		"replies[].issue_key", "replies[].mentions", "replies[].reply_block", "replies[].reply_to",
 		"replies[].resolved", "replies[].resolved_at", "replies[].resolved_by", "replies[].suggestion",
 		"replies[].turn",
@@ -1340,8 +1379,8 @@ func readsUnchanged(t *testing.T) {
 	settledCommentDeliveries(t, database, comment.ID)
 
 	root := repositoryRoot(t)
-	declared := schemasOfGeneratedModule(t, readRepositoryFile(t, root, contractsGenerated))
-	document := committedDocument(t, root)
+	document := committedDocument(t, root, apiV1)
+	declared := schemaFields(document)
 	for _, read := range []struct{ name, target string }{
 		{"GET /api/v1/comments/{id}", "/api/v1/comments/" + comment.ID},
 		{"GET /api/v1/artifacts/{id}/blocks", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/blocks"},
@@ -1488,7 +1527,7 @@ func (w *answerWalk) object(path string, object map[string]any, schema openAPISc
 		}
 		fieldSchema, held := schema.Properties[field]
 		if !held || (name != "" && !slices.Contains(w.declared[name], field)) {
-			w.t.Errorf("the answer carries %s, which %s does not declare for %s", fieldPath, contractsGenerated, holder)
+			w.t.Errorf("the answer carries %s, which %s does not declare for %s", fieldPath, OpenAPIDocumentPath, holder)
 			continue
 		}
 		w.paths[fieldPath] = true
@@ -1496,7 +1535,7 @@ func (w *answerWalk) object(path string, object map[string]any, schema openAPISc
 	}
 	for _, field := range schema.Required {
 		if _, answered := object[field]; !answered {
-			w.t.Errorf("%s declares %s.%s, which the answer does not carry at %s", contractsGenerated, holder, field, cmp.Or(path, "the top"))
+			w.t.Errorf("%s declares %s.%s, which the answer does not carry at %s", OpenAPIDocumentPath, holder, field, cmp.Or(path, "the top"))
 		}
 	}
 }

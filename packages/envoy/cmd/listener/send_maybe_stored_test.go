@@ -30,6 +30,7 @@ import (
 // does not wrap it), as sender_limit_test.go's reconnect row shows; it carries no code and is no
 // ErrStoreUnconfirmed.
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
+	t.Parallel()
 	t.Run("the publish went out and was never acknowledged: 503 maybe_stored, ErrStoreUnconfirmed", func(t *testing.T) {
 		rig, server := newSenderLimitRigOnServer(t)
 		const target = "ses_maybe_stored_target"
@@ -78,7 +79,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		client := rig.harness.client
 		server.Stop(t)
 		t.Cleanup(func() { server.Start(t) })
-		waitFor(t, 10*time.Second, "the listener's connection to reconnect after its server stopped", func() bool {
+		waitFor(t, "the listener's connection to reconnect after its server stopped", func() bool {
 			return !client.Connected() && client.Connection().IsReconnecting()
 		})
 		status, body, err := sendThroughDispatch(t, rig.mux, target)
@@ -136,13 +137,14 @@ func sendThroughDispatch(t *testing.T, mux http.Handler, target string) (int, st
 // stored by the first send. The controls are a full stream that sent nothing, a keep that stored
 // nothing, and a first send's duplicate whose copy could not be read, which carry no code.
 func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T) {
+	t.Parallel()
 	unacknowledged := fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errors.New("nats: connection closed"))
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&natsgo.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
 	// inProcessUntilEnded is the error publishHeld answers a publish the stream refuses as in
 	// process on every send until the request's context ends.
 	inProcessUntilEnded := func() error {
-		item := contracts.MessageEnvelope(contracts.Message{Text: "in process"}, "notifications.team.in-process", publishDedupePrefix+uuid.NewString())
+		item := contracts.MessageEnvelope(contracts.Message{Text: "in process"}, "notifications.team.in-process", bus.PublishDedupePrefix+uuid.NewString())
 		ctx, cancel := context.WithTimeout(context.Background(), 4*inProcessPause)
 		defer cancel()
 		_, err := publishHeld(ctx, nil, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
@@ -153,7 +155,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 	// unread is the error publishHeld answers a duplicate verdict at sequence 7, a resend's where
 	// resent is set, whose read finds the subject's next message at 8 and so no copy at 7.
 	unread := func(resent bool) error {
-		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", publishDedupePrefix+uuid.NewString())
+		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
 		_, err := publishHeld(context.Background(), reader, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
 			return bus.StoredAck{Sequence: 7, Duplicate: true, Resent: resent}, nil

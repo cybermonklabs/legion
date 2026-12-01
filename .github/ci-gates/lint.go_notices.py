@@ -1,0 +1,25 @@
+# The go_notices filter's gate: what job lint reads.
+#
+# The lint job's quality report builds tools/quality/cmd/quality in its step QUALITY_BUILD_STEP, which
+# runs on every pull-request run and which no filter gates. Rule 4 of check-ci-filters.sh needs a Run
+# of a gate on job lint to claim that go command, and this file holds one of the job's two gates, so
+# the Run is here: the go_notices filter gains the command's own closure, and a change to it also runs
+# the notices step. The tools module's tests run in the text-checks job (text-checks.py).
+GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
+    step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
+], reads=reads(
+    (NOTICES_LOOPS, f"{at('lint', NOTICES_STEP)} runs it; it holds the loops"),
+    (NOTICES, f"{NOTICES_LOOPS} runs it once per release target"),
+    (f"{SCRIPTS}/release-push.sh", f"{NOTICES_LOOPS} runs its legion-targets for the legion loop"),
+    (GO_TARGETS, f"{NOTICES_LOOPS}: jq reads its envoy list, and release-push.sh's legion-targets its legion list"),
+    (CLIENT_TARGETS, f"{NOTICES_LOOPS}: jq reads it"),
+    (INFRA_TARGETS, f"{NOTICES_LOOPS}: jq reads it"),
+))
+GATE = with_reads(GATE, [
+    Read('**/*.go', "filter go_notices held **/*.go by hand before the filters were computed: it selected 945 file(s) no other read of this gate declares", but=('**/*_test.go', 'tools/**')),
+    Read('**/go.mod', "filter go_notices held **/go.mod by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares", but=('tools/**',)),
+    Read('**/go.sum', "filter go_notices held **/go.sum by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares", but=('tools/**',)),
+    Read('packages/daemon/internal/daemon/**', "filter go_notices held packages/daemon/internal/daemon/** by hand before the filters were computed: it selected 7 file(s) no other read of this gate declares", but=('**/*_test.go',)),
+    Read('packages/envoy/internal/dispatch/pmdoc/**', "filter go_notices held packages/envoy/internal/dispatch/pmdoc/** by hand before the filters were computed: it selected 24 file(s) no other read of this gate declares", but=('**/*_test.go', 'packages/envoy/internal/**/*.md')),
+    Read('packages/envoy/infra/aws/**', "filter go_notices held packages/envoy/infra/aws/** by hand before the filters were computed: it selected 5 file(s) no other read of this gate declares", but=('**/*_test.go',)),
+])

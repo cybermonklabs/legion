@@ -149,83 +149,249 @@ func readHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, 
 	return head
 }
 
-// The reconcile re-reads an open pull request nobody has sent an event for in five minutes and
-// writes the head GitHub reports, with the issue the attribution picks. A pull request its head
-// branch already attributes costs no commits read: the commit messages are the last of the five
-// sources, and the event path skips them in the same case.
-func TestReconcileRereadsAStalePullRequestHead(t *testing.T) {
+// The reconcile reads an open pull request's row only while no read has decided it: a row a write
+// left unread is read once, at the next pass, which writes the head GitHub reports with the issue
+// the attribution picks and stamps the row. Later passes do not read it again, however long ago
+// that read was, while nothing touches the row: GitHub's `pull_request` events carry each change
+// of the pull request. A write that leaves the row unread (UpsertPullRequestHead) puts it in the
+// next pass's batch, for one read. A pull request its head branch already attributes costs no
+// commits read: the commit messages are the last of the five sources, and the event path skips
+// them in the same case.
+//
+// The negative control is the open arm that read every open row again once its read was 4.5
+// minutes old: #43, read an hour ago, is then read at the first pass.
+func TestTheReconcileReadsAnOpenRowOnlyWhileItIsUnread(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	seedHeadIssue(t, ctx, pool, 1)
 
+	const (
+		headWas = "1111111111111111111111111111111111111111"
+		headNow = "2222222222222222222222222222222222222222"
+		pushed  = "4545454545454545454545454545454545454545"
+	)
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number": 42, "title": "HEAD-1 the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/42",
-			"state": "open", "merged": false, "updated_at": "2026-02-01T00:00:00Z",
-			"head": map[string]any{
-				"ref": "legion/HEAD-1", "sha": "2222222222222222222222222222222222222222",
-				"repo": map[string]any{"full_name": "acme/widgets"},
-			},
-			"base": map[string]any{"ref": "main"},
+	var reads [2]atomic.Int32
+	for index, pull := range []struct {
+		number  int
+		sha     string
+		updated string
+	}{{42, headNow, "2026-02-01T00:00:00Z"}, {43, pushed, "2026-02-01T01:00:00Z"}} {
+		fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d", pull.number), func(w http.ResponseWriter, _ *http.Request) {
+			reads[index].Add(1)
+			mustEncode(t, w, map[string]any{
+				"number": pull.number, "title": "HEAD-1 the work", "body": "",
+				"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", pull.number),
+				"state":    "open", "merged": false, "updated_at": pull.updated,
+				"head": map[string]any{
+					"ref": "legion/HEAD-1", "sha": pull.sha,
+					"repo": map[string]any{"full_name": "acme/widgets"},
+				},
+				"base": map[string]any{"ref": "main"},
+			})
 		})
-	})
+	}
 	var commitReads atomic.Int32
-	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		commitReads.Add(1)
 		mustEncode(t, w, []any{})
 	})
-	client := fake.newTestClient()
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, unrenamed())
+	pass := func(after string) {
+		t.Helper()
+		if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+			t.Fatalf("reconcile the pull request heads %s: %v", after, err)
+		}
+	}
+	readsOf := func() (int32, int32) { return reads[0].Load(), reads[1].Load() }
 
-	// The row stands at an older head, last checked ten minutes ago.
-	stale := time.Now().Add(-10 * time.Minute)
+	// #42 stands at an older head that no read has reached, as an event's incomplete write leaves
+	// it. #43 was read an hour ago, at GitHub's update time of the pull request then.
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: "acme/widgets", Number: 42, HeadSHA: "1111111111111111111111111111111111111111",
-		HeadRef: "legion/HEAD-1", BaseRef: "main", State: "open", CheckedAt: &stale,
+		Repo: "acme/widgets", Number: 42, HeadSHA: headWas, HeadRef: "legion/HEAD-1", BaseRef: "main", State: "open",
 	}); err != nil {
-		t.Fatalf("store the stale head: %v", err)
+		t.Fatalf("store the unread head: %v", err)
 	}
-	// A row checked just now is not in the batch.
-	fresh := time.Now()
+	readLongAgo := time.Now().Add(-time.Hour)
+	updatedThen := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: "acme/widgets", Number: 43, HeadSHA: "4444444444444444444444444444444444444444",
-		State: "open", CheckedAt: &fresh,
+		Repo: "acme/widgets", Number: 43, HeadSHA: headNow, HeadRef: "legion/HEAD-1", BaseRef: "main", State: "open",
+		EventAt: &updatedThen, CheckedAt: &readLongAgo,
 	}); err != nil {
-		t.Fatalf("store the fresh head: %v", err)
+		t.Fatalf("store the head read an hour ago: %v", err)
 	}
-	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
-		t.Fatalf("list the stale heads: %v", err)
+		t.Fatalf("list the unread heads: %v", err)
 	}
 	if len(batch) != 1 || batch[0].Number != 42 {
-		t.Fatalf("the stale batch = %+v, want only #42", batch)
+		t.Fatalf("the batch = %+v, want #42 alone: #43 was read and nothing has touched it since", batch)
 	}
 
-	reconcile := NewReconcile(pool, client, nil, unrenamed())
-	if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
-		t.Fatalf("reconcile the pull request heads: %v", err)
+	pass("at first")
+	if first, second := readsOf(); first != 1 || second != 0 {
+		t.Fatalf("the first pass read #42 %d times and #43 %d times, want #42 once and #43 not at all", first, second)
 	}
 	head := readHead(t, ctx, pool, "acme/widgets", 42)
-	if head.HeadSHA != "2222222222222222222222222222222222222222" || head.State != "open" {
-		t.Fatalf("the re-read head = %+v, want the new head still open", head)
+	if head.HeadSHA != headNow || head.State != "open" {
+		t.Fatalf("the read head = %+v, want the new head still open", head)
 	}
 	if head.IssueKey == nil || *head.IssueKey != "HEAD-1" || head.AttributionSource != "branch" {
-		t.Fatalf("the re-read head's attribution = %v from %q, want HEAD-1 from its head branch", head.IssueKey, head.AttributionSource)
+		t.Fatalf("the read head's attribution = %v from %q, want HEAD-1 from its head branch", head.IssueKey, head.AttributionSource)
 	}
-	if head.CheckedAt == nil || head.CheckedAt.Before(stale.Add(time.Minute)) {
-		t.Fatalf("the re-read head's checked_at = %v, want it moved forward", head.CheckedAt)
+	if head.CheckedAt == nil {
+		t.Fatalf("the read head's checked_at = nil, want the pass's read")
 	}
 	if reads := commitReads.Load(); reads != 0 {
-		t.Fatalf("the re-read paged the commit messages %d times, want none: its title already attributes it", reads)
+		t.Fatalf("the read paged the commit messages %d times, want none: its head branch already attributes it", reads)
 	}
-	// The pass is idempotent: nothing is stale a second time.
-	again, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
-	if err != nil {
-		t.Fatalf("list the stale heads again: %v", err)
+
+	// Nothing touches either row, so no pass reads either again.
+	pass("a second time")
+	pass("a third time")
+	if first, second := readsOf(); first != 1 || second != 0 {
+		t.Fatalf("after three passes #42 was read %d times and #43 %d times, want 1 and 0: a read row is not read again while nothing touches it", first, second)
 	}
-	if len(again) != 0 {
-		t.Fatalf("a second pass would re-read %+v, want nothing", again)
+
+	// A push whose envelope named no head repository moves #43 with an incomplete write, which
+	// leaves the row unread: the next pass reads it once, and the pass after that not again.
+	pushedAt := time.Date(2026, 2, 1, 1, 0, 0, 0, time.UTC)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: "acme/widgets", Number: 43, HeadSHA: pushed, HeadRef: "legion/HEAD-1", BaseRef: "main", State: "open",
+		AttributionSource: string(sourceNone), EventAt: &pushedAt, FromEvent: true,
+	}); err != nil {
+		t.Fatalf("write the push's incomplete envelope: %v", err)
+	}
+	if unread := readHead(t, ctx, pool, "acme/widgets", 43); unread.CheckedAt != nil {
+		t.Fatalf("#43's checked_at after the incomplete write = %v, want none", unread.CheckedAt)
+	}
+	pass("after the push")
+	pass("after the push, again")
+	if first, second := readsOf(); first != 1 || second != 1 {
+		t.Fatalf("after the push #42 was read %d times and #43 %d times, want 1 and 1: the write that left #43 unread buys it one read", first, second)
+	}
+	if again, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch); err != nil || len(again) != 0 {
+		t.Fatalf("the batch after the passes = %+v, %v; want nothing", again, err)
+	}
+}
+
+// An issue write that adds or removes a link to a pull request's URL leaves that pull request's
+// open or merged row unread (Attributor.LeaveLinkedHeadsUnread): the link is the first source of
+// the pull request's attribution, and no GitHub event reports it, so the next pass reads the row
+// once and credits the issue that now links it. A link is matched as the attribution matches it,
+// without case. A link that is no pull request's own URL, a closed row, which no pass reads, and a
+// row no link names are left as they are.
+//
+// The negative control is the same link with no such write: the row stays read, no pass offers
+// it, and the issue that links it never holds its head.
+func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
+	fastPageRetries(t)
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 77)
+	const head = "7777777777777777777777777777777777777777"
+	url := func(number int) string { return fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number) }
+
+	fake := newFakeGitHub(t)
+	var reads atomic.Int32
+	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		number, _ := strconv.Atoi(r.PathValue("number"))
+		payload := map[string]any{
+			"number": number, "title": "the work", "body": "", "html_url": url(number),
+			"state": "open", "merged": false, "updated_at": "2026-02-01T00:00:00Z",
+			"head": map[string]any{"ref": "topic", "sha": head, "repo": map[string]any{"full_name": "acme/widgets"}},
+			"base": map[string]any{"ref": "main"},
+		}
+		if number == 78 {
+			payload["state"], payload["merged"], payload["merged_at"] = "closed", true, "2026-02-01T00:00:00Z"
+			payload["merge_commit_sha"] = "7878787878787878787878787878787878787878"
+		}
+		mustEncode(t, w, payload)
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+
+	read := time.Now().Add(-time.Hour)
+	eventAt := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	for number, state := range map[int]string{77: "open", 78: "merged", 79: "closed", 80: "open"} {
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "topic", BaseRef: "main", State: state,
+			AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
+			URL: url(number), EventAt: &eventAt, CheckedAt: &read,
+		}); err != nil {
+			t.Fatalf("store the %s row #%d: %v", state, number, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, issue, url(77)); err != nil {
+		t.Fatalf("link %s to #77: %v", issue, err)
+	}
+
+	if err := unrenamed().LeaveLinkedHeadsUnread(ctx, pool, []string{
+		"https://GitHub.com/ACME/widgets/pull/77", url(78), url(79),
+		"https://example.com/acme/widgets/pull/80", url(80) + "/files",
+	}); err != nil {
+		t.Fatalf("leave the linked heads unread: %v", err)
+	}
+	for number, unread := range map[int]bool{77: true, 78: true, 79: false, 80: false} {
+		if row := readHead(t, ctx, pool, "acme/widgets", number); (row.CheckedAt == nil) != unread {
+			t.Errorf("#%d's checked_at after the write = %v, want unread %v", number, row.CheckedAt, unread)
+		}
+	}
+
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, unrenamed())
+	for range 2 {
+		if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+			t.Fatalf("reconcile the pull request heads: %v", err)
+		}
+	}
+	if got := reads.Load(); got != 2 {
+		t.Fatalf("two passes read %d pull requests, want 2: #77 and #78 once each", got)
+	}
+	linked := readHead(t, ctx, pool, "acme/widgets", 77)
+	if linked.IssueKey == nil || *linked.IssueKey != issue || linked.AttributionSource != string(sourceExternalLink) {
+		t.Fatalf("#77 after the pass is credited to %s from %q, want %s from its external link",
+			creditedTo(linked.IssueKey), linked.AttributionSource, issue)
+	}
+	held, err := unrenamed().HeadAttributedTo(ctx, pool, issue, head)
+	if err != nil || !held {
+		t.Fatalf("HeadAttributedTo(%s) = %v, %v; want true: the link reached the row", issue, held, err)
+	}
+}
+
+// A link spelled with the name a repository was renamed away from marks the row keyed by the new
+// name, the name every row is stored under (refs.Renames.Canonical): LeaveLinkedHeadsUnread reads
+// the link's repository through the Attributor's rename pairs.
+//
+// The negative control is an Attributor that holds no rename pair: the link then names another
+// repository, and the row stays read.
+func TestALinkUnderARenamedRepositorysOldNameLeavesItsRowUnread(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedRenamedGadgets(t, ctx, pool)
+	read := time.Now().Add(-time.Hour)
+	eventAt := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: gadgetsRepo, Number: 81, HeadSHA: "8181818181818181818181818181818181818181", HeadRef: "topic",
+		BaseRef: "main", State: "open", AttributionSource: string(sourceNone), AttributionComplete: true,
+		Title: "the work", URL: "https://github.com/" + gadgetsRepo + "/pull/81", EventAt: &eventAt, CheckedAt: &read,
+	}); err != nil {
+		t.Fatalf("store %s#81: %v", gadgetsRepo, err)
+	}
+	oldNameLink := []string{"https://github.com/" + gadgetsOldRepo + "/pull/81"}
+
+	if err := unrenamed().LeaveLinkedHeadsUnread(ctx, pool, oldNameLink); err != nil {
+		t.Fatalf("leave the old-name link's head unread with no rename pair: %v", err)
+	}
+	if row := readHead(t, ctx, pool, gadgetsRepo, 81); row.CheckedAt == nil {
+		t.Fatalf("%s#81 is unread after an Attributor with no rename pair marked %s, want it read: that link names another repository",
+			gadgetsRepo, oldNameLink[0])
+	}
+	if err := NewAttributor(renamesOf(t, ctx, pool)).LeaveLinkedHeadsUnread(ctx, pool, oldNameLink); err != nil {
+		t.Fatalf("leave the old-name link's head unread: %v", err)
+	}
+	if row := readHead(t, ctx, pool, gadgetsRepo, 81); row.CheckedAt != nil {
+		t.Fatalf("%s#81 is read at %v after its link under the old name changed, want unread", gadgetsRepo, row.CheckedAt)
 	}
 }
 
@@ -301,6 +467,7 @@ func TestReadThroughCommitPullsStoresEveryPullRequestNamedForACommit(t *testing.
 // the pull request for. Another repository's row is still another repository's: the case is all
 // that is forgiven.
 func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const sha = "cccccccccccccccccccccccccccccccccccccccc"
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
@@ -311,12 +478,12 @@ func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 		t.Fatalf("store a head row under GitHub's spelling of the repository: %v", err)
 	}
 
-	stored, err := HeadStoredAt(ctx, pool, "acme/widgets", sha)
+	stored, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, HeadAnswers{})
 	if err != nil || !stored {
 		t.Fatalf("HeadStoredAt(acme/widgets) = %v, %v; want true: the row is that repository's, spelt as GitHub spells it",
 			stored, err)
 	}
-	elsewhere, err := HeadStoredAt(ctx, pool, "acme/gadgets", sha)
+	elsewhere, err := HeadStoredAt(ctx, pool, "acme/gadgets", sha, HeadAnswers{})
 	if err != nil || elsewhere {
 		t.Fatalf("HeadStoredAt(acme/gadgets) = %v, %v; want false: another repository's commit is not this one's",
 			elsewhere, err)
@@ -336,6 +503,7 @@ func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 // The negative control is the owner pattern as it was written here, letters, digits and `-`,
 // which drops the two links whose owner holds an `_` and names `-linkcheck/tools#13`.
 func TestALinkNamesAPullRequestOnlyOfARepositoryGitHubCanName(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 80)
 	// deliveryTestPool clears only the delivery tables, so the links an earlier run wrote go
@@ -388,6 +556,7 @@ func TestALinkNamesAPullRequestOnlyOfARepositoryGitHubCanName(t *testing.T) {
 // request is no head whatever its number, another issue's pull request answers for nothing, and
 // an issue holding no pull request has no head.
 func TestNewestPullRequestHeadTakesTheOpenOneElseTheMergedOne(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 90)
 	other := seedHeadIssue(t, ctx, pool, 91)
@@ -405,7 +574,7 @@ func TestNewestPullRequestHeadTakesTheOpenOneElseTheMergedOne(t *testing.T) {
 	}
 	newest := func(issueKey string) (NewestHead, bool) {
 		t.Helper()
-		head, found, err := NewestPullRequestHead(ctx, pool, issueKey)
+		head, found, err := NewestPullRequestHead(ctx, pool, issueKey, HeadAnswers{})
 		if err != nil {
 			t.Fatalf("NewestPullRequestHead(%s): %v", issueKey, err)
 		}
@@ -482,13 +651,12 @@ func TestAPullRequestNamingAnIssueOfAnotherRepositoryAttributesNobody(t *testing
 }
 
 // A title that names another repository's issue before this repository's own does not cost the
-// pull request its attribution: the attribution walks every candidate the five sources name
-// (attributionCandidates) and takes the first one that resolves to the pull request's own
-// repository (attributionHeld), so the other repository's issue is passed over and the one that
-// belongs here is kept. An attributed head is exactly the basis a `before_merge` result at that
-// head stands at (HeadAttributedTo, the question api/results_comparison.go asks). Both writers
-// of the row answer for it: the `pull_request` envelope and the read-through a recorded result
-// makes.
+// pull request its attribution: the attribution takes the first held candidate of the first
+// source that names an issue (attributionCandidates, attributionHeld), and both keys are in the
+// title, one source, so the other repository's issue is passed over and the one that belongs here
+// is kept. An attributed head is exactly the basis a `before_merge` result at that head stands at
+// (HeadAttributedTo, the question api/results_comparison.go asks). Both writers of the row answer
+// for it: the `pull_request` envelope and the read-through a recorded result makes.
 func TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -520,7 +688,7 @@ func TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T)
 	client := fake.newTestClient()
 
 	// The envelope path: #21, reported by a `pull_request` event.
-	intake := newIntake(nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, unrenamed())
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, unrenamed())
 	if _, err := intake.recordPullRequestHead(ctx, map[string]string{
 		"kind": "pr", "action": "opened", "merged": "false", "repo": "acme/gadgets", "number": "21",
 		"title": title, "body": "", "head_ref": "legion/work", "head_repo": "acme/gadgets",
@@ -693,7 +861,7 @@ func TestAForkPullRequestEnvelopeIsNoBasisForAResult(t *testing.T) {
 		t.Error("an envelope whose head is not this repository's paged its commit messages; it attributes nobody whatever they say")
 		mustEncode(t, w, []any{})
 	})
-	intake := newIntake(nil, pool, nil, fake.newTestClient(), nil, nil, unrenamed())
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, unrenamed())
 	envelope := func(number int, fields map[string]string) map[string]string {
 		payload := map[string]string{
 			"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": strconv.Itoa(number),
@@ -743,10 +911,11 @@ func TestAForkPullRequestEnvelopeIsNoBasisForAResult(t *testing.T) {
 
 // An attribution the read-through cannot make from a title, body or branch is not deleted by
 // it. The read-through reads the commit messages, the fifth source, exactly as the event path
-// does, so a merged row attributed by them — which the reconcile never revisits — keeps its
-// issue when another result's read-through lists it again. #32 is the same row when that read
-// fails with something other than a rate limit: an incomplete read attributes nobody, and
-// nobody is not an answer it may write over the issue the row holds.
+// does, so a merged row attributed by them keeps its issue when another result's read-through
+// lists it again. #32 is the same row when that read fails with something other than a rate
+// limit: an incomplete read attributes nobody, and nobody is not an answer it may write over the
+// issue the row holds; nor is it a read of the row, so it leaves the row unread for the
+// reconcile's merged arm to read again.
 func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -785,7 +954,7 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "HEAD-6: tidy the walk"}}})
 	})
 	// #32's commit messages are refused, which is no rate limit: the read-through writes the row
-	// incomplete, so it stamps nothing and deletes nothing.
+	// incomplete, so it deletes nothing and leaves the row unread.
 	fake.handle("GET /repos/acme/widgets/pulls/32/commits", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
@@ -806,14 +975,18 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 	if unread.IssueKey == nil || *unread.IssueKey != "HEAD-6" || unread.AttributionSource != string(sourceCommitMessage) {
 		t.Fatalf("#32 = %+v, want HEAD-6 kept: a read that could not page the commit messages attributes nobody and deletes nobody", unread)
 	}
-	if unread.CheckedAt == nil || !unread.CheckedAt.Equal(merged) {
-		t.Fatalf("#32's checked_at = %v, want the stamp it had: this read-through was no complete read of it", unread.CheckedAt)
+	if unread.CheckedAt != nil {
+		t.Fatalf("#32's checked_at = %v, want none: this read-through was no complete read of it, so the reconcile reads it again", unread.CheckedAt)
+	}
+	if batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch); err != nil || len(batch) != 1 || batch[0].Number != 32 {
+		t.Fatalf("the stale batch = %+v, %v; want #32 alone: a merged row left unread is the merged arm's whatever its issue", batch, err)
 	}
 }
 
 // A row whose repository the App cannot read is stamped, not warned about forever: the reconcile
-// orders the never-read first, so an unstamped row holds the front of every batch. So is a row
-// stored under a name GitHub does not allow, `acme/..`, which no read can reach.
+// reads every unread row at each pass, so an unstamped row would be read, and warned about, at
+// every pass. So is a row stored under a name GitHub does not allow, `acme/..`, which no read can
+// reach.
 func TestAnUnreadableRepositoryStampsThePullRequestHead(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -844,15 +1017,15 @@ func TestAnUnreadableRepositoryStampsThePullRequestHead(t *testing.T) {
 	}
 	for _, repo := range []string{"acme/hidden", "acme/walled", "acme/.."} {
 		if head := readHead(t, ctx, pool, repo, 51); head.CheckedAt == nil {
-			t.Fatalf("%s#51 = %+v, want it stamped read so it leaves the front of the batch", repo, head)
+			t.Fatalf("%s#51 = %+v, want it stamped read so no later pass reads it again", repo, head)
 		}
 	}
-	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now)
+	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}
 	if len(stale) != 0 {
-		t.Fatalf("the next pass would re-read %+v, want nothing within the stale window", stale)
+		t.Fatalf("the next pass would read %+v again, want nothing: each row is stamped", stale)
 	}
 }
 
@@ -929,8 +1102,8 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 
 	// The merge, as an envelope a publisher older than head_repo made. Its author is outside the
 	// delivery population, so the envelope writes the head row and nothing else.
-	intake := newIntake(nil, pool, nil, client, nil, nil, unrenamed())
-	wrote, err := intake.handlePullRequestEnvelope(ctx, settings, map[string]string{
+	intake := newIntake(tuningFor(t), nil, pool, nil, client, nil, nil, unrenamed())
+	wrote, err := intake.handlePullRequestEnvelope(ctx, &settings, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "61",
 		"title": "HEAD-7 the work", "body": "", "head_ref": "legion/HEAD-7", "head_sha": mergedHead,
 		"base_ref": "main", "author": "stranger", "updated_at": "2026-02-06T00:00:00Z",
@@ -953,21 +1126,23 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 		t.Fatalf("HeadAttributedTo(%s) before the pass = %v, %v; want false", issue, attributed, err)
 	}
 
-	// The bound, from the other side: a merged row that carries an attribution, and one this
-	// rule has already judged and left unattributed, are no business of the pass.
+	// The bound, from the other side: a merged row this rule has already read, whether the read
+	// credited it (#62) or left it unattributed (#63), is no business of the pass. Read an hour ago
+	// by this build's own rule, which is what takes each out of the merged arm: the arm offers a
+	// merged row once to each rule and once after each write that left it unread, and these rows
+	// have had their offer. A row stamped by an older rule is taken, which is
+	// TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody (reconcile_test.go), and
+	// so is a row a later incomplete write left unread, whatever its issue, which is
+	// TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution below.
 	eventAt := time.Date(2026, 2, 6, 0, 0, 0, 0, time.UTC)
+	read := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: 62, HeadSHA: "dddddddddddddddddddddddddddddddddddddddd",
 		HeadRef: "legion/HEAD-7", BaseRef: "main", State: "merged", IssueKey: &issue,
-		AttributionSource: "title_body", EventAt: &eventAt,
+		AttributionSource: "title_body", AttributionComplete: true, EventAt: &eventAt, CheckedAt: &read,
 	}); err != nil {
 		t.Fatalf("store the attributed merged head: %v", err)
 	}
-	// Read an hour ago by this build's own rule, which is what takes it out of the merged arm:
-	// the arm offers a merged row to each rule once, and this row has had its offer. A row
-	// stamped by an older rule is taken, which is
-	// TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody (reconcile_test.go).
-	read := time.Now().Add(-time.Hour)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: 63, HeadSHA: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
 		HeadRef: "topic", BaseRef: "main", State: "merged", EventAt: &eventAt, CheckedAt: &read,
@@ -990,7 +1165,7 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 		t.Fatalf("store the merged head whose pull request is gone: %v", err)
 	}
 	stampLegacyAttributionRule(t, ctx, pool, "acme/widgets", 65)
-	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}
@@ -1019,8 +1194,8 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 		t.Fatalf("HeadAttributedTo(%s) after the pass = %v, %v; want true: a result stands at it",
 			issue, attributed, err)
 	}
-	if unread := readHead(t, ctx, pool, "acme/widgets", 62); unread.CheckedAt != nil {
-		t.Fatalf("#62 = %+v, want it never read: it carries an attribution already", unread)
+	if credited := readHead(t, ctx, pool, "acme/widgets", 62); credited.CheckedAt == nil || !credited.CheckedAt.Equal(read) {
+		t.Fatalf("#62 = %+v, want it left as this rule's read left it", credited)
 	}
 	if reads := pullReads.Load(); reads != 1 {
 		t.Fatalf("the pass read #61 from GitHub %d times, want once", reads)
@@ -1058,7 +1233,7 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	if reads := goneReads.Load(); reads != 1 {
 		t.Fatalf("a second pass asked GitHub for the gone #65 again (%d reads in all), want the row taken once: the stamp carries the rule as well as the time", reads)
 	}
-	again, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+	again, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads again: %v", err)
 	}
@@ -1071,8 +1246,10 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 // read, so it attributes nobody but writes over nobody's issue either. The listener ships from
 // its own release workflow, so until it is redeployed every envelope it publishes is such a
 // one — and the merge of a pull request an earlier `opened` envelope attributed and stamped
-// would otherwise land as "attributed to nobody, read already": out of the merged arm, which
-// takes only rows no read has reached, and no basis for good at the issue's own merged head.
+// would otherwise land as "attributed to nobody, read already": out of the merged arm, and no
+// basis for good at the issue's own merged head. Nor is the write a read: it leaves the row
+// unread, so the merged arm takes it once, whatever its issue, and the reconcile's read of GitHub
+// decides, since the pull request may have been edited to name another issue before it merged.
 func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -1085,7 +1262,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 		t.Errorf("#%s's commit messages were paged; its head branch attributes it, and an envelope naming no head repository attributes nobody whatever they say", r.PathValue("number"))
 		mustEncode(t, w, []any{})
 	})
-	intake := newIntake(nil, pool, nil, fake.newTestClient(), nil, nil, unrenamed())
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, unrenamed())
 	envelope := func(action, merged, headSHA, updatedAt string, fields map[string]string) map[string]string {
 		payload := map[string]string{
 			"kind": "pr", "action": action, "merged": merged, "repo": "acme/widgets", "number": "71",
@@ -1130,14 +1307,35 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 			issue, attributed, err)
 	}
 
-	// And the reconcile is no safety net to lean on here: the row is stamped and attributed, so
-	// the merged arm never takes it.
-	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+	if settled.CheckedAt != nil {
+		t.Fatalf("#71's checked_at after the merge = %v, want none: the envelope was no complete read", settled.CheckedAt)
+	}
+
+	// So the reconcile's merged arm takes the row once, and its read of GitHub decides.
+	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}
-	if len(batch) != 0 {
-		t.Fatalf("the stale batch = %+v, want nothing: the merged row is attributed and stamped already", batch)
+	if len(batch) != 1 || batch[0].Number != 71 {
+		t.Fatalf("the stale batch = %+v, want #71: the merge left it unread, whatever its issue", batch)
+	}
+	fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"number": 71, "title": "HEAD-8 the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/71",
+			"state": "closed", "merged": true, "merged_at": "2026-02-08T00:00:00Z", "updated_at": "2026-02-08T00:00:00Z",
+			"head": map[string]any{"ref": "legion/HEAD-8", "sha": mergedHead, "repo": map[string]any{"full_name": "acme/widgets"}},
+			"base": map[string]any{"ref": "main"},
+		})
+	})
+	if err := NewReconcile(pool, fake.newTestClient(), nil, unrenamed()).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+		t.Fatalf("reconcile the pull request heads: %v", err)
+	}
+	read := readHead(t, ctx, pool, "acme/widgets", 71)
+	if read.IssueKey == nil || *read.IssueKey != issue || read.CheckedAt == nil {
+		t.Fatalf("#71 after the pass = %+v, want %s from GitHub's answer, stamped read", read, issue)
+	}
+	if again, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch); err != nil || len(again) != 0 {
+		t.Fatalf("the stale batch after the pass = %+v, %v; want nothing: the read ends the offer", again, err)
 	}
 }
 
@@ -1199,12 +1397,14 @@ func headRepos(t *testing.T, ctx context.Context, pool *store.Pool, number int) 
 	return repos
 }
 
-// A head row stored under the name its repository was renamed away from. The reconcile is
-// handed that key and can do nothing with it as it stands — the App answers 404 for the old
-// name's installation, so no token is minted and no pull request is read — so it canonicalises
-// the key first (refs.Renames.Canonical, over the pairs read after the seed as a boot reads
-// them): one pass leaves one row, keyed by the name the App can read, attributed to the issue,
-// with the old row gone and a result at that head standing at it.
+// A head row stored under the name its repository was renamed away from, and unread. The
+// reconcile is handed that key and can do nothing with it as it stands — the App answers 404 for
+// the old name's installation, so no token is minted and no pull request is read — so it
+// canonicalises the key first (refs.Renames.Canonical, over the pairs read after the seed as a
+// boot reads them): one pass leaves one row, keyed by the name the App can read, attributed to the
+// issue, with the old row gone and a result at that head standing at it. A stamped row under an
+// old name is the boot's rename pass's to rewrite (store.RewriteRenamedRepositories), and every
+// open row was left unread once by 20261129203708_pull_request_heads_open_unread.
 func TestReconcileRekeysAHeadStoredUnderARepositorysOldName(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -1219,10 +1419,9 @@ func TestReconcileRekeysAHeadStoredUnderARepositorysOldName(t *testing.T) {
 	})
 	noRuns(t, fake)
 
-	stale := time.Now().Add(-10 * time.Minute)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: gadgetsOldRepo, Number: 520, HeadSHA: "2020202020202020202020202020202020202020",
-		HeadRef: "legion/work", BaseRef: "main", State: "open", CheckedAt: &stale,
+		HeadRef: "legion/work", BaseRef: "main", State: "open",
 	}); err != nil {
 		t.Fatalf("store the head under the old name: %v", err)
 	}
@@ -1397,6 +1596,7 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 // although the permanent yes is stored. A commit with no stored answer is unknown there, as it
 // must be: nothing can be asked.
 func TestABranchAnswerAlreadyStoredSurvivesAnUnreadableRepository(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	readable := true
 	fake := newFakeGitHub(t)
@@ -1479,6 +1679,7 @@ func branchCommitsOn(t *testing.T, ctx context.Context, pool *store.Pool, repo, 
 // has itself landed on the default branch and gone — no compare read can show the commit on
 // the base branch and the default branch holds only a squash of it.
 func TestAMergeRecordsItsMergeCommitOnItsBaseBranch(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const base = "integration/138"
 	merged := PullRequestHead{
@@ -1524,6 +1725,7 @@ func TestAMergeRecordsItsMergeCommitOnItsBaseBranch(t *testing.T) {
 // whose owner writes their name with capitals would stand at no basis for good once its base
 // branch was deleted, which is the case the seed exists for.
 func TestAMergeRecordedUnderGitHubsSpellingIsAnsweredForTheLowercasedName(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const base = "integration/138"
 	merged := PullRequestHead{
@@ -1583,6 +1785,7 @@ func withoutBranchCommits(t *testing.T, ctx context.Context, pool *store.Pool) (
 // a log line nobody reads: the two go in one transaction, and the caller is handed the error to
 // make of what it will.
 func TestAMergeWhoseBranchSeedCannotBeWrittenStoresNoHead(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	withoutBranchCommits(t, ctx, pool)
 	merged := PullRequestHead{
@@ -1630,6 +1833,7 @@ func TestAMergeWhoseBranchSeedCannotBeWrittenStoresNoHead(t *testing.T) {
 // arrived had the envelope been handed back again. An acknowledged message is delivered no
 // more, and the count is the one number no other test's leftovers move for this envelope.
 func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
@@ -1637,7 +1841,7 @@ func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 	capHeadWriteDeliveriesAt(t, 2)
 
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(natsClient, pool, deliveryTestLeases(t, pool),
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool),
 		newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
@@ -1682,17 +1886,17 @@ func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 // So ErrHeadNotStored marks every failure of that path that making the same attempt again may
 // get past (markHeadNotStored).
 //
-// The two failures it leaves unmarked are here too, since what the sentinel is worth is in the
-// line it draws. A repository name that is not `owner/repo` never reaches markHeadNotStored at
-// all: recordPullRequestHead splits the canonical name for itself, before the attribution, and
-// returns that failure bare, which is the line this case covers; every redelivery of the
-// envelope carries the same name. A rate limit is the one refusal of GitHub the attribution
-// answers with an error at all, and handing every rate-limited envelope back would spend the
-// whole limit over again.
-func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailuresNoRedeliveryMendsAreNot(t *testing.T) {
+// The failure it leaves unmarked is here too, since what the sentinel is worth is in the line it
+// draws. A repository name that is not `owner/repo` never reaches markHeadNotStored at all:
+// recordPullRequestHead splits the canonical name for itself, before the attribution, and returns
+// that failure bare; every redelivery of the envelope carries the same name. A rate limit is no
+// failure of the write at all, which TestARateLimitedEditAfterTheMergeLeavesTheHeadRowUnread
+// holds.
+func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailureNoRedeliveryMendsIsNot(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliveryProject(t, ctx, pool)
-	in := newIntake(nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, unrenamed())
+	in := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, unrenamed())
 	payload := map[string]string{
 		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "9103",
 		"head_sha": landedCommit, "head_ref": "legion/INFRA-1691", "head_repo": "acme/widgets",
@@ -1719,12 +1923,6 @@ func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailuresNoRedeliveryMendsAreNot(
 		t.Fatalf("the split recordPullRequestHead makes for itself was marked %v, want it left bare: the next delivery of the envelope carries the same name",
 			ErrHeadNotStored)
 	}
-
-	limited := &githubapp.RateLimitError{Status: http.StatusForbidden, Wait: time.Minute}
-	if marked := markHeadNotStored(fmt.Errorf("attribute the head of acme/widgets#9103: %w", limited)); errors.Is(marked, ErrHeadNotStored) {
-		t.Fatalf("a rate limit was marked %v, want it left bare: handing every rate-limited envelope back spends the whole limit over again",
-			ErrHeadNotStored)
-	}
 }
 
 // A branch GitHub cannot answer a compare read about is not asked about again at once. A base
@@ -1733,6 +1931,7 @@ func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailuresNoRedeliveryMendsAreNot(
 // would spend one refused GitHub call on every read of the Verification tab, for as long as
 // the issue exists.
 func TestABranchGitHubCannotAnswerForIsNotAskedAgainAtOnce(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const gone = "integration/138"
 	var compares atomic.Int64
@@ -1771,6 +1970,7 @@ func TestABranchGitHubCannotAnswerForIsNotAskedAgainAtOnce(t *testing.T) {
 // Nor is the failure an answer about the commit: it is BranchUnknown, which no later "not on
 // it" may turn into `other_commit` (api/results_comparison.go, of).
 func TestACompareReadGitHubFailedToAnswerHoldsNothing(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const branch = "integration/138"
 	var compares atomic.Int64
@@ -1804,6 +2004,7 @@ func TestACompareReadGitHubFailedToAnswerHoldsNothing(t *testing.T) {
 // times out cancels every read still in flight; a hold taken from that would let one abandoned
 // tab turn the branch unknown for five minutes for every other reader.
 func TestACancelledCompareReadHoldsNothing(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const branch = "integration/138"
 	var compares atomic.Int64
@@ -1845,6 +2046,7 @@ func TestACancelledCompareReadHoldsNothing(t *testing.T) {
 // reads only until that read is made again and answers nothing. One commit nobody pushed must
 // not hold the branch every `default_branch` result of the repository is measured against.
 func TestACompareReadRefusedOnTheDefaultBranchHoldsNothing(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	var compares atomic.Int64
 	fake := newFakeGitHub(t)
@@ -1873,7 +2075,7 @@ func TestACompareReadRefusedOnTheDefaultBranchHoldsNothing(t *testing.T) {
 // A refusal of the repository's own default branch holds nothing where the caller spelled that
 // branch out either, and not only where it passed DefaultBranch. An `after_merge` walk asks
 // about the branch the issue merged into and then about the default branch
-// (api/results_comparison.go, measuredBranches), and for an issue merged the ordinary way those
+// (api/results_comparison.go, branchesIn), and for an issue merged the ordinary way those
 // two steps are one branch under two names; a hold taken under the spelled-out name would
 // answer the default-branch step from it without a read, and every `default_branch` result of
 // the repository, and every `after_merge` result of it no stored row answers, would read
@@ -1886,6 +2088,7 @@ func TestACompareReadRefusedOnTheDefaultBranchHoldsNothing(t *testing.T) {
 // ask, under the name again and with the default branch resolved by now, must take no hold at
 // all.
 func TestARefusalUnderTheDefaultBranchsOwnNameHoldsNothing(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	var compares atomic.Int64
 	fake := newFakeGitHub(t)
@@ -1935,6 +2138,7 @@ func TestARefusalUnderTheDefaultBranchsOwnNameHoldsNothing(t *testing.T) {
 // BranchUnknown otherwise. What the walk spends is one refused read of the repository per
 // BranchCommitStaleAfter, whatever the number of result commits, and no compare read at all.
 func TestTheDefaultBranchSpelledOutIsGatedByTheRepositoryRead(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	readable := true
 	var compares, repoReads atomic.Int64
@@ -1996,6 +2200,7 @@ func TestTheDefaultBranchSpelledOutIsGatedByTheRepositoryRead(t *testing.T) {
 // turn every result measured against that branch unknown for five minutes although nothing
 // was wrong with it any more.
 func TestALateRefusalDoesNotHoldAPairAnAnswerOvertook(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const branch = "integration/138"
 	var compares atomic.Int64
@@ -2045,29 +2250,30 @@ func TestALateRefusalDoesNotHoldAPairAnAnswerOvertook(t *testing.T) {
 // answer of a minute ago is kept, since a read in flight may yet have to lose to it
 // (markUnseen), and the entry goes on the first read past its own span.
 func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
+	t.Parallel()
 	branches := &Branches{}
 	pair := repoBranch{repo: "acme/widgets", branch: "integration/138"}
 	asked := time.Now()
 
-	branches.markUnseen(pair, asked)
-	if !branches.unseenHeld(pair, asked.Add(BranchCommitStaleAfter/2)) {
+	branches.markUnseen(nil, pair, asked)
+	if !branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter/2)) {
 		t.Fatal("a pair held half the span ago reads unheld, want held")
 	}
-	if branches.unseenHeld(pair, asked.Add(BranchCommitStaleAfter+time.Minute)) {
+	if branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter+time.Minute)) {
 		t.Fatal("a pair held past the span reads held, want unheld")
 	}
 	if got := len(branches.compares); got != 0 {
 		t.Fatalf("entries after reading a hold nothing stands for = %d, want none", got)
 	}
 
-	branches.markSeen(pair, asked)
-	if branches.unseenHeld(pair, asked.Add(time.Minute)) {
+	branches.markSeen(nil, pair, asked)
+	if branches.unseenHeld(nil, pair, asked.Add(time.Minute)) {
 		t.Fatal("a pair GitHub answered reads held, want unheld")
 	}
 	if got := len(branches.compares); got != 1 {
 		t.Fatalf("entries after reading a pair answered a minute ago = %d, want the answer kept", got)
 	}
-	if branches.unseenHeld(pair, asked.Add(BranchCommitStaleAfter+time.Minute)) {
+	if branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter+time.Minute)) {
 		t.Fatal("a pair answered past the span reads held, want unheld")
 	}
 	if got := len(branches.compares); got != 0 {

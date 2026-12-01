@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // sessionConsumerRig is a listener's /v1 routes and durable handler over the in-process server,
@@ -47,18 +48,23 @@ func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegist
 
 func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
+	return newSessionConsumerRigWithConnections(t, client, url, url, nil, nil, sessionOptions...)
+}
+
+func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
 	harness := newListenerDeliveryHarnessOn(t, client, sessionOptions...)
 	// The connection is opened with the threshold this listener's own windows derive, as main
 	// opens it (inactiveThresholdFor), so every consumer the rig creates carries what a
 	// deployment with these windows would give it.
-	delivery, err := connectSessionDelivery([]string{url},
+	delivery, err := connectSessionDelivery([]string{deliveryURL},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.logger)
+		client, harness.config.logger, deliveryOptions...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
-	observer, err := bus.ConnectSessionConsumers([]string{url}, 0, nil)
+	observer, err := bus.ConnectSessionConsumers([]string{observerURL}, 0, nil, observerOptions...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
@@ -183,25 +189,48 @@ func (rig *sessionConsumerRig) startSeq(t *testing.T, sessionID string) uint64 {
 	return info.Config.OptStartSeq
 }
 
-// awaitPending waits until sessionID's consumer has want messages pending, and fails the test
-// when it does not within 2 s.
+// awaitPending waits until sessionID's consumer has want messages pending (awaitCount). Pending is
+// what the consumer has not delivered yet (NumPending), not what it delivered and no one acked
+// (NumAckPending): a message delivered into a pull is no longer pending, so the failure names both.
 func (rig *sessionConsumerRig) awaitPending(t *testing.T, sessionID string, want uint64) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		info, err := rig.consumers.Info(context.Background(), sessionID)
-		if err != nil {
-			t.Fatalf("read the consumer of %s: %v", sessionID, err)
-		}
-		if info.NumPending == want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the consumer of %s has %d messages pending, want %d (start %d, delivered %d, filters %v)",
-				sessionID, info.NumPending, want, info.Config.OptStartSeq, info.Delivered.Stream, info.Config.FilterSubjects)
-		}
-		time.Sleep(20 * time.Millisecond)
+	rig.awaitCount(t, sessionID, want, false)
+}
+
+// awaitHeld waits until sessionID's consumer holds want messages, pending or delivered and not
+// acked (NumPending plus NumAckPending; awaitCount). A row that asks whether a message it stored
+// is the consumer's to deliver reads this, not the pending count, when a pull of that consumer
+// may still stand at the server: a relay restart answers with a pull whose request stands there
+// until its expiry (30 s), and ending it with Stop only queues the unsubscribe on the
+// session-consumer connection, so a message stored over another connection before that
+// unsubscribe arrives is delivered into the request. Delivered there, it is still the consumer's;
+// a message outside the consumer's filter is neither pending nor delivered, whatever pull stands.
+func (rig *sessionConsumerRig) awaitHeld(t *testing.T, sessionID string, want uint64) {
+	t.Helper()
+	rig.awaitCount(t, sessionID, want, true)
+}
+
+// awaitCount waits for the consumer's pending count, plus the delivered and unacked count when
+// withDelivered is set.
+func (rig *sessionConsumerRig) awaitCount(t *testing.T, sessionID string, want uint64, withDelivered bool) {
+	t.Helper()
+	what := fmt.Sprintf("the consumer of %s to have %d pending", sessionID, want)
+	if withDelivered {
+		what += " or delivered and unacked"
 	}
+	ctx := testwait.Context(t)
+	testwait.Until(t, what, func() (string, bool) {
+		info, err := rig.consumers.Info(ctx, sessionID)
+		if err != nil {
+			return err.Error(), false
+		}
+		count := info.NumPending
+		if withDelivered {
+			count += uint64(info.NumAckPending)
+		}
+		return fmt.Sprintf("%d pending, %d delivered and unacked (start %d, delivered %d, filters %v)",
+			info.NumPending, info.NumAckPending, info.Config.OptStartSeq, info.Delivered.Stream, info.Config.FilterSubjects), count == want
+	})
 }
 
 // store stores an envelope on subject and returns its stream sequence.
@@ -224,6 +253,7 @@ func (rig *sessionConsumerRig) entry(t *testing.T, sessionID string) session.Ses
 }
 
 func TestSessionConsumerRegistrationAnswersConsumerModeAndFiltersOnStoredFollowedTopics(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_consumer"
 
@@ -253,6 +283,7 @@ func TestSessionConsumerRegistrationAnswersConsumerModeAndFiltersOnStoredFollowe
 }
 
 func TestSessionConsumerFollowAddedBySecondRegistrationIsInTheFilterWhenItAnswers(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_follow"
 	rig.subscribe(t, `{"session_id":"ses_follow","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"e"}}`)
@@ -268,13 +299,15 @@ func TestSessionConsumerFollowAddedBySecondRegistrationIsInTheFilterWhenItAnswer
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// A Legion controller's notices reach it through its own consumer: the registration of the
-// session holding legion-<project>-controller carries notifications.legion.<project>.controller
-// into the consumer's filter, so a notice published while the controller was away between
-// registrations is pending for it when it comes back, and another project's lane is not. Until
-// INFRA-771 that lane reached the session as a live core subscription alone, which handed it
-// nothing published while it was gone.
+// A Legion controller's notice lane (notifications.legion.<project>.controller, where a Legion
+// daemon of an earlier release publishes its controller notices) reaches it through its own
+// consumer: the registration of the session holding legion-<project>-controller carries the lane
+// into the consumer's filter, so a notice published there while the controller was away between
+// registrations, its role claim still standing, is pending for it when it comes back, and another
+// project's lane is not. Until INFRA-771 that lane reached the session as a live core subscription
+// alone, which handed it nothing published while it was gone.
 func TestSessionConsumerFiltersOnTheControllerNoticeLaneOfTheRoleItHolds(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const (
 		sessionID = "ses_controller"
@@ -307,6 +340,7 @@ func TestSessionConsumerFiltersOnTheControllerNoticeLaneOfTheRoleItHolds(t *test
 // heartbeat whenever its registration carries only what the session subscribed to in this
 // process, and the lane dropped from a filter takes every notice published after it with it.
 func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const (
 		sessionID = "ses_controller_heartbeat"
@@ -329,7 +363,7 @@ func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T
 	}
 	// The row holds the session's own agent subject, which sessionConsumerFilter names anyway,
 	// and the consumer keeps each subject once, in every form (bus.SessionConsumerFilters).
-	want := bus.SessionConsumerFilters(rig.deps.consumers.sessionConsumerFilter(sessionID, stored.Topics))
+	want := bus.SessionConsumerFilters(sessionConsumerFilter(sessionID, stored.Topics))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: the filter and the stored row must name one set after a heartbeat that omits the lane", got, want)
 	}
@@ -348,6 +382,7 @@ func TestSessionConsumerKeepsTheControllerNoticeLaneAHeartbeatOmits(t *testing.T
 // registration S was answered 200 for leaves C out of the consumer until the session's next
 // heartbeat, and every message published on C in that window is skipped.
 func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const (
 		sessionID = "ses_cas_refilter"
@@ -359,6 +394,7 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	subscribe := `{"session_id":"` + sessionID + `","self_subscribed":true,
 		"topics":["` + followed + `","` + added + `"],"delivery":{"consumer":true,"epoch":"e"}}`
 	rig.subscribe(t, heartbeat)
+	freezeRegistrationBudgets(rig.deps)
 
 	// S runs whole inside H's window, between H's plan and H's own consumer call: it plans at the
 	// revision H planned at, filters on {T, C} and stores them. Once only, so H's second pass
@@ -383,7 +419,7 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	if !slices.Contains(stored.Topics, added) {
 		t.Fatalf("stored topics %v, want the topic %s the second registration was answered 200 for", stored.Topics, added)
 	}
-	want := bus.SessionConsumerFilters(rig.deps.consumers.sessionConsumerFilter(sessionID, stored.Topics))
+	want := bus.SessionConsumerFilters(sessionConsumerFilter(sessionID, stored.Topics))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: a registration that re-plans after a lost compare-and-swap must filter on the plan it stores", got, want)
 	}
@@ -401,6 +437,7 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 // merged, so the write at that plan's revision is refused and the route plans, filters and
 // writes again.
 func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const (
 		sessionID = "ses_gap_carry"
@@ -422,6 +459,7 @@ func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *tes
 	}
 	registration := `{"session_id":"` + sessionID + `","self_subscribed":true,"topics":["` + kept + `"],
 		"delivery":{"consumer":true,"epoch":"e","resume":{"stream_id":"` + rig.streamID(t) + `","seq":` + jsonUint(gone[0]) + `}}}`
+	freezeRegistrationBudgets(rig.deps)
 
 	// The unsubscribe lands between the first pass's plan and its write, which is what refuses
 	// that write. Once: the second pass must run against a settled row.
@@ -448,7 +486,7 @@ func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *tes
 	if slices.Contains(stored.Topics, dropped) {
 		t.Fatalf("stored topics %v; the unsubscribe removed %s, so the registration must not write it back", stored.Topics, dropped)
 	}
-	want := bus.SessionConsumerFilters(rig.deps.consumers.sessionConsumerFilter(sessionID, stored.Topics))
+	want := bus.SessionConsumerFilters(sessionConsumerFilter(sessionID, stored.Topics))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: the filter is the plan that was stored", got, want)
 	}
@@ -460,8 +498,11 @@ func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *tes
 // rather than read from registrationPlanAttempts, so that raising the bound is a decision this
 // case makes someone take again.
 func TestSessionConsumerRefusesARegistrationEveryPlanOfWhichIsOutrun(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_plan_exhausted"
+	freezeRegistrationBudgets(rig.deps)
+
 	// Every pass's plan is outrun: the writer stores another topic between the plan and its
 	// write, so that write is refused the revision its plan read.
 	passes := 0
@@ -493,6 +534,7 @@ func TestSessionConsumerRefusesARegistrationEveryPlanOfWhichIsOutrun(t *testing.
 }
 
 func TestSessionConsumerOverlappingFollowsAreAccepted(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_overlap"
 
@@ -511,6 +553,7 @@ func TestSessionConsumerOverlappingFollowsAreAccepted(t *testing.T) {
 }
 
 func TestSessionConsumerResumePointOfTheCurrentStreamSeedsTheNewConsumer(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	// A message of another session's takes the first stream sequence, so the resume point below
 	// names a positive sequence (a resume point at 0 has a test of its own).
@@ -544,6 +587,7 @@ func TestSessionConsumerResumePointOfTheCurrentStreamSeedsTheNewConsumer(t *test
 // session receives every message stored for it before it registered, from the first, once and in
 // stream order.
 func TestSessionConsumerResumePointAtZeroOfTheCurrentStreamDeliversFromTheFirstSequence(t *testing.T) {
+	t.Parallel()
 	rig := newRelayRig(t)
 	const sessionID = "ses_resumed_at_zero"
 	agent := contracts.LegacyAgentSubject(sessionID)
@@ -569,12 +613,12 @@ func TestSessionConsumerResumePointAtZeroOfTheCurrentStreamDeliversFromTheFirstS
 	if start := rig.entry(t, sessionID).ConsumerStart; start != 1 {
 		t.Fatalf("the session entry of %s records consumer start %d, want 1", sessionID, start)
 	}
-	frames := standIn.collect(t, len(stored), 5*time.Second)
+	frames := standIn.receive(t, len(stored))
 	requireFrames(t, frames, stored...)
 	if frames[0].seq != 1 {
 		t.Fatalf("the first frame carries stream sequence %d, want 1: %v", frames[0].seq, frameEvents(frames))
 	}
-	standIn.none(t, time.Second)
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
 // A registration with no resume point it can use creates the session's consumer at the first
@@ -584,6 +628,7 @@ func TestSessionConsumerResumePointAtZeroOfTheCurrentStreamDeliversFromTheFirstS
 // subject is one session's alone, so that start is never older than the session
 // (dispatch://INFRA-771, the half of sjawhar/legion#2720's sweep that the consumer carries now).
 func TestSessionConsumerRegistrationWithoutAUsableResumePointStartsAtWhatIsStoredForTheSession(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	sessions := []struct{ sessionID, resume string }{
 		{"ses_no_resume", ``},
@@ -613,6 +658,7 @@ func TestSessionConsumerRegistrationWithoutAUsableResumePointStartsAtWhatIsStore
 // its consumer at the stream's end: there is nothing of that session's own to hand it, and the
 // history of a topic it follows is older than the session and is not its to read.
 func TestSessionConsumerRegistrationWithNothingStoredForTheSessionStartsAtTheStreamsEnd(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID, topic = "ses_nothing_stored", "notifications.team.deploy-squad"
 	end := rig.store(t, topic)
@@ -633,6 +679,7 @@ func TestSessionConsumerRegistrationWithNothingStoredForTheSessionStartsAtTheStr
 // persist a resume point, because its NATS connection was down when the message was published or
 // because the send raced that first registration.
 func TestSessionConsumerABrandNewSessionReceivesAMessageStoredForItBeforeItRegistered(t *testing.T) {
+	t.Parallel()
 	rig := newRelayRig(t)
 	const sessionID = "ses_brand_new_sweep"
 	agent := contracts.LegacyAgentSubject(sessionID)
@@ -647,9 +694,8 @@ func TestSessionConsumerABrandNewSessionReceivesAMessageStoredForItBeforeItRegis
 		t.Fatalf("answer %s, want delivery mode consumer", answer.raw)
 	}
 
-	frames := standIn.collect(t, 1, 5*time.Second)
-	requireFrames(t, frames, stored)
-	standIn.none(t, time.Second)
+	requireFrames(t, standIn.receive(t, 1), stored)
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
 func jsonUint(n uint64) string {
@@ -660,6 +706,7 @@ func jsonUint(n uint64) string {
 // A session id no consumer can be named after is refused for good: no later registration of that
 // id can be given one, so the refusal is 409 and nothing is written for it.
 func TestSessionConsumerInvalidSessionIDIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 
 	refusal := rig.refusedSubscribe(t, `{"session_id":"ses.dotted","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"e"}}`)
@@ -674,6 +721,7 @@ func TestSessionConsumerInvalidSessionIDIsRefused(t *testing.T) {
 // since this body names no plugin either - every build before those fields - the refusal says so,
 // nothing else in the answer saying which session process it was.
 func TestSessionConsumerRegistrationWithoutDeliveryIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 
 	refusal := rig.refusedSubscribe(t, `{"session_id":"ses_plain","self_subscribed":true,"topics":["notifications.dispatch.issue.A.>"]}`)
@@ -690,6 +738,7 @@ func TestSessionConsumerRegistrationWithoutDeliveryIsRefused(t *testing.T) {
 
 // A registration that carries delivery and asks for no consumer is refused the same way.
 func TestSessionConsumerRegistrationAskingForNoConsumerIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 
 	refusal := rig.refusedSubscribe(t, `{"session_id":"ses_no_ask","self_subscribed":true,"topics":[],"delivery":{"consumer":false,"epoch":"e"}}`)
@@ -704,6 +753,7 @@ func TestSessionConsumerRegistrationAskingForNoConsumerIsRefused(t *testing.T) {
 // which dates a two-year-old build as current and a current one as too old. The cases below are
 // the ones a refusal table pinned to the floor 14.1.0 cannot write.
 func TestVersionAtLeastComparesEachPartAsANumber(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		version string
 		floor   string
@@ -735,13 +785,17 @@ func TestVersionAtLeastComparesEachPartAsANumber(t *testing.T) {
 }
 
 // A session that receives nothing reads why in its own transcript, from this refusal, so the
-// refusal has to say what that session's own client must do. A build older than consumer delivery,
-// another client, or one that names its build vaguely is told the release to upgrade to and what
-// it registered as; a pi-envoy at or above that release is told the truth about itself instead,
-// since it asks for a consumer whenever its relay subject is open and that subject was not open -
-// telling it to upgrade to a release it already runs would name the wrong cause.
+// refusal has to say what that session's own client must do. A pi-envoy older than consumer
+// delivery, or one whose build this listener cannot date, is told the release to update to; any
+// other client is told to send the field. Each answer names what the client registered as. A
+// pi-envoy at or above that release is never refused for want of the field: it is given a consumer
+// as if it had asked (TestANewOldPluginSessionRegistersAfterAFailedFirstPass).
 func TestSessionConsumerRefusalSaysWhatTheClientMustDo(t *testing.T) {
-	const upgrade = "upgrade to @sjawhar/pi-envoy 14.1.0 or later"
+	t.Parallel()
+	const (
+		update = "update @sjawhar/pi-envoy to 14.1.0 or later"
+		field  = "update this client to a build that sends that field"
+	)
 	for _, c := range []struct {
 		name      string
 		sessionID string
@@ -753,63 +807,46 @@ func TestSessionConsumerRefusalSaysWhatTheClientMustDo(t *testing.T) {
 			name:      "a pi-envoy older than consumer delivery",
 			sessionID: "ses_old_plugin",
 			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"14.0.0"`,
-			want:      []string{upgrade, "@sjawhar/pi-envoy 14.0.0"},
+			want:      []string{update, "@sjawhar/pi-envoy 14.0.0"},
+			unwanted:  field,
 		},
 		{
 			// 8 sorts above 14 as text, so a comparison made part by part as strings would call
-			// this release current and tell a session on a two-year-old plugin that its relay
-			// subject is closed. The tag pi-envoy-v8.14.1 exists.
+			// this release current and give a session on a two-year-old plugin a consumer it
+			// reads no frame of. The tag pi-envoy-v8.14.1 exists.
 			name:      "a released pi-envoy whose major sorts above the floor as text",
 			sessionID: "ses_text_sorted_plugin",
 			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"8.14.1"`,
-			want:      []string{upgrade, "@sjawhar/pi-envoy 8.14.1"},
-		},
-		{
-			// A prerelease of the floor carries the floor's behaviour, so its suffix is left out
-			// of the comparison rather than making the build undatable.
-			name:      "a prerelease of the release that asks for one",
-			sessionID: "ses_prerelease_plugin",
-			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"14.1.0-rc.1"`,
-			want:      []string{"@sjawhar/pi-envoy 14.1.0-rc.1 asks for a consumer only while its relay subject is open"},
-			unwanted:  upgrade,
-		},
-		{
-			name:      "a pi-envoy at the release that asks for one",
-			sessionID: "ses_floor_plugin",
-			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"14.1.0"`,
-			want:      []string{"@sjawhar/pi-envoy 14.1.0 asks for a consumer only while its relay subject is open"},
-			unwanted:  upgrade,
-		},
-		{
-			name:      "a pi-envoy newer than it",
-			sessionID: "ses_current_plugin",
-			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"16.5.0"`,
-			want:      []string{"@sjawhar/pi-envoy 16.5.0 asks for a consumer only while its relay subject is open", "next heartbeat"},
-			unwanted:  upgrade,
+			want:      []string{update, "@sjawhar/pi-envoy 8.14.1"},
+			unwanted:  field,
 		},
 		{
 			name:      "a pi-envoy whose build is no version at all",
 			sessionID: "ses_unparsed_plugin",
 			client:    `"plugin":"@sjawhar/pi-envoy","plugin_version":"source"`,
-			want:      []string{upgrade, "@sjawhar/pi-envoy source"},
-		},
-		{
-			name:      "another plugin at a bundle commit",
-			sessionID: "ses_other_plugin",
-			client:    `"plugin":"@sjawhar/claude-envoy","plugin_version":"68de3e90c155"`,
-			want:      []string{upgrade, "@sjawhar/claude-envoy 68de3e90c155"},
+			want:      []string{update, "@sjawhar/pi-envoy source"},
+			unwanted:  field,
 		},
 		{
 			name:      "a client naming a package and no version",
 			sessionID: "ses_no_version",
 			client:    `"plugin":"@sjawhar/pi-envoy"`,
-			want:      []string{upgrade, "@sjawhar/pi-envoy, which names no version"},
+			want:      []string{update, "@sjawhar/pi-envoy, which names no version"},
+			unwanted:  field,
+		},
+		{
+			name:      "another plugin at a bundle commit",
+			sessionID: "ses_other_plugin",
+			client:    `"plugin":"@sjawhar/claude-envoy","plugin_version":"68de3e90c155"`,
+			want:      []string{field, "@sjawhar/claude-envoy 68de3e90c155", "an Oh My Pi session needs @sjawhar/pi-envoy 14.1.0 or later"},
+			unwanted:  update,
 		},
 		{
 			name:      "a client naming a version and no package",
 			sessionID: "ses_no_package",
 			client:    `"plugin_version":"16.5.0"`,
-			want:      []string{upgrade, "a client naming version 16.5.0 and no package"},
+			want:      []string{field, "a client naming version 16.5.0 and no package"},
+			unwanted:  update,
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -823,8 +860,8 @@ func TestSessionConsumerRefusalSaysWhatTheClientMustDo(t *testing.T) {
 					t.Fatalf("refusal %q names no %q", refusal.Error, want)
 				}
 			}
-			if c.unwanted != "" && strings.Contains(refusal.Error, c.unwanted) {
-				t.Fatalf("refusal %q names %q, which this client already runs", refusal.Error, c.unwanted)
+			if strings.Contains(refusal.Error, c.unwanted) {
+				t.Fatalf("refusal %q names %q, which is another client's remedy", refusal.Error, c.unwanted)
 			}
 			rig.requireNothingWritten(t, c.sessionID)
 		})
@@ -832,6 +869,7 @@ func TestSessionConsumerRefusalSaysWhatTheClientMustDo(t *testing.T) {
 }
 
 func TestSessionConsumerUnsubscribeShrinksTheFilter(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_shrink"
 	rig.subscribe(t, `{"session_id":"ses_shrink","self_subscribed":true,
@@ -846,6 +884,7 @@ func TestSessionConsumerUnsubscribeShrinksTheFilter(t *testing.T) {
 }
 
 func TestSessionConsumerRoleClaimKeepsConsumerDelivery(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	rig.subscribe(t, `{"session_id":"ses_claimant","topics":[],"delivery":{"consumer":true,"epoch":"epoch-7"}}`)
 
@@ -874,6 +913,7 @@ func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint6
 }
 
 func TestSessionConsumerRegistrationTellsTheRelayWhenTheEpochChanges(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	relay := &recordingRelay{}
 	rig.deps.consumers.relay = relay
@@ -895,6 +935,31 @@ func TestSessionConsumerRegistrationTellsTheRelayWhenTheEpochChanges(t *testing.
 	}
 }
 
+// TestAHubRoleClaimSendsNoRelayResume: the resume a role claim's refresh sends is gated to the edge
+// (sessionDelivery.resumeHeld, heldProjects). On a hub heldProjects is false, so a claim tells the
+// relay nothing, and nothing is lost: a hub run ends for want of a consumer or a grant
+// (restartFailed), which a claim cannot cure, and a session the claim moves here has no run, which
+// apply starts on the entry's change. The edge side, where the resume does fire, is
+// TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission.
+func TestAHubRoleClaimSendsNoRelayResume(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	relay := &recordingRelay{}
+	rig.deps.consumers.relay = relay
+	const sessionID = "ses_hub_claim"
+	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"first"}}`)
+	// The registration told the relay; forget it, so the claim below is weighed alone.
+	relay.mu.Lock()
+	relay.calls = nil
+	relay.mu.Unlock()
+	rig.post(t, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"hub-claim-role"}`)
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	if len(relay.calls) != 0 {
+		t.Fatalf("a hub role claim told the relay %v, want nothing (the resume is gated to the edge)", relay.calls)
+	}
+}
+
 // lockUsers is how many callers hold or wait for sessionID's consumer lock.
 func lockUsers(locks *sessionLocks, sessionID string) int {
 	locks.mu.Lock()
@@ -905,22 +970,13 @@ func lockUsers(locks *sessionLocks, sessionID string) int {
 	return 0
 }
 
-// awaitLockUsers waits up to 10 s for exactly n callers to hold or wait for sessionID's consumer
-// lock: a test that holds it learns that the call it started waits for it (2), and that the call
-// is done with it (0).
+// awaitLockUsers waits for exactly n callers to hold or wait for sessionID's consumer lock.
 func awaitLockUsers(t *testing.T, locks *sessionLocks, sessionID string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, fmt.Sprintf("%d callers to hold or wait for the consumer lock of %s", n, sessionID), func() (int, bool) {
 		users := lockUsers(locks, sessionID)
-		if users == n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d callers hold or wait for the consumer lock of %s after 10s, want %d", users, sessionID, n)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return users, users == n
+	})
 }
 
 // followWhileLocked stores topic as sessionID's interest and sets its consumer's filter to it, as a
@@ -930,7 +986,7 @@ func followWhileLocked(t *testing.T, rig *sessionConsumerRig, sessionID, topic s
 	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
 		t.Fatalf("store %s's interest in %s: %v", sessionID, topic, err)
 	}
-	if err := rig.deps.consumers.consumers.UpdateFilter(context.Background(), sessionID, rig.deps.consumers.sessionConsumerFilter(sessionID, []string{topic})); err != nil {
+	if err := rig.deps.consumers.consumers.UpdateFilter(context.Background(), sessionID, sessionConsumerFilter(sessionID, []string{topic})); err != nil {
 		t.Fatalf("set the filter of %s's consumer: %v", sessionID, err)
 	}
 }
@@ -963,24 +1019,23 @@ func postAsync(rig *sessionConsumerRig, path, body string) <-chan int {
 // another call stored a newer topic set and wrote its filter does not put its older set back over
 // it.
 func TestSessionConsumerRegistrationWritesTheTopicsStoredWhenItHoldsTheLock(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_register_stale"
 	const followed = "notifications.dispatch.issue.REGISTERSTALE.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	// The test holds the session's consumer lock while it stores a newer row and writes its
-	// filter (followWhileLocked), two bus calls of its own: the registration waiting for the lock
-	// is given the test's deadline (budgetsUntilTheDeadline), or the hold spends the route's 3.5 s
-	// and the registration answers 503 for the machine's speed, as main did in 5 of 40 runs at a
-	// load of 1,262.
-	budgetsUntilTheDeadline(t, rig)
+	// Neither the route budget nor its consumer call budget runs down while the test holds
+	// the lock to write a newer row and filter.
+	freezeRegistrationBudgets(rig.deps)
 
-	unlock := rig.deps.consumers.locks.lock(sessionID)
+	unlock := sync.OnceFunc(rig.deps.consumers.locks.lock(sessionID))
+	defer unlock()
 	answered := postAsync(rig, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 	// The registration has stored its topics, none, and waits for the lock to write its filter.
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
 	followWhileLocked(t, rig, sessionID, followed)
 	unlock()
-	if status := <-answered; status != http.StatusOK {
+	if status := testwait.Receive(t, "the registration waiting for the consumer lock to answer", answered); status != http.StatusOK {
 		t.Fatalf("the registration answered %d, want 200", status)
 	}
 
@@ -991,19 +1046,22 @@ func TestSessionConsumerRegistrationWritesTheTopicsStoredWhenItHoldsTheLock(t *t
 // session's consumer lock, not as it read them before it took the lock: a registration that stored
 // a topic and wrote its filter while the unsubscribe waited keeps that topic.
 func TestSessionConsumerUnsubscribeWritesTheTopicsStoredWhenItHoldsTheLock(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_refollow_stale"
 	const dropped = "notifications.dispatch.issue.REFOLLOWDROPPED.>"
 	const followed = "notifications.dispatch.issue.REFOLLOWSTALE.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", dropped))
+	freezeRegistrationBudgets(rig.deps)
 
-	unlock := rig.deps.consumers.locks.lock(sessionID)
+	unlock := sync.OnceFunc(rig.deps.consumers.locks.lock(sessionID))
+	defer unlock()
 	answered := postAsync(rig, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+dropped+`"]}`)
 	// The unsubscribe has removed its topic and waits for the lock to write the filter.
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
 	followWhileLocked(t, rig, sessionID, followed)
 	unlock()
-	if status := <-answered; status != http.StatusOK {
+	if status := testwait.Receive(t, "the unsubscribe waiting for the consumer lock to answer", answered); status != http.StatusOK {
 		t.Fatalf("the unsubscribe answered %d, want 200", status)
 	}
 
@@ -1013,18 +1071,24 @@ func TestSessionConsumerUnsubscribeWritesTheTopicsStoredWhenItHoldsTheLock(t *te
 // A relay restart that begins while a registration is between its filter and its interest row
 // waits for that row: the registration holds the session's consumer lock from the one to the other
 // (registerPass), so the restart rebuilds the filter from the row the registration wrote and
-// never from the row it was about to replace. A restart in that window sets the filter back to a
-// row without the topic the registration is answered 200 for, and nothing restores the messages
-// published on that topic meanwhile: the registration's own write then matches its plan, so it
-// answers 200 and plans no further pass, the session entry's ConsumerHoldsStored reads the mark
-// alone, and the session's next heartbeat puts the topic back but not the messages.
+// never from the row it was about to replace. Without the lock, a restart in that window sets the
+// filter back to a row without the topic the registration is answered 200 for, and the
+// registration's own repair after its entry (confirmRegistered, which registerPass calls before
+// the registration answers) reads the newest row and sets the filter back to what that row
+// builds; in this rig a message stored on the topic while the filter lacked it is still the
+// consumer's once the filter holds the topic again. So the row passes while the lock or that
+// repair holds: it fails on a fault of the lock only when the repair is gone too, and then at
+// requireFilters, not at awaitHeld, which fails only on a message the consumer does not hold, such
+// as one stored outside its filter.
 func TestSessionConsumerRegistrationHoldsTheLockFromItsFilterToItsRow(t *testing.T) {
+	t.Parallel()
 	// Unowned: this task relays nothing, so the restart below is the session's only one and the
 	// filter it leaves is the filter this case reads.
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	const sessionID = "ses_register_row_lock"
 	const followed = "notifications.dispatch.issue.ROWLOCK.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	freezeRegistrationBudgets(rig.deps)
 
 	// The restart runs on a goroutine of its own because under the fix it waits for the lock this
 	// hook is called under, which a call made here would wait for for ever.
@@ -1037,56 +1101,25 @@ func TestSessionConsumerRegistrationHoldsTheLockFromItsFilterToItsRow(t *testing
 		started = true
 		go func() {
 			defer close(restarted)
-			if _, pull, _ := rig.relays.restart(context.Background(), &relayRun{sessionID: sessionID}); pull != nil {
+			if _, pull, _ := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: sessionID}); pull != nil {
 				pull.Stop()
 			}
 		}()
 		// The registration leaves this window only once the restart has reached it: waiting for
 		// the lock (two callers) with the fix, and done with it without one, which is the drop
 		// this case is about.
-		deadline := time.Now().Add(10 * time.Second)
-		for lockUsers(&rig.deps.consumers.locks, sessionID) != 2 {
-			select {
-			case <-restarted:
-				return
-			default:
-			}
-			if time.Now().After(deadline) {
-				t.Errorf("after 10s the restart of %s neither waits for the consumer lock nor is done with it", sessionID)
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		awaitLockWaitOrDone(t, &rig.deps.consumers.locks, sessionID, restarted, "the relay restart")
 	}
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
 	rig.deps.consumers.afterRegisterFilter = nil
-	<-restarted
+	testwait.Receive(t, "the relay restart to finish", restarted)
 
 	requireFilters(t, rig.sessionConsumerRig, sessionID, followed)
-	// A message on the topic the restart would have dropped is the consumer's to deliver.
+	// A message on the topic the restart would have dropped is the consumer's to deliver. The
+	// restart's pull may still stand at the server and take it, so what is read is what the
+	// consumer holds, pending or delivered (awaitHeld), not its pending count.
 	rig.store(t, "notifications.dispatch.issue.ROWLOCK.comment")
-	rig.awaitPending(t, sessionID, 1)
-}
-
-// subscribeExceptionLanes subscribes over core NATS to every exception lane, through conn.
-func subscribeExceptionLanes(t *testing.T, conn *natsgo.Conn) *natsgo.Subscription {
-	t.Helper()
-	exceptions, err := conn.SubscribeSync(bus.ExceptionTopicPrefix + ">")
-	if err != nil {
-		t.Fatalf("subscribe to the exception lanes: %v", err)
-	}
-	t.Cleanup(func() { _ = exceptions.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("flush the exception subscription: %v", err)
-	}
-	return exceptions
-}
-
-func requireNoException(t *testing.T, exceptions *natsgo.Subscription, what string) {
-	t.Helper()
-	if msg, err := exceptions.NextMsg(300 * time.Millisecond); err == nil {
-		t.Fatalf("%s raised an exception on %s: %s", what, msg.Subject, msg.Data)
-	}
+	rig.awaitHeld(t, sessionID, 1)
 }
 
 func deliveredMetrics(t *testing.T, harness listenerDeliveryHarness) string {
@@ -1098,27 +1131,30 @@ func deliveredMetrics(t *testing.T, harness listenerDeliveryHarness) string {
 
 // A consumer-delivery session's stored messages wait in its consumer, so the durable path
 // acknowledges them with nothing pushed and nothing reported, on its agent subject and on a
-// followed topic alike. An entry the previous build left for a session on the core path, portless
-// and on no consumer, is unreachable: its stored message is reported as undeliverable, which is
-// the honest answer and shows the exception lanes are heard.
+// followed topic alike. On the agent subject the session's record alone decides: an entry the
+// previous build left for a session on the core path, portless and on no consumer, is a record
+// too, so its message is acknowledged the same way and reports nothing; the consumer the
+// session's next registration starts delivers it. The probe's own control is an exception this
+// test publishes on a lane it reads, so a silent probe is the listener's silence and not a deaf
+// probe's.
 func TestSessionConsumerMessageRaisesNoExceptionOnTheDurablePath(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
-	exceptions := subscribeExceptionLanes(t, rig.harness.client.Conn)
+	exceptions := subscribeExceptionFrames(t, rig.harness.client, bus.ExceptionTopicPrefix+">")
 	if err := rig.harness.sessions.Put("ses_core_only", session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
 		t.Fatalf("write the entry of a session the previous build left on the core path: %v", err)
 	}
 	rig.harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(contracts.LegacyAgentSubject("ses_core_only"), "core-only"))})
-	if _, err := exceptions.NextMsg(2 * time.Second); err != nil {
-		t.Fatalf("the unreachable session's message raised no exception: %v", err)
-	}
 
 	rig.subscribe(t, `{"session_id":"ses_relayed","topics":["notifications.dispatch.issue.R.>"],"delivery":{"consumer":true,"epoch":"e"}}`)
 	rig.harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(contracts.LegacyAgentSubject("ses_relayed"), "relayed-agent"))})
 	rig.harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope("notifications.dispatch.issue.R.comment", "relayed-topic"))})
 
-	requireNoException(t, exceptions, "a consumer-delivery session's message")
-	if body := deliveredMetrics(t, rig.harness); !strings.Contains(body, `test_messages_delivered{delivery_status="skipped"} 2`) {
-		t.Fatalf("delivery metrics %s, want two skipped", body)
+	if got := exceptionFramesThroughMarker(t, rig.harness.client, exceptions, "notifications.dispatch.issue.R.control"); len(got) != 0 {
+		t.Fatalf("the handler raised %d exceptions for consumer-delivery messages, want none: %+v", len(got), got)
+	}
+	if body := deliveredMetrics(t, rig.harness); !strings.Contains(body, `test_messages_delivered{delivery_status="skipped"} 3`) {
+		t.Fatalf("delivery metrics %s, want three skipped", body)
 	}
 }
 
@@ -1149,15 +1185,16 @@ func listenerGrantBeforeSessionConsumers() []string {
 // reports one as live. The grant is the negative control: the same registration on a hub that
 // carries session consumers is answered consumer (the tests above).
 func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1))
+	credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
+	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := newSessionConsumerRigOn(t, client, grant.URL)
+	rig := newSessionConsumerRigWithConnections(t, client, grant.URL, grant.URL, credentials, credentials)
 
 	first := rig.refusedSubscribe(t, `{"session_id":"ses_ungranted","self_subscribed":true,"topics":["notifications.dispatch.issue.U.>"],"delivery":{"consumer":true,"epoch":"e"}}`)
 	second := rig.refusedSubscribe(t, `{"session_id":"ses_ungranted_too","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"e"}}`)
@@ -1248,6 +1285,7 @@ func fillConsumerLimit(t *testing.T, client *bus.Client, limit int) {
 // holds is answered consumer delivery after that refusal: the cap refuses creates alone, which is
 // why this refusal takes no listener-wide backoff as no_grant does.
 func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	const limit = 8
 	url := testnats.URL(t)
 	cappedNotificationStream(t, url, limit)
@@ -1286,44 +1324,43 @@ func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *te
 // and the durable path, reading the same copies off the stream, pushes nothing, raises no
 // exception and acknowledges both as skipped.
 func TestSessionConsumerPortlessSessionIsDeliveredByItsRelayAlone(t *testing.T) {
+	t.Parallel()
 	rig := newRelayRig(t)
 	sessionID := "ses_portless_" + id.New()
 	agentSubject := contracts.LegacyAgentSubject(sessionID)
 	topic := "notifications.dispatch.issue.PORTLESS-" + id.New() + ".comment"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-	exceptions := subscribeExceptionLanes(t, rig.harness.client.Conn)
+	exceptions := subscribeExceptionFrames(t, rig.harness.client, bus.ExceptionTopicPrefix+">")
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
 	// The rig's one client holds one subscription, so the durable of this test reads the agent
 	// subject off the stream, bound before the message is stored as the listener's own durable
 	// is, and the followed topic's copy is handed to the same handler below.
-	bindTestDurable(t, rig, "listener-portless-"+id.New(), agentSubject)
+	durable := "listener-portless-" + id.New()
+	bindTestDurable(t, rig, durable, agentSubject)
 
-	agent, _ := rig.storeEvent(t, agentSubject)
+	agent, agentSeq := rig.storeEvent(t, agentSubject)
 	followed, _ := rig.storeEvent(t, topic)
 	rig.harness.handler(&natsgo.Msg{Subject: topic, Data: marshalListenerEnvelope(t, followed)})
 
-	requireFrames(t, standIn.collect(t, 2, 5*time.Second), agent, followed)
+	requireFrames(t, standIn.receive(t, 2), agent, followed)
 	awaitSkipped(t, rig.harness, 2)
-	requireNoException(t, exceptions, "a relayed session's stored message")
-	standIn.none(t, time.Second)
+	// The skip metric can be visible before the durable finishes publishing an exception.
+	// The server's ack floor proves the asynchronous handler has finished before the marker.
+	awaitFanoutFinished(t, rig, durable, agentSeq)
+	if got := exceptionFramesThroughMarker(t, rig.harness.client, exceptions, topic); len(got) != 0 {
+		t.Fatalf("the durable path raised %d exceptions for a relayed session, want none: %+v", len(got), got)
+	}
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
-// awaitSkipped waits until the durable path has acknowledged want stored messages with nothing
-// pushed and nothing reported, and fails the test when it has not within 5 s.
+// awaitSkipped waits for the durable path to count want messages as skipped.
 func awaitSkipped(t *testing.T, harness listenerDeliveryHarness, want int) {
 	t.Helper()
 	line := fmt.Sprintf(`test_messages_delivered{delivery_status="skipped"} %d`, want)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	testwait.Until(t, "delivery metrics to contain "+line, func() (string, bool) {
 		body := deliveredMetrics(t, harness)
-		if strings.Contains(body, line) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("delivery metrics %s, want %s", body, line)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return body, strings.Contains(body, line)
+	})
 }
 
 // The threshold the server removes an idle session consumer after is the deployment's own, not
@@ -1341,6 +1378,7 @@ func awaitSkipped(t *testing.T, harness listenerDeliveryHarness, want int) {
 // bus.ConnectSessionConsumers's own row; what this row is about is the listener handing it its
 // own windows.
 func TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows(t *testing.T) {
+	t.Parallel()
 	// A bucket that keeps a record for well past the horizon, as a deployment that raised
 	// ENVOY_SESSION_MAX_AGE has.
 	const (

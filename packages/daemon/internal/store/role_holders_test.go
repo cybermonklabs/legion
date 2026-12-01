@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -91,14 +92,17 @@ func openHolderTree(t *testing.T, s *Store) {
 
 // The publication of an issue's role sessions is queued in the transaction of the claim write
 // that changes the session holding a role: the row the write replaces named one holder and the
-// row it writes names another. A claim's session holds its role in the states
-// supervise.HoldsCapability answers true for, so the agent's registration, a new session while
-// the role is held, and each end — retirement, failure, suspension and a move back to launching —
-// queue it, through every write that stores a claim: PutClaim, PutClaimAndDelivery,
-// RetireDelivery and AdmitClaim. A write that changes no holder queues nothing: a ready, a turn's
-// start and end, and a second write of an ended claim. A pending row of the issue is made due
-// again rather than queued beside, so the outbox never holds two.
+// row it writes names another. A claim's session holds its role in the states and suspension
+// sources supervise.HoldsRole answers true for, so the agent's registration, a new session while
+// the role is held, and each end — retirement, failure and a suspension by any source but the
+// idle release's — queue it, through every write that stores a claim: PutClaim,
+// PutClaimAndDelivery, RetireDelivery and AdmitClaim. A write that changes no holder queues
+// nothing: a ready, a turn's start and end, a second write of an ended claim, an admission that
+// launches the claim again over the session it kept and that session's registration, and the idle
+// release's suspension. A pending row of the issue is made due again rather than queued beside,
+// so the outbox never holds two.
 func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := publishingStore(t)
 	openHolderTree(t, s)
@@ -124,11 +128,11 @@ func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testin
 	step("a turn's start", put(holderClaim(supervise.StateWorking, "ses-1")), none)
 	step("a turn's end", put(holderClaim(supervise.StateIdle, "ses-1")), none)
 	step("a new session while the role is held", put(holderClaim(supervise.StateIdle, "ses-2")), queued)
-	step("an admission over a row the store still holds live", func() error {
+	step("an admission that launches the claim again over the session it kept", func() error {
 		_, err := s.AdmitClaim(ctx, holderClaim(supervise.StateLaunching, "ses-2"))
 		return err
-	}, queued)
-	step("the registration of the admitted claim", put(holderClaim(supervise.StateRegistered, "ses-2")), queued)
+	}, none)
+	step("the registration of the admitted claim", put(holderClaim(supervise.StateRegistered, "ses-2")), none)
 
 	task := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
 	step("a confirmed task", func() error {
@@ -143,7 +147,10 @@ func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testin
 	}, queued)
 	step("a second write of the retired claim", put(holderClaim(supervise.StateRetired, "ses-3")), none)
 	step("a registration over the retirement", put(holderClaim(supervise.StateRegistered, "ses-4")), queued)
-	step("a suspension", put(holderClaim(supervise.StateSuspended, "ses-4")), queued)
+	released := holderClaim(supervise.StateSuspended, "ses-4")
+	released.SuspendedBy = supervise.SuspendedByReleased
+	step("the idle release's suspension", put(released), none)
+	step("a suspension that is not the idle release's", put(holderClaim(supervise.StateSuspended, "ses-4")), queued)
 
 	// Two changes before the lane sends either leave one row.
 	if err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-5")); err != nil {
@@ -160,6 +167,7 @@ func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testin
 // The controller holds no role of an issue, and neither does a claim on no issue, so no write of
 // either queues a publication.
 func TestAClaimOfNoIssueRoleQueuesNoPublication(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := publishingStore(t)
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController,
@@ -184,6 +192,7 @@ func TestAClaimOfNoIssueRoleQueuesNoPublication(t *testing.T) {
 // as it stands, its lease and its due time unchanged. The same writes of a claim of this project's
 // issue queue its own.
 func TestAClaimOfAnotherProjectsIssueQueuesNoPublication(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := publishingStore(t)
 	const theirs = "OTHERPROJECT-9"
@@ -237,6 +246,7 @@ func TestAClaimOfAnotherProjectsIssueQueuesNoPublication(t *testing.T) {
 // queued there would be neither sent nor deleted. The same writes on a store that publishes queue
 // one row, the control that these writes are ones that change a holder.
 func TestAStoreThatDoesNotPublishQueuesNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, publishes := range []bool{false, true} {
 		s := migratedStore(t)
@@ -300,6 +310,7 @@ func tracedStore(t *testing.T, s *Store, publishes bool) (*Store, *transactionsB
 // write of the project's controller, of a claim on no issue, or of another project's issue).
 // The last row can queue, so it also checks that the transaction writes the publication with the claim.
 func TestEveryClaimWriteOpensOneTransaction(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := migratedStore(t)
 	quiet, quietBegun := tracedStore(t, s, false)
@@ -349,6 +360,7 @@ func TestEveryClaimWriteOpensOneTransaction(t *testing.T) {
 // its own. A write that queues nothing tells nobody, and neither does a write whose transaction
 // rolled back: it queued nothing that stands.
 func TestTheStoreTellsTheIssueOnceItsQueuedPublicationCommits(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := publishingStore(t)
 	openHolderTree(t, s)
@@ -409,9 +421,11 @@ func refuseRoleHoldersQueue(t *testing.T, s *Store) {
 // A claim write that changes the role holder and the queue of its publication commit together or
 // not at all: when the outbox refuses the row, each of the four writes fails and the claim row is
 // the row it was, so no change of a holder stands that nothing owes a publication. The machine
-// owes such a write as it owes any other (supervise's writeOwed), and its repair queues the row
-// when it lands. A write that changes no holder queues nothing, so the refusal does not reach it.
+// owes such a write as it owes any other (supervise.SortClaimWriteFailure), and its repair queues
+// the row when it lands. A write that changes no holder queues nothing, so the refusal does not
+// reach it.
 func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := publishingStore(t)
 	openHolderTree(t, s)
@@ -439,7 +453,7 @@ func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
 		}},
 		{"RetireDelivery", func() error { return s.RetireDelivery(ctx, holderClaim(supervise.StateRetired, "ses-1"), task.ID) }},
 		{"AdmitClaim", func() error {
-			_, err := s.AdmitClaim(ctx, holderClaim(supervise.StateLaunching, "ses-1"))
+			_, err := s.AdmitClaim(ctx, holderClaim(supervise.StateLaunching, ""))
 			return err
 		}},
 	} {
@@ -456,5 +470,99 @@ func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
 	}
 	if got := queuedRoleHolders(t, s); len(got) != 0 {
 		t.Fatalf("the refused writes left the role-holder publications of %v, want none", got)
+	}
+}
+
+// A queue that meets the row under a lane's lease marks that lease queued again (queueAgainLeaseSQL),
+// and only the run that holds the marked lease frees the row at its end (record's FinishLeasedOutbox):
+// a second queue inside the same run keeps the one mark, and the run's end clears the lease and
+// leaves the row due now, with no attempt and no error, since that run succeeded or was refused for
+// good. A queue of a row no lane holds leaves it unleased. An end under any other lease changes
+// nothing: a lane that never held the row, the same run's end a second time, over the unleased row,
+// and the run whose lease lapsed and that another lane leased the row from.
+func TestOnlyTheRunWhoseLeaseAQueueMarkedMakesTheRowDueAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := migratedStore(t)
+	records := record.NewStore()
+	queue := func(what string) {
+		t.Helper()
+		if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			queued, err := EnqueueRoleHolders(ctx, tx, "LEGION", holderIssue, time.Now().UTC())
+			if err == nil && !queued {
+				t.Errorf("%s: the publication of %s was refused as another project's", what, holderIssue)
+			}
+			return err
+		}); err != nil {
+			t.Fatalf("%s: queue the publication of %s: %v", what, holderIssue, err)
+		}
+	}
+	var id int64
+	type leased struct {
+		token    string
+		held     bool
+		due      bool
+		attempts int
+	}
+	read := func(what string) leased {
+		t.Helper()
+		var row leased
+		if err := s.pool.QueryRow(ctx, `select id, lease_token, lease_until is not null, next_at <= now(), attempts from outbox
+			where kind = $1 and issue = $2`, roleHoldersPublishKind, holderIssue).Scan(&id, &row.token, &row.held, &row.due, &row.attempts); err != nil {
+			t.Fatalf("%s: read the publication of %s: %v", what, holderIssue, err)
+		}
+		return row
+	}
+	lease := func(token string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `update outbox set lease_token = $3, lease_until = now() + interval '30 seconds', attempts = 2
+			where kind = $1 and issue = $2`, roleHoldersPublishKind, holderIssue, token); err != nil {
+			t.Fatalf("lease the publication of %s as %s: %v", holderIssue, token, err)
+		}
+	}
+	end := func(what, token string, want bool) {
+		t.Helper()
+		var err error
+		if txErr := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			err = records.FinishLeasedOutbox(ctx, tx, id, token)
+			return nil
+		}); txErr != nil {
+			t.Fatalf("%s: end the run of the publication under %s: %v", what, token, txErr)
+		}
+		if err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
+			t.Fatalf("%s: end the run of the publication under %s: %v", what, token, err)
+		}
+		if freed := err == nil; freed != want {
+			t.Fatalf("%s: the end under %s freed the row = %t (%v), want %t", what, token, freed, err, want)
+		}
+	}
+
+	queue("the first queue")
+	if row := read("the first queue"); row.token != "" || row.held {
+		t.Fatalf("the first queue left the row leased %q (held %t), want it unleased", row.token, row.held)
+	}
+	lease("lane-a")
+	queue("a queue under lane-a's run")
+	queue("a second queue under lane-a's run")
+	if row := read("two queues under lane-a's run"); row.token != "lane-a+queued-again" || !row.held {
+		t.Fatalf("two queues under lane-a's run left the lease %q (held %t), want %q, still held", row.token, row.held, "lane-a+queued-again")
+	}
+	end("a lane that never held the row", "lane-b", false)
+	end("lane-a's run", "lane-a", true)
+	if row := read("lane-a's end"); row.token != "" || row.held || !row.due || row.attempts != 0 {
+		t.Fatalf("lane-a's end left the row %+v, want it unleased, due now and with no attempt", row)
+	}
+	end("lane-a's end a second time", "lane-a", false)
+	queue("a queue of the row no lane holds")
+	if row := read("a queue of the row no lane holds"); row.token != "" || row.held {
+		t.Fatalf("a queue of the row no lane holds left it leased %q (held %t), want it unleased", row.token, row.held)
+	}
+
+	lease("lane-c")
+	queue("a queue under lane-c's run")
+	lease("lane-d")
+	end("lane-c's run, whose lease lane-d took after it lapsed", "lane-c", false)
+	if row := read("lane-c's late end"); row.token != "lane-d" || !row.held {
+		t.Fatalf("lane-c's late end left the lease %q (held %t), want lane-d's, still held", row.token, row.held)
 	}
 }

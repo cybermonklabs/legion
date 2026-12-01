@@ -8,8 +8,9 @@
 # from, and it holds `tag:` and `digest:` besides:
 #
 #   upstream  where the image comes from: the image's own reference at its own registry. Every
-#             row that carries one but the playwright row below names Docker Hub, which is why
-#             the rest of this file says Docker Hub where it means the upstream registry.
+#             row that carries one but the playwright row and the sqruff row below names Docker
+#             Hub, which is why the rest of this file says Docker Hub where it means the upstream
+#             registry.
 #             .github/scripts/mirror-ci-images.sh copies the repository of this reference at the
 #             row's digest, and never the tag it names, so the bytes it lands are this row's
 #             bytes whatever upstream did since. That script copies only a row the package does
@@ -71,10 +72,32 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 
 images:
-  # Postgres with pgvector: the `services:` Postgres of ten CI jobs, and testpg.Image.
+  # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2): the
+  # `services:` Postgres of CI's jobs, the server LEGION_TEST_PG_DSN names for the daemon's tests in
+  # CI and on a development box (docs/testing.md, "The server LEGION_TEST_PG_DSN names"), and
+  # Envoy's testpg.Image.
   - upstream: docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+
+  # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
+  # docker in transaction mode in front of its test Postgres: its PoolImage constant
+  # (packages/daemon/internal/ompsessions/searchpath_test.go) names this copy by digest, and the
+  # daemon-go job pulls it first. 1.25.2 refuses search_path as a startup parameter, and 1.26.0
+  # and later accept it, so the row stays at 1.25.2 while a pool the session database is reached
+  # through does.
+  - upstream: docker.io/edoburu/pgbouncer:v1.25.2-p0
+    tag: pgbouncer-v1.25.2-p0-7d7a27d9
+    digest: sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340
+
+  # PostgreSQL 16.16, the server internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting
+  # starts with docker, directly and behind the PgBouncer row above. 16.4 is the first 16 release
+  # with restrict_nonsystem_relation_kind, which every transaction of the session client sets.
+  # Docker Hub's 16.16 tag has moved since, so the row names the digest alone. No test reads it
+  # through LEGION_TEST_PG_DSN; the daemon's tests read the pgvector row above through it.
+  - upstream: docker.io/library/postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
+    tag: postgres-3950ad7c
+    digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
 
   # NATS: the `services:` NATS of the pi-envoy and pi-legion jobs, both testnats.Image constants,
   # the envoy-client and claude-envoy jobs' pre-pulls, packages/envoy-client/test/nats-server.ts
@@ -97,11 +120,24 @@ images:
 
   # The S3-compatible server the envoy-go job starts: tests3.Image. No dispatch job starts it:
   # a job inside a container cannot start a container it could reach, so
-  # .github/docker/browser.Dockerfile's `weed` stage copies /usr/bin/weed out of this image and
+  # the `.github/docker/browser.Dockerfile#weed` stage copies /usr/bin/weed out of this image and
   # the shard job of .github/workflows/dispatch-browser.yaml starts that baked binary instead.
   - upstream: docker.io/chrislusf/seaweedfs:3.97
     tag: seaweedfs-3.97-bb05d66d
     digest: sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e
+
+  # The busybox of the kind proofs (scripts/e2e/lib/kind-sandbox.sh's kind_busybox): their gvisor
+  # check pod, and the container shared-clone-kind.sh runs its launch driver in, on the kind
+  # network. e2e.yaml runs shared-clone-kind.sh on a dispatch.
+  - upstream: docker.io/library/busybox:1.37
+    tag: busybox-1.37-a7dbc319
+    digest: sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+
+  # The node image of kind v0.33.0, its release's default: the kind cluster
+  # shared-clone-kind.sh makes with that kind (kind-sandbox.sh's kind_sandbox_install_kind).
+  - upstream: docker.io/kindest/node:v1.37.0
+    tag: node-v1.37.0-a1ed56cf
+    digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
   # The judge container of pi-legion's skill scenarios: rig.sh's judge_image.
   - upstream: docker.io/library/ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
@@ -119,7 +155,8 @@ images:
     tag: bun-1.4.4-slim-1846adf2
     digest: sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
 
-  # The Go build stage of the Envoy listener image, the held-port wrapper and the worker image.
+  # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image and the
+  # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile).
   # Its upstream tag carries worker.Dockerfile's ARG GO_VERSION, and check-ci-images.sh refuses
   # a file where no row carries that version.
   - upstream: docker.io/library/golang:1.27.3-alpine
@@ -131,7 +168,8 @@ images:
     tag: debian-bookworm-slim-99c0b25c
     digest: sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
-  # The worker image's toolchain and runtime-base stages.
+  # The worker image's toolchain and runtime-base stages, and the merge window worker's image,
+  # whose conflict method needs trixie's git 2.47 (packages/envoy/docker/merge-window.Dockerfile).
   - upstream: docker.io/library/debian:trixie-slim
     tag: debian-trixie-slim-f6b08b09
     digest: sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
@@ -144,13 +182,25 @@ images:
 
   # actionlint, the workflow-file checker two steps run in a `run:` that names this copy by
   # digest: the `ci-filters` job of .github/workflows/ci.yaml, and
-  # .github/workflows/workflow-files.yaml. rhysd publishes it, and it is the one image of this
-  # file a step runs as a command rather than a service, a base or a builder. It carries the
-  # shellcheck actionlint hands each inline `run:` body, 0.11.0 in this image, so the shellcheck
-  # version CI runs moves only when this row does.
+  # .github/workflows/workflow-files.yaml. A third step names it the same way and runs the
+  # shellcheck it carries: the lint job's step "Check every shell file the change adds or edits
+  # with ShellCheck at error severity", in .github/workflows/ci-job-lint.yaml, and the quality
+  # report's ShellCheck runs it too, through `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
+  # rhysd publishes it, and with sqruff it is one of the two images of this file a step runs as a
+  # command rather than a service, a base or a builder. It carries the shellcheck actionlint hands
+  # each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI runs moves only
+  # when this row does.
   - upstream: docker.io/rhysd/actionlint:1.7.12
     tag: actionlint-1.7.12-b1934ee5
     digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+  # sqruff 0.44.0, the SQL linter of the quality report (tools/quality), which the lint job runs:
+  # `tools/quality/internal/tools/sqruff.go#SqruffImage` names this copy by digest. quarylabs
+  # publishes it on ghcr.io for linux/amd64 and linux/arm64, and its entrypoint is sqruff. With
+  # actionlint, one of the two images of this file a step runs as a command.
+  - upstream: ghcr.io/quarylabs/sqruff:v0.44.0
+    tag: sqruff-v0.44.0-15cd95b8
+    digest: sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639
 
   # The Postgres the Stage 1 live proof starts when no DSN is given: PostgreSQL 18, the major
   # version CI's `services:` Postgres and Cloud SQL run. The `test` job gives the script a DSN
@@ -178,9 +228,10 @@ images:
   # A baseline is a rendering, so the fonts, the freetype and the browser build that made it
   # decide every pixel of it: the container is what makes one taken by a person and one taken by
   # CI the same image. Its upstream tag carries the Playwright release bun.lock resolves, and
-  # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. It is the
-  # one row whose upstream is not Docker Hub: Microsoft publishes this image on its own registry
-  # alone, and the copy below is what every build and every CI job reads.
+  # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. With the
+  # sqruff row, it is one of the two rows whose upstream is not Docker Hub: Microsoft publishes
+  # this image on its own registry alone, and the copy below is what every build and every CI job
+  # reads.
   - upstream: mcr.microsoft.com/playwright:v1.64.1-noble
     tag: playwright-v1.64.1-noble-2f05f8a7
     digest: sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
@@ -188,7 +239,7 @@ images:
   # The browser image this repository builds from the row above, and the one row of this file
   # with `built:` where every other has `upstream:`: .github/workflows/browser-image.yaml builds
   # and pushes it, and nothing copies it. Every CI job that can launch WebKit or Firefox runs in
-  # it, pinned at this digest by a `container:` of .github/workflows/dispatch-browser.yaml.
+  # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-69c3a316
-    digest: sha256:69c3a3164d28695253c43615af3f9bbc4f7e1994f4522ae68a41a0224b1ffdb5
+    tag: browser-398fb2e8
+    digest: sha256:398fb2e8a6c44a549a3b0a9c9bf562948c83a16917b2d3ce09190b2f663c3df3

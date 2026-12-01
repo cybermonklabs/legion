@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget drives the real broker (its handlers on
@@ -38,6 +39,7 @@ import (
 // an account the profile does not name is refused 400 TARGET_REFUSED, nothing runs, and GitHub is
 // asked for no token.
 func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
+	t.Parallel()
 	type tokenRequest struct{ installation, body string }
 	var mu sync.Mutex
 	var asked []tokenRequest
@@ -124,7 +126,7 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enrolled, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: "target-box-" + t.Name(), Thumbprint: thumbprint}, 10*time.Second)
+	enrolled, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: "target-box-" + t.Name(), Thumbprint: thumbprint}, testwait.UntilGiveUp(t))
 	if err != nil || !enrolled.OK {
 		t.Fatalf("enroll-session-key: %+v %v", enrolled, err)
 	}

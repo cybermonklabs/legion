@@ -103,19 +103,14 @@ func waitCacheSuites(t *testing.T, s *Store, owner, repo, number, sha string, n 
 	}
 }
 
+// waitCacheStateMissing polls the cache until it holds no row of the commit's record: an eviction
+// of the row itself, not a row whose revision the bucket has replaced (List).
 func waitCacheStateMissing(t *testing.T, s *Store, owner, repo, number, sha string) {
 	t.Helper()
 	key := Key(owner, repo, number, sha)
 	deadline := time.After(5 * time.Second)
 	for {
-		found := false
-		for _, st := range s.List() {
-			if Key(st.Owner, st.Repo, st.Number, st.SHA) == key {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if _, found := s.cached(key); !found {
 			return
 		}
 		select {
@@ -871,18 +866,18 @@ func TestSummaryTickRefusesReclaimedClaimWhoseSnapshotWasReplaced(t *testing.T) 
 		releaseBOnce.Do(func() { close(releaseB) })
 	})
 	originalKV := replicaA.watcher.KV()
-	var keyGets int
+	var aClaimed bool
 	useKV(t, replicaA, &interleavingKV{
 		KeyValue: originalKV.Legacy(),
-		beforeGet: func(got string) {
-			if got != key {
+		afterUpdate: func(got string, _ []byte, _ uint64) {
+			if got != key || aClaimed {
 				return
 			}
-			keyGets++
-			if keyGets == 2 {
-				close(aReady)
-				<-releaseA
-			}
+			// Replica A's first write of the record in this tick is its claim; it verifies the claim
+			// from the stream's leader next (ClaimStillHeld), so it waits here, between the two.
+			aClaimed = true
+			close(aReady)
+			<-releaseA
 		},
 	})
 	t.Cleanup(func() { useKV(t, replicaA, originalKV.Legacy()) })

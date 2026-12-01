@@ -2,26 +2,33 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// What the reconcile stand-in below serves: the project's default repository, lower-cased as
-// it is stored, the name and id GitHub itself answers with, and the one open pull request's head
-// the pass reads the checks of.
+// What the reconcile stand-in below serves: the repository under the name and id GitHub itself
+// answers with, which pull_request_heads stores and every record is keyed by, and the one open
+// pull request's head the pass reads the checks of.
 const (
-	ciReconcileRow        = "acme/widgets"
 	ciReconcileOwner      = "Acme"
 	ciReconcileName       = "Widgets"
 	ciReconcileRepository = ciReconcileOwner + "/" + ciReconcileName
@@ -34,19 +41,28 @@ const (
 // The CI reconcile pass is a loop of the real envoy-dispatch binary, so this proves it there:
 // the actual process, against a real NATS whose envoy_ci_state bucket the test made as the
 // listener makes it (the pass creates no bucket), a loopback GitHub serving the installation
-// lookup, the token mint and the four reads one pass makes, and one project whose default
-// repository is the repository it serves. The process's own log is the evidence: the duty
-// loop's leased pass under the ci-reconcile lease, and the pass's own INFO line with the one
-// record it changed -- the one head's record, which an ordinary completed check run, the review
-// App's `tester` verdict and the head's check suite all write.
+// lookup, the token mint and the two reads one head's read makes, and one open pull request's head
+// row, as a `pull_request` event writes it, whose head no pass has taken up and no webhook
+// recorded. The evidence is the process's own log and the bucket: the duty loop's leased pass
+// under the ci-reconcile lease, a pass line that took the one unread head up and read it whole,
+// and the one head's record, which an ordinary completed check run, the review App's `tester`
+// verdict and the head's check suite all write. The stand-in serves no listing of open pull
+// requests: a pass that asked for one would read GitHub's 404. The bucket holds no record of the
+// head before the process starts, so the record read is a write of this process.
 func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
-	seedCIReconcileDefault(t, database)
+	seedCIReconcileHead(t, database)
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
 	github := startCIReconcileGitHub(t)
 	_, pemText := githubapptest.Key(t)
 
+	bucket := ciStateBucket(t, natsURL)
+	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	if entry, err := bucket.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("the CI bucket holds a record of %s before the process starts (%v, %v), so a record read later need not be the pass's", key, entry, err)
+	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL,
 		Env: map[string]string{
@@ -61,21 +77,109 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	process.waitHealthy(t)
 	process.WaitForOutput(t,
 		`msg="dispatch: reconciling the CI records GitHub's webhook never delivered" client_id=Iv1.cireconcile interval=1s`,
-		`msg="ci reconcile pass" list_pages=1 heads=1 head_requests=2 heads_not_modified=0 records=1 defaults_skipped=0 heads_too_large=0 rate_limited=false`,
 		`msg="dispatch duty: leased pass ran" lease=ci-reconcile`,
 	)
+	waitForCIReconcilePasses(t, process, "a pass that took the one unread head up and read it whole", func(passes []map[string]string) bool {
+		for _, pass := range passes {
+			if pass["heads_unread"] == "1" && pass["heads_recorded"] == "0" && pass["heads"] == "1" && pass["requests"] == "2" &&
+				pass["heads_failed"] == "0" && pass["rate_limited"] == "false" {
+				return true
+			}
+		}
+		return false
+	})
+	awaitCIReconcileHeadRecord(t, bucket, key)
 }
 
-// seedCIReconcileDefault makes the stand-in's repository the default repository of a project
-// of its own, as PUT /api/v1/projects/{key}/default-repository sets it: the pass reads GitHub for
-// every project's default repository and the repositories issues name as their own, and its
-// callers record no issue.
-func seedCIReconcileDefault(t *testing.T, database *store.Store) {
+// ciStateBucket binds the CI state bucket on the test's NATS at natsURL.
+func ciStateBucket(t *testing.T, natsURL string) natsgo.KeyValue {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CI reconcile', 'alice', $1)
-	`, ciReconcileRow); err != nil {
-		t.Fatalf("make %s the default repository of a project: %v", ciReconcileRow, err)
+	conn := testnats.Connect(t, natsURL)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream context: %v", err)
+	}
+	bucket, err := js.KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("open the CI bucket: %v", err)
+	}
+	return bucket
+}
+
+// ciReconcilePasses is every "ci reconcile pass" line the process has logged, oldest first, each
+// as the fields of that line. The process logs in logfmt, and no value of this line holds a
+// space, so a field is what is left and right of the first `=` of each word.
+func ciReconcilePasses(output string) []map[string]string {
+	var passes []map[string]string
+	for line := range strings.Lines(output) {
+		if !strings.Contains(line, `msg="ci reconcile pass"`) {
+			continue
+		}
+		fields := map[string]string{}
+		for _, word := range strings.Fields(line) {
+			key, value, ok := strings.Cut(word, "=")
+			if !ok {
+				continue
+			}
+			fields[key] = strings.Trim(value, `"`)
+		}
+		passes = append(passes, fields)
+	}
+	return passes
+}
+
+// waitForCIReconcilePasses waits for the pass lines the process has logged to satisfy enough,
+// and answers them. The passes run a second apart.
+func waitForCIReconcilePasses(t *testing.T, process *dispatchProcess, what string, enough func([]map[string]string) bool) []map[string]string {
+	t.Helper()
+	var passes []map[string]string
+	testwait.Until(t, what, func() (fmt.Stringer, bool) {
+		passes = ciReconcilePasses(process.Output.String())
+		return process.Output, enough(passes)
+	})
+	return passes
+}
+
+// awaitCIReconcileHeadRecord waits until bucket's record of the stand-in's one head, key, holds
+// all it serves: the completed run 11 of build, the review App's completed `tester` run 12, and
+// the completed check suite 21, each a success. A pass whose bound cut off its write of the runs
+// writes no suite, so the suite can land a pass later than the runs.
+func awaitCIReconcileHeadRecord(t *testing.T, bucket natsgo.KeyValue, key string) {
+	t.Helper()
+	testwait.Until(t, "the CI bucket's record of the one head holding build's run, the tester verdict and the check suite", func() (string, bool) {
+		entry, err := bucket.Get(key)
+		if err != nil {
+			return fmt.Sprintf("no record of %s: %v", key, err), false
+		}
+		var state cistore.State
+		if err := json.Unmarshal(entry.Value(), &state); err != nil {
+			return fmt.Sprintf("the record of %s does not decode: %v", key, err), false
+		}
+		build, tester := state.Checks["build"], state.Checks["tester"]
+		suite := false
+		for _, s := range state.Suites {
+			suite = suite || (s.ID == "21" && s.Status == "completed" && s.Conclusion == "success")
+		}
+		held := uint64(build.CheckRunID) == 11 && build.Status == "completed" && build.Conclusion == "success" &&
+			uint64(tester.CheckRunID) == 12 && tester.Status == "completed" && tester.Conclusion == "success" && suite
+		return fmt.Sprintf("checks %+v, suites %+v", state.Checks, state.Suites), held
+	})
+}
+
+// seedCIReconcileHead stores the stand-in's one open pull request's head row as the intake stores
+// it from a `pull_request` event (delivery.UpsertPullRequestHead), its event long past the grace a
+// pass leaves a head's webhooks, so the first pass takes it up.
+func seedCIReconcileHead(t *testing.T, database *store.Store) {
+	t.Helper()
+	eventAt := time.Now().Add(-time.Hour)
+	read := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+		Repo: ciReconcileRepository, Number: 7, HeadSHA: ciReconcileHeadSHA, HeadRef: "topic", BaseRef: "main",
+		State: "open", AttributionSource: "none", AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/" + ciReconcileRepository + "/pull/7", EventAt: &eventAt, CheckedAt: &read,
+	}); err != nil {
+		t.Fatalf("store the head row of %s#7: %v", ciReconcileRepository, err)
 	}
 }
 
@@ -93,9 +197,9 @@ func makeCIStateBucket(t *testing.T, natsURL string) {
 
 // startCIReconcileGitHub is the loopback GitHub the process's App calls go to, so none leaves
 // this machine: the installation lookup and the token mint every installation token needs, and
-// the four reads one pass makes of one repository. The webhook redelivery sweep's own listing
-// answers empty, and every other path answers GitHub's 404, as GitHub answers a path the App
-// cannot see.
+// the two reads of one head. The webhook redelivery sweep's own listing answers empty, and every
+// other path -- a repository's open pull requests among them -- answers GitHub's 404, as GitHub
+// answers a path the App cannot see.
 func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
 	installation := map[string]any{
@@ -123,15 +227,9 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 			"expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
 		})
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, _ *http.Request) {
-		// The name GitHub itself gives the repository, which every record is keyed by, rather
-		// than the lower-cased row the pass read it from.
-		write(w, http.StatusOK, map[string]any{"full_name": ciReconcileRepository, "id": 4242})
-	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-		write(w, http.StatusOK, []map[string]any{
-			{"number": 7, "state": "open", "head": map[string]any{"sha": ciReconcileHeadSHA}},
-		})
+		t.Error("the CI reconcile pass listed a repository's open pull requests")
+		write(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, http.StatusOK, map[string]any{"total_count": 2, "check_runs": []map[string]any{

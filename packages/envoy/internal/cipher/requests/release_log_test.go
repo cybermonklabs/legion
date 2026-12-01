@@ -11,9 +11,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -99,8 +99,9 @@ func loggedCommandOf(t *testing.T, m *Machine, grantID string) []string {
 // release starts. The proxy's release of the same grant records the reason too, and marks itself
 // as the airlock's in place of a command, since it starts none.
 func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)
-	m, enr, key, _ := newPlaceholderFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule("AUTO_TOKEN", "")}})
+	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	retag(t, m, policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"))
 	const reason = "publish the docs site"
 	requestID, grantID := grantOf(t, m, enr, key, reason, "AUTO_TOKEN", "SECOND_TOKEN")
@@ -137,6 +138,7 @@ func TestAReleaseLogsTheGrantsReasonAndItsCommand(t *testing.T) {
 // holds the call's reason to a request's own rules (record.Sanitize), dropping the runes no reason
 // may carry and cutting it to record.MaxReasonRunes, since nothing refused it before the release.
 func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)
 	m, enr, key, _ := newFixture(t)
 	const reason, again = "publish the docs site", "rebuild the search index"
@@ -184,6 +186,7 @@ func TestAReleaseLogsTheReasonItsOwnCallGave(t *testing.T) {
 // The value is redacted before the argument is clipped to its 256 bytes, so a value that crosses
 // the cut leaves no prefix of itself behind. (The values below are fixtures, not credentials.)
 func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	// Each value opens with eight bytes no other line of the log or the rows holds, a test's
 	// name included, since what the rows and the log must not hold is those eight bytes.
 	const storedValue = "v7c1e9a2-stored-0123456789abcdef"
@@ -248,22 +251,22 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 
 	t.Run("a-placeholder-the-airlock-handed-out", func(t *testing.T) {
 		capture := captureRecords(t)
-		m, enr, key, _ := newPlaceholderFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule("AUTO_TOKEN", "")}})
+		m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 		_, grantID := grantOf(t, m, enr, key, "call the API", "AUTO_TOKEN")
 		first, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
 		if err != nil || first.Airlock == nil {
 			t.Fatalf("Values = %+v, %v; want the airlock's placeholder", first, err)
 		}
-		placeholder := first.Airlock.Names["AUTO_TOKEN"].Value
+		held := first.Airlock.Names["AUTO_TOKEN"].Value
 		// A second release of the grant hands out the same placeholder, which a command written
 		// after the first can hold.
-		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"curl", "-u", "x:" + placeholder}}); err != nil {
+		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: []string{"curl", "-u", "x:" + held}}); err != nil {
 			t.Fatalf("Values: %v", err)
 		}
 		if got, want := loggedCommandOf(t, m, grantID), []string{"curl", "-u", "x:[redacted]"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("the row's command = %q, want %q", got, want)
 		}
-		hidden(t, m, grantID, loggedText(capture), strings.TrimPrefix(placeholder, PlaceholderPrefix))
+		hidden(t, m, grantID, loggedText(capture), strings.TrimPrefix(held, placeholder.Prefix))
 	})
 
 	t.Run("a-value-across-the-cut", func(t *testing.T) {
@@ -290,6 +293,7 @@ func TestAReleaseCommandHoldingAValueIsRedacted(t *testing.T) {
 // process runs can hold and a database's JSON refuses, is recorded with U+FFFD in its place
 // rather than failing the release.
 func TestAReleaseCommandIsClipped(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		command []string

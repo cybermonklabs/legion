@@ -9,14 +9,16 @@ import {
   type Unstable_TriggerItem,
   type Unstable_TriggerMatcher,
   unstable_useTriggerPopoverScopeContext,
+  useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand } from "@legion/contracts";
+import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderDefault,
   calloutDangerBorder,
@@ -27,6 +29,9 @@ import {
   inputClasses,
   primaryButtonBg,
   primaryButtonHoverBg,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
   selectedCardBg,
   selectedCardBorder,
   surfaceMutedBg,
@@ -37,13 +42,20 @@ import {
   textPrimaryOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/classes";
+import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { DeletedBody, EditedMark } from "../refs/PostMarks";
+import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import type { LivePlace } from "./live-views";
+import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
+import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
@@ -107,13 +119,19 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
  *  animation frame (`useFrameCoalesced`) rather than once per delta: the publisher sends at most
  *  ten snapshots a second, and a frame is the most anyone can see anyway. A module constant, as
  *  `Reasoning` is: a component minted per render would remount every part. */
+// No `source` here or on the reasoning below: why a session's own turn is no record is the
+// reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
 const MarkdownText: TextMessagePartComponent = ({ text }) => (
-  <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" />
+  <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" surface="agent-turn-text" />
 );
 
 const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
   <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
-    <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" />
+    <MarkdownBody
+      markdown={useFrameCoalesced(text)}
+      softBreaks="line"
+      surface="agent-turn-reasoning"
+    />
   </div>
 );
 
@@ -124,6 +142,30 @@ const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
  */
 function useTurnKey(): string {
   return useAuiState((state) => turnKey(state.message.metadata.custom, state.message.id));
+}
+
+/**
+ * The marks the turn's stored Dispatch message carries once its author corrected it. Three
+ * selectors, each returning a string or the stored row's own actor, for the `Object.is` reason
+ * `AssistantMessage` gives: a rebuild of the transcript writes a new mark object, and reading
+ * the mark itself would re-render every turn on every store update.
+ */
+function useCorrection(): { deleted: PostDeletion | null; edited: string | undefined } {
+  const at = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).deleted?.at);
+  const by = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).deleted?.by);
+  const edited = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).edited);
+  return { deleted: at === undefined ? null : { at, by: by ?? null }, edited };
+}
+
+/** A turn's own text, or the deleted line in its place once its author withdrew the Dispatch
+ *  message behind it: what `PostBody` is for a surface that renders a body itself, for the three
+ *  turns here whose text assistant-ui's own parts render. */
+function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
+  return deleted === null ? (
+    <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+  ) : (
+    <DeletedBody deleted={deleted} />
+  );
 }
 
 function UserMessage(): ReactNode {
@@ -140,6 +182,7 @@ function UserMessage(): ReactNode {
   const issue = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).author?.issue
   );
+  const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
   if (actor !== undefined) {
     return (
@@ -151,8 +194,9 @@ function UserMessage(): ReactNode {
         <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
           <AgentName actor={actor} inline />
           {issue === undefined ? null : ` · ${issue}`}
+          <EditedMark at={edited} deleted={deleted} />
         </p>
-        <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+        <CorrectedParts deleted={deleted} />
       </div>
     );
   }
@@ -161,7 +205,7 @@ function UserMessage(): ReactNode {
       <div
         className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
       >
-        <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+        <CorrectedParts deleted={deleted} />
       </div>
     </div>
   );
@@ -185,6 +229,7 @@ function AssistantMessage(): ReactNode {
   // that calls a tool shows the tool card's own `running…`; this is the mark every other turn
   // has, including one that writes nothing but prose.
   const running = useAuiState((state) => state.message.status?.type === "running");
+  const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
   if (fromDispatch) {
     return (
@@ -193,8 +238,11 @@ function AssistantMessage(): ReactNode {
         data-message-id={turn}
         data-testid="agent-dispatch-reply"
       >
-        <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>Reply via Dispatch</p>
-        <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+        <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
+          Reply via Dispatch
+          <EditedMark at={edited} deleted={deleted} />
+        </p>
+        <CorrectedParts deleted={deleted} />
       </div>
     );
   }
@@ -229,10 +277,41 @@ function AssistantMessage(): ReactNode {
  *  hundreds, and the person narrows them by typing. */
 const SHOWN_COMMANDS = 50;
 
+/** The commands `SlashCommands` is given for a session that sent none: the same empty list on
+ *  every render, so its adapter and matcher are made once. A new list would have the popover
+ *  search again and put its highlight back on the first row at every frame the view renders. */
+const NO_COMMANDS: readonly AgentStreamCommand[] = [];
+
+/** The character that opens the slash list and starts the token a pick replaces or drops. */
+const SLASH = "/";
+
+/** Where the `/name` token that starts at `offset` ends: at the first space after the slash,
+ *  else at the end of the message. The span a command pick replaces (`slashAtCaret`) and a mode
+ *  pick drops. */
+function commandNameEnd(text: string, offset: number, trigger: string): number {
+  const nameEnd = text.slice(offset + trigger.length).search(/\s/u);
+  return nameEnd === -1 ? text.length : offset + trigger.length + nameEnd;
+}
+
 /** How the session's publisher names a skill: `skill:<name>` (`AgentStreamCommand` in
  *  `packages/contracts/src/agent-stream.ts`; the plugin passes its host's picker names through).
  *  Anchored, so only the prefix goes and a name holding `skill:` later keeps it. */
 const SKILL_PREFIX = /^skill:/u;
+
+/**
+ * The rows the list holds for `query`, in the order it shows them: the delivery modes lead the
+ * session's own commands, since there are at most three of them and a session with every skill
+ * installed lists hundreds. It is read in two places - the matcher below, which opens no empty
+ * list, and the popover's adapter - so neither can offer what the other refuses, and it is
+ * answered from `query` alone, which is the key the popover caches a search under.
+ */
+function slashListRows(
+  commands: readonly AgentStreamCommand[],
+  modes: readonly MessageDeliveryMode[],
+  query: string
+): Unstable_TriggerItem[] {
+  return [...matchingModes(modes, query), ...matchingCommands(commands, query)];
+}
 
 /**
  * Where a slash command is being typed: the `/` token the caret sits in, whose `/` starts the
@@ -243,19 +322,25 @@ const SKILL_PREFIX = /^skill:/u;
  * It also records where that `/` is, which is what the formatter below needs and the library
  * never hands it: `serialize(item)` takes the item alone. The matcher runs on every keystroke
  * and on every move of the caret, so the offset it leaves is the open popover's own.
+ *
+ * And only while the list has a row for what was typed. The popover is mounted whatever the
+ * session advertises, so without this a session with no commands - or a query no mode and no
+ * command matches - would open an empty "Slash commands" listbox: noise that says nothing and
+ * may take the Enter meant for Send.
  */
-function slashAtCaret(triggerOffset: RefObject<number>): Unstable_TriggerMatcher {
+function slashAtCaret(
+  commands: readonly AgentStreamCommand[],
+  modes: readonly MessageDeliveryMode[],
+  triggerOffset: RefObject<number>
+): Unstable_TriggerMatcher {
   return (text, trigger, cursor) => {
     // The token the caret sits in: back to the space or line break before it, or to the start.
     const offset = text.slice(0, cursor).search(/\S*$/u);
     if (!text.startsWith(trigger, offset)) return null;
-    const tokenEnd = text.slice(cursor).search(/\s/u);
+    const query = text.slice(offset + trigger.length, cursor);
+    if (slashListRows(commands, modes, query).length === 0) return null;
     triggerOffset.current = offset;
-    return {
-      endOffset: tokenEnd === -1 ? text.length : cursor + tokenEnd,
-      offset,
-      query: text.slice(offset + trigger.length, cursor),
-    };
+    return { endOffset: commandNameEnd(text, offset, trigger), offset, query };
   };
 }
 
@@ -276,6 +361,36 @@ function slashFormatter(triggerOffset: RefObject<number>): Unstable_DirectiveFor
     serialize: (item) =>
       triggerOffset.current === 0 ? `/${item.id}` : item.id.replace(SKILL_PREFIX, ""),
   };
+}
+
+/** The prefix a mode row's id carries, so a session with a command of its own named `aside`
+ *  still has a row the popover can tell from the mode's. */
+const MODE_ITEM = "mode:";
+
+/** The mode a row stands for, or undefined for one of the session's commands. */
+function itemMode(item: Unstable_TriggerItem): MessageDeliveryMode | undefined {
+  const mode = item.metadata?.mode;
+  return typeof mode === "string" ? deliveryMode(mode) : undefined;
+}
+
+/**
+ * The delivery modes the list offers, in the order the "Send as" select has them and narrowed by
+ * what the person typed after the slash. They lead the list: there are at most three of them, and
+ * a session with every skill installed lists hundreds of commands behind them.
+ */
+function matchingModes(
+  modes: readonly MessageDeliveryMode[],
+  query: string
+): Unstable_TriggerItem[] {
+  const typed = query.toLowerCase();
+  return modes
+    .filter((mode) => MODE_LABELS[mode].toLowerCase().startsWith(typed))
+    .map((mode) => ({
+      id: `${MODE_ITEM}${mode}`,
+      label: MODE_LABELS[mode],
+      metadata: { mode },
+      type: "delivery",
+    }));
 }
 
 /**
@@ -313,15 +428,21 @@ function matchingCommands(
     }));
 }
 
-/** One command in the list: its name, a muted `terminal only` where the session cannot run it,
- *  and its description. The highlighted row stays in view as the arrows move through a list
- *  taller than the popover. */
+/** One row of the list: a mode's label, or a command's name and its description, with a muted
+ *  note where the row is a delivery mode or a command only the session's terminal runs. The
+ *  highlighted row stays in view as the arrows move through a list taller than the popover. */
 function CommandItem({ index, item }: { index: number; item: Unstable_TriggerItem }): ReactNode {
   const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
   const row = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (highlighted) row.current?.scrollIntoView({ block: "nearest" });
   }, [highlighted]);
+  const note =
+    itemMode(item) !== undefined
+      ? "delivery mode"
+      : item.metadata?.terminalOnly === true
+        ? "terminal only"
+        : undefined;
   return (
     // Below `xl` every button is `inline-flex` with centred items (styles.css's touch rule), so
     // the two lines stack explicitly and each stretches to the row's width.
@@ -337,9 +458,9 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
     >
       <span className="flex items-baseline gap-2 self-stretch">
         <span className={`font-medium ${textPrimaryOnSurface}`}>{item.label}</span>
-        {item.metadata?.terminalOnly === true ? (
-          <span className={`text-xs ${textOptionDescription}`}>terminal only</span>
-        ) : null}
+        {note === undefined ? null : (
+          <span className={`text-xs ${textOptionDescription}`}>{note}</span>
+        )}
       </span>
       {item.description === undefined ? null : (
         // Whole, on as many lines as it takes (INFRA-812, R5): a row of this list is read to
@@ -350,32 +471,81 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
   );
 }
 
-/** The session's slash commands, offered for the `/` token the caret sits in. A pick writes the
- *  command at the start of a message and the bare name inside a sentence (`slashFormatter`);
- *  sending it is the composer's ordinary Send. */
-function SlashCommands({ commands }: { commands: readonly AgentStreamCommand[] }): ReactNode {
-  // Where the open popover's `/` sits, written by the matcher and read by the formatter, which
-  // the library gives nothing else to tell a command line from a mention by.
+/**
+ * A mode pick writes nothing into the message: it is the "Send as" pick made from the list. The
+ * popover takes one behaviour child, and that is the directive the session's own commands need,
+ * so the mode rows take a selection override instead - which drops the `/name` the person
+ * typed, exactly as an action's `removeOnExecute` would, and leaves whatever they had written
+ * around it. The span it drops is the open popover's own `/` token, wherever in the message
+ * that sits (`triggerOffset`, written by the matcher).
+ */
+function ModePicks({
+  onPick,
+  triggerOffset,
+}: {
+  onPick: (mode: MessageDeliveryMode) => void;
+  triggerOffset: RefObject<number>;
+}): ReactNode {
+  const { registerSelectItemOverride, setCursorPosition } =
+    unstable_useTriggerPopoverScopeContext();
+  const aui = useAui();
+  useEffect(
+    () =>
+      registerSelectItemOverride((item) => {
+        const mode = itemMode(item);
+        if (mode === undefined) return false;
+        const text = aui.composer.getState().text;
+        const offset = triggerOffset.current;
+        const end = commandNameEnd(text, offset, SLASH);
+        const resume = text[end] === " " ? end + 1 : end;
+        aui.composer.setText(text.slice(0, offset) + text.slice(resume));
+        setCursorPosition(offset);
+        onPick(mode);
+        return true;
+      }),
+    [aui, onPick, registerSelectItemOverride, setCursorPosition, triggerOffset]
+  );
+  return null;
+}
+
+/** The delivery modes the session takes and its own slash commands, offered for the `/` token
+ *  the caret sits in. A mode pick sets "Send as" and writes nothing; a command pick writes the
+ *  command at the start of a message and the bare name inside a sentence (`slashFormatter`),
+ *  and sending it is the composer's ordinary Send. A typed `/btw ` or `/aside ` is sent as
+ *  typed, not stripped as the mention composer strips it (`deliveryPlan`): the mode belongs to
+ *  the delivery picker, so the message goes in the picked mode as written (`pickedDelivery`). */
+function SlashCommands({
+  commands,
+  modes,
+  onPickMode,
+}: {
+  commands: readonly AgentStreamCommand[];
+  modes: readonly MessageDeliveryMode[];
+  onPickMode: (mode: MessageDeliveryMode) => void;
+}): ReactNode {
+  // Where the open popover's `/` sits, written by the matcher and read by the formatter and the
+  // list, which the library gives nothing else to tell a command line from a mention by.
   const triggerOffset = useRef(0);
-  const matcher = useMemo(() => slashAtCaret(triggerOffset), []);
   const formatter = useMemo(() => slashFormatter(triggerOffset), []);
   const adapter = useMemo(
     () => ({
       categories: () => [],
       categoryItems: () => [],
-      search: (query: string) => matchingCommands(commands, query),
+      search: (query: string) => slashListRows(commands, modes, query),
     }),
-    [commands]
+    [commands, modes]
   );
+  const matcher = useMemo(() => slashAtCaret(commands, modes, triggerOffset), [commands, modes]);
   return (
     <ComposerPrimitive.Unstable_TriggerPopover
       adapter={adapter}
       aria-label="Slash commands"
-      char="/"
+      char={SLASH}
       className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
       matcher={matcher}
     >
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
+      <ModePicks onPick={onPickMode} triggerOffset={triggerOffset} />
       <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
         {(items) =>
           items.map((item, index) => <CommandItem index={index} item={item} key={item.id} />)
@@ -401,16 +571,19 @@ export function AgentThread({
   front,
   held,
   initialPlace,
+  modes,
   notice,
+  onPickMode,
   onPlace,
   ownSendCount,
   placeholder,
   replayCount,
   resetKey,
   sends,
+  sessionId,
 }: {
-  /** The slash commands the composer completes; none is offered while this is undefined or
-   *  empty. */
+  /** The slash commands the composer completes, beside the delivery modes it always offers;
+   *  no command is offered while this is undefined or empty. */
   commands: readonly AgentStreamCommand[] | undefined;
   /** Every turn of the transcript, in the order it is rendered, by the key each one carries in
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
@@ -426,10 +599,15 @@ export function AgentThread({
   /** Where this session's reader was when its view last reported, which the view's entry in
    *  `live-views.ts` holds while the view sleeps, or `null` for one that was following. */
   initialPlace: LivePlace | null;
+  /** The delivery modes this session takes, in the order the row under the message box has
+   *  them: the `/` list offers each of them. */
+  modes: readonly MessageDeliveryMode[];
   /** A line above the transcript saying why the session is silent, by the relay's word or the
    *  session list's, or undefined for none. It shows only while the transcript holds a turn: with
    *  none, `empty` says it. */
   notice: string | undefined;
+  /** Picks the mode the next message goes in, as that row's own picker does. */
+  onPickMode: (mode: MessageDeliveryMode) => void;
   /** Reports the place the transcript holds, for that entry to keep. */
   onPlace: (place: LivePlace | null) => void;
   /** Bumped once per message this viewer sent that the session accepted. */
@@ -441,6 +619,8 @@ export function AgentThread({
   /** Every message to the session Dispatch has not yet made, in press order, each a turn of its
    *  own at the transcript's end, and what acts on them. */
   sends: SessionSends;
+  /** The session being read: what an upload from this composer belongs to. */
+  sessionId: string;
 }): ReactNode {
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
@@ -477,6 +657,41 @@ export function AgentThread({
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
   const hintId = useId();
+  // A file pasted or dropped into the composer is the session's own artifact, as one pasted into
+  // a direct message on the Agents page is, and its line joins the draft rather than replacing
+  // it: the person keeps what they had typed.
+  const aui = useAui();
+  const upload = useDraftUpload((text) =>
+    aui.composer.setText(appendToDraft(aui.composer.getState().text, text))
+  );
+  // The picture is in the draft only once the upload lands, so a message sent before that would
+  // go without it and the picture's line would join whatever is typed next. Send says the upload
+  // is what holds it and the form refuses the send under it, so neither way out of this box
+  // sends a message the picture would miss - the rule every upload host keeps
+  // (`MentionComposer`, `AskBody`).
+  const uploading = upload.pending > 0;
+  // The keys the reference doors serve that assistant-ui does not (`ReferenceTriggers`), handed
+  // to them before the composer reads the key.
+  const referenceKeys = useRef<ReferenceKeys | null>(null);
+  // The composer sits at the foot of a page that fills the screen, in its flow, above the rows
+  // under it, and `Jump to latest` floats just above it while the reader is back in the
+  // transcript: both are in the foot's page layer (`hooks/useFootInset.ts` lists the foot's
+  // layers and the elements in each), so the floats of the layers above keep clear of their
+  // bands. The rows under the composer are an element of that layer of their own
+  // (`AgentConversationPage`). Only the view in front: one the shell keeps behind it is laid
+  // over the page, invisible.
+  const composerRef = useRef<HTMLFormElement>(null);
+  useFootInset(composerRef, front, "page");
+  const jumpRef = useRef<HTMLButtonElement>(null);
+  useFootInset(jumpRef, front && !follow.atEnd, "page");
+  // A phone's on-screen keyboard takes half the screen. The control beside Send and a tap on the
+  // transcript put it away: they blur the box, which keeps what it holds. A tap on the box brings
+  // it back, and so does the control while the box holds a draft. Only below `md`, where the box
+  // is a phone's.
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [typing, setTyping] = useState(false);
+  const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
       <ErrorBoundary region="this conversation" resetKey={resetKey}>
@@ -516,7 +731,12 @@ export function AgentThread({
           <ThreadPrimitive.Viewport
             autoScroll={false}
             className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
+            // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
+            data-live-thread=""
             data-testid="agent-thread"
+            // iOS Safari takes no focus from a text box on a tap of plain text, so the box keeps
+            // the keyboard up until the tap blurs it.
+            onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
             ref={setViewport}
             scrollToBottomOnInitialize={false}
             scrollToBottomOnRunStart={false}
@@ -544,6 +764,7 @@ export function AgentThread({
               className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
               data-testid="jump-to-latest"
               onClick={follow.jumpToEnd}
+              ref={jumpRef}
               type="button"
             >
               Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
@@ -553,29 +774,78 @@ export function AgentThread({
       </ErrorBoundary>
       {/* The trigger root always wraps the composer, so commands arriving or going never
           remounts the input under the person's caret. The form stays the composer's one box,
-          `relative`, so the command list is anchored to it and the whole composer, hint line
-          included, is what a layout measures. */}
+          `relative`, so the command list is anchored to it and the whole composer is what a
+          layout measures. */}
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <ComposerPrimitive.Root
           className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
           data-testid="agent-composer"
+          // The input is assistant-ui's own, so the paste and the drop are taken here, where
+          // they bubble to: a file goes to the session's artifacts in place of the paste, and
+          // the text the browser would have pasted never reaches the box. `onDragOver` is what
+          // makes the form a drop target at all - without it the browser opens the file.
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => upload.drop(event, { session: sessionId })}
+          onPaste={(event) => upload.paste(event, { session: sessionId })}
+          // Where both ways out of this box arrive - the button's press and Enter, which
+          // assistant-ui's input turns into this form's own submit - so this is the one place a
+          // picture still uploading holds the message: the composer root runs its send only
+          // where this handler has not prevented the default (`composeEventHandlers`).
+          onSubmit={(event) => {
+            if (uploading) event.preventDefault();
+          }}
+          ref={composerRef}
         >
-          {commands === undefined || commands.length === 0 ? null : (
-            <SlashCommands commands={commands} />
-          )}
+          <SlashCommands commands={commands ?? NO_COMMANDS} modes={modes} onPickMode={onPickMode} />
+          {/* The three reference doors, beside the `/` above: one input, four triggers. */}
+          <ReferenceTriggers keys={referenceKeys} />
           <div className="flex items-end gap-2">
+            {/* Never taller than 40% of the screen, scrolling inside past that: after a resize
+                the textarea's autosize can leave it far taller than its text (a load at a
+                phone's width, then a desktop's, left it 636px tall), and the composer then lay
+                over the row under it, so a press at Send reached that row. With a phone's
+                keyboard up, the screen is the part above the keyboard, and the box stops at
+                96 px so the thread keeps its height. */}
             <ComposerPrimitive.Input
-              className={`min-h-11 flex-1 rounded-lg px-3 py-2 text-sm ${inputClasses(false)}`}
+              className={`max-h-[40dvh] min-h-11 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+              // The one handle a browser row reaches this box by, since its accessible name is
+              // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
+              data-agent-message=""
+              onBlur={() => setTyping(false)}
+              onFocus={() => setTyping(true)}
+              onKeyDown={(event) => referenceKeys.current?.(event)}
               placeholder={placeholder}
+              ref={inputRef}
               rows={1}
+              // Enter stays the send's key while a picture uploads: taking it off the box would
+              // hand the reader a stray line break in their message instead of the reason the
+              // send waits, which the form's own refusal above gives them (`onSubmit`).
               submitMode="enter"
             />
+            {/* The phone's keyboard, put away while the box has focus and brought back while it
+                holds a draft. A focus the script gives a textarea puts its selection back. A press
+                here keeps the box's focus until the click decides. */}
+            {phone && (typing || !boxEmpty) ? (
+              <button
+                aria-label={keyboardLabel}
+                className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+                onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                onMouseDown={(event) => event.preventDefault()}
+                title={keyboardLabel}
+                type="button"
+              >
+                <ChevronIcon expanded={!typing} />
+              </button>
+            ) : null}
             {/* A submit button, so a click and Enter both reach the form's submit, which the
-                composer root turns into assistant-ui's own send: one way out for a message. */}
+                composer root turns into assistant-ui's own send: one way out for a message. On a
+                phone a press keeps the box's focus: Chrome focuses a tapped button, and the
+                keyboard would go down under the finger before the click lands. */}
             <RefusableButton
-              busy={held ? "Send" : undefined}
+              busy={held ? "Send" : uploading ? "Uploading file…" : undefined}
               className="min-h-11"
               describedBy={held ? hintId : undefined}
+              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
               onRefusedPress={() => setRefusedPress(true)}
               refusal={refusal}
               refusalShownBy={shownRefusal === null ? undefined : hintId}
@@ -584,6 +854,9 @@ export function AgentThread({
               Send
             </RefusableButton>
           </div>
+          {/* An upload still out, and the reason one was refused with its Retry, under the box
+              the file was dropped into. */}
+          <DraftUploadStatus upload={upload} />
           {/* The Send control's own words, and nothing else: while a switch is pending this line
               says what the box's placeholder says, which the text typed may hide, and once a
               person has pressed Send with nothing typed it says why that press was refused. At

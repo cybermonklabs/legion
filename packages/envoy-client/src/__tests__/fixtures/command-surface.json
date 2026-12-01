@@ -1,6 +1,6 @@
 {
-  "commands": 37,
-  "refusals": 29,
+  "commands": 47,
+  "refusals": 34,
   "runs": [
     {
       "tool": "dispatch_answers",
@@ -9,10 +9,21 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/agents/session-1/answers",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -20,6 +31,29 @@
       "outcome": "result",
       "text": [
         "No person wrote to this session in the last 72 hours."
+      ]
+    },
+    {
+      "tool": "dispatch_api",
+      "call": "valid",
+      "args": {
+        "path": "/api/v1/issues/DSP-1/events?limit=200"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/events?limit=200",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "[]"
       ]
     },
     {
@@ -35,7 +69,8 @@
           "path": "/api/v1/projects/CORE/architecture-sources/acme/infra/sync",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -55,25 +90,28 @@
       },
       "requests": [
         {
-          "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret"
-          },
-          "body": null
-        },
-        {
           "method": "POST",
           "path": "/api/v1/markdown/round-trip",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
-            "markdown": "# Design\n"
+            "markdown": "# Design\n",
+            "new_document": true
           }
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
         },
         {
           "method": "POST",
@@ -81,7 +119,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -101,7 +140,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Uploaded design.md as version 1 (artifact slug design-md; dispatch://DSP-1/artifact/design-md)"
+        "Uploaded design.md as version 1, a document (kind doc; artifact slug design-md; dispatch://DSP-1/artifact/design-md)"
       ]
     },
     {
@@ -166,7 +205,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -213,7 +253,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -368,7 +409,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -388,6 +430,129 @@
       "outcome": "result",
       "text": [
         "Posted comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_delete_comment",
+      "call": "valid",
+      "args": {
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Deleted comment 01234567-0000-4000-8000-000000000001 on DSP-1. No read of it gives its body again; the events of a reply's creation and of each edit of the reply written before the delete keep the preview of it they carried, and the document's events written before the delete keep the name an accepted suggestion gave its version."
+      ]
+    },
+    {
+      "tool": "dispatch_delete_message",
+      "call": "valid",
+      "args": {
+        "message": "<id>"
+      },
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/api/v1/messages/01234567-0000-4000-8000-000000000001",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Deleted message 01234567-0000-4000-8000-000000000001 on DSP-1. No read of it gives its body again; the events of a reply's creation and of each edit of the reply written before the delete keep the preview of it they carried."
+      ]
+    },
+    {
+      "tool": "dispatch_deploy",
+      "call": "valid",
+      "args": {
+        "commit": "1111111111111111111111111111111111111111",
+        "program": "worker",
+        "repo": "acme/widgets"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/deploys",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "commit": "1111111111111111111111111111111111111111",
+            "program": "worker",
+            "repo": "acme/widgets"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "worker: 1111111111111111111111111111111111111111 since 2026-01-02T03:04:05Z (source: route, recorded by session session-1)."
+      ]
+    },
+    {
+      "tool": "dispatch_deploys",
+      "call": "valid",
+      "args": {
+        "repo": "acme/widgets"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/deploys?repo=acme/widgets",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "worker: 1111111111111111111111111111111111111111 since 2026-01-02T03:04:05Z (source: route, recorded by session session-1)."
       ]
     },
     {
@@ -463,7 +628,8 @@
           "path": "/api/v1/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -473,7 +639,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -522,7 +689,7 @@
       "text": [
         "dispatch doc-read was not called: 1 problem",
         "- blocks lists the live document, the one dispatch doc-edit changes; name no version",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --blocks, --no-blocks, --ref, --ref-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --blocks, --no-blocks, --ref, --ref-file, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch doc-read --issue DSP-1"
       ]
     },
@@ -538,7 +705,7 @@
       "text": [
         "dispatch doc-read was not called: 1 problem",
         "- version 3 and ref dispatch://DSP-1/artifact/spec@v2 name two versions; name the version once",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --blocks, --no-blocks, --ref, --ref-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --blocks, --no-blocks, --ref, --ref-file, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch doc-read --issue DSP-1"
       ]
     },
@@ -551,10 +718,21 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -563,7 +741,8 @@
           "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/text",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -572,7 +751,8 @@
           "path": "/api/v1/issues/DSP-1/comments",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -639,7 +819,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -672,10 +853,83 @@
       ]
     },
     {
+      "tool": "dispatch_edit_comment",
+      "call": "valid",
+      "args": {
+        "body": "Corrected: the retry window is 72 hours, not 24.",
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "PATCH",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "body": "Corrected: the retry window is 72 hours, not 24."
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Edited comment 01234567-0000-4000-8000-000000000001 on DSP-1."
+      ]
+    },
+    {
+      "tool": "dispatch_edit_message",
+      "call": "valid",
+      "args": {
+        "body": "Corrected: the export runs at 02:00 UTC, not 02:00 local.",
+        "message": "<id>"
+      },
+      "requests": [
+        {
+          "method": "PATCH",
+          "path": "/api/v1/messages/01234567-0000-4000-8000-000000000001",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "body": "Corrected: the export runs at 02:00 UTC, not 02:00 local."
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Edited message 01234567-0000-4000-8000-000000000001 on DSP-1."
+      ]
+    },
+    {
       "tool": "dispatch_follow",
       "call": "refusal: ask that is not an ask reference",
       "args": {
-        "action": "follow",
         "ask": "dispatch://DSP-1/comment/<id>"
       },
       "requests": [],
@@ -683,15 +937,43 @@
       "text": [
         "dispatch follow was not called: 1 problem",
         "- ask must be a bare ask id or a dispatch://.../ask/<id> reference",
-        "- Allowed flags: --ask, --ask-file, --action, --action-file, --help, --dry-run",
-        "- Example: dispatch follow --ask 01234567-0000-4000-8000-000000000001 --action follow"
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch follow --ask 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_follow",
+      "call": "refusal: both an ask and a comment",
+      "args": {
+        "ask": "<id>",
+        "comment": "<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch follow was not called: 1 problem",
+        "- Name exactly one of ask and comment: ask for an ask, comment for a comment thread.",
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch follow --ask 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_follow",
+      "call": "refusal: neither an ask nor a comment",
+      "args": {},
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch follow was not called: 1 problem",
+        "- Name exactly one of ask and comment: ask for an ask, comment for a comment thread.",
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch follow --ask 01234567-0000-4000-8000-000000000001"
       ]
     },
     {
       "tool": "dispatch_follow",
       "call": "valid",
       "args": {
-        "action": "follow",
         "ask": "<id>"
       },
       "requests": [
@@ -700,7 +982,8 @@
           "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -710,7 +993,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -744,7 +1028,8 @@
           "path": "/api/v1/issues/DSP-1/handoffs/implement/latest",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -759,7 +1044,7 @@
       "tool": "dispatch_handoff_write",
       "call": "valid",
       "args": {
-        "body": "{\"schemaVersion\":1,\"phase\":\"implement\",\"issue\":\"DSP-1\"}",
+        "body": "{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"note\":\"Run the checks with bun test src/x.test.ts in packages/x.\"}",
         "issue": "DSP-1",
         "phase": "implement"
       },
@@ -770,7 +1055,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -783,7 +1069,7 @@
                 "session_title": "Record the command surface"
               }
             },
-            "body": "{\"schemaVersion\":1,\"phase\":\"implement\",\"issue\":\"DSP-1\"}"
+            "body": "{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"note\":\"Run the checks with bun test src/x.test.ts in packages/x.\"}"
           }
         }
       ],
@@ -799,10 +1085,21 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/credential-requests?approver=me",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -811,16 +1108,8 @@
           "path": "/api/v1/me/replies?kind=reply,agent",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
-          },
-          "body": null
-        },
-        {
-          "method": "GET",
-          "path": "/api/v1/whoami",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -829,7 +1118,8 @@
           "path": "/api/v1/inbox?assignee=me",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -861,7 +1151,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -883,7 +1174,8 @@
           "path": "/api/v1/projects/DSP/architecture-sources",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -909,7 +1201,8 @@
           "path": "/api/v1/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -919,7 +1212,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -958,7 +1252,7 @@
       "text": [
         "dispatch issues was not called: 1 problem",
         "- --all takes every matching issue in one unpaged read, so it cannot be combined with --limit or --offset: name --all on its own, or page with --limit and --offset",
-        "- Allowed flags: --project, --project-file, --status, --status-file, --parent, --parent-file, --label, --label-file, --priority, --clear-priority, --updated-since, --updated-since-file, --route-status, --route-status-file, --limit, --offset, --all, --no-all, --help, --dry-run",
+        "- Allowed flags: --project, --project-file, --status, --status-file, --parent, --parent-file, --label, --label-file, --priority, --clear-priority, --updated-since, --updated-since-file, --route-status, --route-status-file, --limit, --offset, --all, --no-all, --json, --no-json, --help, --dry-run",
         "- Example: dispatch issues --project PROJ --limit 250 --offset 250"
       ]
     },
@@ -976,7 +1270,8 @@
           "path": "/api/v1/issues?limit=250&offset=250&project=PROJ",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -984,7 +1279,7 @@
       "outcome": "result",
       "text": [
         "1 issue in PROJ (showing 251-251 of 1)",
-        "DSP-1 [todo] P1 Native workspace ·  open asks"
+        "DSP-1 [todo] P1 Native workspace · labels infra ·  open asks"
       ]
     },
     {
@@ -997,7 +1292,8 @@
           "path": "/api/v1/limits",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -1063,7 +1359,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1092,10 +1389,21 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/asks/open?author_session=session-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -1119,7 +1427,8 @@
           "path": "/api/v1/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -1128,7 +1437,8 @@
           "path": "/api/v1/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -1138,7 +1448,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1169,18 +1480,19 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/INFRA/plans",
+          "path": "/api/v1/projects/INFRA/plans?limit=20&planned_or_rated=true",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
       ],
       "outcome": "result",
       "text": [
-        "INFRA: 1 finished issues",
-        "INFRA-1 closed 2026-01-02T03:04:05Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 \"The plan fit the work.\" time 1h30m failed steps 1"
+        "INFRA: 1 of 1 finished issues with a plan or a rating; 1 finished in all; --since <RFC 3339 time> prints every finished issue closed since then",
+        "INFRA-1 closed 2026-01-02T03:04:05Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 \"The plan fit the work.\" time 1h30m failed steps 1 on set model 3 off 1 unknown 2"
       ]
     },
     {
@@ -1193,7 +1505,8 @@
           "path": "/api/v1/priorities",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -1207,8 +1520,8 @@
         "Work under no priority (1: DSP 1):",
         "- DSP-7 [in_progress] Rotate the broker keys · DSP · person@example.com · changed 2026-01-02T03:04:05Z",
         "",
-        "Priority work parked (1: ship-the-daemon 1):",
-        "- DSP-9 [backlog] Backfill the index · DSP · advances ship-the-daemon (inherited) · parked 2026-01-02T03:04:05Z by session:session-… · changed 2026-01-02T03:04:05Z"
+        "Priority work in backlog or icebox (1: ship-the-daemon 1):",
+        "- DSP-9 [backlog] Backfill the index · DSP · advances ship-the-daemon (inherited) · moved to backlog 2026-01-02T03:04:05Z by session:session-… · changed 2026-01-02T03:04:05Z"
       ]
     },
     {
@@ -1225,7 +1538,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1249,6 +1563,42 @@
       ]
     },
     {
+      "tool": "dispatch_project_update",
+      "call": "valid",
+      "args": {
+        "project": "CORE",
+        "proven_sessions": "on"
+      },
+      "requests": [
+        {
+          "method": "PUT",
+          "path": "/api/v1/projects/CORE/proven-sessions",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Project CORE (Core): proven sessions on."
+      ]
+    },
+    {
       "tool": "dispatch_projects",
       "call": "valid",
       "args": {},
@@ -1258,7 +1608,8 @@
           "path": "/api/v1/projects",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -1280,7 +1631,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- ref dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 names no document, so dispatch read would read it and drop artifact spec: drop --artifact to read the ref, or read the document with --issue DSP-1 --artifact spec",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1297,7 +1648,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- --events and --all-events both say how many events the read lists: name one, --events N for the last N or --all-events for every one",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1313,7 +1664,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- --events lists an issue's events, which dispatch read prints only for an issue or its dispatch://KEY/log, not for an ask: drop --events",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1328,7 +1679,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- message must be a full message id (uuid) or a dispatch://KEY/message/<id> reference",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1344,7 +1695,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- project CORE and ref dispatch://DSP-1 name two owners; --ref dispatch://DSP-1 alone acts on DSP-1, and --project CORE alone acts on that project document",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1359,7 +1710,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- dispatch read prints the live document's summary, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: read that version with dispatch doc-read --ref dispatch://DSP-1/artifact/spec@v2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -1372,10 +1723,21 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/issues/DSP-1/references?versions=latest",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -1384,7 +1746,8 @@
           "path": "/api/v1/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -1393,7 +1756,8 @@
           "path": "/api/v1/issues/DSP-1/events?after=0&limit=10",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -1402,7 +1766,8 @@
           "path": "/api/v1/references?to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -1411,7 +1776,8 @@
           "path": "/api/v1/references?from=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -1420,7 +1786,8 @@
           "path": "/api/v1/issues/DSP-1/coverage",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -1436,7 +1803,7 @@
         "Priority: P1",
         "Labels: infra",
         "Components: none live",
-        "Advances: ship-the-daemon (own), legion-first (inherited)",
+        "Advances: ship-the-daemon (own), legion-first (inherited); revision 7",
         "Route: none",
         "Repository: owner/repo (own)",
         "Progress: none",
@@ -1472,7 +1839,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "title": "Retry failed webhook deliveries"
@@ -1497,7 +1865,8 @@
           "path": "/api/v1/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -1507,7 +1876,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1561,7 +1931,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1609,7 +1980,7 @@
       "outcome": "error",
       "text": [
         "dispatch resolve-comment was not called: 1 problem",
-        "- comment must be a bare comment id or a dispatch://.../comment/<id> reference",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
         "- Allowed flags: --comment, --comment-file, --help, --dry-run",
         "- Example: dispatch resolve-comment --comment 01234567-0000-4000-8000-000000000001"
       ]
@@ -1627,7 +1998,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1665,7 +2037,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1702,10 +2075,21 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/issues/DSP-1/results",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -1734,7 +2118,8 @@
           "path": "/api/v1/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -1744,7 +2129,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "state": "approved"
@@ -1765,10 +2151,21 @@
       "requests": [
         {
           "method": "GET",
+          "path": "/api/v1/whoami",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
           "path": "/api/v1/search?q=astrolabe",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -1793,7 +2190,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "body": "DSP-1: the rota is nowhere written down. Please write it up.",
@@ -1804,6 +2202,40 @@
       "outcome": "result",
       "text": [
         "Sent message 01234567-0000-4000-8000-000000000001 to session 01234567-0000-4000-8000-000000000001; it reached that session as aside. dispatch read --message 01234567-0000-4000-8000-000000000001 reads the conversation back."
+      ]
+    },
+    {
+      "tool": "dispatch_spec_form",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/spec-form",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "spec.md version 1:",
+        "Dispatch read the form of 2 statements, 0 claims, 1 purpose and 0 definitions: no text breaks it."
       ]
     },
     {
@@ -1818,7 +2250,8 @@
           "path": "/api/v1/issues/DSP-1/steps",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -1826,8 +2259,8 @@
       "outcome": "result",
       "text": [
         "DSP-1: 2 steps in 1 tasks",
-        "default 2 step implementer implementation attempt 1 legion-dsp-dsp-1-implementer anthropic/claude-opus-5 2026-01-02T03:04:05Z 2026-01-02T03:04:05Z passed",
-        "default 3 step tester testing attempt 1 legion-dsp-dsp-1-tester - 2026-01-02T03:04:05Z running running"
+        "default 2 step implementer implementation attempt 1 legion-dsp-dsp-1-implementer anthropic/claude-opus-5 2026-01-02T03:04:05Z 2026-01-02T03:04:05Z passed set anthropic/claude-opus-5 answered anthropic/claude-opus-5=3(75%),anthropic/claude-sonnet-4-5=1(25%)",
+        "default 3 step tester testing attempt 1 legion-dsp-dsp-1-tester - 2026-01-02T03:04:05Z running running set - answered running"
       ]
     },
     {
@@ -1862,7 +2295,8 @@
           "path": "/api/v1/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         },
@@ -1872,7 +2306,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1901,6 +2336,85 @@
       ]
     },
     {
+      "tool": "dispatch_unfollow",
+      "call": "refusal: both an ask and a comment",
+      "args": {
+        "ask": "<id>",
+        "comment": "<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch unfollow was not called: 1 problem",
+        "- Name exactly one of ask and comment: ask for an ask, comment for a comment thread.",
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch unfollow --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_unfollow",
+      "call": "refusal: comment that is not a comment reference",
+      "args": {
+        "comment": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch unfollow was not called: 1 problem",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch unfollow --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_unfollow",
+      "call": "refusal: neither an ask nor a comment",
+      "args": {},
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch unfollow was not called: 1 problem",
+        "- Name exactly one of ask and comment: ask for an ask, comment for a comment thread.",
+        "- Allowed flags: --ask, --ask-file, --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch unfollow --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_unfollow",
+      "call": "valid",
+      "args": {
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/followers/session-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Left the thread of comment 01234567-0000-4000-8000-000000000001: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it."
+      ]
+    },
+    {
       "tool": "dispatch_whoami",
       "call": "valid",
       "args": {},
@@ -1910,7 +2424,8 @@
           "path": "/api/v1/whoami",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }

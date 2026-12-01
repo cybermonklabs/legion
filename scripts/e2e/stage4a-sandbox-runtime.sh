@@ -5,7 +5,10 @@
 # restricted identity and hosts the worker stream on the devbox; the pods it launches run the
 # worker image under test and dial it. Operator steps (exec, PVC reads, a Secret's hash, the
 # namespace list) use the admin context. Each check prints what it observed, naming the identity,
-# then `CHECK <name>: PASS`; the first that fails ends the run non-zero, naming it.
+# then `CHECK <name>: PASS`; the first that fails ends the run non-zero, naming it. The run passes
+# only when the harness exits 0 and prints TestStage4aSandboxRuntimeLive's own `--- PASS` line,
+# which lib/go-tests-passed.sh reads: a harness that skipped, or whose -test.run matched no test,
+# exits 0 too.
 #
 # Three explicit inputs, never auto-detected from one another:
 #
@@ -27,7 +30,7 @@
 #     running a chisel reverse-tunnel server, and a reverse tunnel from the devbox through
 #     `kubectl port-forward` plus a chisel client built from pinned source; pods dial the Service,
 #     which proxies back to the devbox's loopback. A dropped port-forward is recovered, not fatal
-#     (lib/bridge-tunnel.sh's watchdog restarts it on the same local port, up to 60s); only a
+#     (lib/bridge-tunnel.sh's watchdog restarts it on a new local port, up to 60s); only a
 #     restart that cannot land in time, or the chisel client exhausting its own bounded reconnect
 #     budget, fails the whole run loudly.
 #
@@ -101,8 +104,8 @@
 # issues — one issue for pod-update, two for pod-update-fleet — push their own issue's branch to
 # the run's repository from inside their pod and the run deletes each again, as cache-lost-volume's
 # is);
-# STAGE4A_EVIDENCE_DIR where the transcript and the runtime's log go (default a
-# fresh /tmp directory, kept and printed).
+# STAGE4A_EVIDENCE_DIR where the transcript, the harness's own output (harness.log) and the
+# runtime's log go (default a fresh /tmp directory, kept and printed).
 #
 # The secrets-* checks are optional and print CHECK <name>: SKIPPED-BLOCKED when
 # unconfigured: LEGION_E2E_AGENT_SECRETS_URL, LEGION_E2E_AGENT_SECRETS_AUTO_SHA256, and
@@ -111,10 +114,10 @@
 # BROKER_SERVICE_LOGINS lets log in as legion-daemon and no pod runs as: each account holds one
 # launcher credential, so logging in as a running daemon's account would take that daemon's). The
 # run logs in as the daemon does, with that account's token, which the operator context mints with
-# `kubectl create token` for the broker's audience, an hour long, and mints again every half hour
-# while the run lasts; no person approves it. The run asks nothing of a person: secrets-approval-ask
-# cancels the one request it makes rather than waiting for an approval. See
-# scripts/e2e/README.md's Stage 4a section.
+# `kubectl create token` for the broker audience the namespace's daemons use
+# (lib/broker-audience.ts), an hour long, and mints again every half hour while the run lasts; no
+# person approves it. The run asks nothing of a person: secrets-approval-ask cancels the one request
+# it makes rather than waiting for an approval. See scripts/e2e/README.md's Stage 4a section.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -195,6 +198,45 @@ fail() {
 . "$root/scripts/e2e/lib/teardown.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/github-apps.sh
 . "$root/scripts/e2e/lib/github-apps.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
+
+# run_harness LOG COMMAND... runs the Go harness, COMMAND with -test.run for its one test
+# appended, so the pattern and the check below read one name. The harness writes LOG itself, not
+# through a pipe, so $! is the test binary's own process (env execs it) and, once `wait` returns,
+# LOG holds every line it wrote; a tail shows LOG on the terminal, and so in the transcript, as it
+# grows. The harness check fails when the harness exits non-zero, and then when LOG holds no
+# `--- PASS` line of the test's own (lib/go-tests-passed.sh), since a harness that skipped, or
+# whose -test.run matched no test, exits 0.
+run_harness() {
+  local log=$1 name=TestStage4aSandboxRuntimeLive harness_ok='' harness_pid tail_pid missing
+  shift
+  # LOG exists, and is empty, before the tail opens it: the harness's own redirect below runs in
+  # the background child, which can open LOG after the tail does, and LOG may hold an earlier
+  # run's lines.
+  : >"$log"
+  "$@" -test.run "^$name\$" >"$log" 2>&1 &
+  # Backgrounded and waited on, not run in the foreground: a foreign command's shell blocks
+  # delivering a trapped signal until that command itself exits, so a bare `if env ... cmd ...;
+  # then` made the watchdog's own 60s give-up bound (lib/bridge-tunnel.sh) meaningless — its
+  # SIGTERM would queue for up to the Go test's own 150-minute timeout before this script ever saw
+  # it. `wait` is interruptible by a trapped signal immediately; harness.pid lets the watchdog and
+  # cleanup kill the harness itself too, not just stop waiting on it.
+  harness_pid=$!
+  echo "$harness_pid" >"$work/harness.pid"
+  tail -n +1 -f --pid="$harness_pid" "$log" &
+  tail_pid=$!
+  if wait "$harness_pid"; then
+    harness_ok=1
+  fi
+  # The tail stops once the harness has exited and it has shown the rest of LOG, so the terminal
+  # holds the whole output before the verdict.
+  wait "$tail_pid" || true
+  check=harness
+  [ -n "$harness_ok" ] || fail "a harness check failed (above)"
+  missing=$(go_tests_passed "$log" "$name") ||
+    fail "the harness printed no --- PASS line for $missing: it skipped, or -test.run matched no test; see $log"
+}
 
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -275,7 +317,10 @@ git -C "$root" merge-base --is-ancestor "$previous_base" HEAD ||
 if git -C "$root" cat-file -e "$previous_base:packages/daemon/internal/runtime/sandbox/one_container_test.go" 2>/dev/null; then
   fail "LEGION_E2E_PREVIOUS_IMAGE $previous_image was built from $previous_base, which already runs issue pods of one container"
 fi
-previous_contract=$(git -C "$root" show "$previous_base:packages/daemon/internal/api/version.go" | sed -n 's/^const DaemonAPIVersion = \([0-9]*\)$/\1/p')
+# The commit's own contract as scripts/daemon-contract.sh prints it for a commit: a commit of 37 or
+# 38 declares it in version.go's `const DaemonAPIVersion`, which the script reads there.
+previous_contract=$(cd "$root" && bash scripts/daemon-contract.sh "$previous_base") ||
+  fail "scripts/daemon-contract.sh could not read the daemon API contract of $previous_base, which LEGION_E2E_PREVIOUS_IMAGE $previous_image was built from"
 case "$previous_contract" in
 37 | 38) ;;
 *) fail "LEGION_E2E_PREVIOUS_IMAGE $previous_image was built from $previous_base, at daemon API contract ${previous_contract:-unknown}: previous-layout needs a main build at contract 37 or 38, the two whose harness records the claim's session and whose issue pods run six role containers" ;;
@@ -313,7 +358,10 @@ if [ -n "$agent_secrets_account" ]; then
   # The run's login token: what the kubelet projects into the daemon's pod, minted here by the
   # operator context for the broker's audience and written owner-only; never printed. The broker
   # refuses a token that lives longer than an hour, so the run mints one every half hour, and its
-  # login reads the file afresh each time, as the daemon reads the kubelet's.
+  # login reads the file afresh each time, as the daemon reads the kubelet's. The audience is the
+  # one the namespace's daemons use, read from their ConfigMaps' legion.yaml, or the daemon's default
+  # where none names one, as the harness reads it for the pods it enrolls: the run proves enrollment
+  # against the broker the deployment enrolls with.
   account_namespace=${agent_secrets_account%%/*}
   account_name=${agent_secrets_account#*/}
   [ -n "$account_namespace" ] && [ -n "$account_name" ] && [ "$account_namespace" != "$agent_secrets_account" ] ||
@@ -323,11 +371,18 @@ if [ -n "$agent_secrets_account" ]; then
     fail "the operator context could not list the pods of $account_namespace to check that no daemon runs as $agent_secrets_account"
   [ -z "$account_pods" ] ||
     fail "LEGION_E2E_AGENT_SECRETS_ACCOUNT $agent_secrets_account is the account pod(s) ${account_pods% } run as: a login as it would take that daemon's one launcher credential; list a ServiceAccount of the proof's own in BROKER_SERVICE_LOGINS and name it here"
+  # shellcheck disable=SC2016  # the key table's literal backquotes around the value, not an expansion
+  agent_secrets_default=$(go -C "$root/packages/daemon" run ./cmd/legion config reference --json |
+    jq -r '.[].nested[] | select(.path == "runtime.kubernetes.agent_secrets" and .name == "audience") | .default | ltrimstr("`") | rtrimstr("`")') ||
+    fail "reading the daemon's default broker audience from legion config reference failed"
+  agent_secrets_audience=$(op get configmaps -o json | bun "$root/scripts/e2e/lib/broker-audience.ts" "$agent_secrets_default") ||
+    fail "the namespace's daemons name no one broker audience to mint the run's login token for (the reason is above)"
+  note "[operator] the namespace's daemons enroll their pods for the broker audience $agent_secrets_audience; the run's login token is minted for it"
   agent_secrets_token_file=$work/agent-secrets-token
   mint_agent_secrets_token() {
     (
       umask 077
-      timeout --foreground 300 kubectl --context "$operator" -n "$account_namespace" create token "$account_name" --audience agent-secrets --duration 1h >"$agent_secrets_token_file.next"
+      timeout --foreground 300 kubectl --context "$operator" -n "$account_namespace" create token "$account_name" --audience "$agent_secrets_audience" --duration 1h >"$agent_secrets_token_file.next"
     ) && mv -f "$agent_secrets_token_file.next" "$agent_secrets_token_file"
   }
   mint_agent_secrets_token || fail "the operator could not mint a token for $agent_secrets_account"
@@ -346,14 +401,15 @@ fi
 
 begin plugins
 # The stale-plugin-install checkpoint's own pack of this checkout's two plugins, through
-# lib/pack-plugin.sh as every other proof that installs a branch-built plugin packs: it points
-# each manifest at its dist bundle exactly as the release does (scripts/pi-plugin-prepack.sh
-# refuses to pack the committed manifest's own source-path omp.extensions), runs `bun pm pack`
-# with the prepack's build report on stderr, restores the committed manifest on every exit of its
-# own, and prints the tarball's path alone. The checkpoint's negative control names the published
-# pi-legion@9.6.1 by exact version with no pack of its own: the daemon-rendered install script
-# resolves that version to @sjawhar/pi-legion@9.6.1 and bun fetches it from the registry inside
-# the pod. Failing here fails the run before anything is created in the namespace.
+# lib/pack-plugin.sh as every other proof that installs a branch-built plugin packs: it points a
+# staged copy of each manifest at its dist bundle exactly as the release does
+# (scripts/pi-plugin-prepack.sh refuses to pack the committed manifest's own source-path
+# omp.extensions), runs `bun pm pack` in that copy with the prepack's build report on stderr,
+# writes nothing in the checkout, and prints the tarball's path alone. The checkpoint's negative
+# control names the published pi-legion@9.6.1 by exact version with no pack of its own: the
+# daemon-rendered install script resolves that version to @sjawhar/pi-legion@9.6.1 and bun fetches
+# it from the registry inside the pod. Failing here fails the run before anything is created in
+# the namespace.
 plugins_dir="$work/plugins"
 pi_envoy_version=$(jq -r .version "$root/packages/pi-envoy/package.json") || fail "reading packages/pi-envoy/package.json's version failed"
 pi_legion_version=$(jq -r .version "$root/packages/pi-legion/package.json") || fail "reading packages/pi-legion/package.json's version failed"
@@ -490,12 +546,11 @@ go -C "$work/previous/packages/daemon" test -c -tags e2e -o "$work/previous.test
   fail "building the previous release's ($previous_base) harness with the previous-layout fixture failed"
 note "built the previous release's ($previous_base) harness with the previous-layout fixture and the token-command App overlay; its image $previous_image"
 
-harness_ok=
 # -test.timeout 150m must stay under the harness's staleRunBranchAge (4 hours): another run's
 # cache-lost-volume deletes a branch of that shape older than that as a killed run's leftover —
 # cache-b's, pod-update's, and pod-update-fleet's two, which each issue's own workers push from
 # inside their pod.
-env \
+run_harness "$evidence/harness.log" env \
   LEGION_E2E_RUNTIME_KUBECONFIG="$runtime_kubeconfig" \
   LEGION_E2E_RUNTIME_CONTEXT="$runtime_context" \
   LEGION_E2E_OPERATOR_CONTEXT="$operator" \
@@ -533,20 +588,7 @@ env \
   LEGION_E2E_PI_ENVOY_VERSION="$pi_envoy_version" \
   LEGION_E2E_PREVIOUS_HARNESS="$work/previous.test" \
   LEGION_E2E_PREVIOUS_IMAGE="$previous_image" \
-  "$work/stage4a.test" -test.run '^TestStage4aSandboxRuntimeLive$' -test.v -test.timeout 150m &
-# Backgrounded and waited on, not run as env's own foreground child: a foreign command's shell
-# blocks delivering a trapped signal until that command itself exits, so a bare `if env ... cmd
-# ...; then` made the watchdog's own 60s give-up bound (lib/bridge-tunnel.sh) meaningless — its
-# SIGTERM would queue for up to the Go test's own 150-minute timeout before this script ever saw
-# it. `wait` is interruptible by a trapped signal immediately; harness.pid lets the watchdog and
-# cleanup kill the harness itself too, not just stop waiting on it.
-harness_pid=$!
-echo "$harness_pid" >"$work/harness.pid"
-if wait "$harness_pid"; then
-  harness_ok=1
-fi
-check=harness
-[ -n "$harness_ok" ] || fail "a harness check failed (above)"
+  "$work/stage4a.test" -test.v -test.timeout 150m
 
 teardown_sequence
 if [ -n "$from" ]; then

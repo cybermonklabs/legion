@@ -3,13 +3,15 @@ package phase
 import (
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // All is the wire contract's phase list, in the transition table's order.
 func TestPhaseValuesMatchWorkflowWireContract(t *testing.T) {
 	want := []string{
-		"admitted", "awaiting_person", "planning", "implementing", "testing", "reviewing", "accepting", "retro",
-		"merging", "done", "held",
+		"admitted", "awaiting_person", "awaiting_children", "planning", "implementing", "testing", "reviewing",
+		"accepting", "retro", "merging", "done", "held",
 	}
 	got := make([]string, len(All))
 	for index, value := range All {
@@ -24,7 +26,7 @@ func TestPhaseValuesMatchWorkflowWireContract(t *testing.T) {
 // phases of Order, 21 pairs. There is no move back of Order beyond them, since no phase of this
 // workflow waits for a merge somebody else makes (dispatch://INFRA-714). A task in another order
 // moves back by its own order (workflow's Walk.MovesBack), along 28 of the 42 pairs of MovePairs
-// (plan.MovesBackPairs), so these 21 are the moves back of a task in the default steps, not of
+// (plan.CanMoveBack), so these 21 are the moves back of a task in the default steps, not of
 // every task.
 func TestBackwardPairsHoldsEveryMoveBack(t *testing.T) {
 	pairs := BackwardPairs()
@@ -94,9 +96,39 @@ func TestMovesBackIgnoresPhasesOutsideOrder(t *testing.T) {
 	if MovesBack(Testing, Retro) {
 		t.Fatal("testing -> retro moves forward")
 	}
-	for _, outside := range []Phase{Admitted, AwaitingPerson, Done, Held} {
+	for _, outside := range []Phase{Admitted, AwaitingPerson, AwaitingChildren, Step, Done, Held} {
 		if MovesBack(Merging, outside) || MovesBack(outside, Planning) {
-			t.Fatalf("%s stands outside Order, so no move into or out of it moves back", outside)
+			t.Fatalf("%s stands outside Order, so MovesBack answers no move into or out of it", outside)
+		}
+	}
+}
+
+// A step of a role the deployment defines runs as the phase step, which no role of Legion's own
+// works: RoleFor names none for it, it ends with no handoff record, and it is the phase such a
+// role has left wherever the issue stands, so its completion is of step. Legion's own roles leave
+// the phases they left before, and a name that is no role leaves none.
+func TestADeploymentRoleLeavesTheStepPhase(t *testing.T) {
+	step := Phase("step")
+	if got := RoleFor(step); got != "" {
+		t.Errorf("RoleFor(step) = %q, want none: the deployment's role is the plan's", got)
+	}
+	if word, writer, ok := Handoff(step); ok {
+		t.Errorf("Handoff(step) = %q, %q, true; want no handoff record", word, writer)
+	}
+	for _, at := range []Phase{step, Implementing, Retro, Held} {
+		if got := LeftBy("checker", at); got != step {
+			t.Errorf("LeftBy(checker, %s) = %q, want step", at, got)
+		}
+	}
+	if got := Of("checker", step); got != step {
+		t.Errorf("Of(checker, step) = %q, want step", got)
+	}
+	for role, want := range map[claim.Role]Phase{
+		claim.RoleTester: Testing, claim.RoleImplementer: Implementing, claim.RoleArchitect: "",
+		claim.RoleController: "", "": "", "Checker": "",
+	} {
+		if got := LeftBy(role, step); got != want {
+			t.Errorf("LeftBy(%q, step) = %q, want %q", role, got, want)
 		}
 	}
 }
@@ -114,11 +146,14 @@ func TestMovePairsHoldsEveryPairOfTwoDifferentPhases(t *testing.T) {
 	if !slices.Equal(pairs[:21], BackwardPairs()) {
 		t.Fatalf("MovePairs begins %q, want BackwardPairs %q in their order", pairs[:21], BackwardPairs())
 	}
-	var forward []string
-	for at, from := range Order {
-		for _, to := range Order[at+1:] {
-			forward = append(forward, Pair(from, to))
-		}
+	// Written out here, not built by the loop under test.
+	forward := []string{
+		"planning-implementing", "planning-testing", "planning-reviewing", "planning-accepting", "planning-retro", "planning-merging",
+		"implementing-testing", "implementing-reviewing", "implementing-accepting", "implementing-retro", "implementing-merging",
+		"testing-reviewing", "testing-accepting", "testing-retro", "testing-merging",
+		"reviewing-accepting", "reviewing-retro", "reviewing-merging",
+		"accepting-retro", "accepting-merging",
+		"retro-merging",
 	}
 	if !slices.Equal(pairs[21:], forward) {
 		t.Fatalf("MovePairs ends %q, want the forward pairs %q", pairs[21:], forward)

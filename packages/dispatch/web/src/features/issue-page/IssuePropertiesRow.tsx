@@ -1,13 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
-import {
-  artifactBlocksQuery,
-  issueCoverageQuery,
-  projectsQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { projectsQuery } from "../../api/queries";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import {
@@ -24,8 +19,8 @@ import {
   pageWaitingBg,
   pageWaitingChip,
 } from "../../theme/classes";
+import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
@@ -35,18 +30,13 @@ import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { wordsOf } from "../refs/tree-fragment";
-import { APPROVAL_CHIP } from "./approval-chip-box";
-import { decisionsDocumentId } from "./decision-review";
-import { presetPath } from "./issue-address";
 import { statusGlyph, statusTone } from "./issue-status";
+import { PullRequestLink } from "./PullRequestLink";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { StatusGlyph } from "./StatusGlyph";
-import { treeContext } from "./tree-drafts";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
-import { issueCommentsQuery } from "./useIssueTree";
-import { type WaitingPress, waitingOnReader } from "./waiting";
+import { useWaitingPress } from "./waiting";
 
 /**
  * The header's one properties line (the prototype's `#hdr-props`): the status, the priority,
@@ -75,8 +65,10 @@ export function IssuePropertiesRow({
   priorityWrite: IssuePriorityWrite;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const navigate = useNavigate();
-  const { pathname } = useLocation();
+  // The count's press (dispatch://INFRA-3940 R5, the plan's ST-3): the focus goes to the next
+  // item of Dashboard's list, and Dashboard opens first where another control of the row or a
+  // document is drawn (`waiting.ts`).
+  const pressCount = useWaitingPress(issue.key);
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   // A status picked while a write of the issue is in flight - the title saved by the blur that
   // the press on this control caused, or an earlier pick of the status still being saved - is
@@ -88,50 +80,16 @@ export function IssuePropertiesRow({
   // the page's body.
   const status = writes.pendingStatus ?? issue.status;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
-  // What the count counts, read from what the outline already reads under the same keys - the
-  // reader's login, the decisions, the coverage's statements, the comments a Change is written
-  // as, and the decisions document's blocks, whose sections say which decision a Change's anchor
-  // belongs to - and kept fresh by the outline's own rule (`reference-target.ts`'s `EVENT_FRESH`):
-  // events refresh them, never their age (decision 180). Staleness is per observer, so each read
-  // here takes that rule too, and the count costs no request of its own (`waiting.ts`). Until
-  // those blocks answer the count reads the Changes by their quotes, as `decision-review.ts` does
-  // with no blocks read.
-  const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  const decisions = useQuery({ ...issueDecisionsQuery(issue.key, true), ...EVENT_FRESH });
-  const coverage = useQuery({ ...issueCoverageQuery(issue.key), ...EVENT_FRESH });
-  const comments = useQuery({
-    ...issueCommentsQuery(issue.key),
-    ...EVENT_FRESH,
-  });
-  const decisionsDocument = decisionsDocumentId(issue.artifacts, decisions.data);
-  const decisionsBlocks = useQuery({
-    ...artifactBlocksQuery(decisionsDocument ?? ""),
-    ...EVENT_FRESH,
-    enabled: decisionsDocument !== undefined,
-  }).data;
-  const documents = useMemo(
-    () =>
-      decisionsDocument === undefined || decisionsBlocks === undefined
-        ? undefined
-        : [{ artifactId: decisionsDocument, blocks: decisionsBlocks }],
-    [decisionsDocument, decisionsBlocks]
-  );
-  const nodeIdOf = useMemo(() => treeContext({ issue }, wordsOf).nodeIdOf, [issue]);
-  const statements = useMemo(
-    () => new Set((coverage.data?.requirements ?? []).map((one) => nodeIdOf(one.ref))),
-    [coverage.data, nodeIdOf]
-  );
-  const waiting = useMemo(
-    () =>
-      waitingOnReader(
-        issue,
-        viewer,
-        decisions.data,
-        (reference) => statements.has(nodeIdOf(reference)),
-        comments.data,
-        documents
-      ),
-    [issue, viewer, decisions.data, statements, nodeIdOf, comments.data, documents]
+  // What waits on the reader: Dashboard's items, from the one rule and the reads Dashboard reads
+  // (`features/dashboard/useWaitingItems.ts`), so the count is the number of Dashboard's items on
+  // every view (dispatch://INFRA-5702/spec#b-r-header-count). Each read is kept fresh by the
+  // events that name its key, never by its age (`EVENT_FRESH`), and none is the issue's whole
+  // comments list: a Change is matched to its decision by its anchor, with no blocks read.
+  const waiting = useWaitingItems(issue.key).items;
+  // The document each approval request that waits on the reader is on (`requestedDocument`). A
+  // stale approval is no request and moves no control.
+  const requested = waiting.flatMap((item) =>
+    item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
   );
   // The detail carries waiting_on on every open ask; a response without it cannot say whose
   // turn it is, so the indicator stays off rather than shown wrong.
@@ -153,36 +111,11 @@ export function IssuePropertiesRow({
     (entry) => entry.document?.id === issue.primary_artifact_id
   );
   const approval = documentArtifact?.approval;
-  const line = useRef<HTMLDivElement>(null);
-
-  // The count's press, where an ask or a decision waits: it sets the Decisions filter's address
-  // and leaves the press in that history entry as its `WaitingPress` mark, one number per press.
-  // This part draws no view at that address; a later part's Decisions view reads the mark to put
-  // the focus on the next item there that waits, each press on the one after the last. An
-  // approval request alone puts the focus on the first chip or entry on this line of a document
-  // whose request waits. Where the header draws no chip or entry of the waiting document -
-  // another document of a child, or a document no step of a gated root names - the request is
-  // counted and the press does nothing in the header, rather than put the focus on another
-  // document's chip. A press made on the filter already replaces its entry, so Back leaves the
-  // filter rather than walking back through the presses.
-  const goToWaiting = () => {
-    if (waiting.asks + waiting.decisions > 0) {
-      const press: WaitingPress = { waitingPress: performance.now() };
-      const path = presetPath(issue.key, "decisions");
-      navigate(path, { replace: pathname === path, state: press });
-      return;
-    }
-    const control = [...(line.current?.querySelectorAll<HTMLElement>(APPROVAL_CHIP) ?? [])].find(
-      (found) => waiting.approvals.includes(found.dataset.approvalArtifact ?? "")
-    );
-    control?.focus();
-  };
 
   return (
     <div
       className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
-      ref={line}
     >
       {/* The prototype's `.pill`: the status's shape and word inside a rule of its colour. The
           rule is drawn inside the pill's box, so the select can fill that box: 24 px tall at
@@ -226,13 +159,14 @@ export function IssuePropertiesRow({
         issueKey={issue.key}
         variant="header"
       />
+      <PullRequestLink pullRequest={issue.pull_request} />
       <ChildrenProgress childIssues={issue.children ?? []} />
-      {waiting.total > 0 ? (
+      {waiting.length > 0 ? (
         // The prototype's `.waitchip`: a control, because the reader acts on what it counts.
         <button
           className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs leading-[22px] font-semibold ${pageWaitingChip} ${focusVisibleRing}`}
           data-testid="issue-whose-turn"
-          onClick={goToWaiting}
+          onClick={pressCount}
           type="button"
           {...pageChrome}
         >
@@ -241,7 +175,7 @@ export function IssuePropertiesRow({
               the brackets and the number each took the gap and the count drew "Waiting on
               you ( 2 )". */}
           <span>
-            {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{waiting.total}</span>)
+            {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{waiting.length}</span>)
           </span>
         </button>
       ) : agentsTurn > 0 && knowsWhoseTurn ? (
@@ -277,14 +211,14 @@ export function IssuePropertiesRow({
           artifact={documentArtifact}
           keepActionsTogether
           layout="contents"
-          showActions={waiting.approvals.includes(documentArtifact.id)}
+          showActions={requested.includes(documentArtifact.id)}
           size="compact"
           variant="header"
         />
       )}
       {entries.length === 0 ? null : (
         <ApprovalSteps
-          actionsOn={waiting.approvals}
+          actionsOn={requested}
           entries={entries}
           layout="contents"
           primaryArtifactId={issue.primary_artifact_id}
@@ -418,19 +352,34 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * and no count. Where what is left of a line holds no label and the count has gone on to the
  * next line anyway, the labels go on with it.
  *
- * What fits is read off the page, never guessed at a width the typeface decides: every chip is
- * laid out, first with no count drawn, and where they all fit on the box's first line the line
- * draws them all and no count; otherwise they are laid out again with the count drawn at its
- * widest, and the chips past the end of the box's first line are then left out, so the line
- * holds no word it hides. The count keeps the width it had in that reading, so the line breaks
- * around it as it did then and the count names every chip left out. That reading is taken in
- * the commit that lays the chips out whenever the labels change, again on the next frame
- * whenever the line's width does, and again whenever the document's fonts finish loading: the
- * typeface can arrive after the first reading (`font-display: swap`) and widen the chips while
- * the line keeps its width. The frame between draws the last reading's chips at the new
- * widths: the box wraps and draws its first line only, so a chip that no longer fits goes onto a
- * line the box clips away rather than past its edge, and each frame draws a chip whole or not
- * at all.
+ * What fits is read off the page, never guessed at a width the typeface decides. For a reading
+ * every chip is laid out with the count at its widest, and that layout is read once (`fitOf`):
+ * in a `ResizeObserver` notification, after the browser has laid the frame out itself and before
+ * it paints it, with no write between the reads, so the reading forces no layout of its own.
+ * Until that reading's fit is drawn, the box and the count are hidden (`visibility: hidden`,
+ * which keeps every box where it is laid out): no frame paints, and no check of the page run
+ * before the notification finds, a chip the line does not hold or a count of the wrong number.
+ * The line draws the chips the box's first line holds beside the count, so it holds no word it
+ * hides; where every chip would fit on the line with no count drawn, it draws them all and no
+ * count. If a reading drew the count, it keeps that width so the line breaks around it as it
+ * did then. If a trim brings back a count the reading did not draw, the count takes its own
+ * width and the trim reads the box's width again after each draw.
+ *
+ * A reading is taken whenever the labels change, in the frame after a width change outside a
+ * reading's frame, and whenever the document's fonts finish loading: the typeface can arrive after
+ * the first reading (`font-display: swap`) and widen the chips while the line keeps its width.
+ * The frame between draws the last reading's chips at the new widths: the box wraps and draws
+ * its first line only, so a chip that no longer fits goes onto a line the box clips away rather
+ * than past its edge, and each frame draws a chip whole or not at all.
+ *
+ * Each full reading and each check that reads layout has its own
+ * `issue-header-labels` measure. The row of `c-header-labels` sums these over a load.
+ * After each reading draws its fit, observe the box afresh, even if its width is unchanged.
+ * In that frame, check that the drawn chips fit the reported width and the count stays where
+ * `fitOf` put it. Only the first break in a chain hides the box and count and takes a re-reading.
+ * A break in that reading's frame removes chips until all remaining chips fit.
+ * The count includes every chip removed, and no reading follows. This ends the chain when only
+ * the drawn fit narrows the box, as when it brings in a classic scrollbar.
  */
 function HeaderLabels({
   labels,
@@ -442,99 +391,141 @@ function HeaderLabels({
   const box = useRef<HTMLDivElement>(null);
   const count = useRef<HTMLButtonElement>(null);
   const key = labels.join("\n");
-  const [fit, setFit] = useState<{ readonly key: string; readonly shown: number } | null>(null);
+  const [fit, setFit] = useState<KeyedLabelsFit | null>(null);
   // Null while the line is being read: every chip laid out, and the count at its widest.
-  const shown = fit?.key === key ? fit.shown : null;
-  useLayoutEffect(() => {
-    const element = box.current;
-    if (shown !== null || element === null) return;
-    element.style.minWidth = "";
-    const counter = count.current;
-    // First with no count, and from its own width again after: labels that all fit on the line
-    // alone draw no count, where a reading with the count beside them would leave one out
-    // for the count's room.
-    if (counter !== null) {
-      counter.style.minWidth = "";
-      counter.style.display = "none";
-    }
-    const all = labelsThatFit(element) === labels.length;
-    if (counter !== null) counter.style.display = "";
-    if (all) {
-      setFit({ key, shown: labels.length });
-      return;
-    }
-    let fits = labelsThatFit(element);
-    // Where what is left of a line holds not even the first chip and the count has gone on to
-    // the next line anyway, the box takes that chip's width, or the line's where the chip is
-    // wider, and so goes on with the count: that costs the header no line and draws the labels
-    // the next line has room for (a property with a value is drawn). Every reading is
-    // taken before the commit is drawn.
-    const first = element.querySelector<HTMLElement>("[data-header-label]");
-    const countTop = counter?.getBoundingClientRect().top;
-    if (
-      fits === 0 &&
-      first !== null &&
-      countTop !== undefined &&
-      countTop >= element.getBoundingClientRect().bottom
-    ) {
-      element.style.minWidth = `min(${Math.ceil(first.getBoundingClientRect().width)}px, 100%)`;
-      fits = labelsThatFit(element);
-    }
-    // The count drawn next names fewer labels and can be narrower: at its own width it would
-    // leave room the line breaks differently around - onto the line it had wrapped from - and
-    // the box, narrower then, would hide chips the count does not name. Held at the width it
-    // has in this reading, the line breaks as it was read.
-    if (counter !== null) counter.style.minWidth = `${counter.getBoundingClientRect().width}px`;
-    setFit({ key, shown: fits });
-  });
-  // A width the line changes to is read again on the next frame, so the reading is a commit
-  // of its own rather than one inside the observer's notification. A typeface that loads after
-  // the reading can widen the chips while the box keeps its width, which the observer does not
-  // see, so the line is read again on each `loadingdone` of the document's fonts too. Both are
-  // added in a layout effect, which runs in the same commit right after the reading above, so no
-  // event falls between the two. Added after the page is drawn, they would miss a typeface that
-  // finished loading in that gap: its `loadingdone` would fire with no listener, and the
-  // observer's first notification would find the width unchanged, so the line would keep the
-  // fit it read with the old typeface.
+  const drawn = fit?.key === key ? fit : null;
+  // The box and the count are hidden while a reading is owed. A browser with no `ResizeObserver`
+  // takes none, and so draws them at once.
+  const measuring = drawn === null && typeof ResizeObserver !== "undefined";
+  // The labels a reading is owed for, and the observer that takes it.
+  const owed = useRef<string | null>(null);
+  const sizes = useRef<ResizeObserver | null>(null);
+  // The observer watches the box's width and takes each reading. It is made in a layout effect,
+  // in the commit that first lays the chips out, and so is the fonts' listener: added after the
+  // page is drawn, the listener would miss a typeface that finished loading in that gap, and the
+  // line would keep the fit it read with the old typeface.
   const hasLabels = labels.length > 0;
   useLayoutEffect(() => {
     const element = box.current;
     if (!hasLabels || element === null || typeof ResizeObserver === "undefined") return;
-    let frame = 0;
-    let width = element.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (element.clientWidth === width) return;
-      width = element.clientWidth;
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => setFit(null));
+    const root = document.documentElement;
+    // The last width and the keyed fit drawn in the current reading's frame. The fit itself can
+    // change the width before the next frame begins.
+    let width = Number.NaN;
+    let fitting = 0;
+    let rereadingOwed = false;
+    let frameRereading = false;
+    let frameFit: KeyedLabelsFit | null = null;
+    let frameEnds: readonly number[] = [];
+    let frameCountPlace: CountPlace | undefined;
+    const clearFrameFit = () => {
+      frameFit = null;
+      frameEnds = [];
+      frameCountPlace = undefined;
+      frameRereading = false;
+    };
+    const drawFit = (next: KeyedLabelsFit) => {
+      frameFit = next;
+      flushSync(() => setFit(next));
+    };
+    const observer = new ResizeObserver((entries) => {
+      const reading = owed.current;
+      if (reading === null) {
+        if (frameFit === null) {
+          const now = element.getBoundingClientRect().width;
+          if (now === width) return;
+          width = now;
+          // Outside a reading's frame, lay the chips out in their own commit for a new reading.
+          setFit(null);
+          return;
+        }
+        // Use the box's reported width to check the chip ends from the reading.
+        const entry = entries.find((entry) => entry.target === element);
+        if (entry === undefined) return;
+        const now = entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width;
+        width = now;
+        let shown = within(frameEnds, now);
+        if (frameRereading) {
+          // The count can return or grow after a trim and narrow the box again.
+          while (shown < frameFit.shown) {
+            drawFit({ ...frameFit, shown });
+            width = measured("check", () => element.getBoundingClientRect().width);
+            shown = within(frameEnds, width);
+          }
+          return;
+        }
+        const countStays =
+          frameCountPlace === undefined ||
+          measured("check", () => {
+            const counter = count.current?.getBoundingClientRect();
+            return (
+              counter !== undefined &&
+              countPlaceOf(element.getBoundingClientRect(), counter) === frameCountPlace
+            );
+          });
+        if (shown >= frameFit.shown && countStays) return;
+        // Only the first break hides the line and asks for a re-reading.
+        rereadingOwed = true;
+        frameFit = null;
+        flushSync(() => setFit(null));
+        return;
+      }
+      owed.current = null;
+      frameRereading = rereadingOwed;
+      rereadingOwed = false;
+      observer.unobserve(root);
+      const read = measured("reading", () => fitOf(element, count.current));
+      width = read.width;
+      frameEnds = read.ends;
+      frameCountPlace = read.countPlace;
+      cancelAnimationFrame(fitting);
+      fitting = requestAnimationFrame(clearFrameFit);
+      // Drawn before this frame is painted, so no frame draws the chips as they were read.
+      drawFit({ ...read.fit, key: reading });
+      // Check the box after the draw, even if its width did not change.
+      observer.unobserve(element);
+      observer.observe(element);
     });
+    sizes.current = observer;
     observer.observe(element);
     // The unit suite's DOM has no font set, and so no typeface to wait for.
     const fonts = "fonts" in document ? document.fonts : undefined;
     const readAgain = () => setFit(null);
     fonts?.addEventListener("loadingdone", readAgain);
     return () => {
-      cancelAnimationFrame(frame);
+      sizes.current = null;
+      cancelAnimationFrame(fitting);
       observer.disconnect();
       fonts?.removeEventListener("loadingdone", readAgain);
     };
   }, [hasLabels]);
+  // Observe the root afresh when a commit lays out the chips for a reading. The browser notifies
+  // the root after layout and before paint. The root is shallowest, so the browser can report
+  // the box's size after the reading's draw in the same frame. Only the first break hides the
+  // line so the next notification can read the hidden layout.
+  useLayoutEffect(() => {
+    const observer = sizes.current;
+    if (drawn !== null || observer === null) return;
+    owed.current = key;
+    observer.observe(document.documentElement);
+  });
   if (labels.length === 0) return null;
-  const left = labels.length - (shown ?? 0);
+  const left = labels.length - (drawn?.shown ?? 0);
   return (
     <>
-      {/* `relative`: the chips' offsets are read against this box (`labelsThatFit`). One chip
-          high - 20 px, the chip's 18 px line and its two borders, at any root size - wrapping
-          and clipped: a chip that does not fit goes onto a line that is not drawn. A line always
-          holds its first item, so that item is an empty one the height of a chip, which takes no
-          width and, by its margin, no gap: the first chip wraps too when it does not fit. */}
+      {/* One chip high - 20 px, the chip's 18 px line and its two borders, at any root size -
+          wrapping and clipped: a chip that does not fit goes onto a line that is not drawn. A
+          line always holds its first item, so that item is an empty one the height of a chip,
+          which takes no width and, by its margin, no gap: the first chip wraps too when it does
+          not fit. */}
       <div
-        className="relative flex h-[20px] min-w-0 flex-[1_1_0] flex-wrap gap-1.5 overflow-hidden"
+        className={`flex h-[20px] min-w-0 flex-[1_1_0] flex-wrap gap-1.5 overflow-hidden ${measuring ? "invisible" : ""}`}
         data-testid="issue-header-labels"
         ref={box}
+        style={drawn?.boxMinWidth === undefined ? undefined : { minWidth: drawn.boxMinWidth }}
       >
         <span aria-hidden="true" className="-mr-1.5 h-[20px] w-0 shrink-0" />
-        {labels.slice(0, shown ?? labels.length).map((label) => (
+        {labels.slice(0, drawn?.shown ?? labels.length).map((label) => (
           <span
             className={`inline-flex shrink-0 items-center rounded-md border px-[7px] text-xs leading-[18px] font-medium whitespace-nowrap ${pageLabelChip}`}
             data-header-label=""
@@ -549,10 +540,11 @@ function HeaderLabels({
         // 24 px tall at every width (WCAG 2.5.8). Tabular digits, so a count is as wide as any
         // other of as many digits.
         <button
-          className={`inline-flex min-h-6 shrink-0 items-center text-xs leading-5 font-semibold tabular-nums underline underline-offset-[3px] ${pageInkText} ${focusVisibleRing}`}
+          className={`inline-flex min-h-6 shrink-0 items-center text-xs leading-5 font-semibold tabular-nums underline underline-offset-[3px] ${pageInkText} ${focusVisibleRing} ${measuring ? "invisible" : ""}`}
           data-testid="issue-labels-left"
           onClick={onOpenAll}
           ref={count}
+          style={drawn?.countWidth === undefined ? undefined : { minWidth: drawn.countWidth }}
           type="button"
           {...pageChrome}
         >
@@ -568,15 +560,142 @@ function HeaderLabels({
   );
 }
 
-/** How many of the header's label chips stand on the box's first line and wholly inside it, in
- *  order: the first that wrapped below it or reaches past its end ends the run, as the line
- *  reads left to right. The box is the chips' offset parent, so its top is 0. */
-function labelsThatFit(box: HTMLElement): number {
-  const width = box.clientWidth;
-  let fit = 0;
-  for (const chip of box.querySelectorAll<HTMLElement>("[data-header-label]")) {
-    if (chip.offsetTop > 0 || chip.offsetLeft + chip.offsetWidth > width + 0.5) break;
-    fit += 1;
+/** What the labels' line draws, as a reading decides it (`fitOf`): how many chips; the width the
+ *  count keeps if the reading drew it; and, where the box goes on to the count's line with it, the
+ *  least width that takes it there. If a trim brings back a count the reading did not draw, the
+ *  count takes its own width and the trim reads the box's width again after each draw. */
+interface LabelsFit {
+  readonly boxMinWidth?: string;
+  readonly countWidth?: number;
+  readonly shown: number;
+}
+
+type KeyedLabelsFit = LabelsFit & { readonly key: string };
+
+/** The measure name for full label readings and checks of the line's rule that read the box's
+ *  width or the count's place. */
+export const LABELS_MEASURE = "issue-header-labels";
+
+/** How far past the room a chip may end and still be read as fitting in it. A box is read as a
+ *  float, off from the layout's own unit (1/64 px, a third of that at a device scale of 3) by a
+ *  few ten-thousandths of a pixel at most: the slack is above that and below one unit, so a chip
+ *  the browser wraps is never read as one that fits. */
+const FIT_SLACK = 0.001;
+
+/** Whether a chip wraps or extends past the box's first line. */
+function missesFirstLine(chip: DOMRect, outer: DOMRect): boolean {
+  return chip.top > outer.top + 0.5 || chip.right > outer.right + FIT_SLACK;
+}
+
+/** How many chips, from the first, end within `room`. */
+function within(ends: readonly number[], room: number): number {
+  const over = ends.findIndex((end) => end > room + FIT_SLACK);
+  return over === -1 ? ends.length : over;
+}
+
+/** `read`, wrapped whole in an `issue-header-labels` measure, so any layout it forces is inside
+ *  the measure too. */
+function measured<T>(detail: "reading" | "check", read: () => T): T {
+  const start = `${LABELS_MEASURE}:start`;
+  performance.mark(start);
+  try {
+    return read();
+  } finally {
+    performance.measure(LABELS_MEASURE, { start, detail });
+    performance.clearMarks(start);
   }
-  return fit;
+}
+
+type CountPlace = "beside" | "under";
+
+/** Which row holds the count relative to the box. */
+function countPlaceOf(box: DOMRect, count: DOMRect): CountPlace {
+  return count.top < box.bottom ? "beside" : "under";
+}
+
+/**
+ * Reads every chip and the count at its widest after the browser lays them out. It reads the
+ * box, the chip and count sizes and positions, and the chip gap. If the box moves to the count's
+ * line, it also reads that line's gap and room. It makes no writes. It returns the fit, the box's
+ * width, where each chip would end on one line, and where the fit places a count it draws.
+ *
+ * The chips the box's first line holds whole beside the count, by the browser's own wrap, are the
+ * ones the line draws. Drawn with no count, the box would take the count's room and the gap
+ * before it as well, where the count stands on the box's line, and the line would break nowhere
+ * else: every chip fits that room where the last would end within it were the chips one line,
+ * each line of them going on one gap after the line above it ended. Where the count has gone on
+ * to the next line and the box's first line holds no chip, the box takes the first chip's width,
+ * or the line's where the chip is wider, and so goes on to the count's line, first on it. There
+ * it is the line less the count and the gap before it where the count still fits beside it, and
+ * the whole line where it does not, and it draws the chips that end within that.
+ */
+function fitOf(
+  box: HTMLElement,
+  count: HTMLElement | null
+): {
+  readonly fit: LabelsFit;
+  readonly width: number;
+  readonly ends: readonly number[];
+  readonly countPlace?: CountPlace;
+} {
+  const outer = box.getBoundingClientRect();
+  const chips = Array.from(box.querySelectorAll<HTMLElement>("[data-header-label]"), (chip) =>
+    chip.getBoundingClientRect()
+  );
+  const counter = count?.getBoundingClientRect();
+  const gap = pixels(getComputedStyle(box).columnGap);
+  const width = outer.width;
+  // Where each chip would end, from the box's left, were the chips one line: against the first
+  // chip of its own line it keeps its place, and its line starts one gap after the last ended.
+  const ends: number[] = [];
+  let top = 0;
+  let start = 0;
+  let from = 0;
+  for (const chip of chips) {
+    const last = ends.at(-1);
+    if (last === undefined || Math.abs(chip.top - top) >= 0.5) {
+      top = chip.top;
+      start = chip.left;
+      from = last === undefined ? 0 : last + gap;
+    }
+    ends.push(from + chip.right - start);
+  }
+  if (counter === undefined) return { fit: { shown: chips.length }, width, ends };
+  const beside = countPlaceOf(outer, counter) === "beside";
+  const line = box.parentElement;
+  if (within(ends, beside ? counter.right - outer.left : width) === ends.length) {
+    return { fit: { shown: chips.length }, width, ends };
+  }
+  const wrapped = chips.findIndex((chip) => missesFirstLine(chip, outer));
+  let shown = wrapped === -1 ? chips.length : wrapped;
+  let boxMinWidth: string | undefined;
+  let countPlace: CountPlace = beside ? "beside" : "under";
+  if (shown === 0 && !beside && line !== null) {
+    const least = Math.ceil(ends[0] ?? 0);
+    const style = getComputedStyle(line);
+    const across =
+      line.getBoundingClientRect().width -
+      pixels(style.paddingLeft) -
+      pixels(style.paddingRight) -
+      pixels(style.borderLeftWidth) -
+      pixels(style.borderRightWidth);
+    const after = pixels(style.columnGap) + counter.width;
+    const movedBeside = Math.min(least, across) + after <= across + FIT_SLACK;
+    const room = movedBeside ? across - after : across;
+    countPlace = movedBeside ? "beside" : "under";
+    shown = within(ends, room);
+    boxMinWidth = `min(${least}px, 100%)`;
+  }
+  return {
+    fit: { boxMinWidth, countWidth: counter.width, shown },
+    width,
+    ends,
+    countPlace: shown === chips.length ? undefined : countPlace,
+  };
+}
+
+/** A computed length in px, and 0 where it is none. */
+function pixels(value: string): number {
+  const read = Number.parseFloat(value);
+  return Number.isFinite(read) ? read : 0;
 }

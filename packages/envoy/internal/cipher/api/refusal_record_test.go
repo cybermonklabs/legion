@@ -157,6 +157,7 @@ func refusalRecords(capture *logtest.Recorder, answerID string) []map[string]any
 // grant's authorization_pending and slow_down write no record and are counted. No record holds
 // the value of a secret the port released, or a refusal's message.
 func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	var failDeviceLogin, draining atomic.Bool
@@ -226,12 +227,12 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 		{
 			writer: writerWriteError, name: "a grant's release",
 			drive: func(t *testing.T) answered {
-				// A body carrying the removed github_app is refused before the grant is read, so
-				// the record names no secret.
+				// A body carrying github_app on a grant that is no GitHub profile's is refused once
+				// the grant is read, so the record names the grant's secret.
 				return send(t, http.DefaultClient, ts.sessionCall(t, key, enrollmentID, http.MethodPost, "/v1/grants/"+*worker.GrantID+"/values",
 					map[string]any{"github_app": map[string]any{"owner": "ada", "read_only": true}}, nil))
 			},
-			status: http.StatusBadRequest, code: "GITHUB_APP_FIELD_REMOVED", route: "POST /v1/grants/{id}/values",
+			status: http.StatusBadRequest, code: "GITHUB_APP_FIELD_REMOVED", route: "POST /v1/grants/{id}/values", secrets: []string{"WORKER_TOKEN"},
 			class: answer.CallerSession, caller: enrollmentID, isJSON: true,
 		},
 		{

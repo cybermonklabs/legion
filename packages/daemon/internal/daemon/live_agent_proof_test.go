@@ -28,6 +28,27 @@
 // late-completion and busy-relaunch proofs make (streamAnthropicToolUse).
 package daemon
 
+// The harness main's #2780 added under the e2e tag for the two agent proofs it brought
+// (claim_compaction_live_test.go and provider_error_retry_live_test.go): it builds the
+// `legion` their panes run and packs both Oh My Pi plugins into the run's own profile. No job
+// of ci.yaml applies this row today - the daemon's e2e tag is vetted (ci-job-typecheck.yaml's
+// `go vet -tags e2e ./...`) and never tested, and a vet run compiles a test file without
+// applying its rules - so it is what a `go test -tags e2e ./internal/daemon/` reads the day a
+// job runs one.
+//ci:builds packages/daemon ./cmd/legion buildProofLegion runs go build ./cmd/legion in packages/daemon
+//ci:reads scripts/e2e/lib/pack-plugin.sh installProofPlugins runs it in bash, once per plugin
+//ci:reads packages/pi-envoy/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads packages/pi-legion/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads packages/pi-shared/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads packages/envoy-client/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads packages/contracts/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads scripts/pi-plugin-prepack.sh installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads scripts/third-party-notices.ts installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads skills/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads package.json installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads bun.lock installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads patches/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+
 import (
 	"context"
 	"encoding/json"
@@ -43,6 +64,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,8 +153,8 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 		token, held.State, held.Session, held.PluginContract, held.Locator.Label())
 }
 
-// await polls until want holds, failing with what it waited for. testwait.Eventually bounds its
-// own wait at a minute, which is shorter than the ladder's own gaps.
+// await polls until want holds, failing with what it waited for once within has passed: the
+// ladder's waits each name the span they may take.
 func (r *liveAgentProof) await(what string, within time.Duration, want func() bool) {
 	r.t.Helper()
 	deadline := time.Now().Add(within)
@@ -476,16 +498,56 @@ func anthropicRefusal(message string) string {
 // events the plugins' own pane harness scripts (packages/pi-shared/test/omp-harness.ts:383-448,
 // `messageStream`).
 func streamAnthropicText(w http.ResponseWriter, provider, text string) {
-	streamAnthropicBlock(w, provider, "end_turn", `{"type":"text","text":""}`,
-		fmt.Sprintf(`{"type":"text_delta","text":%q}`, text))
+	streamAnthropicBlocks(w, provider+standinModelID, "end_turn", anthropicText(text))
 }
 
-// streamAnthropicBlock answers one Anthropic Messages request with one content block, which opens
-// as block and is written whole by the one delta after it, and a message that stops for stop, as
-// that harness's `messageStream` writes either kind of block: a text block ends the turn
-// (streamAnthropicText), and a tool_use block stops for tool_use, which has the host run the tool
-// and send its result in the next request (streamAnthropicToolUse).
-func streamAnthropicBlock(w http.ResponseWriter, provider, stop, block, delta string) {
+// anthropicBlock is one content block of a stand-in's answer, as that harness's `messageStream`
+// writes either kind of block. It holds the JSON the block opens as, and the one delta that
+// writes it whole.
+type anthropicBlock struct {
+	open, delta string
+}
+
+// anthropicText is one text block.
+func anthropicText(text string) anthropicBlock {
+	return anthropicBlock{open: `{"type":"text","text":""}`, delta: fmt.Sprintf(`{"type":"text_delta","text":%q}`, text)}
+}
+
+// anthropicToolUse is one call of the tool name, as the plugins' own pane harness scripts one
+// (packages/pi-shared/test/omp-harness.ts, messageStream's tool_use arm). Its id is id and its
+// input is input. The block opens with an empty input, and one input_json_delta carries the whole
+// input.
+func anthropicToolUse(id, name string, input map[string]any) anthropicBlock {
+	arguments, _ := json.Marshal(input)
+	open, _ := json.Marshal(map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}})
+	delta, _ := json.Marshal(map[string]string{"type": "input_json_delta", "partial_json": string(arguments)})
+	return anthropicBlock{open: string(open), delta: string(delta)}
+}
+
+// standinResponses is the counter standinResponseID raises, one for the whole process. The live
+// proofs run their stand-ins in parallel, and an id is read back across them.
+var standinResponses atomic.Uint64
+
+// standinResponseID is the id of the next response any stand-in of this package writes, each one
+// its own. A reader of a transcript tells one response from the next by this id and counts a call
+// for each. So two responses under one id would be counted as one call.
+func standinResponseID() string {
+	return "msg_standin_" + strconv.FormatUint(standinResponses.Add(1), 10)
+}
+
+// streamAnthropicBlocks answers one Anthropic Messages request with one response of blocks. First
+// comes a message_start carrying an id of its own and the model served. Then each block is opened
+// and written whole at its own index, and the message stops for stop. A text block ends the turn
+// (streamAnthropicText). A tool_use block stops for tool_use, which has the host run the tool and
+// send its result in the next request (streamAnthropicToolUse). served is the model the answer
+// names. It is the model the request asked for in every proof but one. The exception is the
+// capture that measures what a transcript holds of a model that never answered.
+//
+// It answers the id it wrote, which a stand-in that keeps a list of the responses it served
+// needs. A reader of a transcript counts one call for each id. So that list and the transcript
+// are joined by it. A caller with no such list, streamAnthropicText and streamAnthropicToolUse
+// among them, calls this as a statement and drops the id.
+func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ...anthropicBlock) string {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
@@ -495,25 +557,24 @@ func streamAnthropicBlock(w http.ResponseWriter, provider, stop, block, delta st
 			flusher.Flush()
 		}
 	}
-	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":"answered","type":"message","role":"assistant",`+
+	id := standinResponseID()
+	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":%q,"type":"message","role":"assistant",`+
 		`"model":%q,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":1}}}`,
-		provider+standinModelID))
-	event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":0,"content_block":%s}`, block))
-	event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":%s}`, delta))
-	event("content_block_stop", `{"type":"content_block_stop","index":0}`)
+		id, served))
+	for index, block := range blocks {
+		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, index, block.open))
+		event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, index, block.delta))
+		event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, index))
+	}
 	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":16}}`, stop))
 	event("message_stop", `{"type":"message_stop"}`)
+	return id
 }
 
 // streamAnthropicToolUse answers one Anthropic Messages request with a single call of the tool
-// name, whose id is id and whose input is input, as the plugins' own pane harness scripts one
-// (packages/pi-shared/test/omp-harness.ts, messageStream's tool_use arm): the block opens with an
-// empty input, one input_json_delta carries the whole input, and the message stops for tool_use.
+// name (anthropicToolUse), and a message that stops for tool_use.
 func streamAnthropicToolUse(w http.ResponseWriter, provider, id, name string, input map[string]any) {
-	arguments, _ := json.Marshal(input)
-	block, _ := json.Marshal(map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}})
-	delta, _ := json.Marshal(map[string]string{"type": "input_json_delta", "partial_json": string(arguments)})
-	streamAnthropicBlock(w, provider, "tool_use", string(block), string(delta))
+	streamAnthropicBlocks(w, provider+standinModelID, "tool_use", anthropicToolUse(id, name, input))
 }
 
 // ---- the overlays a pane is told through PI_CONFIG_FILES -------------------------------------------

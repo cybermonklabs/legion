@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
@@ -37,7 +37,7 @@ const (
 )
 
 // taggedSecret is a namespace secret tagged with project.
-func taggedSecret(name, owner, tier, project, value string) secrets.LocalSecret {
+func taggedSecret(name, owner, tier, project, value string) memory.Secret {
 	s := policytest.Secret(name, owner, tier, value)
 	s.Tags[policy.TagProject] = project
 	return s
@@ -48,10 +48,10 @@ func taggedSecret(name, owner, tier, project, value string) secrets.LocalSecret 
 // session at once; PRIV_HUMAN, shared and human tier, which anyone may approve; TEAM_TOKEN, the
 // operator's own agent-tier secret of TEAM; GONE_KEY, tagged with a project Dispatch does not
 // hold.
-func projectSecrets() []secrets.LocalSecret {
+func projectSecrets() []memory.Secret {
 	slack := policytest.Secret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, "the-real-slack-bot-value")
 	slack.Tags[policy.TagProjectChannels] = policy.ProjectChannelsSlack
-	return []secrets.LocalSecret{
+	return []memory.Secret{
 		taggedSecret("PRIV_KEY", policy.OwnerShared, policy.TierAgent, privProject, "priv-v1"),
 		taggedSecret("PRIV_HUMAN", policy.OwnerShared, policy.TierHuman, privProject, "priv-human-v1"),
 		taggedSecret("TEAM_TOKEN", fixtureOperator, policy.TierAgent, teamProject, "team-v1"),
@@ -91,7 +91,7 @@ func everyonesPod(t *testing.T, m *Machine, name, project string) (string, *ecds
 	t.Helper()
 	subject := "system:serviceaccount:example:" + name
 	if project != "" {
-		set, err := exchange.NewSet([]exchange.AccountEntry{{Account: subject, Project: project, Person: insider}}, nil, nil, nil, "")
+		set, err := exchange.NewSet([]exchange.AccountEntry{{Account: subject, Project: project, Person: insider}}, nil, nil, nil, nil, "")
 		if err != nil {
 			t.Fatalf("exchange.NewSet: %v", err)
 		}
@@ -100,21 +100,57 @@ func everyonesPod(t *testing.T, m *Machine, name, project string) (string, *ecds
 	return insertEnrollment(t, m.Store, "pod", name, nil, nil, &subject)
 }
 
+// jobPod is a pod of a service account an operator's job entry lists
+// (BROKER_EXCHANGE_JOB_ACCOUNTS): its credential names the entry's list and no person
+// (Exchange.MappedProjects). list is the entry's projects as the setting spells them.
+type jobPod struct {
+	list         string
+	enrollmentID string
+	key          *ecdsa.PrivateKey
+}
+
+// jobPods replaces m's exchange set with one job entry for each of lists, each spelled as the
+// setting spells it (exchange.ParseJobProjects), and enrolls a pod of each entry's account, with
+// the fixture's service as its launcher's, as TestAPodOfThePrivateProjectGetsItsSecret's pods are.
+func jobPods(t *testing.T, m *Machine, lists ...string) []jobPod {
+	t.Helper()
+	entries := make([]exchange.AccountEntry, len(lists))
+	for i, list := range lists {
+		job, err := exchange.ParseJobProjects(list)
+		if err != nil {
+			t.Fatalf("exchange.ParseJobProjects(%q): %v", list, err)
+		}
+		name := "job-" + strings.ToLower(strings.ReplaceAll(list, ",", "-"))
+		entries[i] = exchange.AccountEntry{Account: "system:serviceaccount:example:" + name, Job: job}
+	}
+	set, err := exchange.NewSet(entries, nil, nil, nil, nil, "")
+	if err != nil {
+		t.Fatalf("exchange.NewSet: %v", err)
+	}
+	m.Exchange = set
+	pods := make([]jobPod, len(lists))
+	for i, entry := range entries {
+		id, key := newServiceEnrollment(t, m.Store, fixtureService, entry.Account, "pod-"+entry.Account+"-"+t.Name())
+		pods[i] = jobPod{list: lists[i], enrollmentID: id, key: key}
+	}
+	return pods
+}
+
 // newProjectFixture is newPlaceholderFixture on a broker that checks projects: its loader serves
-// projectSecrets (Loader.ProjectChecks), rules are in force as the proxy blocks of profiles of
-// their own names (rulesProfiles), and Dispatch answers rows. The enrollment is a session of the
+// projectSecrets (Loader.ProjectChecks), each name rules binds is behind its kind as a profile of
+// its own name (rulesProfiles), and Dispatch answers rows. The enrollment is a session of the
 // fixture's operator naming no project.
 func newProjectFixture(t *testing.T, rules proxyrules.Rules, team projectaccesstest.Row) (m *Machine, enrollmentID string, key *ecdsa.PrivateKey, dispatch *projectaccesstest.Server) {
 	t.Helper()
-	return newProfiledProjectFixture(t, rulesProfiles(t, rules), rules, team)
+	return newProfiledProjectFixture(t, rulesProfiles(t, rules), team)
 }
 
-// newProfiledProjectFixture is newProjectFixture serving file, a profiles file, with rules, its
-// proxy blocks, in force.
-func newProfiledProjectFixture(t *testing.T, file string, rules proxyrules.Rules, team projectaccesstest.Row) (m *Machine, enrollmentID string, key *ecdsa.PrivateKey, dispatch *projectaccesstest.Server) {
+// newProfiledProjectFixture is newProjectFixture serving file, a profiles file, whose kinds and the
+// proxy tags of the secrets it serves put names behind the proxy.
+func newProfiledProjectFixture(t *testing.T, file string, team projectaccesstest.Row) (m *Machine, enrollmentID string, key *ecdsa.PrivateKey, dispatch *projectaccesstest.Server) {
 	t.Helper()
 	st := storetest.Open(t)
-	local := secrets.NewLocal(append(fixtureSecrets(), projectSecrets()...)...)
+	local := memory.New(append(fixtureSecrets(), projectSecrets()...)...)
 	enrollmentID, key = newEnrollment(t, st, "session", "box-p-"+t.Name(), new(fixtureOperator), nil)
 	loader := policytest.Loader(local, fixtureService)
 	loader.ProjectChecks = true
@@ -126,15 +162,15 @@ func newProfiledProjectFixture(t *testing.T, file string, rules proxyrules.Rules
 	m = &Machine{
 		Store:             st,
 		Policy:            current,
-		Secrets:           policytest.Store(local),
+		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
 		Skew:              time.Minute,
 		Replay:            replayer(st),
 		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
 	}
-	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Airlock)
-	m.Airlock, m.AirlockProxyURL, m.AirlockCACertificate = rules, testProxyURL, testCACertificate
+	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
+	m.AirlockProxyURL, m.ProxyRoots = testProxyURL, func() string { return testCACertificate }
 	return m, enrollmentID, key, answerFrom(t, m, dispatchRows(team))
 }
 
@@ -176,6 +212,7 @@ func deniedFor(t *testing.T, what string, request Request, err error, name, reas
 // though owner and tier would give it at once; a secret tagged with a project Dispatch does not
 // hold is denied with the same words, so the session cannot tell the two apart.
 func TestARequestForAPrivateSecretFromASessionNamingNoProjectIsDenied(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_KEY"), "")
 	deniedFor(t, "a request for PRIV_KEY from a session naming no project", request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
@@ -189,6 +226,7 @@ func TestARequestForAPrivateSecretFromASessionNamingNoProjectIsDenied(t *testing
 // TestASessionNamingThePrivateProjectGetsItsSecret: the same session, its enrollment naming PRIV,
 // gets PRIV_KEY at once and its value on release.
 func TestASessionNamingThePrivateProjectGetsItsSecret(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
 	_, grantID := grantOf(t, m, enr, key, "read it", "PRIV_KEY")
@@ -202,12 +240,13 @@ func TestASessionNamingThePrivateProjectGetsItsSecret(t *testing.T) {
 // for a person on PRIV's list, names PRIV and gets its secret; a pod whose entry maps another
 // project is denied it.
 func TestAPodOfThePrivateProjectGetsItsSecret(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	const otherSubject = "system:serviceaccount:example:other-sa"
 	set, err := exchange.NewSet([]exchange.AccountEntry{
 		{Account: fixtureSubject, Project: privProject, Person: insider},
 		{Account: otherSubject, Project: teamProject, Person: insider},
-	}, nil, nil, nil, "")
+	}, nil, nil, nil, nil, "")
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
@@ -221,11 +260,50 @@ func TestAPodOfThePrivateProjectGetsItsSecret(t *testing.T) {
 	deniedFor(t, "a request for PRIV_KEY from a pod mapped to TEAM", request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
 }
 
+// TestAJobPodGetsNoSecretOfAPrivateProjectItsListNames: a job entry's pod names its entry's list
+// and no person, so it sees no private project. A pod of the named list PRIV, and one of the public
+// list naming PRIV, are each denied PRIV_KEY project-not-named, a refusal and never
+// ErrProjectAccessUnavailable, and each is granted and released a shared secret of public TEAM.
+// Dispatch is asked each tagged project's visibility and nothing else: no question names a person,
+// and none asks whether nobody may see PRIV, whose answer a credential naming no person holds
+// already.
+func TestAJobPodGetsNoSecretOfAPrivateProjectItsListNames(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+	retag(t, m, taggedSecret("TEAM_SHARED", policy.OwnerShared, policy.TierAgent, teamProject, "team-shared-v1"))
+	dispatch := m.Projects
+	for _, pod := range jobPods(t, m, privProject, "public,"+privProject) {
+		t.Run(pod.list, func(t *testing.T) {
+			asked := &askLog{inner: dispatch}
+			m.Projects = asked
+			request, err := m.Create(t.Context(), pod.enrollmentID, signRequest(t, m, pod.key, "deploy", "PRIV_KEY"), "")
+			deniedFor(t, "a request for PRIV_KEY from the pod of the job list "+pod.list, request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
+			_, grantID := grantOf(t, m, pod.enrollmentID, pod.key, "deploy", "TEAM_SHARED")
+			if release, err := m.Values(t.Context(), grantID, pod.enrollmentID, ReleaseCall{}); err != nil || release.Values["TEAM_SHARED"] != "team-shared-v1" {
+				t.Fatalf("Values(TEAM_SHARED) for the pod of the job list %s = %v, %v; want public TEAM's secret released", pod.list, release.Values, err)
+			}
+			if about := asked.askedAbout(); len(about) != 0 {
+				t.Errorf("the job pod's requests asked Dispatch's access route about %q; want no access question, since its credential names no person", about)
+			}
+			questions := asked.questions()
+			for _, q := range questions {
+				if !strings.HasPrefix(q, "states of ") {
+					t.Errorf("the job pod's requests asked Dispatch %q (they asked %v); want each tagged project's visibility and nothing else", q, questions)
+				}
+			}
+			if !slices.Contains(questions, "states of "+privProject) {
+				t.Errorf("the job pod's requests never asked PRIV's visibility (they asked %v); the refusal rests on nothing read", questions)
+			}
+		})
+	}
+}
+
 // TestAGrantOfAPrivateSecretEndsWhenTheSessionNoLongerNamesIt: a grant of TEAM's secret, made
 // while TEAM was public, ends for good at its next release once TEAM turns private and the
 // session does not name it, and TEAM turning public again does not revive it; a grant made while
 // the session named private TEAM ends once its person leaves TEAM's list.
 func TestAGrantOfAPrivateSecretEndsWhenTheSessionNoLongerNamesIt(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	_, grantID := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
 	if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err != nil {
@@ -259,6 +337,7 @@ func TestAGrantOfAPrivateSecretEndsWhenTheSessionNoLongerNamesIt(t *testing.T) {
 // whose live grant TEAM's turning private ended is told project-not-named, not that its grant
 // is gone, and the grant it held is ended (reuseLiveGrant).
 func TestAskingAgainAfterTheProjectIsLostSaysProjectNotNamed(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	_, grantID := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
 	answerFrom(t, m, dispatchRows(privateTeam(fixtureOperator)))
@@ -276,6 +355,7 @@ func TestAskingAgainAfterTheProjectIsLostSaysProjectNotNamed(t *testing.T) {
 // the session's person is, every request and release of that session is refused
 // (TestARestrictedOperatorGetsNoSecret).
 func TestK3OutageWithholdsOnlyTaggedSecrets(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	_, tagged := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
 	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
@@ -305,6 +385,7 @@ func TestK3OutageWithholdsOnlyTaggedSecrets(t *testing.T) {
 // record.ErrNotApprover, which a reader of the refusal would tell from a missing id by the order
 // of its checks alone; the request stays pending. A person on PRIV's list approves it.
 func TestOnlyAPersonWhoSeesTheProjectDecidesItsRequest(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
 	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
@@ -330,6 +411,7 @@ func TestOnlyAPersonWhoSeesTheProjectDecidesItsRequest(t *testing.T) {
 // the expired list of the fixture's operator, the person responsible for it, who is on PRIV's
 // list. A person on PRIV's list then dismisses it. An id no record has answers the same (control).
 func TestOnlyAPersonWhoSeesTheProjectDismissesItsExpiredRequest(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
 	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
@@ -358,6 +440,7 @@ func TestOnlyAPersonWhoSeesTheProjectDismissesItsExpiredRequest(t *testing.T) {
 // reason naming it before a PRIV issue is still PRIV's. The requests come from pods that name no
 // person, so every signed-in person's list reads them (everyonesPod).
 func TestPendingLeavesOutAPrivateRequestForAnOutsider(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	privPod, privKey := everyonesPod(t, m, "pod-t-priv", privProject)
 	tagged, err := m.Create(t.Context(), privPod, signRequest(t, m, privKey, "read it", "PRIV_HUMAN"), "")
@@ -417,6 +500,7 @@ func TestPendingLeavesOutAPrivateRequestForAnOutsider(t *testing.T) {
 // (listApprovesSecrets); while it cannot say that either, the list holds none of those requests
 // (TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover).
 func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	keyedService, keyedServiceKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-g-keyed-"+t.Name())
 	_, keyedGrant := grantOf(t, m, keyedService, keyedServiceKey, "INFRA-13: deploy the broker", "SERVICE_KEY")
@@ -505,6 +589,7 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 // decision asks, since a restricted member decides nothing (ApplyDecision). "Asks Dispatch nothing"
 // is true of the first broker; of the second it is true of everything but those reads.
 func TestAnUntaggedDeploymentAsksDispatchNothing(t *testing.T) {
+	t.Parallel()
 	const reason = "INFRA-12: check the SHA-256 of the deploy bundle"
 	reasonReads := []string{"access INFRA", "access SHA", "member kind of " + fixtureOperator, "member kind of " + insider}
 	for _, c := range []struct {
@@ -512,7 +597,7 @@ func TestAnUntaggedDeploymentAsksDispatchNothing(t *testing.T) {
 		client bool
 	}{{"no project-access client", false}, {"a project-access client", true}} {
 		t.Run(c.name, func(t *testing.T) {
-			m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule("AUTO_TOKEN", "")}}, publicTeam)
+			m, enr, key, _ := newProjectFixture(t, bound(rule("AUTO_TOKEN", "example")), publicTeam)
 			dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 			asked := &askLog{inner: m.Projects}
 			m.Projects = asked
@@ -658,7 +743,8 @@ func (p *lockProbe) States(ctx context.Context, projects []string) (map[string]p
 // airlock connection and an approver's list ask Dispatch is asked while no transaction holds the
 // requesting enrollment's row (lockProbe). The probe must have run, or the test proves nothing.
 func TestNoK3CallRunsInsideATransaction(t *testing.T) {
-	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule("PRIV_KEY", "")}}, publicTeam)
+	t.Parallel()
+	m, enr, key, _ := newProjectFixture(t, bound(rule("PRIV_KEY", "example")), publicTeam)
 	nameProjects(t, m, enr, privProject)
 	probe := &lockProbe{inner: m.Projects, t: t, m: m, enrollmentID: enr}
 	m.Projects = probe

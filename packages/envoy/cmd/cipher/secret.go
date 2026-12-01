@@ -1,8 +1,8 @@
 // packages/envoy/cmd/cipher/secret.go
 //
-// The secret forms: a person or an agent reads and writes agent secrets in the broker's own secret
-// store - AWS Secrets Manager (secret_aws.go) or GCP Secret Manager (secret_gcp.go), chosen by the
-// broker's `store` setting - under the cloud credential its environment gives it, whatever kind of
+// The secret forms: a person or an agent reads and writes agent secrets in the store the broker's
+// `store` setting names, opened from the store registry (AWS Secrets Manager, GCP Secret Manager or
+// a local stack's memory store), under the credential its environment gives it, whatever kind of
 // identity that is, then asks the broker to reread each one written, so the change is served at
 // once. The broker is asked only for its settings (GET /v1/settings: the namespace, key and which
 // store it uses) and for the reread; every read and write is the caller's own call to the store,
@@ -12,6 +12,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -36,13 +36,15 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 type secretForm struct {
 	help command
-	run  func([]string, io.Writer, io.Writer) int
+	run  func(secretstore.WriterOptions, []string, io.Writer, io.Writer) int
 }
 
 // secretForms is the one table for dispatch, form names and help text.
@@ -52,15 +54,15 @@ func init() {
 	// Register after variable initialization: the handlers use commands for help.
 	secretForms = []secretForm{
 		{command{"secret list", "agent-secrets secret list [--json]",
-			"List every agent secret, under the environment's cloud credential: its name, owner, tier, type,\nproject, project channels, max grant, default grant, whether it has a value, and its deletion\nonce it is deleted, with the earliest purge beside it on Secrets Manager; --json also prints\neach one's store, secret name, github-owners, requesters, scopes, admin mark and whether it\ncarries the project tags' rollback guard, and its created and last-changed times where the\nstore gives them. Name the store the rows are in."}, cmdSecretList},
+			"List every agent secret, under the environment's cloud credential: its name, owner, tier, type,\nproject, project channels, max grant, default grant, whether it has a value, and its deletion\nonce it is deleted, with the earliest purge beside it on Secrets Manager; --json also prints\neach one's store, secret name, github-owners, requesters, scopes, admin mark, proxy kind, proxy\nnarrowing, whether it carries the project tags' rollback guard and the kinds' rollback guard,\nand its created and last-changed times where the store gives them. Name the store the rows are\nin."}, cmdSecretList},
 		{command{"secret show", "agent-secrets secret show NAME [--json]",
-			"Print an agent secret's name, store, secret name, owner, tier, type, github-owners,\nrequesters, scopes, admin mark, project, project channels, whether it carries the project\ntags' rollback guard, max grant, default grant, its created and last-changed times, its deletion\nonce it is deleted, with the earliest purge beside it on Secrets Manager, and its versions;\n--json prints those and whether it has a value. Never print its value."}, cmdSecretShow},
-		{command{"secret create", "agent-secrets secret create NAME --owner me|shared|EMAIL|group:EMAIL --tier agent|human [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS] [--requesters LIST] [--scopes LIST] [--admin true] [--project KEY] [--project-channels slack] [--max-grant DURATION] [--default-grant session]",
-			"Create an agent secret under the environment's cloud credential, then ask the broker to serve it.\n--owner me is the email of the person that credential names, and is refused where it names\nnone; --owner EMAIL names the owning person by email; --owner group:EMAIL names the owning\nGoogle group by its lowercase email. --project KEY makes it a secret of that\nDispatch project: a private project's secret goes only to a session that names the project.\n--project-channels slack marks a Slack bot token: a session whose credential names a private\nproject posts with it only to the Slack channels that project's owner named. Beside either,\nthe requesters tag also holds " + policy.RequestersRollbackGuard + ", which a broker from before\nthose tags refuses rather than serve the secret to every session.\nRead its value from standard input, or type it at a prompt with echo off."}, cmdSecretCreate},
+			"Print an agent secret's name, store, secret name, owner, tier, type, github-owners,\nrequesters, scopes, admin mark, project, project channels, whether it carries the project\ntags' rollback guard, max grant, default grant, its created and last-changed times, its judge\nand guidance, its proxy kind and proxy narrowing, whether it carries the kinds' rollback\nguard, its deletion once it is deleted, with the earliest purge beside it on Secrets Manager,\nand its versions; --json prints those and whether it has a value. Never print its value."}, cmdSecretShow},
+		{command{"secret create", "agent-secrets secret create NAME --owner me|shared|EMAIL|group:EMAIL --tier agent|human [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS] [--requesters LIST] [--scopes LIST] [--admin true] [--project KEY] [--project-channels slack] [--max-grant DURATION] [--default-grant session] [--judge SECONDS] [--guidance TEXT] [--proxy KIND] [--proxy-narrowed true]",
+			"Create an agent secret under the environment's cloud credential, then ask the broker to serve it.\n--owner me is the email of the person that credential names, and is refused where it names\nnone; --owner EMAIL names the owning person by email; --owner group:EMAIL names the owning\nGoogle group by its lowercase email. --project KEY makes it a secret of that\nDispatch project: a private project's secret goes only to a session that names the project.\n--project-channels slack marks a Slack bot token: a session whose credential names a private\nproject posts with it only to the Slack channels that project's owner named. Beside either,\nthe requesters tag also holds " + policy.RequestersRollbackGuard + ", which a broker from before\nthose tags refuses rather than serve the secret to every session. --judge SECONDS (1 to 900)\nlets the model judge decide a request for it, granting at most that long, against --guidance\nTEXT; a person decides any other. --proxy KIND names a kind of the broker's profiles\nfile: a session then gets a placeholder, and the broker's proxy puts the credential\ninto the calls the kind allows. --proxy-narrowed true marks a secret served only through\nits one profile, whose allow narrows the kind's. Beside either, the requesters tag also\nholds " + policy.KindsRollbackGuard + ", which a broker from before the kinds refuses rather\nthan release the secret as its value. Read its value from standard input, or\ntype it at a prompt with echo off."}, cmdSecretCreate},
 		{command{"secret set", "agent-secrets secret set NAME",
 			"Set a new agent-secret value under the environment's cloud credential. Then ask the broker to\nserve it. Read the value from standard input, or type it at a prompt with echo off."}, cmdSecretSet},
-		{command{"secret retag", "agent-secrets secret retag NAME [--owner me|shared|EMAIL|group:EMAIL] [--tier agent|human] [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS|none] [--requesters LIST|none] [--scopes LIST|none] [--admin true|none] [--project KEY|none] [--project-channels slack|none] [--max-grant DURATION|none] [--default-grant session|none]",
-			"Change an agent secret's owner, tier, type, GitHub owners, requesters, scopes, admin mark,\nproject, project channels, max grant or default grant under the environment's cloud credential.\nThen ask the broker to reread it. none removes a type, GitHub owners, requesters, scopes, the\nadmin mark, a project, project channels, a max grant or a default grant, in a retag of its own.\nWhile the secret carries a project or project channels, the requesters tag holds\n" + policy.RequestersRollbackGuard + " after its list, and --requesters none keeps it; it goes with\nthe last of those two tags. An administrator changes a shared secret's owner and tier. This\nCLI cannot tell whether a requesters entry naming a service is one the deployment registers: it\nholds no list of them, so the broker's answer to the reread is what catches an unregistered name,\nprinting its refusal and its reason, and the retag exits 1 with the tag written."}, cmdSecretRetag},
+		{command{"secret retag", "agent-secrets secret retag NAME [--owner me|shared|EMAIL|group:EMAIL] [--tier agent|human] [--type " + strings.Join(policy.Types, "|") + "|none] [--github-owners LOGINS|none] [--requesters LIST|none] [--scopes LIST|none] [--admin true|none] [--project KEY|none] [--project-channels slack|none] [--max-grant DURATION|none] [--default-grant session|none] [--judge SECONDS|none] [--guidance TEXT|none] [--proxy KIND|none] [--proxy-narrowed true|none]",
+			"Change an agent secret's owner, tier, type, GitHub owners, requesters, scopes, admin mark,\nproject, project channels, max grant, default grant, judge, guidance, proxy kind or proxy\nnarrowing under the environment's cloud credential. Then ask the broker to reread it.\nnone removes a type, GitHub owners, requesters, scopes, the admin mark, a project,\nproject channels, a max grant, a default grant, the judge, the guidance, the proxy kind\nor the proxy narrowing, in a retag of its own.\nWhile the secret carries a project or project channels, the requesters tag holds\n" + policy.RequestersRollbackGuard + " after its list, and --requesters none keeps it; it goes with\nthe last of those two tags. While it carries a proxy kind or proxy narrowing, the requesters\ntag holds " + policy.KindsRollbackGuard + " after its list and that guard, kept and taken out\nthe same way. An administrator changes a shared secret's owner and tier. This\nCLI cannot tell whether a requesters entry naming a service is one the deployment registers: it\nholds no list of them, so the broker's answer to the reread is what catches an unregistered name,\nprinting its refusal and its reason, and the retag exits 1 with the tag written."}, cmdSecretRetag},
 		{command{"secret delete", "agent-secrets secret delete NAME",
 			"Schedule the agent secret NAME's deletion, restorable for 30 days, under the environment's\ncloud credential, then ask the broker to stop serving it at once."}, cmdSecretDelete},
 		{command{"secret restore", "agent-secrets secret restore NAME",
@@ -85,17 +87,22 @@ func secretFormNames() string {
 	return names.String()
 }
 
-// recoveryWindowDays is the recovery window delete schedules every deletion with, 30 days: the
-// longest Secrets Manager allows, during which restore brings the secret back.
-const recoveryWindowDays = 30
-
 // sharedRetagRefused is what a refused retag of a shared secret, or of one the person asked to make
 // shared, adds to AWS's own refusal: IAM lets only an administrator set a shared secret's owner or
 // tier.
 const sharedRetagRefused = "a shared secret's owner and tier are an administrator's to change"
 
-// cmdSecret dispatches the secret forms.
+// cmdSecret dispatches the secret forms, each opening its store with each store's production
+// collaborators (the zero options of every store) and running every child it starts through
+// runChild.
 func cmdSecret(args []string, stdout, stderr io.Writer) int {
+	return runSecretForms(secretstore.WriterOptions{Run: runChild}, args, stdout, stderr)
+}
+
+// runSecretForms dispatches the secret forms, each opening its store with opts: the writer
+// options, whose stores' zero values are their production collaborators; a test passes the fakes
+// it arms (runSecretOn).
+func runSecretForms(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintf(stderr, "agent-secrets secret: a form is required: %s\n", secretFormNames())
 		return exitUsageError
@@ -112,8 +119,8 @@ func cmdSecret(args []string, stdout, stderr io.Writer) int {
 	}
 	// --profile was a flag of the AWS backend (cybermonklabs/legion#1833) until #4130; the
 	// tool now reads the store credential from the environment, as the cloud's own tools do, so a
-	// form given --profile is a usage error naming the variables to use instead, and those that
-	// outrank them.
+	// form given --profile is a usage error naming, for each store the registry holds, the
+	// variables to use instead, and those that outrank them (profileRefusal).
 	for _, a := range args[1:] {
 		flagName, _, _ := strings.Cut(a, "=")
 		if strings.HasPrefix(flagName, "-") && strings.TrimLeft(flagName, "-") == policy.LegacyTypeTag {
@@ -121,18 +128,43 @@ func cmdSecret(args []string, stdout, stderr io.Writer) int {
 			return exitUsageError
 		}
 		if a == "--profile" || strings.HasPrefix(a, "--profile=") {
-			fmt.Fprintln(stderr, "agent-secrets secret: --profile is not a flag: agent-secrets reads the store credential from the environment, as the cloud's own tools do. On Google Cloud set CLOUDSDK_ACTIVE_CONFIG_NAME (a gcloud configuration) or CLOUDSDK_CORE_ACCOUNT (a gcloud account), which CLOUDSDK_AUTH_ACCESS_TOKEN and GOOGLE_APPLICATION_CREDENTIALS outrank when set; on AWS set AWS_PROFILE, which access keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, and AWS_WEB_IDENTITY_TOKEN_FILE, outrank when set, as in the AWS CLI.")
+			var hints []secretstore.ProfileHint
+			for _, b := range backends.All() {
+				if hint, ok := b.ProfileHint(); ok {
+					hints = append(hints, hint)
+				}
+			}
+			fmt.Fprintln(stderr, profileRefusal(hints))
 			return exitUsageError
 		}
 	}
 	for _, form := range secretForms {
 		if form.help.name == "secret "+args[0] {
-			return form.run(args[1:], stdout, stderr)
+			return form.run(opts, args[1:], stdout, stderr)
 		}
 	}
 	// The argument is not printed, as cmdGroup's is not.
 	fmt.Fprintf(stderr, "agent-secrets secret: unknown form (not printed); the forms are %s\n", secretFormNames())
 	return exitUsageError
+}
+
+// profileRefusalPrefix opens the --profile refusal, whatever stores the registry holds.
+const profileRefusalPrefix = "agent-secrets secret: --profile is not a flag: agent-secrets reads the store credential from the environment, as the cloud's own tools do. "
+
+// profileRefusal is the --profile refusal: profileRefusalPrefix, then each store's clause in the
+// order of its Rank, joined by "; ", the first letter upper-cased, and a full stop.
+func profileRefusal(hints []secretstore.ProfileHint) string {
+	hints = slices.Clone(hints)
+	slices.SortStableFunc(hints, func(a, b secretstore.ProfileHint) int { return cmp.Compare(a.Rank, b.Rank) })
+	clauses := make([]string, 0, len(hints))
+	for _, hint := range hints {
+		clauses = append(clauses, hint.Clause)
+	}
+	text := strings.Join(clauses, "; ")
+	if text == "" {
+		return strings.TrimSuffix(profileRefusalPrefix, " ")
+	}
+	return profileRefusalPrefix + strings.ToUpper(text[:1]) + text[1:] + "."
 }
 
 // requireTrustedBrokerURL refuses a non-https broker URL unless the broker's host is loopback
@@ -183,7 +215,7 @@ func secretFail(stderr io.Writer, form string, err error) int {
 }
 
 // secretFlagValues are the secret forms' flags that take a value.
-var secretFlagValues = map[string]bool{"owner": true, "tier": true, "type": true, "github-owners": true, "requesters": true, "scopes": true, "admin": true, "project": true, "project-channels": true, "max-grant": true, "default-grant": true}
+var secretFlagValues = map[string]bool{"owner": true, "tier": true, "type": true, "github-owners": true, "requesters": true, "scopes": true, "admin": true, "project": true, "project-channels": true, "max-grant": true, "default-grant": true, "judge": true, "guidance": true, "proxy": true, "proxy-narrowed": true}
 
 // secretFlags is form's flag set. The store credential comes from the environment, never a flag
 // (cmdSecret refuses --profile), so no form registers one for it.
@@ -374,34 +406,12 @@ func (e promptControlByteError) name() string {
 	return "Ctrl-" + string(rune('@'+e.c))
 }
 
-// shellUnsafe is any character outside the set a POSIX shell reads literally in a bare word.
-var shellUnsafe = regexp.MustCompile(`[^A-Za-z0-9_./:@-]`)
-
-// shellWord is s as one shell word: bare when every character is literal, else single-quoted with
-// each `'` closed, escaped and reopened.
-func shellWord(s string) string {
-	if s != "" && !shellUnsafe.MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// pipeCommand is the command line a form names for piping a value in: prefix (the backend's
-// signInPrefix), agent-secrets, then words, each shell-quoted, so running it signs in the same way.
-func pipeCommand(prefix string, words ...string) string {
-	quoted := make([]string, len(words))
-	for i, w := range words {
-		quoted[i] = shellWord(w)
-	}
-	return prefix + "agent-secrets " + strings.Join(quoted, " ")
-}
-
 // readSecretValue reads the value of the secret name for a form, giving up with
 // errValueTimedOut at deadline, or never where deadline is the zero time; a value read whole only
 // after deadline is refused the same way. At a terminal it prompts on stderr, once it holds the
 // terminal with echo off, naming deadline where there is one, and reads one line (readHidden),
 // as `gh secret set` does, so the value never shows on the screen; a value of more than one line
-// is refused there, naming pipeTo, the form's own command line (pipeCommand) with the value piped
+// is refused there, naming pipeTo, the form's own command line (shellword.Command) with the value piped
 // in. Otherwise it reads all of secretStdin.
 //
 // Both arms then meet one tail: it refuses a value that is not valid UTF-8, whichever arm read
@@ -578,25 +588,6 @@ func withArticle(secretType string) string {
 	return "a " + secretType
 }
 
-// minRecoveryWindowDays is the shortest recovery window Secrets Manager allows a deletion, 7 days.
-const minRecoveryWindowDays = 7
-
-// earliestPurge is the earliest moment Secrets Manager can purge a secret scheduled for deletion,
-// read back from the DeletedDate it answers for it (DescribeSecret's and ListSecrets'); nil while
-// it is not scheduled. DeletedDate is the moment the delete ran (measured against Secrets
-// Manager), and neither call answers the recovery window the delete used, which can be anything
-// from 7 to 30 days, so the earliest the secret can be gone is DeletedDate plus the 7-day minimum:
-// a reader told this date never waits past the purge to restore it. It is the one place that reads
-// DeletedDate. delete itself prints DeleteSecret's own DeletionDate, the exact end of the window it
-// scheduled.
-func earliestPurge(deletedDate *time.Time) *time.Time {
-	if deletedDate == nil {
-		return nil
-	}
-	t := deletedDate.AddDate(0, 0, minRecoveryWindowDays)
-	return &t
-}
-
 // formatTime is t in UTC as RFC 3339, or "-" when Secrets Manager answered none.
 func formatTime(t *time.Time) string {
 	if t == nil {
@@ -613,120 +604,14 @@ func orDash(s string) string {
 	return s
 }
 
-// secretBackend is the per-store backend the secret forms call: AWS Secrets Manager
-// (secrets.StoreAWS, or "" from a broker that predates the `store` setting) or GCP Secret
-// Manager (secrets.StoreGCP), chosen from the broker's GET /v1/settings `store` field. Every
-// method takes the secret's name under the prefix (secretName's slug); the full store-side name
-// (each backend's own id) is each backend's own concern.
-type secretBackend interface {
-	// requireAccount refuses, before any read or write, a sign-in whose account does not hold the
-	// agent secrets: a read there would list another account's secrets as if they were the agent
-	// secrets. AWS only: GCP needs no equivalent (gcpBackend.requireAccount says why). AWS keeps
-	// the sign-in it read for personEmail and identity.
-	requireAccount(ctx context.Context) error
-	// personEmail answers, for --owner me alone, the lowercased email of the person the sign-in
-	// names: AWS reads an Identity Center sign-in's session name, GCP asks Google's userinfo
-	// endpoint. It refuses a sign-in that names no person - a machine's role, a service account, a
-	// token without an email scope - which reads and writes all the same: the store's IAM, not
-	// this CLI, decides what any sign-in may do.
-	personEmail(ctx context.Context) (string, error)
-	// identity names the sign-in, as `<source>: <principal>`, for the line every form prints
-	// before its first store call (openSession) and a refusal of the store's
-	// (secretSession.refusedAs): the source the backend took the credential from (a
-	// variable, a file, gcloud, the machine) and who it acts as - AWS's ARN, a Google account's
-	// email - or that the principal is unknown.
-	identity() string
-	// chooseAnother is how a refusal of the store's tells the caller to sign in with another
-	// credential, as one clause that starts "choose another": built from the source that signed
-	// in, it names the variables that can choose another from there - never one that source
-	// outranks without saying so - and on Google Cloud the gcloud configurations
-	// CLOUDSDK_ACTIVE_CONFIG_NAME can name.
-	chooseAnother() string
-	// signInPrefix is the shell assignments a command line the form prints for running again
-	// (pipeCommand) needs to sign in as this one did when the sign-in came from a variable that
-	// may have been set for this command alone: GCP's GOOGLE_APPLICATION_CREDENTIALS when that
-	// chose the source, and CLOUDSDK_ACTIVE_CONFIG_NAME and CLOUDSDK_CORE_ACCOUNT when they chose
-	// the gcloud login; AWS's AWS_PROFILE or AWS_DEFAULT_PROFILE when that profile signed in, and
-	// AWS_WEB_IDENTITY_TOKEN_FILE and AWS_ROLE_ARN for a web identity; else "", and never a key or
-	// a token. It ends in a space when it is not empty.
-	signInPrefix() string
-
-	list(ctx context.Context) ([]secretView, error)
-	show(ctx context.Context, slug string) (secretView, error)
-	// prepareCreate builds the create's state without writing. begin makes the value-free store
-	// call, where the backend has one, after the form has installed its signal cleanup.
-	prepareCreate(slug string, tags map[string]string) newSecret
-	set(ctx context.Context, slug, value string) error
-	// currentTags answers the secret's tags as one read holds them (AWS tags, or Secret Manager
-	// annotations with that read's etag), from which retag builds the tags the secret will hold once
-	// its write lands, and against which it makes that write.
-	currentTags(ctx context.Context, slug string) (heldTags, error)
-	// tagReadPermission names the store permission currentTags needs, for the refusal a set
-	// prints when the store refuses that read (secretSession.tagReadRefusal).
-	tagReadPermission() string
-	// readValue answers the secret's current value, as the broker's own store reads it: a
-	// non-empty string, and on Secret Manager valid UTF-8. Only retag reads it, to decode it under
-	// the type it is about to write (checkRetagValue), and nothing prints it.
-	readValue(ctx context.Context, slug string) (string, error)
-	// valueReadPermission names the store permissions readValue needs, for the line retag prints
-	// when the store refuses that read (checkRetagValue).
-	valueReadPermission() string
-	// setTags writes tags onto the secret in one call and leaves every other tag as it is.
-	// removeTags removes keys from it in one call and leaves every other tag as it is. Each writes
-	// against held, and answers errTagsChanged when another write raced it: GCP sends held's
-	// annotations, changed, with held's etag, which a raced write fails, so nothing is written;
-	// AWS's tag calls take no condition, so its write lands first and is read back after
-	// (awsBackend.raceCheck), and an error from that read-back comes with the write in the store
-	// and nothing put back (tagsLanded, writeLanded). On either store, a call whose error is no
-	// definite refusal (a service fault, an outage, a lost connection) leaves open whether the
-	// write landed (tagsUnknown, writeUnknown).
-	setTags(ctx context.Context, slug string, held heldTags, tags map[string]string) error
-	removeTags(ctx context.Context, slug string, held heldTags, keys []string) error
-	// delete schedules the secret's deletion and answers the moment it happens (AWS:
-	// DeleteSecret's own recovery window end; GCP: the expire_time it sets), nil only on error.
-	delete(ctx context.Context, slug string) (deletion *time.Time, err error)
-	restore(ctx context.Context, slug string) error
-
-	// isAccessDenied reports whether err is the store's own access-denied refusal and only that
-	// (AWS's AccessDeniedException, Secret Manager's PERMISSION_DENIED), used by retag's
-	// shared-secret message, by its value read (checkRetagValue) and by every refusal's identity
-	// (secretSession.refusedAs).
-	isAccessDenied(err error) bool
-
-	// close releases the backend's own connection (GCP's gRPC client; AWS's HTTP-based SDK
-	// clients need no release). A short CLI process would reclaim it on exit regardless, but a
-	// test building many backends in one process leaks goroutines without it.
-	close() error
-}
-
-// newSecret is a prepared secret create. begin makes any value-free store call before the value
-// is read; on failure it answers what its recovery left, so the form can reread after a deletion.
-// store writes the first value. discard, called when no value will be stored, checks creation
-// identity and versions before deleting an empty GCP secret; AWS makes nothing until store and
-// discards nothing. Its error names what stays and the command that clears or settles it, and is
-// nil when nothing stays. Each store call of begin, store and discard runs under
-// storeCallDeadline. unsettled names, for a form that ends without waiting on the call in flight,
-// what the store may be left holding and the command that clears or settles it; a second signal
-// calls it while begin, store or discard may be running, so it reads only what is safe then.
-// madeBeforeValue reports whether begin makes a secret that waits in the store for its value (GCP),
-// which the broker holds as pending for policy.PendingValueWindow, so the form's read of the value
-// ends with that window; AWS makes nothing before the value, and its read has no bound.
-type newSecret interface {
-	begin(ctx context.Context) (discardOutcome, error)
-	store(ctx context.Context, value string) error
-	discard(ctx context.Context) (discardOutcome, error)
-	unsettled() string
-	madeBeforeValue() bool
-}
-
-// secretSession is one secret form's connection: the broker and the backend (requireAccount)
+// secretSession is one secret form's connection: the broker and the store's writer (backend)
 // opened for it; src, the store those reads and writes go to, which every answer and every
 // refusal of the form names (source.go); and readsTypeTag, whether the broker's settings say it
 // reads a secret's type from the type tag (Settings.SecretTypeTag, requireTypeTag).
 type secretSession struct {
 	ctx          context.Context
 	broker       *client
-	backend      secretBackend
+	backend      secretstore.Writer
 	src          source
 	readsTypeTag bool
 	// settings are the broker's GET /v1/settings, whose judge_keys `secret show` reads.
@@ -796,41 +681,63 @@ func proofFailed(err error) bool {
 		refused.Status == http.StatusServiceUnavailable && refused.Code == "DATABASE_UNAVAILABLE"
 }
 
-// whoDecides is secret show's decides and guidance lines: who decides a request for the key, and
-// the guidance the model judge decides it on, so an agent can meet the guidance on its first
-// request. It reads the key's own tags and the broker's judge_keys (GET /v1/settings), the rules'
-// answer, which holds while the rules and the tags are unchanged:
+// whoDecides is secret show's decides line: who decides a request for the key, so an agent can
+// meet the guidance on its first request. It reads the key's own tags and the broker's judge_keys
+// (GET /v1/settings), the live policy's answer, which holds while the tags are unchanged:
 //
-//   - an administrator's key is a person's, on the broker page, whatever the rules say, since a
-//     person approves every release of one;
-//   - a key the rules give a judge entry is the model judge's, up to its seconds, against its
-//     guidance, and its person's only if the judge cannot decide;
+//   - an administrator's key or an Anthropic federation key is a person's, on the broker page,
+//     whatever its judge tag says, since a person approves every release of one
+//     (policy.Secret.PersonApprovesEveryRelease);
+//   - a key whose judge tag gives the judge seconds of it is the model judge's, up to those
+//     seconds, against its guidance, and its person's only if the judge cannot decide;
+//   - a source the broker serves only through profiles of other names (always so for a GitHub
+//     App's key) is not in judge_keys by its own name: the judge decides the profiles judge_keys
+//     names as made from it (JudgeKey.Source), on this key's tags;
+//   - a key that carries a judge tag the broker gives nothing of is a person's, and the line says
+//     so: the broker may serve no name from it, or be older than the judge tags and read none;
 //   - any other key is a person's, on the broker page.
 //
 // An agent-tier key is granted at once to a session its tags allow, so for one of those the line
-// says nobody decides, and names who decides any other session's request.
-func whoDecides(view secretView, judged map[string]JudgeKey) (decides, guidance string) {
-	guidance = "-"
+// says nobody decides, and names who decides any other session's request. The profile names are
+// text of the broker's answer, so they print through settings.words, as every such text does.
+func whoDecides(view secretView, settings Settings) string {
+	judged := settings.JudgeKeys
 	entry, hasJudge := judged[view.Name]
+	var profiles []string
+	var profileSeconds uint32
+	for name, key := range judged {
+		if key.Source == view.Name && name != view.Name {
+			profiles = append(profiles, name)
+			profileSeconds = key.Seconds
+		}
+	}
+	slices.Sort(profiles)
+	var decides string
 	switch {
 	case view.Admin == "true":
 		decides = "a person, on the broker page: an administrator's key, which the judge never decides"
+	case view.Type == policy.TypeAnthropicFederation:
+		decides = "a person, on the broker page: an Anthropic federation key, which the judge never decides"
 	case hasJudge:
 		decides = fmt.Sprintf("the model judge, up to %s, against its guidance; the key's person only if the judge cannot decide", time.Duration(entry.Seconds)*time.Second)
-		if entry.Guidance != "" {
-			guidance = entry.Guidance
-		}
+	case len(profiles) > 0:
+		decides = fmt.Sprintf("the model judge, up to %s, for the profiles made from this key (%s), against its guidance; the key's person only if the judge cannot decide", time.Duration(profileSeconds)*time.Second, settings.words(strings.Join(profiles, ", ")))
+	case view.Judge != "":
+		decides = "a person, on the broker page: the broker gives the judge nothing of this key now"
 	default:
 		decides = "a person, on the broker page"
 	}
 	if view.Tier == policy.TierAgent {
 		decides = "nobody, for a session its tags allow; otherwise " + decides
 	}
-	return decides, guidance
+	return decides
 }
 
 // Close releases the session's backend connection.
-func (s *secretSession) Close() error { return s.backend.close() }
+func (s *secretSession) Close() error { return s.backend.Close() }
+
+// id is the store's name of the secret whose name under the prefix is slug.
+func (s *secretSession) id(slug string) string { return s.settings.SecretsPrefix + slug }
 
 // storeName is the store this session reads and writes, for a line that names where an answer
 // came from: the secret forms call the store directly under the environment's cloud credential,
@@ -838,25 +745,48 @@ func (s *secretSession) Close() error { return s.backend.close() }
 func (s *secretSession) storeName() string { return s.src.storeName() }
 
 // refusedAs is err, and where err is the store's own access-denied refusal, the sign-in the form
-// called the store as (backend.identity) beside it, so a refusal of IAM's names whom IAM refused,
-// and how to choose another (backend.chooseAnother).
+// called the store as (backend.Identity) beside it, so a refusal of IAM's names whom IAM refused,
+// and how to choose another (backend.ChooseAnother).
 func (s *secretSession) refusedAs(err error) error {
-	if !s.backend.isAccessDenied(err) {
+	if !s.backend.AccessDenied(err) {
 		return err
 	}
-	return fmt.Errorf("%w; the store refused %s; %s", err, s.backend.identity(), s.backend.chooseAnother())
+	return fmt.Errorf("%w; the store refused %s; %s", err, s.backend.Identity(), s.backend.ChooseAnother())
 }
 
 // tagReadRefusal is err, the failure of a form's read of the secret name's tags, said as the
 // form must say it: a store that refused the read names the permission that read needs
-// (backend.tagReadPermission), since whoever may store a value may read that secret's tags, and
+// (backend.TagReadPermission), since whoever may store a value may read that secret's tags, and
 // a person whose grant predates that rule is refused here with nothing written. Any other
 // failure is said as it is.
 func (s *secretSession) tagReadRefusal(name string, err error) error {
-	if !s.backend.isAccessDenied(err) {
+	if !s.backend.AccessDenied(err) {
 		return fmt.Errorf("read %s's tags for its type: %w", name, err)
 	}
-	return fmt.Errorf("read %s's tags for its type, which needs %s: %w", name, s.backend.tagReadPermission(), err)
+	return fmt.Errorf("read %s's tags for its type, which needs %s: %w", name, s.backend.TagReadPermission(), err)
+}
+
+// tagValueChecker is a writer that refuses, before any write, a tag value its store would refuse
+// (AWS: 256 characters of a fixed set). A store with no such limit implements none: Secret
+// Manager's annotations take any value the tag rules allow, within one 16 KiB budget for the
+// whole map, which the longest tag this client writes (guidance, policy.MaxGuidanceRunes) stays
+// under.
+type tagValueChecker interface {
+	CheckTagValues(tags map[string]string) error
+}
+
+// checkTagValues refuses, before any write, a tag value w's store would refuse, naming the tag
+// and the store's limit; tags is every tag the write sends. A refusal is a usage error: the value
+// a flag named is what the store would refuse.
+func checkTagValues(w secretstore.Writer, tags map[string]string) error {
+	checker, ok := w.(tagValueChecker)
+	if !ok {
+		return nil
+	}
+	if err := checker.CheckTagValues(tags); err != nil {
+		return usageErr{err}
+	}
+	return nil
 }
 
 // requireTypeTag refuses a write after which the secret name holds the type secretType ("" for
@@ -882,14 +812,14 @@ func (s *secretSession) requireTypeTag(name, secretType string) error {
 
 // ownerTag is the owner tag --owner names, as checkOwnerTier answered it: shared, a person's
 // email, a group's group: form, or, for me, the email of the person the sign-in names
-// (backend.personEmail), which only --owner me asks for. A sign-in that names no person, or names
+// (backend.PersonEmail), which only --owner me asks for. A sign-in that names no person, or names
 // one by an email the broker does not accept as an owner, is refused naming --owner <email>,
 // which names the owner instead.
 func (s *secretSession) ownerTag(owner string) (string, error) {
 	if owner != ownerMe {
 		return owner, nil
 	}
-	email, err := s.backend.personEmail(s.ctx)
+	email, err := s.backend.PersonEmail(s.ctx)
 	if err == nil && !policy.ValidPersonOwner(email) {
 		err = fmt.Errorf("the sign-in's email %q is not an email the broker accepts as an owner", email)
 	}
@@ -909,12 +839,13 @@ func secretFailIn(stderr io.Writer, form string, s *secretSession, err error) in
 }
 
 // openSession reads the broker's settings from AGENT_SECRETS_URL, opens the backend its `store`
-// field names (openSecretBackend) and, on AWS, refuses a sign-in in another account
-// (backend.requireAccount), whose secrets are not the agent secrets; GCP needs no equivalent. It
+// field names (openSecretBackend) and, where the backend can tell (secretstore.AccountGuard,
+// AWS's), refuses a sign-in in another account, whose secrets are not the agent secrets; GCP needs
+// no equivalent: every call it makes names projects/<gcp_project>/... in the resource. It
 // refuses no sign-in for the kind of identity it is, a read's or a write's: the store's IAM
 // decides what it may do. Once the backend is open, and before any store call, it prints on
-// stderr the one line that names the sign-in form's calls run under (backend.identity).
-func openSession(ctx context.Context, stderr io.Writer, form string) (*secretSession, error) {
+// stderr the one line that names the sign-in form's calls run under (backend.Identity).
+func openSession(ctx context.Context, opts secretstore.WriterOptions, stderr io.Writer, form string) (*secretSession, error) {
 	base := brokerBaseURL()
 	if base.Empty() {
 		return nil, usageErr{fmt.Errorf("%s is required: it names the secrets broker whose store these forms read and write", brokerURLVar)}
@@ -927,57 +858,45 @@ func openSession(ctx context.Context, stderr io.Writer, form string) (*secretSes
 	if err != nil {
 		return nil, fmt.Errorf("read the settings of %s: %w", brokerSource(base), err)
 	}
-	backend, err := openSecretBackend(ctx, settings)
+	backend, err := openSecretBackend(ctx, opts, base, settings)
 	if err != nil {
 		return nil, err
 	}
 	s := &secretSession{ctx: ctx, broker: broker, backend: backend, src: brokerSource(base).withSettings(settings), readsTypeTag: settings.SecretTypeTag, settings: settings}
-	if err := backend.requireAccount(ctx); err != nil {
-		s.Close()
-		return nil, err
+	if guard, ok := backend.(secretstore.AccountGuard); ok {
+		if err := guard.RequireAccount(ctx); err != nil {
+			s.Close()
+			return nil, err
+		}
 	}
-	fmt.Fprintf(stderr, "agent-secrets %s: using %s\n", form, backend.identity())
+	fmt.Fprintf(stderr, "agent-secrets %s: using %s\n", form, backend.Identity())
 	return s, nil
 }
 
-// openSecretBackend builds the backend settings.Store names: AWS Secrets Manager, pinned to the
-// key ARN's own account and region (checkSettingsKeyARN), for "" or secrets.StoreAWS - a
-// broker that predates `store` names neither - or GCP Secret Manager, pinned to the project
-// secrets_prefix and kms_key_name's own shape agree on (checkSettingsKMSKeyName), for
-// secrets.StoreGCP. The store credential comes from the environment, not a flag. Any other store
-// is refused before any cloud call.
-func openSecretBackend(ctx context.Context, settings Settings) (secretBackend, error) {
-	switch settings.Store {
-	case "", secrets.StoreAWS:
-		if err := checkSettingsKeyARN(settings); err != nil {
-			return nil, err
-		}
-		sm, st, sources, err := awsClients(ctx, settings.AWSRegion)
-		if err != nil {
-			return nil, err
-		}
-		return &awsBackend{settings: settings, sm: awsStore{sm}, st: st, source: awsSourceOf(sources)}, nil
-	case secrets.StoreGCP:
-		if err := checkSettingsKMSKeyName(settings); err != nil {
-			return nil, err
-		}
-		return newGCPBackend(ctx, settings)
-	default:
+// openSecretBackend opens the writer of the store settings.Store names, from the store registry
+// (backends.Lookup), AWS Secrets Manager where the settings name none (secretstore.DefaultName): a
+// broker that predates `store` names none. Each store's OpenWriter checks the settings before any
+// call of its store, and signs in from the environment, not a flag; every child it starts runs
+// through opts.Run. A store this build does not register is refused before any store is opened,
+// and so is a development store (Backend.Development, the memory store) named by a broker not on
+// this machine: such a store is a local stack's, and its settings would have this command write a
+// file a remote broker chose.
+func openSecretBackend(ctx context.Context, opts secretstore.WriterOptions, base cipheraddr.Address, settings Settings) (secretstore.Writer, error) {
+	backend, err := backends.Lookup(cmp.Or(settings.Store, secretstore.DefaultName))
+	if err != nil {
 		return nil, fmt.Errorf("the broker's settings name an unknown secret store %s", settings.words(strconv.Quote(settings.Store)))
 	}
+	if backend.Development() && !loopbackBroker(base) {
+		return nil, fmt.Errorf("the broker's settings name the %s store, a local stack's development store, and the broker %s is not on this machine (its host is not loopback), so no secret form writes it", backend.Kind(), base)
+	}
+	return backend.OpenWriter(ctx, settings.store(), opts)
 }
 
-// displayName is the NAME a session asks for the secret named id, or id itself when its name
-// under the prefix maps to none (the broker refuses such a secret as name-malformed). Both
-// backends share it (awsBackend.displayName, gcpBackend.displayName): their store-side name
-// differs, but it maps back to NAME the same way, from settings.SecretsPrefix alone.
-func displayName(prefix, id string) string {
-	slug := strings.TrimPrefix(id, prefix)
-	name := policy.SlugToName(slug)
-	if back, err := policy.NameToSlug(name); err != nil || back != slug {
-		return id
-	}
-	return name
+// loopbackBroker reports whether base's host is loopback (isLoopbackHost); an address it cannot
+// parse is not.
+func loopbackBroker(base cipheraddr.Address) bool {
+	u, err := url.Parse(base.Raw())
+	return err == nil && isLoopbackHost(u.Hostname())
 }
 
 // rereadAfter asks the broker to reread name after a form's write that leaves no type to check,
@@ -1017,7 +936,7 @@ func rereadValue(s *secretSession, stdout, stderr io.Writer, form, name, secretT
 	}
 	fmt.Fprintf(stderr, "agent-secrets %s: the value of %s in %s stands, but %s serves %s as %s, not %s%s. Run `%s` to write the type again and ask it to reread %s, until that exits 0\n",
 		form, name, s.storeName(), s.src.brokerAt(), name, servedTypeName(s, r.Type), typeName(secretType), releases,
-		pipeCommand(s.backend.signInPrefix(), "secret", "retag", name, "--type", retag), name)
+		shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", retag), name)
 	return 1
 }
 
@@ -1068,9 +987,9 @@ func reread(s *secretSession, stdout, stderr io.Writer, form, name, secretType s
 // broker that reads it, releasing what it stores as it is.
 func typeTagHolds(s *secretSession, stderr io.Writer, form, name, secretType string) bool {
 	slug, err := policy.NameToSlug(name)
-	var held heldTags
+	var held secretstore.HeldTags
 	if err == nil {
-		held, err = s.backend.currentTags(s.ctx, slug)
+		held, err = s.backend.CurrentTags(s.ctx, s.id(slug))
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets %s: the write to %s stands, but reading %s's type tag back failed, so whether the store kept the type %s is unknown: %v\n",
@@ -1079,7 +998,7 @@ func typeTagHolds(s *secretSession, stderr io.Writer, form, name, secretType str
 	}
 	// The type the store holds is the type tag, else the old kind tag a secret from before it may
 	// still carry, as the broker reads it (policy.TypeFromTags).
-	found := policy.TypeFromTags(held.tags)
+	found := policy.TypeFromTags(held.Tags)
 	if found == secretType {
 		return true
 	}
@@ -1087,7 +1006,7 @@ func typeTagHolds(s *secretSession, stderr io.Writer, form, name, secretType str
 		found = tagNone
 	}
 	fmt.Fprintf(stderr, "agent-secrets %s: the write to %s stands, but %s's type tag there is %s, not %s. Run `%s` to write the type again, until that exits 0\n",
-		form, s.storeName(), name, found, secretType, pipeCommand(s.backend.signInPrefix(), "secret", "retag", name, "--type", secretType))
+		form, s.storeName(), name, found, secretType, shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", secretType))
 	return false
 }
 
@@ -1101,7 +1020,7 @@ func sayUnchecked(s *secretSession, stderr io.Writer, form, name, secretType str
 	if secretType != "" {
 		fmt.Fprintf(stderr, "agent-secrets %s: %s carries the type tag %s in %s, but whether %s serves it as %s was not checked (%v), so this exit 0 says only that the store holds the tag. Store no key or login in %s until `%s`, run where this command has a broker identity (`%s`), prints `broker: serving %s from … (type %s)`\n",
 			form, name, secretType, s.storeName(), s.src.brokerAt(), secretType, unsigned, name,
-			pipeCommand(s.backend.signInPrefix(), "secret", "retag", name, "--type", secretType), cipherclient.SignInCommand, name, secretType)
+			shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", secretType), cipherclient.SignInCommand, name, secretType)
 		return
 	}
 	route := s.broker.baseURL.Call(s.broker.route("/v1/secrets/" + name + "/reread"))
@@ -1128,7 +1047,7 @@ func printReread(s *secretSession, stdout io.Writer, name string, r Reread, dele
 }
 
 // rereadOpen asks the broker to reread name after a write whose answer left open whether it
-// landed (writeUnknown), as every reread is asked (askReread), and prints the broker's answer
+// landed (secretstore.Unknown), as every reread is asked (askReread), and prints the broker's answer
 // without judging it, since either outcome is possible. When the broker cannot be asked, it says
 // so and names the reread to ask for once the store holds what the person wants, and nothing of
 // when the broker would serve a change on its own: that depends on the write, which may not have
@@ -1160,7 +1079,7 @@ func rereadCommand(name string) string {
 // secretShowCommand is the `secret show` that reads name's tags and versions under the sign-in
 // this session used: the command every line names that sends a person to read what a write left.
 func secretShowCommand(s *secretSession, name string) string {
-	return pipeCommand(s.backend.signInPrefix(), "secret", "show", name)
+	return shellword.Command(s.backend.RerunPrefix(), "secret", "show", name)
 }
 
 // secretView is what list and show print of one secret: never its value.
@@ -1178,9 +1097,9 @@ type secretView struct {
 	Type       string `json:"type"`
 	// GitHubOwners is a github-app secret's github-owners tag, the accounts the broker mints for.
 	GitHubOwners string `json:"github_owners"`
-	// Requesters is the requesters tag without the project tags' rollback guard
-	// (policy.SplitRequestersGuard): the people and services that may ask for the secret at all,
-	// or "" where any session its owner and tier allow may.
+	// Requesters is the requesters tag without either rollback guard (policy.SplitGuards): the people
+	// and services that may ask for the secret at all, or "" where any session its owner and tier
+	// allow may.
 	Requesters string `json:"requesters"`
 	// Scopes is a google-service-account secret's scopes tag: the OAuth scope names the token it
 	// mints carries, each the part of a Google scope after https://www.googleapis.com/auth/, or
@@ -1193,6 +1112,23 @@ type secretView struct {
 	// the broker refuses the secret for (policy.ReasonAdminMalformed), instead of hiding it as
 	// not-admin.
 	Admin string `json:"admin"`
+	// Judge and Guidance are the judge and guidance tags as the store holds them, "" for a
+	// secret carrying none (policy.TagJudge, policy.TagGuidance). Who decides a request for the
+	// key is secret show's own line, which reads the broker's answer beside them (whoDecides).
+	Judge    string `json:"judge"`
+	Guidance string `json:"guidance"`
+	// Proxy and ProxyNarrowed are the proxy and proxy-narrowed tags as the store holds them, ""
+	// for a secret carrying none (policy.TagProxy, policy.TagProxyNarrowed): the kind of the
+	// broker's profiles file the secret is served behind, and "true" for a secret served through
+	// exactly one profile whose allow narrows that kind's.
+	Proxy         string `json:"proxy"`
+	ProxyNarrowed string `json:"proxy_narrowed"`
+	// KindsRollbackGuard is whether the requesters tag holds the kinds' rollback guard
+	// (policy.KindsRollbackGuard), which `secret create` and `retag` write beside a proxy or a
+	// proxy-narrowed tag so that a broker from before the kinds refuses the secret. A row whose
+	// proxy or proxy_narrowed is not "" and whose kinds_rollback_guard is false is a tag written
+	// without this CLI, which such a broker would release as its value.
+	KindsRollbackGuard bool `json:"kinds_rollback_guard"`
 	// Project is the dispatch-project tag as the store holds it, the key of the Dispatch project
 	// the secret belongs to, and nil for a secret carrying none, which --json writes as null
 	// (policy.TagProject). It is a pointer so a census of the store's tagged secrets counts the
@@ -1225,9 +1161,12 @@ type secretView struct {
 	// GCP, the expire_time it set, the future moment GCP deletes it for good (GCP has no separate
 	// scheduling moment to report, so this is not "when its deletion was scheduled" there).
 	Deleted *time.Time `json:"deleted,omitempty"`
-	// EarliestPurge is the earliest Secrets Manager can purge it, set while it is scheduled for
-	// deletion (earliestPurge): restorable at least until then, perhaps longer.
+	// EarliestPurge is the earliest the store can purge it, set while it is scheduled for deletion
+	// (secretstore.Listing.EarliestPurge): restorable at least until then, perhaps longer.
+	// PurgeWindow is the store's own words for what EarliestPurge adds to Deleted
+	// (secretstore.Listing.PurgeWindow), which the lines print and the JSON does not hold.
 	EarliestPurge *time.Time `json:"earliest_purge,omitempty"`
+	PurgeWindow   string     `json:"-"`
 	// Versions maps each version id to its AWS staging labels, or each GCP version number to its
 	// one-element state (ENABLED, DISABLED, DESTROYED). Only show answers it.
 	Versions map[string][]string `json:"versions,omitempty"`
@@ -1238,7 +1177,9 @@ func (v secretView) withTags(tags map[string]string) secretView {
 	v.Owner, v.Tier = tags[policy.TagOwner], tags[policy.TagTier]
 	v.Type, v.GitHubOwners, v.MaxGrant, v.DefaultGrant = policy.TypeFromTags(tags), tags[policy.TagGitHubOwners], tags[policy.TagMaxGrant], tags[policy.TagDefaultGrant]
 	v.Scopes, v.Admin = tags[policy.TagScopes], tags[policy.TagAdmin]
-	v.Requesters, v.RollbackGuard = policy.SplitRequestersGuard(tags[policy.TagRequesters])
+	v.Judge, v.Guidance = tags[policy.TagJudge], tags[policy.TagGuidance]
+	v.Proxy, v.ProxyNarrowed = tags[policy.TagProxy], tags[policy.TagProxyNarrowed]
+	v.Requesters, v.RollbackGuard, v.KindsRollbackGuard = policy.SplitGuards(tags[policy.TagRequesters])
 	if project, tagged := tags[policy.TagProject]; tagged {
 		v.Project = &project
 	}
@@ -1246,6 +1187,25 @@ func (v secretView) withTags(tags map[string]string) secretView {
 		v.ProjectChannels = &channels
 	}
 	return v
+}
+
+// viewOf is what list and show print of l, a listing of a secret under prefix: each time only
+// where the store answered one, and the versions as listed, which only show asks for.
+func viewOf(l secretstore.Listing, prefix string) secretView {
+	return secretView{
+		Name: policy.DisplayName(prefix, l.ID), SecretName: l.ID, HasValue: l.HasCurrentValue,
+		Created: timeOrNil(l.Created), LastChanged: timeOrNil(l.LastChanged),
+		Deleted: timeOrNil(l.Deleted), EarliestPurge: timeOrNil(l.EarliestPurge), PurgeWindow: l.PurgeWindow,
+		Versions: l.Versions,
+	}.withTags(l.Tags)
+}
+
+// timeOrNil is t, or nil for the zero time a store answers where it holds no such time.
+func timeOrNil(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 // writeIndentedJSON writes v as indented JSON.
@@ -1259,7 +1219,7 @@ func writeIndentedJSON(w io.Writer, v any) error {
 // list
 // ---------------------------------------------------------------------------
 
-func cmdSecretList(args []string, stdout, stderr io.Writer) int {
+func cmdSecretList(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret list"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1270,14 +1230,23 @@ func cmdSecretList(args []string, stdout, stderr io.Writer) int {
 	if len(positional) > 0 {
 		return secretFail(stderr, form, usageErr{errors.New(unexpectedArgument)})
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), opts, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
 	defer s.Close()
-	views, err := s.backend.list(s.ctx)
+	listings, err := s.backend.List(s.ctx, s.settings.SecretsPrefix, secretstore.ReadOptions{IncludeDeleted: true})
 	if err != nil {
-		return secretFailIn(stderr, form, s, err)
+		// A read of one listed secret names that secret; any other failure is the list's own.
+		var one secretstore.SecretFailure
+		if errors.As(err, &one) {
+			return secretFailIn(stderr, form, s, fmt.Errorf("read %s: %w", one.ID, one.Err))
+		}
+		return secretFailIn(stderr, form, s, fmt.Errorf("list the agent secrets: %w", err))
+	}
+	views := make([]secretView, 0, len(listings))
+	for _, l := range listings {
+		views = append(views, viewOf(l, s.settings.SecretsPrefix))
 	}
 	// sort.Slice's less answers a bool: an int-returning comparator would be read by broker-refgen
 	// as an exit code, which every int-returning function in this package is.
@@ -1307,11 +1276,11 @@ func cmdSecretList(args []string, stdout, stderr io.Writer) int {
 	// secret for a script. The source names the one store every row was read from, since a
 	// machine can hold another secrets CLI listing other secrets under the same names.
 	fmt.Fprintf(stderr, "Every row is a secret in %s.\n", s.storeName())
-	// The legend names Secrets Manager's own recovery window, so it is printed only for a row
-	// that has one (EarliestPurge, AWS-only: GCP's expire_time is the exact purge moment, with
-	// no separate recovery window to explain).
-	if slices.ContainsFunc(views, func(v secretView) bool { return v.EarliestPurge != nil }) {
-		fmt.Fprintf(stderr, "EARLIEST_PURGE is the deletion plus Secrets Manager's %d-day minimum recovery window: restore works at least until then; the window the delete chose may be longer.\n", minRecoveryWindowDays)
+	// The legend names the store's own recovery window, so it is printed only for a row that has
+	// one (EarliestPurge, which a store sets beside the words for its window: AWS alone today, since
+	// GCP's expire_time is the exact purge moment, with no separate recovery window to explain).
+	if i := slices.IndexFunc(views, func(v secretView) bool { return v.EarliestPurge != nil }); i >= 0 {
+		fmt.Fprintf(stderr, "EARLIEST_PURGE is the deletion plus %s: restore works at least until then; the window the delete chose may be longer.\n", views[i].PurgeWindow)
 	}
 	return 0
 }
@@ -1320,7 +1289,7 @@ func cmdSecretList(args []string, stdout, stderr io.Writer) int {
 // show
 // ---------------------------------------------------------------------------
 
-func cmdSecretShow(args []string, stdout, stderr io.Writer) int {
+func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret show"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1332,15 +1301,16 @@ func cmdSecretShow(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), opts, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
 	defer s.Close()
-	view, err := s.backend.show(s.ctx, slug)
+	listing, err := s.backend.Describe(s.ctx, s.id(slug), secretstore.ReadOptions{IncludeDeleted: true, Versions: true})
 	if err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
+	view := viewOf(listing, s.settings.SecretsPrefix)
 	view.Store = s.storeName()
 
 	if *asJSON {
@@ -1349,18 +1319,21 @@ func cmdSecretShow(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	rollbackGuard := "-"
+	rollbackGuard, kindsGuard := "-", "-"
 	if view.RollbackGuard {
 		rollbackGuard = "yes"
 	}
+	if view.KindsRollbackGuard {
+		kindsGuard = "yes"
+	}
 	fmt.Fprintf(stdout, "name: %s\nstore: %s\nsecret_name: %s\nowner: %s\ntier: %s\ntype: %s\ngithub_owners: %s\nrequesters: %s\nscopes: %s\nadmin: %s\nproject: %s\nproject_channels: %s\nrollback_guard: %s\nmax_grant: %s\ndefault_grant: %s\ncreated: %s\nlast_changed: %s\n",
 		view.Name, view.Store, view.SecretName, orDash(view.Owner), orDash(view.Tier), orDash(view.Type), orDash(view.GitHubOwners), orDash(view.Requesters), orDash(view.Scopes), orDash(view.Admin), orDashPtr(view.Project), orDashPtr(view.ProjectChannels), rollbackGuard, orDash(view.MaxGrant), orDash(view.DefaultGrant), formatTime(view.Created), formatTime(view.LastChanged))
-	decides, guidance := whoDecides(view, s.settings.JudgeKeys)
-	fmt.Fprintf(stdout, "decides: %s\nguidance: %s\n", decides, s.settings.words(guidance))
+	fmt.Fprintf(stdout, "judge: %s\nguidance: %s\ndecides: %s\n", orDash(view.Judge), orDash(view.Guidance), whoDecides(view, s.settings))
+	fmt.Fprintf(stdout, "proxy: %s\nproxy_narrowed: %s\nkinds_rollback_guard: %s\n", orDash(view.Proxy), orDash(view.ProxyNarrowed), kindsGuard)
 	switch {
 	case view.EarliestPurge != nil:
-		fmt.Fprintf(stdout, "deleted: %s\nearliest_purge: %s (the deletion plus Secrets Manager's %d-day minimum recovery window: restorable at least until then; the window the delete chose may be longer)\n",
-			formatTime(view.Deleted), formatTime(view.EarliestPurge), minRecoveryWindowDays)
+		fmt.Fprintf(stdout, "deleted: %s\nearliest_purge: %s (the deletion plus %s: restorable at least until then; the window the delete chose may be longer)\n",
+			formatTime(view.Deleted), formatTime(view.EarliestPurge), view.PurgeWindow)
 	case view.Deleted != nil:
 		fmt.Fprintf(stdout, "deleted: %s\n", formatTime(view.Deleted))
 	}
@@ -1382,21 +1355,28 @@ func cmdSecretShow(args []string, stdout, stderr io.Writer) int {
 // create
 // ---------------------------------------------------------------------------
 
-func cmdSecretCreate(args []string, stdout, stderr io.Writer) int {
+func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret create"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
 	owner := flags.String("owner", "", "me (the email of the person your AWS or Google sign-in names), shared, a person's email, or group: and a Google group's lowercase email")
 	tier := flags.String("tier", "", "agent (its owner's agents use it without asking) or human (a person approves each use)")
-	secretType := flags.String("type", "", strings.Join(policy.Types, ", ")+" or none (the default)")
-	githubOwners := flags.String("github-owners", "", `the GitHub accounts a github-app secret mints for, or a github-installations secret hands stored tokens over for, separated by spaces ("<login> <login>")`)
-	requesters := flags.String("requesters", "", `the people (each by their lowercase sign-in email), Google groups (each as group: and its lowercase email) and registered services that may ask for this secret at all, separated by spaces ("<email> group:<email> <service>"); an admin secret, a google-service-account one and an anthropic-federation one each need a --max-grant of an hour or less, and a secret that only lists who may ask keeps its own cap, or none`)
-	scopes := flags.String("scopes", "", `the OAuth scopes the token a google-service-account secret mints carries, each the part of a Google scope after https://www.googleapis.com/auth/, separated by spaces ("cloud-platform bigquery"); read on that type alone, and a secret without it mints cloud-platform`)
-	admin := flags.String("admin", "", "true marks a secret whose grant is an administrator's: such a secret is human tier, so a person approves each release, names its requesters, and bounds its grants to an hour with --max-grant")
-	project := flags.String("project", "", "the key of the Dispatch project the secret belongs to (PRIV): a private project's secret goes only to a session that names the project in AGENT_SECRETS_PROJECTS, and only a broker that can ask Dispatch serves it. Unset, the secret belongs to no project")
-	projectChannels := flags.String("project-channels", "", "slack: the secret is a Slack bot token, which a session or pod whose credential names a private Dispatch project spends only through the airlock, on a Slack post to a channel that project's owner named. Unset, no project's owner limits it")
-	maxGrant := flags.String("max-grant", "", "the longest grant duration this secret allows")
-	defaultGrant := flags.String("default-grant", "", "session: a request with no --ttl lasts until its session ends, not 12 hours")
+	// f is every tag flag's value, each registered straight into its field, so the tags the create
+	// writes and the command line it prints read the flags themselves (tagFlagTable).
+	var f tagFlags
+	flags.StringVar(&f.Type, "type", "", strings.Join(policy.Types, ", ")+" or none (the default)")
+	flags.StringVar(&f.GitHubOwners, "github-owners", "", `the GitHub accounts a github-app secret mints for, or a github-installations secret hands stored tokens over for, separated by spaces ("<login> <login>")`)
+	flags.StringVar(&f.Requesters, "requesters", "", `the people (each by their lowercase sign-in email), Google groups (each as group: and its lowercase email) and registered services that may ask for this secret at all, separated by spaces ("<email> group:<email> <service>"); an admin secret, a google-service-account one and an anthropic-federation one each need a --max-grant of an hour or less, and a secret that only lists who may ask keeps its own cap, or none`)
+	flags.StringVar(&f.Scopes, "scopes", "", `the OAuth scopes the token a google-service-account secret mints carries, each the part of a Google scope after https://www.googleapis.com/auth/, separated by spaces ("cloud-platform bigquery"); read on that type alone, and a secret without it mints cloud-platform`)
+	flags.StringVar(&f.Admin, "admin", "", "true marks a secret whose grant is an administrator's: such a secret is human tier, so a person approves each release, names its requesters, and bounds its grants to an hour with --max-grant")
+	flags.StringVar(&f.Project, "project", "", "the key of the Dispatch project the secret belongs to (PRIV): a private project's secret goes only to a session that names the project in AGENT_SECRETS_PROJECTS, and only a broker that can ask Dispatch serves it. Unset, the secret belongs to no project")
+	flags.StringVar(&f.ProjectChannels, "project-channels", "", "slack: the secret is a Slack bot token, which a session or pod whose credential names a private Dispatch project spends only through the airlock, on a Slack post to a channel that project's owner named. Unset, no project's owner limits it")
+	flags.StringVar(&f.MaxGrant, "max-grant", "", "the longest grant duration this secret allows")
+	flags.StringVar(&f.DefaultGrant, "default-grant", "", "session: a request with no --ttl lasts until its session ends, not 12 hours")
+	flags.StringVar(&f.Judge, "judge", "", "whole seconds from 1 to 900: the model judge decides a request for this secret, granting at most that long, against its --guidance. Unset, a person decides it")
+	flags.StringVar(&f.Guidance, "guidance", "", "the instruction the model judge follows when it decides a request for this secret: when to grant it, in at most 2000 characters; on AWS Secrets Manager at most 256, of letters, digits, spaces and _ . : / = + - @")
+	flags.StringVar(&f.Proxy, "proxy", "", "the kind of the broker's profiles file this secret is served behind, one lowercase word such as github or anthropic: a session gets a placeholder and the broker's proxy puts the credential into the calls the kind allows. Unset, the secret is released as its value")
+	flags.StringVar(&f.ProxyNarrowed, "proxy-narrowed", "", "true: the secret is served only through its one profile, whose allow narrows its kind's")
 	if err := flags.Parse(flagArgs); err != nil {
 		return exitUsage(err)
 	}
@@ -1408,50 +1388,52 @@ func cmdSecretCreate(args []string, stdout, stderr io.Writer) int {
 		*owner, err = checkOwnerTier(*owner, *tier)
 	}
 	if err == nil {
-		err = checkType(*secretType)
+		err = checkType(f.Type)
 	}
 	if err == nil {
-		*githubOwners, err = checkGitHubOwners(*githubOwners, false)
+		f.GitHubOwners, err = checkGitHubOwners(f.GitHubOwners, false)
 	}
 	if err == nil {
-		err = checkGitHubOwnersFor(*secretType, *githubOwners, *githubOwners != "")
+		err = checkGitHubOwnersFor(f.Type, f.GitHubOwners, f.GitHubOwners != "")
 	}
 	if err == nil {
-		*requesters, err = checkRequesters(*requesters, false)
+		f.Requesters, err = checkRequesters(f.Requesters, false)
 	}
 	if err == nil {
-		*scopes, err = checkScopes(*scopes, false)
+		f.Scopes, err = checkScopes(f.Scopes, false)
 	}
 	if err == nil {
-		err = checkAdmin(*admin, false)
+		err = checkAdmin(f.Admin, false)
 	}
 	if err == nil {
-		err = checkProject(*project, false)
+		err = checkProject(f.Project, false)
 	}
 	if err == nil {
-		err = checkProjectChannels(*projectChannels, false)
+		err = checkProjectChannels(f.ProjectChannels, false)
 	}
 	if err == nil {
-		err = checkMaxGrant(*maxGrant, false)
+		err = checkMaxGrant(f.MaxGrant, false)
 	}
 	if err == nil {
-		err = checkDefaultGrant(*defaultGrant, false)
+		err = checkDefaultGrant(f.DefaultGrant, false)
+	}
+	if err == nil {
+		err = checkJudge(f.Judge, false)
+	}
+	if err == nil {
+		err = checkGuidance(f.Guidance, false)
+	}
+	if err == nil {
+		err = checkProxy(f.Proxy, false)
+	}
+	if err == nil {
+		err = checkProxyNarrowed(f.ProxyNarrowed, false)
 	}
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
-	tags := optionalTags(tagFlags{
-		Type:            *secretType,
-		GitHubOwners:    *githubOwners,
-		Requesters:      *requesters,
-		Scopes:          *scopes,
-		Admin:           *admin,
-		Project:         *project,
-		ProjectChannels: *projectChannels,
-		MaxGrant:        *maxGrant,
-		DefaultGrant:    *defaultGrant,
-	})
-	s, err := openSession(context.Background(), stderr, form)
+	tags := optionalTags(f)
+	s, err := openSession(context.Background(), opts, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
@@ -1464,8 +1446,8 @@ func cmdSecretCreate(args []string, stdout, stderr io.Writer) int {
 		return secretFailIn(stderr, form, s, err)
 	}
 	tags[policy.TagOwner], tags[policy.TagTier] = ownerValue, *tier
-	// A project tag brings the rollback guard into the requesters tag, after the list named, as
-	// a type brings its own guard (optionalTags).
+	// A project tag and a proxy tag each bring their rollback guard into the requesters tag,
+	// after the list named, as a type brings its own guard (optionalTags).
 	guardRequesters(tags)
 	// The cross-tag rules weigh the owner tag, which me resolves to only once the sign-in is
 	// read, so they are checked here rather than beside the flags — still before the value is
@@ -1474,41 +1456,19 @@ func cmdSecretCreate(args []string, stdout, stderr io.Writer) int {
 	if err := checkTagsFor(tags); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	command := []string{"secret", "create", name, "--owner", *owner, "--tier", *tier}
-	if *secretType != "" {
-		command = append(command, "--type", *secretType)
+	// The store's own limit on a tag value, which on AWS is shorter and narrower than the tag
+	// rules' (checkTagValues), checked over every tag the create sends.
+	if err := checkTagValues(s.backend, tags); err != nil {
+		return secretFailIn(stderr, form, s, err)
 	}
-	if *githubOwners != "" {
-		command = append(command, "--github-owners", *githubOwners)
-	}
-	if *requesters != "" {
-		command = append(command, "--requesters", *requesters)
-	}
-	if *scopes != "" {
-		command = append(command, "--scopes", *scopes)
-	}
-	if *admin != "" {
-		command = append(command, "--admin", *admin)
-	}
-	if *project != "" {
-		command = append(command, "--project", *project)
-	}
-	if *projectChannels != "" {
-		command = append(command, "--project-channels", *projectChannels)
-	}
-	if *maxGrant != "" {
-		command = append(command, "--max-grant", *maxGrant)
-	}
-	if *defaultGrant != "" {
-		command = append(command, "--default-grant", *defaultGrant)
-	}
+	command := createCommand(name, *owner, *tier, f)
 	// Install cleanup before the first store call: a signal can arrive after the store has
 	// created the empty secret but before its answer reaches the form.
-	pending := &pendingCreate{s: s, form: form, name: name, secretType: policy.TypeFromTags(tags), owner: ownerValue, tier: *tier, stdout: stdout, stderr: stderr, created: s.backend.prepareCreate(slug, tags)}
+	pending := &pendingCreate{s: s, form: form, name: name, secretType: policy.TypeFromTags(tags), owner: ownerValue, tier: *tier, stdout: stdout, stderr: stderr, created: s.backend.PrepareCreate(s.id(slug), tags)}
 	return runCreate(pending, func(deadline time.Time) (string, error) {
-		value, err := readSecretValue(name, pipeCommand(s.backend.signInPrefix(), command...), deadline, stderr)
-		if err == nil && policy.ValidType(*secretType) {
-			err = checkValueFor(*secretType, value)
+		value, err := readSecretValue(name, shellword.Command(s.backend.RerunPrefix(), command...), deadline, stderr)
+		if err == nil && policy.ValidType(f.Type) {
+			err = checkValueFor(f.Type, value)
 		}
 		return value, err
 	})
@@ -1518,7 +1478,7 @@ func cmdSecretCreate(args []string, stdout, stderr io.Writer) int {
 // set
 // ---------------------------------------------------------------------------
 
-func cmdSecretSet(args []string, stdout, stderr io.Writer) int {
+func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret set"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1529,7 +1489,7 @@ func cmdSecretSet(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), opts, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
@@ -1540,25 +1500,25 @@ func cmdSecretSet(args []string, stdout, stderr io.Writer) int {
 	// the broker does not say it reads the type tag (requireTypeTag). Whoever stores a value may
 	// therefore read that secret's tags, and a store that refuses the read says which permission
 	// it needs (tagReadRefusal).
-	held, err := s.backend.currentTags(s.ctx, slug)
+	held, err := s.backend.CurrentTags(s.ctx, s.id(slug))
 	if err != nil {
 		return secretFailIn(stderr, form, s, s.tagReadRefusal(name, err))
 	}
-	secretType := policy.TypeFromTags(held.tags)
+	secretType := policy.TypeFromTags(held.Tags)
 	if secretType != "" && !policy.ValidType(secretType) {
 		return secretFailIn(stderr, form, s, usageErr{fmt.Errorf("%s's type tag %q names no type the broker mints, and it refuses the secret as %s: retag it --type %s or %s before setting its value", name, secretType, policy.ReasonTypeUnknown, strings.Join(policy.Types, ", "), tagNone)})
 	}
 	if err := s.requireTypeTag(name, secretType); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	value, err := readSecretValue(name, pipeCommand(s.backend.signInPrefix(), "secret", "set", name), time.Time{}, stderr)
+	value, err := readSecretValue(name, shellword.Command(s.backend.RerunPrefix(), "secret", "set", name), time.Time{}, stderr)
 	if err == nil && secretType != "" {
 		err = checkValueFor(secretType, value)
 	}
 	if err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	if err := s.backend.set(s.ctx, slug, value); err != nil {
+	if err := s.backend.Set(s.ctx, s.id(slug), value); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
 	fmt.Fprintf(stdout, "set a new value of %s in %s\n", name, s.storeName())
@@ -1570,10 +1530,10 @@ func cmdSecretSet(args []string, stdout, stderr io.Writer) int {
 // delete, restore
 // ---------------------------------------------------------------------------
 
-// cmdSecretDelete schedules a secret's deletion with the longest recovery window (AWS) or at
-// recoveryWindowDays from now (GCP's expire_time), never forcing it, so restore can bring the
+// cmdSecretDelete schedules a secret's deletion with its store's recovery window (30 days on AWS,
+// as RecoveryWindowInDays, and on GCP, as expire_time), never forcing it, so restore can bring the
 // secret back until the window ends.
-func cmdSecretDelete(args []string, stdout, stderr io.Writer) int {
+func cmdSecretDelete(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret delete"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1584,20 +1544,20 @@ func cmdSecretDelete(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), opts, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
 	defer s.Close()
-	deletion, err := s.backend.delete(s.ctx, slug)
+	deletion, err := s.backend.Delete(s.ctx, s.id(slug))
 	if err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
 	fmt.Fprintf(stdout, "deleted %s in %s\n", name, s.storeName())
-	return rereadAfter(s, stdout, stderr, form, name, false, deletion)
+	return rereadAfter(s, stdout, stderr, form, name, false, timeOrNil(deletion))
 }
 
-func cmdSecretRestore(args []string, stdout, stderr io.Writer) int {
+func cmdSecretRestore(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret restore"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1608,12 +1568,12 @@ func cmdSecretRestore(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), opts, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
 	defer s.Close()
-	if err := s.backend.restore(s.ctx, slug); err != nil {
+	if err := s.backend.Restore(s.ctx, s.id(slug)); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
 	fmt.Fprintf(stdout, "restored %s in %s\n", name, s.storeName())

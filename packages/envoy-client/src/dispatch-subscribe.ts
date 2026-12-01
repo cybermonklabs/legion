@@ -1,6 +1,7 @@
 import { DispatchEventSchema, SubscriptionRemovedEventPayloadSchema } from "@legion/contracts";
 import { commandLine } from "./dispatch-command";
 import { documentTopicOf, issueTopic, type OwnerTopic } from "./dispatch-owner";
+import { parseFrameJSON } from "./frame-json";
 
 /**
  * The ask a result's `details.follows.ask` says the calling session now follows (it opened it,
@@ -36,7 +37,7 @@ export function followNoticeText(
   topics: readonly string[] | null
 ): string {
   const subscribe = ownerSubscribeLine(owner, topics);
-  return `Following ask ${ask} on ${owner.label}: its answer and replies reach you directly (${commandLine("dispatch_follow", { ask, action: "unfollow" })} to stop).${subscribe === null ? "" : ` ${subscribe}.`}`;
+  return `Following ask ${ask} on ${owner.label}: its answer and replies reach you directly (${commandLine("dispatch_unfollow", { ask })} to stop following it).${subscribe === null ? "" : ` ${subscribe}.`}`;
 }
 
 /**
@@ -95,7 +96,7 @@ export function subscriptionRemovedTopics(
 
   let event: unknown;
   try {
-    event = JSON.parse(payload);
+    event = parseFrameJSON(payload);
   } catch {
     return undefined;
   }

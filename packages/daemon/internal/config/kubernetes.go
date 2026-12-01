@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
 // Kubernetes is the settled `runtime.kubernetes` block: where the Sandbox runtime runs its pods and
@@ -111,9 +113,15 @@ type Kubernetes struct {
 	TestPostgres bool
 	// IdleRelease is `runtime.kubernetes.idle_release`, settled: how long an issue pod with no
 	// turn in progress and no turn due is kept before the daemon releases it, and how long after
-	// a release the backstop wakes each phase worker of the pod whose phase is open. Both
-	// defaults apply when the file sets no block, so release is on for every Kubernetes
-	// deployment; `idle_minutes: 0` turns it off.
+	// a release the backstop wakes the phase worker of the pod whose phase is open and that gets
+	// a backstop by the backstop's rule: it owes that phase, or it is of one of the two kinds
+	// dispatch://INFRA-2746 R1 excepts (internal/daemon's getsBackstop). For an issue the daemon
+	// records as waiting on another issue (record.Issue.ReleasedForWaitAt), the backstop wakes
+	// the pod only workflow.WaitSilenceBound, 24 hours, after it was armed
+	// (pod_wake_backstops.armed_at; workflow's backstopWaits, internal/daemon's
+	// fireDueBackstops), in place of `backstop_minutes`, until the issue takes an admission slot
+	// again. Both defaults apply when the file sets no block, so release is on for every
+	// Kubernetes deployment; `idle_minutes: 0` turns it off.
 	IdleRelease IdleReleaseConfig
 	// MemoryGuard is `runtime.kubernetes.memory_guard`, settled: what the memory guard in each
 	// issue pod's launcher process, and in the launcher of the project controller's pod, runs by.
@@ -142,6 +150,17 @@ type RepositoryCacheConfig struct {
 	RefreshMinutes int
 	RetainHours    int
 	Resources      Reservation
+	// Bucket is `bucket`: the Cloud Storage bucket each cache keeps the packs it serves in, which
+	// an issue pod's provision downloads through the short-lived signed addresses its cache gives it.
+	// ServiceAccount is `service_account`: the Kubernetes ServiceAccount the cache pods alone run
+	// as, the one the bucket's grant goes to. The two are set together or not at all, and "" for
+	// both, the default, is off: each cache pod then runs as runtime.kubernetes.pod.service_account,
+	// as every issue pod does, and the controller's pod too where controller_service_account is
+	// unset, and serves /tar alone. ServiceAccount is never the account every issue pod runs as nor
+	// the controller's own (readCacheBucket), so no issue pod and no controller pod holds the
+	// bucket's grant.
+	Bucket         string
+	ServiceAccount string
 }
 
 // defaultRepositoryCache is the cache when the file sets none of it: a 20Gi volume, enough for one
@@ -159,12 +178,19 @@ var defaultRepositoryCache = RepositoryCacheConfig{
 func DefaultRepositoryCache() RepositoryCacheConfig { return defaultRepositoryCache }
 
 // IdleReleaseConfig is `runtime.kubernetes.idle_release`: the idle period an issue pod must pass
-// with no turn in progress and no turn due before the daemon saves its workspace's unpushed work,
-// suspends each live claim with the source `released` and deletes the pod, its disk and its
-// Sandbox (IdleMinutes), and how long after that release the backstop wakes each phase worker of
-// the pod whose phase is open (BackstopMinutes), standing in for a wait that raises no event of
-// its own. IdleMinutes zero turns release off, and the deployment's pods then live from an
-// issue's first role start to its close.
+// with no turn in progress and no turn due before the daemon suspends each live claim with the
+// source `released` and deletes the pod, its disk and its Sandbox (IdleMinutes), and how long
+// after that release the backstop wakes (BackstopMinutes) the phase worker of the pod whose phase
+// is open and that gets a backstop by the backstop's rule: it owes that phase, or it is of one of
+// the two kinds dispatch://INFRA-2746 R1 excepts (internal/daemon's getsBackstop). The backstop
+// stands in for a wait that raises no event of its own. For an issue the daemon records as waiting
+// on another issue (record.Issue.ReleasedForWaitAt), the backstop wakes the pod only
+// workflow.WaitSilenceBound, 24 hours, after it was armed (pod_wake_backstops.armed_at;
+// workflow's backstopWaits, internal/daemon's fireDueBackstops), in place of BackstopMinutes,
+// until the issue takes an admission slot again. A release saves nothing of the workspace: the
+// workspace check holds a pod whose workspace holds work that no branch or tag on origin holds.
+// IdleMinutes zero turns release off, and the deployment's pods then live from an issue's first
+// role start to its close.
 type IdleReleaseConfig struct {
 	IdleMinutes     int
 	BackstopMinutes int
@@ -281,7 +307,8 @@ type PluginsConfig struct {
 	PiLegion, PiEnvoy string
 }
 
-// Scheduling is where the pods may run beyond the Legion pool, which the runtime selects itself.
+// Scheduling is where the pods may run on the cluster's general nodes, which they share: the node
+// labels every pod selects, the taints it tolerates and its priority class.
 type Scheduling struct {
 	NodeSelector  map[string]string
 	Tolerations   []Toleration
@@ -354,9 +381,9 @@ func (c SandboxConfig) AnyMicroVM() bool {
 	return c.Type == SandboxMicroVM || len(c.CanaryIssues) > 0
 }
 
-// PodResources are the reservations of the two pods the daemon builds, each a whole pod's: every
-// issue pod's one container and its two init containers, workspace-fetch and workspace-init,
-// carry Issue, and the controller's pod's one container Controller.
+// PodResources are the reservations of the two pods the daemon builds, each a whole pod's: an
+// issue pod's roles container and workspace-init carry Issue, and the controller's pod's one
+// container carries Controller.
 type PodResources struct {
 	Issue, Controller Reservation
 }
@@ -396,21 +423,24 @@ func below(request, limit string) bool {
 	return requested.Cmp(limited) < 0
 }
 
-// defaultResources is the two pods' reservations when the file sets none. An issue pod gets 3 CPU
-// and 19Gi, each requested in full, over an 80Gi disk limit and a 6Gi disk request. Under gVisor
-// every process of a pod uses whatever the pod has free, so the pod's peak must fit its one
-// number: an INFRA issue pod measured at 1-minute resolution used its whole 19Gi for minutes while
-// its reviewer ran a review (2026-10-21). The disk limit bounds what the pod writes to the node's
-// disk; the request, which the scheduler fits to the node's allocatable ephemeral storage — its
-// root volume, which nobody has sized for these pods — binds scheduling to little. An operator who
-// knows the root volume raises the request so the scheduler reserves disk; GKE Autopilot admits no
-// main container requesting more than 10Gi of it and clamps each container's limit to its request,
-// so a deployment there sets both to at most 10Gi. The controller, which runs alone in its pod,
-// gets a pod of its own size. The image probe pod takes none of these: its own fixed 500m and 1Gi
+// defaultResources is the two pods' reservations when the file sets none. An issue pod gets 2 CPU
+// and 8Gi, each requested in full, over an 80Gi disk limit and a 6Gi disk request: the size
+// INFRA's issue pods have run at since dispatch://INFRA-3504's roll (read 2026-11-25), with the
+// route and the guidance that take builds and whole test suites out of the pod in place
+// (dispatch://INFRA-1115, R1 to R4). Under gVisor every process of a pod uses whatever the pod has
+// free, so the pod's peak must fit its one number: an INFRA issue pod that still ran its own
+// builds, measured at 1-minute resolution, used its whole 19Gi for minutes while its reviewer ran
+// a review (2026-10-21). The disk limit bounds what the pod writes to the node's disk; the
+// request, which the scheduler fits to the node's allocatable ephemeral storage — its root volume,
+// which nobody has sized for these pods — binds scheduling to little. An operator who knows the
+// root volume raises the request so the scheduler reserves disk; GKE Autopilot admits no main
+// container requesting more than 10Gi of it and clamps each container's limit to its request, so a
+// deployment there sets both to at most 10Gi. The controller, which runs alone in its pod, gets a
+// pod of its own size. The image probe pod takes none of these: its own fixed 500m and 1Gi
 // (internal/daemon/kubernetes.go, probeReservation), since it starts one Oh My Pi at a time and
 // runs no lane, and a probe sized as a pod could not boot on a full pool.
 var defaultResources = PodResources{
-	Issue:      Reservation{CPU: "3", CPURequest: "3", Memory: "19Gi", MemoryRequest: "19Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"},
+	Issue:      Reservation{CPU: "2", CPURequest: "2", Memory: "8Gi", MemoryRequest: "8Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"},
 	Controller: Reservation{CPU: "1", CPURequest: "1", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi"},
 }
 
@@ -423,23 +453,30 @@ func DefaultResources() PodResources {
 // PodConfig is `runtime.kubernetes.pod`, what the operator adds to every pod Legion runs, the image
 // probe's included, in the API's own types: variables and volume mounts for the agent's container,
 // the volumes they mount (each a Secret, a ConfigMap, a projection of ServiceAccount tokens,
-// Secrets, and ConfigMaps, a PersistentVolumeClaim, or an NFS export), and the ServiceAccount the pods run as. It passes through as written:
-// the loader refuses a shape no pod could carry, the Sandbox runtime a name or path of Legion's own
-// or the worker image's (sandbox.CheckPod), and the API server the rest when it creates the
-// image probe's pod, which carries it, at boot.
+// Secrets, and ConfigMaps, a PersistentVolumeClaim, or an NFS export), the ServiceAccount the pods
+// run as, and the one the daemon-launched controller's pod runs as in its place when the file names
+// one (controller_service_account, which only `controller: daemon` reads). It passes through as
+// written: the loader refuses a shape no pod could carry, the Sandbox runtime a name or path of
+// Legion's own or the worker image's (sandbox.CheckPod), and the API server the rest when it
+// creates the image probe's pod at boot, which carries all of it but controller_service_account:
+// that pod runs as service_account (sandbox's probeManifest), so the API server would first read
+// the controller's account at the controller's launch, and the loader checks that name itself
+// (readPod). Its fields are sandbox.Pod's, one for one, since the daemon converts the one into the
+// other.
 type PodConfig struct {
-	Env            map[string]string
-	Volumes        []corev1.Volume
-	VolumeMounts   []corev1.VolumeMount
-	ServiceAccount string
+	Env                      map[string]string
+	Volumes                  []corev1.Volume
+	VolumeMounts             []corev1.VolumeMount
+	ServiceAccount           string
+	ControllerServiceAccount string
 }
 
 const (
 	kubernetesKey      = "runtime.kubernetes"
 	podKey             = kubernetesKey + ".pod"
 	defaultIssueVolume = "50Gi"
-	// poolLabel is the node label that selects the Legion pool. The runtime sets it on every pod,
-	// and the cluster's admission policy requires its value.
+	// poolLabel is the node label of the retired Legion pool, which set Legion's pods apart from
+	// the cluster's general nodes. Legion's pods share those nodes, so a selector may not name it.
 	poolLabel = "legion.dev/pool"
 )
 
@@ -452,8 +489,8 @@ var imageDigestRef = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 // daemon logs in with at boot and again before each launcher credential expires, reading the file
 // each time so the kubelet's rotation is picked up (no person approves the login, and the key it
 // wins lives only in process memory); the audience of the projected token every pod carries for
-// the broker; and that pod token's lifetime. The audience defaults to the broker's own
-// (`agent-secrets`) and the lifetime to 3600 s, the most the cluster's admission policy admits for a
+// the broker; and that pod token's lifetime. The audience defaults to Cipher's own
+// (`cipher`) and the lifetime to 3600 s, the most the cluster's admission policy admits for a
 // Legion worker token; the API server issues none under 600. ExchangeAudience is the audience of a
 // second projected token every enrolled pod carries, the identity the broker's exchange trades for
 // a broker token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
@@ -465,15 +502,20 @@ type AgentSecretsConfig struct {
 	ExchangeAudience   string
 }
 
+// DefaultAgentSecretsAudience is the audience an agent_secrets block that names none settles on,
+// Cipher's; the key table prints it as the block's default.
+const DefaultAgentSecretsAudience = "cipher"
+
 const (
-	agentSecretsKey             = kubernetesKey + ".agent_secrets"
-	defaultAgentSecretsAudience = "agent-secrets"
-	defaultTokenExpirySeconds   = 3600
-	minTokenExpirySeconds       = 600
-	maxTokenExpirySeconds       = 3600
+	agentSecretsKey           = kubernetesKey + ".agent_secrets"
+	defaultTokenExpirySeconds = 3600
+	minTokenExpirySeconds     = 600
+	maxTokenExpirySeconds     = 3600
 )
 
 // readAgentSecrets reads `runtime.kubernetes.agent_secrets`: nil when absent, every member checked.
+// An exchange_audience that is the audience itself is refused naming the value only where it has
+// an audience's shape (audienceShape), and the two keys alone otherwise.
 func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	if value == nil {
 		return nil, nil
@@ -488,7 +530,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	if fields["operator"] != nil {
 		return nil, fmt.Errorf("%s.operator was removed (LEGION-664): the daemon logs in with its own ServiceAccount token (token_file), which no person approves, so it names no approver; delete the key", agentSecretsKey)
 	}
-	block := &AgentSecretsConfig{Audience: defaultAgentSecretsAudience, TokenExpirySeconds: defaultTokenExpirySeconds}
+	block := &AgentSecretsConfig{Audience: DefaultAgentSecretsAudience, TokenExpirySeconds: defaultTokenExpirySeconds}
 	if block.URL, err = requiredString(fields["url"], agentSecretsKey+".url", ""); err != nil {
 		return nil, err
 	}
@@ -498,18 +540,21 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 		// that does not parse) are where a credential would be.
 		return nil, fmt.Errorf("%s.url must be an absolute URL with no path, query, fragment or user (not echoed)", agentSecretsKey)
 	}
-	if err := refuseNonASCIIHost(agentSecretsKey+".url host", u.Hostname()); err != nil {
+	if err := refuseNonASCIIHost(agentSecretsKey+".url host", u); err != nil {
 		return nil, err
 	}
+	// Not echoed either: the URL refused here fits no grammar of the key, and what stands as its
+	// host can be a token pasted after the scheme.
 	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
-		return nil, fmt.Errorf("%s.url must use https unless the host is a loopback address; got %q", agentSecretsKey, block.URL)
+		return nil, fmt.Errorf("%s.url must use https unless the host is a loopback address", agentSecretsKey)
 	}
 	block.URL = strings.TrimSuffix(block.URL, "/")
 	if block.TokenFile, err = requiredString(fields["token_file"], agentSecretsKey+".token_file", ""); err != nil {
 		return nil, err
 	}
+	// The path is not quoted: a token pasted where its path goes would print.
 	if !path.IsAbs(block.TokenFile) {
-		return nil, fmt.Errorf("%s.token_file must be an absolute path; got %q", agentSecretsKey, block.TokenFile)
+		return nil, fmt.Errorf("%s.token_file must be an absolute path", agentSecretsKey)
 	}
 	if audience, err := optionalString(fields["audience"], agentSecretsKey+".audience"); err != nil {
 		return nil, err
@@ -533,11 +578,46 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	if exchange == block.Audience {
 		// The cluster admits one projected volume per audience, and the broker verifies the
 		// enrollment's token and the exchange's at different routes, each against its own audience.
+		if !audienceShape(exchange) {
+			return nil, fmt.Errorf("%s.exchange_audience must differ from %s.audience (the two are one value)", agentSecretsKey, agentSecretsKey)
+		}
 		return nil, fmt.Errorf("%s.exchange_audience must differ from %s.audience (both %s)", agentSecretsKey, agentSecretsKey, exchange)
 	}
 	block.ExchangeAudience = exchange
 	return block, nil
 }
+
+// audienceShape reports whether a refusal may name audience, a token audience the file writes
+// where the reader holds it to no grammar (agent_secrets' audience and exchange_audience) or the
+// metadata's workload_pool a broker audience repeats (checkSandboxAgainstTheBlock), as
+// written: one of a key's shape (keyShape, as the default audience `cipher` has), a Workload
+// Identity pool whose project, the part before `.svc.id.goog`, is a project id
+// (gcpProjectID) holding no token's run (tokenShaped), or a session database writer audience
+// whose pool id and provider id hold none (writerAudienceNamed). Any other audience can be a token
+// pasted where the audience goes; that includes one the pool's grammar (workloadPool) still takes,
+// since that grammar takes any character but `/`, `?`, `#` and white space before the suffix, a
+// token of mixed case among them. Only the choice to print narrows: workloadPool stays the grammar
+// the block's metadata.workload_pool is held to.
+func audienceShape(audience string) bool {
+	project, pool := strings.CutSuffix(audience, ".svc.id.goog")
+	return keyShape(audience) || (pool && gcpProjectID.MatchString(project) && !tokenShaped(project)) || writerAudienceNamed(audience)
+}
+
+// writerAudienceNamed reports whether a refusal may name audience as written where it is a
+// session database writer audience (ompsessions.WriterAudienceIDs): its pool id and its provider
+// id, the two parts a deployment names, hold no token's run (tokenShaped). Each id's grammar,
+// 4 to 32 characters of [a-z0-9-], takes a lower-case token, so the grammar alone
+// (ompsessions.ValidWriterAudience) is no reason to print it. The project number is left out of
+// the check: it is Google's, a run of digits in every real audience. Only the choice to print
+// narrows: ValidWriterAudience stays the rule a writer audience is held to.
+func writerAudienceNamed(audience string) bool {
+	pool, provider, writer := ompsessions.WriterAudienceIDs(audience)
+	return writer && !tokenShaped(pool) && !tokenShaped(provider)
+}
+
+// gcpProjectID is a Google Cloud project's id: a lower-case letter, then lower-case letters,
+// digits and "-", 6 to 30 characters in all, not ending in "-".
+var gcpProjectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 
 // pluginsKey is `runtime.kubernetes.plugins`'s own key.
 const pluginsKey = kubernetesKey + ".plugins"
@@ -585,7 +665,7 @@ func readPluginSource(value *yaml.Node, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	noHost := fmt.Errorf("%s names no host bun can fetch a tarball from: got %q", key, source)
+	noHost := fmt.Errorf("%s names no host bun can fetch a tarball from", key)
 	if strings.HasPrefix(source, "//") {
 		return "", noHost
 	}
@@ -596,12 +676,42 @@ func readPluginSource(value *yaml.Node, key string) (string, error) {
 		if u.Host == "" {
 			return "", noHost
 		}
+		if why := pluginUserinfoPastHost(u); why != "" {
+			return "", fmt.Errorf("%s cannot be read: %s", key, why)
+		}
 		return u.String(), nil
 	}
 	if !pluginVersion.MatchString(source) {
-		return "", fmt.Errorf("%s must be an exact version (N.N.N), an absolute tarball path, or an http(s) URL — never an npm dist-tag or a range: the pair must be one release's exact versions; got %q", key, source)
+		// It quotes nothing of the source: a bare token pasted into the version slot is a word with
+		// none of "/", ":", "@", "?" or "#", and `legion stop` prints this refusal as it is.
+		return "", fmt.Errorf("%s must be an exact version (N.N.N), an absolute tarball path, or an http(s) URL — never an npm dist-tag or a range: the pair must be one release's exact versions", key)
 	}
 	return source, nil
+}
+
+// pluginUserinfoPastHost is why u, a plugin source's http(s) URL, is refused for an "@" after its
+// host, or "" when it holds none: in its query or its fragment, or in any path segment but the
+// plugins' own scope (runtime.PluginScope). That is where a token holding a "/", "?" or "#"
+// written as the user lands (`https://<head>/<tail>@cache/x.tgz` parses with <head> as the host),
+// and where one ending in "/" leaves a segment that opens with "@" (`https://<head>/@cache/x.tgz`),
+// which the daemon's boot log and the state's settings print. The path and the fragment are read
+// decoded, so a "%40" in either is an "@" too; the query is read as written (u.RawQuery), so a
+// "%40" there loads, and it is no userinfo a credential lands in. A registry tarball URL of a
+// plugin holds the scope as a segment of its own (`/@sjawhar/pi-legion/-/pi-legion-9.6.1.tgz`,
+// Artifactory's `/api/npm/<repo>/@sjawhar/…`,
+// GitHub Packages' `/download/@sjawhar/…`), and is kept; natsurl.UserinfoPastHost, which refuses
+// any "@" in the path, is for URLs that name a server, never a package. Each reason says what the
+// operator changes.
+func pluginUserinfoPastHost(u *url.URL) string {
+	if strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@") {
+		return `an "@" stands in its query or its fragment, as it does where a credential in its userinfo holds a "?" or "#": write such a credential percent-encoded (%3F, %23), or name a source whose query and fragment hold no "@"`
+	}
+	for _, segment := range strings.Split(u.Path, "/") {
+		if strings.Contains(segment, "@") && segment != runtime.PluginScope {
+			return `an "@" (or "%40") stands in its path other than as the plugins' scope ` + runtime.PluginScope + `, as it does where a credential in its userinfo holds a "/": write such a credential's "/" percent-encoded (%2F), and remove an "@" the path itself holds`
+		}
+	}
+	return ""
 }
 
 // isLoopbackHost is localhost, with or without the root's trailing dot, or a loopback IP address.
@@ -623,14 +733,30 @@ func isASCII(s string) bool {
 	return true
 }
 
-// refuseNonASCIIHost refuses a host with any rune above unicode.MaxASCII. It runs before a host is
-// lower-cased for validation.IsDNS1123Subdomain or compared against loopback: strings.ToLower folds
-// `İ` (U+0130) to `i` and the Kelvin sign (U+212A) to `k`, so the lower-cased name would pass while
-// the value kept, as written, is one no node's resolver resolves; and an HTTP client maps `ſ`
-// (U+017F) or a full-width `ｌｏｃａｌｈｏｓｔ` to localhost (UTS-46) where no ASCII comparison does.
-func refuseNonASCIIHost(key, host string) error {
-	if !isASCII(host) {
-		return fmt.Errorf("%s must be an IP address or an ASCII DNS name; got %+q", key, host)
+// refuseNonASCIIHost refuses u, a parsed URL, whose host has any rune above unicode.MaxASCII. It
+// runs before a host is lower-cased for validation.IsDNS1123Subdomain or compared against loopback:
+// strings.ToLower folds `İ` (U+0130) to `i` and the Kelvin sign (U+212A) to `k`, so the lower-cased
+// name would pass while the value kept, as written, is one no node's resolver resolves; and an
+// HTTP client maps `ſ` (U+017F) or a full-width `ｌｏｃａｌｈｏｓｔ` to localhost (UTS-46) where no
+// ASCII comparison does. It names the host by its key alone, never as written: a host that is no
+// ASCII name fits no grammar of the key, and url.Parse splits the userinfo at the authority's last
+// "@", so a password holding a bare "@" (`http://user:p@ssword`) leaves its tail as the host, and a
+// credential holding a "/", "?" or "#" written as the user leaves its head there; a token pasted
+// beside a character that is not ASCII is printed by no escape either. refuseNonASCIIValue names a
+// value written whole the same way.
+func refuseNonASCIIHost(key string, u *url.URL) error {
+	if isASCII(u.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("%s must be an IP address or an ASCII DNS name; it holds a character that is not ASCII", key)
+}
+
+// refuseNonASCIIValue is refuseNonASCIIHost for value, a host as the operator wrote it whole
+// (advertise_host, an NFS server, bind), named by key alone: such a value can be a URL with a
+// credential, or the credential itself, pasted where the host goes.
+func refuseNonASCIIValue(key, value string) error {
+	if !isASCII(value) {
+		return fmt.Errorf("%s must be an IP address or an ASCII DNS name; it holds a character that is not ASCII", key)
 	}
 	return nil
 }
@@ -652,11 +778,12 @@ func readAdvertiseHost(value *yaml.Node, key string) (*string, error) {
 	if err != nil || read == nil {
 		return read, err
 	}
-	if err := refuseNonASCIIHost(key, *read); err != nil {
+	if err := refuseNonASCIIValue(key, *read); err != nil {
 		return nil, err
 	}
+	// The value is not quoted: a credential, or a URL with one, pasted here would print.
 	if host := *read; net.ParseIP(host) == nil && len(validation.IsDNS1123Subdomain(strings.ToLower(host))) != 0 {
-		return nil, fmt.Errorf("%s must be an IP address or a DNS name, with no scheme, port, path or brackets: the daemon adds worker_stream_port itself (%s)", key, host)
+		return nil, fmt.Errorf("%s must be an IP address or a DNS name, with no scheme, port, path or brackets: the daemon adds worker_stream_port itself", key)
 	}
 	return read, nil
 }
@@ -746,7 +873,7 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.TestPostgres, err = readTestPostgres(fields["test_postgres"]); err != nil {
 		return nil, err
 	}
-	if block.RepositoryCache, err = readRepositoryCache(fields["repository_cache"]); err != nil {
+	if block.RepositoryCache, err = readRepositoryCache(fields["repository_cache"], block.Pod); err != nil {
 		return nil, err
 	}
 	if block.IdleRelease, err = readIdleRelease(fields["idle_release"]); err != nil {
@@ -807,8 +934,10 @@ func readSetup(value *yaml.Node) ([]string, error) {
 // sets, the default (DefaultRepositoryCache) for each it leaves out, its reservation field by field
 // as a role's is (settledRequest: a raised limit alone is requested in full). A zero volume, refresh
 // or retention is refused with the negatives, as no size and no interval, and a request past its
-// limit is refused naming both, as the API server would refuse the pod.
-func readRepositoryCache(value *yaml.Node) (RepositoryCacheConfig, error) {
+// limit is refused naming both, as the API server would refuse the pod. The bucket and the cache's
+// own account are read as one pair (readCacheBucket) against pod, the file's
+// runtime.kubernetes.pod, whose accounts are "" where it sets none.
+func readRepositoryCache(value *yaml.Node, pod PodConfig) (RepositoryCacheConfig, error) {
 	const key = kubernetesKey + ".repository_cache"
 	settled := defaultRepositoryCache
 	if value == nil || value.Tag == "!!null" {
@@ -856,7 +985,74 @@ func readRepositoryCache(value *yaml.Node) (RepositoryCacheConfig, error) {
 	if err := requestsUnderLimits(key+".resources", settled.Resources); err != nil {
 		return RepositoryCacheConfig{}, err
 	}
+	if settled.Bucket, settled.ServiceAccount, err = readCacheBucket(fields, key, pod); err != nil {
+		return RepositoryCacheConfig{}, err
+	}
 	return settled, nil
+}
+
+// defaultServiceAccount is the ServiceAccount Kubernetes runs a pod as when its spec names none:
+// the namespace's own `default`, which the issue pods and the image probe's pod run as while
+// runtime.kubernetes.pod.service_account is unset. The Sandbox runtime reads an unset account the
+// same way (serviceAccountOr, internal/runtime/sandbox), whose own constant this package cannot
+// import, since that package's imports reach this one.
+const defaultServiceAccount = "default"
+
+// readCacheBucket reads repository_cache's `bucket` and `service_account`, under key, from fields:
+// the Cloud Storage bucket each cache keeps its packs in and the ServiceAccount the cache pods alone
+// run as, both "" when the file sets neither, which is off. The pair is set whole or not at all,
+// so one alone is refused naming the other: the cache pods run as an account of their own only to
+// write the bucket, and they write it as no other. A blank value is refused, as optionalString
+// refuses one, and so is one still holding a `${…}` placeholder (unfilledPlaceholder) and an
+// account that is no ServiceAccount's name (serviceAccountName). The bucket must have the shape
+// workspace.ValidBucketName holds it to, the one rule a provision holds a /packs manifest's bucket
+// to as well; one it refuses is named as written only where it has a key's shape (wordNamed). The
+// account must not be the one the issue pods run as: pod.ServiceAccount, the file's
+// runtime.kubernetes.pod.service_account, or defaultServiceAccount where the file sets none, since
+// the bucket's grant to that account would reach every issue pod of the deployment. Nor may it be
+// pod.ControllerServiceAccount, the controller's own account where the file names one, since the
+// grant would then reach the controller's pod. An account such a refusal names is quoted only
+// where it holds no token's run (tokenShaped): a ServiceAccount's name is lower-case, and a
+// lower-case token, such as a hex key, fits it.
+func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (bucket, account string, err error) {
+	podAccount := pod.ServiceAccount
+	if bucket, err = optionalString(fields["bucket"], key+".bucket"); err != nil {
+		return "", "", err
+	}
+	if account, err = optionalString(fields["service_account"], key+".service_account"); err != nil {
+		return "", "", err
+	}
+	if err := unfilledPlaceholder(key+".bucket", bucket, "the Cloud Storage bucket's name"); err != nil {
+		return "", "", err
+	}
+	if err := unfilledPlaceholder(key+".service_account", account, "the ServiceAccount the cache pods run as"); err != nil {
+		return "", "", err
+	}
+	if err := serviceAccountName(key+".service_account", account); err != nil {
+		return "", "", err
+	}
+	named := " " + strconv.Quote(account)
+	if tokenShaped(account) {
+		named = ""
+	}
+	switch {
+	case bucket == "" && account == "":
+		return "", "", nil
+	case account == "":
+		return "", "", fmt.Errorf("%s.bucket needs %s.service_account: the cache pods alone write the bucket, and they run as a ServiceAccount no other pod runs as to hold its grant alone", key, key)
+	case bucket == "":
+		return "", "", fmt.Errorf("%s.service_account needs %s.bucket: the cache pods run as a ServiceAccount of their own only to write the bucket", key, key)
+	case !workspace.ValidBucketName(bucket):
+		return "", "", fmt.Errorf("%s must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots", wordNamed(key+".bucket", bucket))
+	case podAccount != "" && account == podAccount:
+		return "", "", fmt.Errorf("%s.service_account%s must differ from %s.service_account, the account the issue pods run as: the bucket's grant to it would reach every issue pod", key, named, podKey)
+	case podAccount == "" && account == defaultServiceAccount:
+		return "", "", fmt.Errorf("%s.service_account %q must differ from the account the issue pods run as, the namespace's %s while %s.service_account is unset: the bucket's grant to it would reach every issue pod",
+			key, account, defaultServiceAccount, podKey)
+	case pod.ControllerServiceAccount != "" && account == pod.ControllerServiceAccount:
+		return "", "", fmt.Errorf("%s.service_account%s must differ from %s.controller_service_account, the account the controller's pod runs as: the bucket's grant to it would reach the controller's pod", key, named, podKey)
+	}
+	return bucket, account, nil
 }
 
 // readIdleRelease reads `runtime.kubernetes.idle_release`, settled: each member the file sets and
@@ -936,8 +1132,9 @@ var (
 )
 
 // readSandbox reads `runtime.kubernetes.sandbox`, settled: gVisor, no canary and no microvm block
-// when absent. type is one of the two words; each canary_issues entry is an issue key, named once;
-// the microvm block is read whether or not an issue pod uses it, and is required with its
+// when absent. type is one of the two words; each canary_issues entry is an issue key, named once,
+// and an entry that is none is named as written only where it has a key's shape (entryNamed); the
+// microvm block is read whether or not an issue pod uses it, and is required with its
 // compute_class while one does. storageClass is `runtime.kubernetes.storage_class`, a microVM
 // issue pod's storage class when the block names none.
 func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
@@ -970,11 +1167,16 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 		if err != nil {
 			return SandboxConfig{}, err
 		}
-		for _, issue := range named {
+		for index, issue := range named {
+			earlier := slices.Index(settled.CanaryIssues, issue)
 			switch {
 			case !claim.IsIssueKey(issue):
-				return SandboxConfig{}, fmt.Errorf("%s entry %q is not an issue key, such as LEGION-208", key, issue)
-			case slices.Contains(settled.CanaryIssues, issue):
+				return SandboxConfig{}, fmt.Errorf("%s is not an issue key, such as LEGION-208", entryNamed(key, index, issue))
+			case earlier >= 0 && tokenShaped(issue):
+				// An issue key takes capitals and no bound on its length, so an upper-case token
+				// with a "-" and a number after it fits it: such an entry is named by its place.
+				return SandboxConfig{}, fmt.Errorf("%s entry %d names the issue entry %d names: an issue is named once", key, index+1, earlier+1)
+			case earlier >= 0:
 				return SandboxConfig{}, fmt.Errorf("%s names %s twice", key, issue)
 			}
 			settled.CanaryIssues = append(settled.CanaryIssues, issue)
@@ -1024,7 +1226,8 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 }
 
 // readMetadata reads `runtime.kubernetes.sandbox.microvm.metadata`, nil when absent: both members
-// are required, each in the one form GKE gives it.
+// are required, each in the one form GKE gives it. A member of another form is named as written
+// only where it has a key's shape (wordNamed), which neither form has.
 func readMetadata(value *yaml.Node) (*MetadataConfig, error) {
 	if value == nil {
 		return nil, nil
@@ -1050,7 +1253,7 @@ func readMetadata(value *yaml.Node) (*MetadataConfig, error) {
 			return nil, err
 		}
 		if !member.pattern.MatchString(*member.into) {
-			return nil, fmt.Errorf("%s %q must be %s, %s", key, *member.into, member.what, member.form)
+			return nil, fmt.Errorf("%s must be %s, %s", wordNamed(key, *member.into), member.what, member.form)
 		}
 	}
 	return block, nil
@@ -1064,9 +1267,11 @@ func readMetadata(value *yaml.Node) (*MetadataConfig, error) {
 // the pod's launcher sets to that endpoint, and a broker audience (agent_secrets.audience or
 // exchange_audience) that is the Workload Identity pool, since the cluster projects one volume
 // per audience, so the two tokens would be one, and the broker's, which every role of an issue pod
-// reads, would be the token the endpoint exchanges. Each refusal names the operator's key. With
-// no issue pod in a microVM it refuses nothing, so a microvm block kept for a revert changes
-// nothing.
+// reads, would be the token the endpoint exchanges. Each refusal names the operator's key, and the
+// broker audience's names the pool as written only where a refusal may name an audience
+// (audienceShape): the pool's grammar (workloadPool) takes a token of mixed case before
+// `.svc.id.goog`. With no issue pod in a microVM it refuses nothing, so a microvm block kept for a
+// revert changes nothing.
 func checkSandboxAgainstTheBlock(block *Kubernetes) error {
 	sandbox := block.Sandbox
 	if !sandbox.AnyMicroVM() {
@@ -1096,8 +1301,12 @@ func checkSandboxAgainstTheBlock(block *Kubernetes) error {
 			{"audience", secrets.Audience}, {"exchange_audience", secrets.ExchangeAudience},
 		} {
 			if member.audience == pool {
-				return fmt.Errorf("%s.%s must differ from %s.workload_pool (both %s) while an issue pod runs in a microVM: the cluster projects one volume per audience, so the two tokens would be one",
-					agentSecretsKey, member.name, metadataKey, pool)
+				values := "the two are one value"
+				if audienceShape(pool) {
+					values = "both " + pool
+				}
+				return fmt.Errorf("%s.%s must differ from %s.workload_pool (%s) while an issue pod runs in a microVM: the cluster projects one volume per audience, so the two tokens would be one",
+					agentSecretsKey, member.name, metadataKey, values)
 			}
 		}
 	}
@@ -1118,7 +1327,8 @@ func checkSandboxAgainstTheBlock(block *Kubernetes) error {
 // audience's https: form is refused too: a provider whose allowed audiences are left empty takes a
 // token whose audience is its full resource name "with or without the HTTPS prefix" (gcloud iam
 // workload-identity-pools providers create-oidc, --allowed-audiences). The broker's tokens are
-// checked first, then the volumes in order, and each refusal names both keys and the audience.
+// checked first, then the volumes in order, and each refusal names both keys, and the audience
+// only where a refusal may name it (writerAudienceNamed).
 func checkWriterAudienceAgainstRoleTokens(block *Kubernetes) error {
 	writer := block.SessionStore.Database.WriterAudience
 	if writer == "" {
@@ -1128,12 +1338,21 @@ func checkWriterAudienceAgainstRoleTokens(block *Kubernetes) error {
 	// prefix leaves the writer audience exactly when the audience is it or its https: form.
 	carries := func(audience string) bool { return strings.TrimPrefix(audience, "https:") == writer }
 	refusal := func(key, audience, reason string) error {
-		if audience == writer {
+		named := writerAudienceNamed(writer)
+		switch {
+		case audience == writer && named:
 			return fmt.Errorf("%s.writer_audience must differ from %s (both %s): %s, and the writer token is the launcher's alone",
 				sessionDatabaseKey, key, writer, reason)
+		case audience == writer:
+			return fmt.Errorf("%s.writer_audience must differ from %s (the two are one value): %s, and the writer token is the launcher's alone",
+				sessionDatabaseKey, key, reason)
+		}
+		form := "its https: form"
+		if named {
+			form = audience
 		}
 		return fmt.Errorf("%s.writer_audience must differ from %s (%s), which a provider whose allowed audiences are empty takes as the same audience, its full resource name with the https: prefix: %s, and the writer token is the launcher's alone",
-			sessionDatabaseKey, key, audience, reason)
+			sessionDatabaseKey, key, form, reason)
 	}
 	if secrets := block.AgentSecrets; secrets != nil {
 		for _, member := range []struct{ key, audience string }{
@@ -1347,9 +1566,11 @@ func ReadPodFile(path string) (PodConfig, error) {
 	if err != nil {
 		return PodConfig{}, fmt.Errorf("read %s: %w", path, err)
 	}
+	// yamlerr: the block's env values and volumes can hold a credential, and yaml.v3's text quotes
+	// the document.
 	var document yaml.Node
 	if err := yaml.Unmarshal(raw, &document); err != nil {
-		return PodConfig{}, fmt.Errorf("parse %s: %w", path, err)
+		return PodConfig{}, fmt.Errorf("parse %s: %s", path, yamlerr.Reason(err))
 	}
 	if len(document.Content) != 1 {
 		return PodConfig{}, fmt.Errorf("%s holds no %s mapping", path, podKey)
@@ -1362,8 +1583,13 @@ func ReadPodFile(path string) (PodConfig, error) {
 }
 
 // readPod reads `runtime.kubernetes.pod`, refusing a shape no pod could carry, and a
-// ServiceAccount still holding a ${…} placeholder: nothing in Legion expands one, as the token
-// projection says, so the API server would refuse every pod for an account that does not exist.
+// ServiceAccount, the pods' or the controller's, still holding a ${…} placeholder: nothing in
+// Legion expands one, as the token projection says, so the API server would refuse every pod for
+// an account that does not exist. A ServiceAccount, the pods' or the controller's, that is no
+// ServiceAccount's name is refused too (serviceAccountName), a DNS-1123 subdomain as the API server
+// requires, as readClaimSource refuses a claim's: for the controller's, no pod at boot runs as that
+// account, so the API server would refuse the name only at the controller's launch, after load,
+// `legion config check` and boot had all passed it.
 func readPod(value *yaml.Node) (PodConfig, error) {
 	if value == nil {
 		return PodConfig{}, nil
@@ -1392,6 +1618,18 @@ func readPod(value *yaml.Node) (PodConfig, error) {
 	if err := unfilledPlaceholder(podKey+".service_account", pod.ServiceAccount, "the ServiceAccount the pods run as"); err != nil {
 		return PodConfig{}, err
 	}
+	if err := serviceAccountName(podKey+".service_account", pod.ServiceAccount); err != nil {
+		return PodConfig{}, err
+	}
+	if pod.ControllerServiceAccount, err = optionalString(fields["controller_service_account"], podKey+".controller_service_account"); err != nil {
+		return PodConfig{}, err
+	}
+	if err := unfilledPlaceholder(podKey+".controller_service_account", pod.ControllerServiceAccount, "the ServiceAccount the controller's pod runs as"); err != nil {
+		return PodConfig{}, err
+	}
+	if err := serviceAccountName(podKey+".controller_service_account", pod.ControllerServiceAccount); err != nil {
+		return PodConfig{}, err
+	}
 	return pod, nil
 }
 
@@ -1400,12 +1638,28 @@ func readPod(value *yaml.Node) (PodConfig, error) {
 // has, an audience no service issues a token for — and whatever uses it would refuse it far from
 // the configuration that wrote it, in a message naming neither. key is the key as the operator
 // wrote it and put what belongs in its place, so the one refusal still reads as the key's own
-// sentence. A value holding no placeholder, an unset key's "" included, is no error.
+// sentence. The value is never quoted: one holding a placeholder fits no grammar of the key, and
+// what stands around the placeholder need not be a name at all. A value holding no placeholder, an
+// unset key's "" included, is no error.
 func unfilledPlaceholder(key, value, put string) error {
 	if !strings.Contains(value, "${") {
 		return nil
 	}
-	return fmt.Errorf("%s %q is an unfilled placeholder: put %s in its place", key, value, put)
+	return fmt.Errorf("%s is an unfilled placeholder: put %s in its place", key, put)
+}
+
+// serviceAccountName refuses value, key's, where it is set and is no ServiceAccount's name: the API
+// server names a ServiceAccount by a DNS-1123 subdomain, as it does a claim (readClaimSource), and
+// refuses a pod that names any other, so a name such as `Legion_Cache` or `a/b` would show only
+// when the first pod that runs as it was refused, far from the key that wrote it. The value is
+// named as written only where it has a key's shape (wordNamed). Its caller refuses a placeholder
+// first (unfilledPlaceholder), whose own sentence says what to put there. An unset key's "" is no
+// error.
+func serviceAccountName(key, value string) error {
+	if value == "" || len(validation.IsDNS1123Subdomain(value)) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s is no ServiceAccount's name: a ServiceAccount is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters", wordNamed(key, value))
 }
 
 // readPodEnv is `pod.env`: a mapping of variable to value, refusing a variable shaped like a
@@ -1430,22 +1684,25 @@ func readPodEnv(value *yaml.Node) (map[string]string, error) {
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		nameNode, entry := value.Content[i], value.Content[i+1]
 		name := nameNode.Value
+		// The refusals below name the entry by its position, never its name, as envNameRefusal
+		// does: a credential made only of letters, digits and underscores passes envVarName, and
+		// these refusals are printed as they are.
 		if nameNode.Kind != yaml.ScalarNode || !envVarName.MatchString(name) {
-			return nil, fmt.Errorf("%s key %q %s", key, name, envNameRule)
+			return nil, envNameRefusal(key, i/2+1)
 		}
 		var text string
 		if entry.Kind != yaml.ScalarNode || entry.Tag == "!!null" || entry.Decode(&text) != nil {
-			return nil, fmt.Errorf("%s value for %s must be a string", key, name)
+			return nil, fmt.Errorf("%s entry %d: its value must be a string", key, i/2+1)
 		}
 		switch _, twice := env[name]; {
 		case twice:
-			return nil, fmt.Errorf("%s names %s twice", key, name)
+			return nil, fmt.Errorf("%s entry %d names a variable an earlier entry names", key, i/2+1)
 		case runtime.HoldsSecretValue(name):
-			return nil, fmt.Errorf("%s sets %s, a credential-shaped name: a credential comes from a Secret, so mount one with %s.volumes or name its key in provider_keys",
-				key, name, podKey)
+			return nil, fmt.Errorf("%s entry %d sets a credential-shaped variable: a credential comes from a Secret, so mount one with %s.volumes or name its key in provider_keys",
+				key, i/2+1, podKey)
 		}
 		if name == runtime.SpendAttributesVariable {
-			if why := runtime.SpendAttributesRefusal(text); why != "" {
+			if why := spendAttributesRefusal(text); why != "" {
 				return nil, fmt.Errorf("%s sets %s to %s: %s", key, name, spendAttributesRule, why)
 			}
 		}
@@ -1475,7 +1732,9 @@ func readOnlyShares(volumes []corev1.Volume, mounts []corev1.VolumeMount) {
 	}
 }
 
-// readPodVolumes is `pod.volumes`: each named once, with exactly one source.
+// readPodVolumes is `pod.volumes`: each named once, with exactly one source. A name two volumes
+// carry is named as written only where it has a key's shape, and by the two volumes' places
+// otherwise, since the reader holds a volume's name to no grammar of its own.
 func readPodVolumes(value *yaml.Node) ([]corev1.Volume, error) {
 	const key = podKey + ".volumes"
 	if value == nil {
@@ -1484,7 +1743,7 @@ func readPodVolumes(value *yaml.Node) ([]corev1.Volume, error) {
 	if value.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("%s must be an array", key)
 	}
-	named := map[string]bool{}
+	named := map[string]int{}
 	volumes := make([]corev1.Volume, 0, len(value.Content))
 	for index, entry := range value.Content {
 		field := fmt.Sprintf("%s[%d]", key, index)
@@ -1499,13 +1758,16 @@ func readPodVolumes(value *yaml.Node) ([]corev1.Volume, error) {
 		if volume.Name, err = requiredString(fields["name"], field+".name", ""); err != nil {
 			return nil, err
 		}
+		earlier, twice := named[volume.Name]
 		switch {
-		case named[volume.Name]:
+		case twice && !keyShape(volume.Name):
+			return nil, fmt.Errorf("%s.name is the name %s[%d] carries too: each volume is named once", field, key, earlier)
+		case twice:
 			return nil, fmt.Errorf("%s names %s twice", key, volume.Name)
 		case setCount(fields, volumeSources...) != 1:
 			return nil, fmt.Errorf("%s must set exactly one of %s", field, strings.Join(volumeSources, ", "))
 		}
-		named[volume.Name] = true
+		named[volume.Name] = index
 		var source objectSource
 		switch {
 		case fields["secret"] != nil:
@@ -1534,7 +1796,12 @@ func readPodVolumes(value *yaml.Node) ([]corev1.Volume, error) {
 			}); other >= 0 {
 				// The kubelet mounts a PersistentVolume once per pod, from whichever of the two volume
 				// specs it reads last, so one volume's read_only would silently decide the other's.
-				return nil, fmt.Errorf("%s.persistent_volume_claim.name %s is the claim of %s[%d] too: mount the one volume at each path (volume_mounts takes sub_path) instead of naming the claim twice", field, claim.ClaimName, key, other)
+				claimNamed := " " + claim.ClaimName
+				if tokenShaped(claim.ClaimName) {
+					// A claim's name is lower-case, and a lower-case token fits it.
+					claimNamed = ""
+				}
+				return nil, fmt.Errorf("%s.persistent_volume_claim.name%s is the claim of %s[%d] too: mount the one volume at each path (volume_mounts takes sub_path) instead of naming the claim twice", field, claimNamed, key, other)
 			}
 		}
 		volumes = append(volumes, volume)
@@ -1551,9 +1818,9 @@ func readPodVolumes(value *yaml.Node) ([]corev1.Volume, error) {
 var volumeSources = []string{"secret", "config_map", "projected", "persistent_volume_claim", "nfs"}
 
 // readClaimSource is a PersistentVolumeClaim source: the name of a claim the operator made in the
-// daemon's namespace, a DNS-1123 subdomain as the API server requires of a claim's name. Whether a
-// pod mounts it read-only is its `volume_mounts` entry's (read_only); the source sets nothing of
-// its own.
+// daemon's namespace, a DNS-1123 subdomain as the API server requires of a claim's name, a name of
+// another shape named as written only where it has a key's shape (wordNamed). Whether a pod mounts
+// it read-only is its `volume_mounts` entry's (read_only); the source sets nothing of its own.
 func readClaimSource(value *yaml.Node, key string) (*corev1.PersistentVolumeClaimVolumeSource, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", key)
@@ -1567,7 +1834,7 @@ func readClaimSource(value *yaml.Node, key string) (*corev1.PersistentVolumeClai
 		return nil, err
 	}
 	if len(validation.IsDNS1123Subdomain(name)) != 0 {
-		return nil, fmt.Errorf("%s.name %q is no PersistentVolumeClaim's name: a claim is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters", key, name)
+		return nil, fmt.Errorf("%s is no PersistentVolumeClaim's name: a claim is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters", wordNamed(key+".name", name))
 	}
 	return &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name}, nil
 }
@@ -1589,11 +1856,12 @@ func readNFSSource(value *yaml.Node, key string) (*corev1.NFSVolumeSource, error
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseNonASCIIHost(key+".server", server); err != nil {
+	if err := refuseNonASCIIValue(key+".server", server); err != nil {
 		return nil, err
 	}
+	// The value is not quoted here, for the reason advertise_host's is not (readAdvertiseHost).
 	if net.ParseIP(server) == nil && (len(validation.IsDNS1123Subdomain(strings.ToLower(server))) != 0 || numericLastLabel(server)) {
-		return nil, fmt.Errorf("%s.server %q must be an IP address or a DNS name, with no scheme, port, path or brackets", key, server)
+		return nil, fmt.Errorf("%s.server must be an IP address or a DNS name, with no scheme, port, path or brackets", key)
 	}
 	if ip := net.ParseIP(server); ip != nil && ip.To4() != nil && strings.Contains(server, ":") {
 		return nil, fmt.Errorf("%s.server %q is an IPv4 address in IPv6 form, which the kubelet mounts unbracketed and mount.nfs cannot parse: write %s", key, server, ip.To4())
@@ -1606,7 +1874,8 @@ func readNFSSource(value *yaml.Node, key string) (*corev1.NFSVolumeSource, error
 		return nil, err
 	}
 	if !path.IsAbs(exportPath) || path.Clean(exportPath) != exportPath {
-		return nil, fmt.Errorf("%s.path %s must be a clean absolute path", key, exportPath)
+		// The path is not quoted: one that is no clean absolute path need not be a path at all.
+		return nil, fmt.Errorf("%s.path must be a clean absolute path", key)
 	}
 	return &corev1.NFSVolumeSource{Server: server, Path: exportPath}, nil
 }
@@ -1719,11 +1988,18 @@ func projectedConfigMapMembers(value *yaml.Node, key string) (map[string]*yaml.N
 	return describedMembers(value, key, podKey+".volumes[].projected.sources[].config_map")
 }
 
+// modeWord is a default_mode a refusal may name as written: a short number as an operator writes
+// one, a sign, then a digit and at most six letters, digits or "_" (`440`, `0o448`, `0x120`,
+// `-0440`). A value of any other shape need not be a number at all, so its refusal names it by
+// the key alone.
+var modeWord = regexp.MustCompile(`^[-+]?[0-9][0-9A-Za-z_]{0,6}$`)
+
 // readFileMode is a volume's default_mode: octal digits after YAML 1.1's leading 0 (kubectl's
 // spelling) or YAML 1.2's 0o, from 0 to 0777, the bits the API server admits, written as a YAML
 // integer or as a string ("0440", the one octal spelling a block written as JSON can carry). A
 // mode written in decimal is refused rather than read, quoted or not: `440` is 0670, which would
-// let the file's group write it.
+// let the file's group write it. The refusal quotes the value only where it has a number's shape
+// (modeWord).
 func readFileMode(value *yaml.Node, key string) (*int32, error) {
 	digits, octal := strings.CutPrefix(value.Value, "0o")
 	if !octal {
@@ -1733,12 +2009,14 @@ func readFileMode(value *yaml.Node, key string) (*int32, error) {
 	}
 	mode, err := strconv.ParseUint(digits, 8, 32)
 	if value.Kind != yaml.ScalarNode || (value.Tag != "!!int" && value.Tag != "!!str") || !octal || err != nil || mode > 0o777 {
-		got := strconv.Quote(value.Value)
-		switch value.Kind {
-		case yaml.MappingNode:
+		got := "a value that is no number"
+		switch {
+		case value.Kind == yaml.MappingNode:
 			got = "a mapping"
-		case yaml.SequenceNode:
+		case value.Kind == yaml.SequenceNode:
 			got = "a sequence"
+		case modeWord.MatchString(value.Value):
+			got = strconv.Quote(value.Value)
 		}
 		return nil, fmt.Errorf(`%s must be a file mode in octal digits with a leading 0 or 0o, from 0 to 0777, such as 0440 or "0440"; got %s`, key, got)
 	}
@@ -1841,7 +2119,9 @@ func readTokenProjection(value *yaml.Node, key string) (*corev1.ServiceAccountTo
 }
 
 // readPodMounts is `pod.volume_mounts`: each a volume of `pod.volumes` at a clean absolute path no
-// other mount of the operator's takes.
+// other mount of the operator's takes. A `volume` that names no volume is named as written only
+// where it has a key's shape, and a `mount_path` that is no clean absolute path never, since
+// neither then fits a grammar of its key.
 func readPodMounts(value *yaml.Node, volumes []corev1.Volume) ([]corev1.VolumeMount, error) {
 	const key = podKey + ".volume_mounts"
 	if value == nil {
@@ -1869,16 +2149,24 @@ func readPodMounts(value *yaml.Node, volumes []corev1.Volume) ([]corev1.VolumeMo
 		if mount.Name, err = requiredString(fields["volume"], field+".volume", ""); err != nil {
 			return nil, err
 		}
-		if !declared[mount.Name] {
+		switch {
+		case !declared[mount.Name] && !keyShape(mount.Name):
+			return nil, fmt.Errorf("%s.volume names no volume of %s.volumes", field, podKey)
+		case !declared[mount.Name]:
 			return nil, fmt.Errorf("%s.volume %s names no volume of %s.volumes", field, mount.Name, podKey)
 		}
 		if mount.MountPath, err = requiredString(fields["mount_path"], field+".mount_path", ""); err != nil {
 			return nil, err
 		}
 		if !path.IsAbs(mount.MountPath) || path.Clean(mount.MountPath) != mount.MountPath {
-			return nil, fmt.Errorf("%s.mount_path %s must be a clean absolute path", field, mount.MountPath)
+			return nil, fmt.Errorf("%s.mount_path must be a clean absolute path", field)
 		}
 		if earlier, taken := mountedBy[mount.MountPath]; taken {
+			// A clean absolute path is the key's one grammar, which "/" and a token fit, so the
+			// path is named only where it has a path's shape (pathShape).
+			if !pathShape(mount.MountPath) {
+				return nil, fmt.Errorf("%s.mount_path is also %s's", field, earlier)
+			}
 			return nil, fmt.Errorf("%s.mount_path %s is also %s's", field, mount.MountPath, earlier)
 		}
 		mountedBy[mount.MountPath] = field
@@ -1959,7 +2247,14 @@ func requestsUnderLimits(prefix string, settled Reservation) error {
 	} {
 		request, limit := resource.MustParse(bound.request), resource.MustParse(bound.limit)
 		if request.Cmp(limit) > 0 {
-			return fmt.Errorf("%s.%s %s exceeds %s %s", prefix, bound.requestKey, bound.request, bound.limitKey, bound.limit)
+			// A quantity of many digits holds a token's run, which a refusal never prints.
+			named := func(quantity string) string {
+				if tokenShaped(quantity) {
+					return ""
+				}
+				return " " + quantity
+			}
+			return fmt.Errorf("%s.%s%s exceeds %s%s", prefix, bound.requestKey, named(bound.request), bound.limitKey, named(bound.limit))
 		}
 	}
 	return nil
@@ -1982,9 +2277,9 @@ const (
 // refused, never ignored. The store is required, and must keep sessions in a database: `pvc`,
 // which an omitted `session_store` also settles to, is refused rather than taken as a silent default
 // (INFRA-80). It kept each session as a file on the issue's disk, and that disk is now the pod's
-// own generic ephemeral volume, deleted with it: the file would die with the pod, the next
-// launch's resume would fail on the missing file (internal/launcher's sessionWritten), and three
-// such failures retire the claim.
+// own generic ephemeral volume, deleted with it: the file would die with the pod, and the next
+// launch would find no session to resume, so the claim would start a fresh agent without that
+// conversation (internal/supervise's startFresh).
 func readSessionStore(store, dsnSecret, database *yaml.Node) (ompsessions.Store, error) {
 	name, err := readString(store, sessionStoreKey)
 	if err != nil {
@@ -1999,7 +2294,7 @@ func readSessionStore(store, dsnSecret, database *yaml.Node) (ompsessions.Store,
 	case ompsessions.StoreVolume:
 		return ompsessions.Store{}, errors.New(sessionStoreKey + " must name a store that keeps sessions in a database, and is required (INFRA-80):" +
 			" an issue pod's disk is the pod's own ephemeral volume, deleted with the pod, so a session kept as a file on it ('pvc', also what an omitted session_store means) dies with it," +
-			" the next launch's resume fails on the missing file (internal/launcher's sessionWritten), and three such failures retire the claim")
+			" and the next launch finds no session to resume, so the claim starts a fresh agent without that conversation (internal/supervise's startFresh)")
 	default:
 		// A name this runtime does not take is told the two it does, and not `pvc`: the kind above
 		// refuses that one by name with its own reason, and a list of accepted values that holds a
@@ -2020,7 +2315,9 @@ func readSessionStore(store, dsnSecret, database *yaml.Node) (ompsessions.Store,
 			return ompsessions.Store{}, err
 		}
 		if !secretDataKey.MatchString(settled.DSNSecret) {
-			return ompsessions.Store{}, fmt.Errorf("%s %q is not a Secret data key ([-._a-zA-Z0-9]+)", sessionDSNKey, settled.DSNSecret)
+			// By the key alone, never its value: a DSN pasted where the key's name goes is the
+			// postgres URL itself, its password included, and `legion stop` prints this as it is.
+			return ompsessions.Store{}, fmt.Errorf("%s is not a Secret data key ([-._a-zA-Z0-9]+)", sessionDSNKey)
 		}
 	case ompsessions.StoreCloudSQLIAM:
 		if settled.Database, err = readSessionDatabase(database); err != nil {
@@ -2084,13 +2381,19 @@ func readSessionDatabase(value *yaml.Node) (ompsessions.Database, error) {
 		sessionDatabaseKey+".writer_audience"); err != nil {
 		return ompsessions.Database{}, err
 	}
+	// None of these refusals quotes the value: a DSN pasted as the instance (a key=value DSN with
+	// its password among them), a key pasted as the account or the audience, would print. A value
+	// holding "@", "/", "?" or "://" is named as a DSN or a URL, the shape such a paste has.
+	if strings.ContainsAny(database.Instance, "@/?") || strings.Contains(database.Instance, "://") {
+		return ompsessions.Database{}, fmt.Errorf("%s.instance must be the Cloud SQL instance's connection name, project:region:instance, or domain:project:region:instance for a domain-scoped project; it holds an \"@\", \"/\" or \"?\", as a DSN or a URL does", sessionDatabaseKey)
+	}
 	if !ompsessions.ValidInstance(database.Instance) {
-		return ompsessions.Database{}, fmt.Errorf("%s.instance %q must be the Cloud SQL instance's connection name, project:region:instance, or domain:project:region:instance for a domain-scoped project", sessionDatabaseKey, database.Instance)
+		return ompsessions.Database{}, fmt.Errorf("%s.instance must be the Cloud SQL instance's connection name, project:region:instance, or domain:project:region:instance for a domain-scoped project", sessionDatabaseKey)
 	}
 	if database.WriterAudience != "" {
 		if !ompsessions.ValidWriterAudience(database.WriterAudience) {
-			return ompsessions.Database{}, fmt.Errorf("%s.writer_audience %q must be a workload identity provider's full resource name, %s",
-				sessionDatabaseKey, database.WriterAudience, ompsessions.WriterAudienceForm)
+			return ompsessions.Database{}, fmt.Errorf("%s.writer_audience must be a workload identity provider's full resource name, %s",
+				sessionDatabaseKey, ompsessions.WriterAudienceForm)
 		}
 		if database.ImpersonateServiceAccount == "" {
 			return ompsessions.Database{}, fmt.Errorf("%s.writer_audience needs %s.impersonate_service_account:"+
@@ -2102,10 +2405,15 @@ func readSessionDatabase(value *yaml.Node) (ompsessions.Database, error) {
 	}
 	login, ok := ompsessions.ServiceAccountLogin(database.ImpersonateServiceAccount)
 	if !ok {
-		return ompsessions.Database{}, fmt.Errorf("%s.impersonate_service_account %q must be a Google service account's email, such as <name>@<project>.iam.gserviceaccount.com", sessionDatabaseKey, database.ImpersonateServiceAccount)
+		return ompsessions.Database{}, fmt.Errorf("%s.impersonate_service_account must be a Google service account's email, such as <name>@<project>.iam.gserviceaccount.com", sessionDatabaseKey)
 	}
 	if database.User != login {
-		return ompsessions.Database{}, fmt.Errorf("%s.user %q must be %q: Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com", sessionDatabaseKey, database.User, login)
+		// The login is the account's email, which holds no bound on its name, so it is quoted only
+		// where it holds no token's run.
+		if tokenShaped(login) {
+			return ompsessions.Database{}, fmt.Errorf("%s.user must be Cloud SQL's IAM login for the service account impersonate_service_account names, its email without .gserviceaccount.com", sessionDatabaseKey)
+		}
+		return ompsessions.Database{}, fmt.Errorf("%s.user must be %q: Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com", sessionDatabaseKey, login)
 	}
 	return database, nil
 }
@@ -2150,8 +2458,11 @@ func readScheduling(value *yaml.Node) (Scheduling, error) {
 	return scheduling, nil
 }
 
-// readNodeSelector is a mapping of label to value, merged by the runtime over the Legion pool's own
-// label, which it may not name: the admission policy requires the pool's value.
+// readNodeSelector is a mapping of label to value, which the runtime gives every pod as written (a
+// microVM pod its own ComputeClass in place of any class this names), and which may not name the
+// Legion pool's label: Legion's pods share the cluster's general nodes. A label named twice is
+// named as written only where it has a key's shape, and by its line otherwise, since the reader
+// holds a label to no grammar of its own.
 func readNodeSelector(value *yaml.Node, key string) (map[string]string, error) {
 	if value == nil {
 		return nil, nil
@@ -2168,9 +2479,12 @@ func readNodeSelector(value *yaml.Node, key string) (map[string]string, error) {
 			return nil, refusal
 		}
 		if label == poolLabel {
-			return nil, fmt.Errorf("%s must not set %s: the runtime selects the Legion pool itself, and the cluster's admission policy requires its value", key, poolLabel)
+			return nil, fmt.Errorf("%s must not set %s: Legion's pods share the cluster's general nodes, and the retired Legion pool's label would set them apart on nodes of their own", key, poolLabel)
 		}
 		if _, exists := selector[label]; exists {
+			if !keyShape(label) {
+				return nil, fmt.Errorf("%s names the label at line %d twice", key, value.Content[i].Line)
+			}
 			return nil, fmt.Errorf("%s names %s twice", key, label)
 		}
 		if selector == nil {
@@ -2260,8 +2574,10 @@ func readResources(value *yaml.Node) (PodResources, bool, error) {
 			into = &resources.Issue
 		case name == string(claim.RoleController):
 			into = &resources.Controller
-		case claim.IsRole(claim.Role(name)):
+		case claim.IsBuiltin(claim.Role(name)):
 			return resources, false, fmt.Errorf("%s.%s is gone: an issue pod has one reservation, %s.issue", key, name, key)
+		case !keyShape(name):
+			return resources, false, fmt.Errorf("%s: it must be issue or controller", unknownKeyAt(value.Content[i], key))
 		default:
 			return resources, false, fmt.Errorf("%s key %q must be issue or controller", key, name)
 		}
@@ -2325,7 +2641,7 @@ func checkKubernetesKeys(file fileConfig) error {
 		{"operator_token_file", file.OperatorTokenFile == nil, "legion claims presents this token, as legion controller start does under controller: operator"},
 		{"dispatch_url", file.DispatchURL == nil, "the workflow is what launches every pod"},
 		{"github_apps", file.GitHubApps == nil, "every pod's workspace is cloned with the implement App's token"},
-		{"projects", file.Projects == nil, "every pod works one issue of a configured project"},
+		{"projects", file.Projects == nil, "every pod works one issue of one of the projects it names"},
 	} {
 		if rule.absent {
 			return fmt.Errorf("%s is required when runtime is kubernetes: %s", rule.key, rule.why)
@@ -2357,7 +2673,7 @@ func checkKubernetesKeys(file fileConfig) error {
 // client maps a full-width `ｌｏｃａｌｈｏｓｔ` to localhost, which no check here would see.
 func checkPodReachable(cfg Config) error {
 	key, host, why := "bind", cfg.Bind, "bind the daemon host's own address when runtime is kubernetes"
-	if err := refuseNonASCIIHost("bind", cfg.Bind); err != nil {
+	if err := refuseNonASCIIValue("bind", cfg.Bind); err != nil {
 		return err
 	}
 	if cfg.AdvertiseHost != "" {
@@ -2382,7 +2698,7 @@ func checkPodReachable(cfg Config) error {
 			return fmt.Errorf("%s must be a valid URL", address.key)
 		}
 		host := parsed.Hostname()
-		if err := refuseNonASCIIHost(address.key+" host", host); err != nil {
+		if err := refuseNonASCIIHost(address.key+" host", parsed); err != nil {
 			return err
 		}
 		var why string
@@ -2394,7 +2710,15 @@ func checkPodReachable(cfg Config) error {
 		default:
 			continue
 		}
-		return fmt.Errorf("%s %s %s; name the host pods reach it at when runtime is kubernetes", address.key, address.value, why)
+		// By its scheme and host alone: the refusal is about the host, and the URL's userinfo is
+		// where these keys take a credential, which `legion stop` prints this error with.
+		// The scheme and the port are named only where neither holds a token's run: url.Parse
+		// takes any scheme of letters, digits, "+", "-" and ".", and a port of any digits.
+		if !keyShape(parsed.Scheme) || tokenShaped(parsed.Port()) {
+			return fmt.Errorf("%s %s; name the host pods reach it at when runtime is kubernetes", address.key, why)
+		}
+		named := (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host}).String()
+		return fmt.Errorf("%s %s %s; name the host pods reach it at when runtime is kubernetes", address.key, named, why)
 	}
 	return nil
 }

@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/cputest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // Saving a document takes time linear in a pathological run over the tested ladder sizes
@@ -49,6 +51,8 @@ import (
 // would otherwise spend its drain budget settling 1 MiB documents, finds no document loaded and
 // leaves each to resume.
 func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
+	// Not parallel: it holds wall-clock save times to a growth ratio (growsLinearly over time.Since),
+	// which the package's parallel tests would share the machine with.
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createArtifactIssue(t, handler)
 	documents := 0
@@ -104,40 +108,66 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 	// at 21,844, the most one write's element limit allows of it, before the fix, and 27 ms and
 	// 1.5 s after it, on one machine at a load of 309 to 343. Replaced blocks that stand apart, kept
 	// blocks between them, still cost a walk each in ygo (pmdoc's TestUpdateIsLinearInTheBlockCount).
-	// Each rung is timed in this process's CPU (cputest.Process), since a rung's wall time at these
-	// sizes is mostly the request's own cost and the runner's load, over as many replacements, each
-	// of a document of its own, as the clock needs to resolve their time (cputest.Measure). No test
-	// in this package calls t.Parallel.
+	// Each rung is timed in CPU, since a rung's wall time at these sizes is mostly the request's own
+	// cost and the runner's load, over as many replacements, each of a document of its own, as the
+	// clock needs to resolve their time (cputest.MeasureThread); each replacement's base is read
+	// before the window opens.
+	//
+	// Every rung holds more blocks than a write indexes in its own request (docs'
+	// deferBlockIndexBlocks, 2,000; the quote is a block of its own), so each rung's replacement
+	// leaves its blocks to the block-index reconciliation and every window does the same kinds of
+	// work. A first rung of 682 blocks indexed its blocks in the request where the larger rungs did
+	// not, so it timed work they left out, and the bound on them, a multiple of its time, was
+	// looser by that work. The first rung is a tenth of the largest, so the ladder grows 5 and 10
+	// times: a save linear in its blocks grows at most that much, inside bounds of 20 and 40, and a
+	// quadratic one 25 and 100 times.
+	//
+	// The clock is the request's own thread's (cputest.OnThread), not the process's: the handler
+	// serves each request on this test's goroutine and the save does its work there, so the thread
+	// clock counts the save and leaves out the garbage collector's mark workers. Those mark the
+	// whole process's heap, which in a package run holds whatever earlier tests left live, and a
+	// collection lands in a window when it falls due, not because of what the window's save does.
+	// pmdoc's growth tests keep collections out another way (pmdoc's timedWindow): they collect
+	// before each window, stop the collector during it and read the process clock. That holds only
+	// while the heap stays under the 3 GiB memory limit it sets for the window, past which a
+	// collection runs in the window and the window fails with an error; here the heap is what
+	// earlier tests in the package run left live, which this test does not set, plus about 340-350
+	// MiB for each replacement at the largest rung. The process clock it reads also counts every
+	// other goroutine. The thread clock needs no collector settings and leaves both out.
+	// On the process clock the ladder's earlier rungs, 682 to 21,844 blocks, read 26 ms at 3 KiB
+	// against 6.33 s at 127 KiB at a load of about 1,060, where the same test alone at that load
+	// read 21 ms against 968 ms. With 6 GiB kept live beside it and GOGC=5, so that a collection
+	// of that heap fell due in nearly every large window, the process clock failed those rungs 10
+	// runs of 10, reading up to 19.6 s at 127 KiB, and the thread clock passed 10 of 10, reading
+	// 0.49-1.19 s there against 12-23 ms at 3 KiB. A quadratic step planted in pmdoc's Update or in
+	// the docs service's replacement still fails the ladder. No test in this package calls
+	// t.Parallel.
 	t.Run("replacing many blocks", func(t *testing.T) {
 		const from, to = "> #\n", "> ***\n"
-		growsLinearly(t, "replacing a quote of headings with a quote of rules", []int{682 * len(to), 5_461 * len(to), 21_844 * len(to)}, func(size int) time.Duration {
+		owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+		growsLinearly(t, "replacing a quote of headings with a quote of rules", []int{2_184 * len(to), 10_922 * len(to), 21_844 * len(to)}, func(size int) time.Duration {
 			blocks := size / len(to)
 			headings, rules := []byte(strings.Repeat(from, blocks)), []byte(strings.Repeat(to, blocks))
-			upload := func(name string, body []byte) {
-				owner := "/api/v1/issues/" + issue.Key + "/artifacts"
-				fields := map[string]string{"name": name}
-				if base := uploadBaseNamed(t, handler, owner, name); base != nil {
-					fields["precondition"] = encodeUploadBase(t, base)
-				}
+			upload := func(fields map[string]string, body []byte) {
 				response := multipartRequest(t, handler, owner, fields, "body.md", "text/markdown", body, "alice")
 				if response.Code != http.StatusCreated {
 					t.Fatalf("upload %d blocks of %q: status=%d body=%.200s", blocks, body[:len(from)], response.Code, response.Body.String())
 				}
 			}
-			took, _ := cputest.Measure(func(runs int) (time.Duration, error) { // this batch has no error to report
-				names := make([]string, runs)
-				for i := range names {
+			return cputest.MeasureThread(func(runs int) func() {
+				replacements := make([]map[string]string, runs)
+				for i := range replacements {
 					documents++
-					names[i] = fmt.Sprintf("many-blocks-%d.md", documents)
-					upload(names[i], headings)
+					name := fmt.Sprintf("many-blocks-%d.md", documents)
+					upload(map[string]string{"name": name}, headings)
+					replacements[i] = map[string]string{"name": name, "precondition": encodeUploadBase(t, uploadBaseNamed(t, handler, owner, name))}
 				}
-				before := cputest.Process()
-				for _, name := range names {
-					upload(name, rules)
+				return func() {
+					for _, fields := range replacements {
+						upload(fields, rules)
+					}
 				}
-				return cputest.Process() - before, nil
 			})
-			return took
 		})
 	})
 }
@@ -246,79 +276,86 @@ func sizeText(size int) string {
 }
 
 // Ordinary text searches as it did before search_text: a title, a document, a comment, an ask
-// with its answer and a message are each found by a word they hold, with the same snippet marks,
-// and a word joined to others by underscores is still found by itself.
+// with its answer and a message are each found by a word they hold. A word joined to others by
+// underscores is still found by itself, and the snippet marks the match.
 func TestSearchFindsOrdinaryAndUnderscoredTextAfterSearchText(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
 	corpus := seedSearchCorpus(t, handler)
-	for _, test := range []struct{ query, kind, id string }{
-		{"astrolabe", "document", corpus.primaryArtifactID},
-		{"sextant", "comment", corpus.commentID},
-		{"alidade", "ask", corpus.askID},
-		{"compass calibration", "message", corpus.messageID},
-		{"navigation instruments", "issue", corpus.issueKey},
-	} {
-		results := searchResponse(t, handler, "q="+url.QueryEscape(test.query)).Results
-		found := false
-		for _, result := range results {
-			if result.Kind == test.kind && result.ID == test.id {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("search %q: no %s %s among %d results", test.query, test.kind, test.id, len(results))
-		}
-	}
+	// All writes finish before the independent searches run.
 	message := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+corpus.issueKey+"/messages", map[string]any{
 		"body": "set LEGION_E2E_MODEL_GATEWAY_URL and the pod_safety_overlay_name_for_each_role_in_the_bundle_of_prompts_the_daemon_snapshots_at_boot_time first",
 	}, "alice")
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create underscored message: status=%d body=%s", message.Code, message.Body.String())
 	}
-	for _, query := range []string{"legion_e2e_model_gateway_url", "gateway", "snapshots", "boot"} {
-		results := searchResponse(t, handler, "q="+url.QueryEscape(query)).Results
-		found := false
-		for _, result := range results {
-			if result.Kind == "message" && strings.Contains(result.Snippet, "<mark>") {
-				found = true
+	messageID := decodeBody[model.Message](t, message).ID
+	for _, test := range []struct {
+		query, kind, id string
+		marked          bool
+	}{
+		{"astrolabe", "document", corpus.primaryArtifactID, false},
+		{"sextant", "comment", corpus.commentID, false},
+		{"alidade", "ask", corpus.askID, false},
+		{"compass calibration", "message", corpus.messageID, false},
+		{"navigation instruments", "issue", corpus.issueKey, false},
+		{"legion_e2e_model_gateway_url", "message", messageID, true},
+		{"gateway", "message", messageID, true},
+		{"snapshots", "message", messageID, true},
+		{"boot", "message", messageID, true},
+	} {
+		t.Run(test.query, func(t *testing.T) {
+			t.Parallel()
+			results := searchResponse(t, handler, "q="+url.QueryEscape(test.query)).Results
+			for _, result := range results {
+				if result.Kind == test.kind && result.ID == test.id && (!test.marked || strings.Contains(result.Snippet, "<mark>")) {
+					return
+				}
 			}
-		}
-		if !found {
-			t.Errorf("search %q: the underscored message was not found with a marked snippet", query)
-		}
+			t.Errorf("search %q: no %s %s (marked snippet required: %t) among %d results", test.query, test.kind, test.id, test.marked, len(results))
+		})
 	}
 }
 
-// A document whose markdown makes more elements than one write may - 1 MiB of `)_`, 262,144
-// italic spans, held a gigabyte while it was saved (LEGION-481) - is refused as too large to store,
-// naming the limit, on a new document (SeedText) and on a replacement (ReplaceText), never a 500.
+// Each pair of `)_` repetitions makes an emphasis node and two text nodes. Use just over
+// the limit, with an extra pair so the input remains over it at either end of a line.
+func markdownPastElementLimit() string {
+	return strings.Repeat(")_", 2*(pmdoc.MaxDocumentElements/3+2))
+}
+
+// A document whose markdown makes more elements than one write may hold is refused as too large
+// to store, naming the limit, on a new document (SeedText) and on a replacement (ReplaceText),
+// never a 500.
 func TestUploadRefusesADocumentTooLargeToStore(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
 	issue := createArtifactIssue(t, handler)
-	body := strings.Repeat(")_", (1<<20)/2)
-	// A new document (SeedText): refused, and nothing is created.
-	response := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "too-large.md"}, "body.md", "text/markdown", []byte(body), "alice")
-	if !refusedTooLarge(t, response) || !strings.Contains(response.Body.String(), "more than 65536 elements") {
-		t.Fatalf("seed of a document too large to store: status=%d body=%.400s, want 413 CAP_EXCEEDED naming the 65536-element limit, as the document service words it", response.Code, response.Body.String())
-	}
-	if listing := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, "alice"); strings.Contains(listing.Body.String(), "too-large") {
-		t.Fatalf("the refused seed left an artifact behind: %.300s", listing.Body.String())
-	}
-	// A replacement of a stored document (ReplaceText): refused the same way, and the document keeps
-	// its version.
-	if first := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md"}, "body.md", "text/markdown", []byte("# Notes\n"), "alice"); first.Code != http.StatusCreated {
-		t.Fatalf("seed notes.md: status=%d body=%.300s", first.Code, first.Body.String())
-	}
-	response = multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md", "precondition": encodeUploadBase(t, uploadBaseNamed(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", "notes.md"))}, "body.md", "text/markdown", []byte(body), "alice")
-	if !refusedTooLarge(t, response) || !strings.Contains(response.Body.String(), "more than 65536 elements") {
-		t.Fatalf("replacement by a document too large to store: status=%d body=%.400s, want 413 CAP_EXCEEDED naming the 65536-element limit, as the document service words it", response.Code, response.Body.String())
-	}
-	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts/notes-md/text", nil, "alice")
-	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"# Notes\n"`) {
-		t.Fatalf("notes.md after the refused replacement: status=%d body=%.300s, want its first version", text.Code, text.Body.String())
-	}
+	body := []byte(markdownPastElementLimit())
+	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	t.Run("new document", func(t *testing.T) {
+		t.Parallel()
+		response := multipartRequest(t, handler, owner, map[string]string{"name": "too-large.md"}, "body.md", "text/markdown", body, "alice")
+		if !refusedTooLarge(t, response) || !strings.Contains(response.Body.String(), "more than 65536 elements") {
+			t.Fatalf("seed of a document too large to store: status=%d body=%.400s, want 413 CAP_EXCEEDED naming the 65536-element limit, as the document service words it", response.Code, response.Body.String())
+		}
+		if listing := dispatchRequest(t, handler, http.MethodGet, owner, nil, "alice"); strings.Contains(listing.Body.String(), "too-large") {
+			t.Fatalf("the refused seed left an artifact behind: %.300s", listing.Body.String())
+		}
+	})
+	t.Run("replacement", func(t *testing.T) {
+		t.Parallel()
+		if first := multipartRequest(t, handler, owner, map[string]string{"name": "notes.md"}, "body.md", "text/markdown", []byte("# Notes\n"), "alice"); first.Code != http.StatusCreated {
+			t.Fatalf("seed notes.md: status=%d body=%.300s", first.Code, first.Body.String())
+		}
+		response := multipartRequest(t, handler, owner, map[string]string{"name": "notes.md", "precondition": encodeUploadBase(t, uploadBaseNamed(t, handler, owner, "notes.md"))}, "body.md", "text/markdown", body, "alice")
+		if !refusedTooLarge(t, response) || !strings.Contains(response.Body.String(), "more than 65536 elements") {
+			t.Fatalf("replacement by a document too large to store: status=%d body=%.400s, want 413 CAP_EXCEEDED naming the 65536-element limit, as the document service words it", response.Code, response.Body.String())
+		}
+		text := dispatchRequest(t, handler, http.MethodGet, owner+"/notes-md/text", nil, "alice")
+		if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"# Notes\n"`) {
+			t.Fatalf("notes.md after the refused replacement: status=%d body=%.300s, want its first version", text.Code, text.Body.String())
+		}
+	})
 }
 
 // Every route that writes a caller's markdown refuses markdown past the element limit as 413
@@ -326,40 +363,51 @@ func TestUploadRefusesADocumentTooLargeToStore(t *testing.T) {
 // project's document upload as JSON, and an edit's insert and replace.
 func TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "Element limit", "Before.\n")
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "DOCS", "name": "Docs"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	heavy := strings.Repeat(")_", 200_000)
-	for _, write := range []struct {
-		name, path string
-		body       any
-	}{
-		{"a spec at issue creation", "/api/v1/issues", map[string]string{"project": "TEST", "title": "Too heavy", "spec": heavy}},
-		{"an issue's document upload", "/api/v1/issues/" + issue.Key + "/artifacts", map[string]string{"name": "heavy.md", "content": heavy}},
-		{"a project's document upload", "/api/v1/projects/DOCS/artifacts", map[string]string{"name": "heavy.md", "content": heavy}},
-		{"an edit's insert", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits", map[string]any{
-			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": heavy}},
-		}},
-		{"an edit's replace", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits", map[string]any{
-			"ops": []map[string]string{{"op": "replace", "find": "Before.", "with": heavy}},
-		}},
-	} {
-		response := dispatchRequest(t, handler, http.MethodPost, write.path, write.body, "alice")
+	heavy := markdownPastElementLimit()
+	refuse := func(t *testing.T, path string, body any) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
 		if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) || !strings.Contains(response.Body.String(), "more than 65536 elements") {
-			t.Errorf("%s past the element limit: status=%d body=%.300s, want 413 CAP_EXCEEDED naming the limit", write.name, response.Code, response.Body.String())
+			t.Errorf("status=%d body=%.300s, want 413 CAP_EXCEEDED naming the element limit", response.Code, response.Body.String())
 		}
 	}
-	if listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice"); strings.Contains(listed.Body.String(), "Too heavy") {
-		t.Errorf("the refused issue was created: %.300s", listed.Body.String())
-	}
-	for _, path := range []string{"/api/v1/issues/" + issue.Key + "/artifacts", "/api/v1/projects/DOCS/artifacts"} {
-		if listed := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"); strings.Contains(listed.Body.String(), "heavy") {
-			t.Errorf("a refused upload left a document behind at %s: %.300s", path, listed.Body.String())
+	t.Run("a spec at issue creation", func(t *testing.T) {
+		t.Parallel()
+		refuse(t, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Too heavy", "spec": heavy})
+		if listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice"); strings.Contains(listed.Body.String(), "Too heavy") {
+			t.Errorf("the refused issue was created: %.300s", listed.Body.String())
 		}
+	})
+	for _, upload := range []struct{ name, path string }{
+		{"an issue's document upload", "/api/v1/issues/" + issue.Key + "/artifacts"},
+		{"a project's document upload", "/api/v1/projects/DOCS/artifacts"},
+	} {
+		t.Run(upload.name, func(t *testing.T) {
+			t.Parallel()
+			refuse(t, upload.path, map[string]string{"name": "heavy.md", "content": heavy})
+			if listed := dispatchRequest(t, handler, http.MethodGet, upload.path, nil, "alice"); strings.Contains(listed.Body.String(), "heavy") {
+				t.Errorf("a refused upload left a document behind: %.300s", listed.Body.String())
+			}
+		})
 	}
-	if text := documentMarkdown(t, handler, issue.PrimaryArtifactID); text != "Before.\n" {
-		t.Errorf("the spec after the refused edits = %q, want it unchanged", text)
+	// Edits share a document. Keep them sequential so each verdict reads its own result.
+	for _, edit := range []struct {
+		name string
+		op   map[string]string
+	}{
+		{"an edit's insert", map[string]string{"op": "insert", "after": "end", "markdown": heavy}},
+		{"an edit's replace", map[string]string{"op": "replace", "find": "Before.", "with": heavy}},
+	} {
+		t.Run(edit.name, func(t *testing.T) {
+			refuse(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": []map[string]string{edit.op}})
+			if text := documentMarkdown(t, handler, issue.PrimaryArtifactID); text != "Before.\n" {
+				t.Errorf("the spec after the refused edit = %.300q, want it unchanged", text)
+			}
+		})
 	}
 }

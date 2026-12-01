@@ -25,6 +25,8 @@ import (
 // It names nothing but fixJitter, passClock, duty.RunJittered and the two constants, so the same
 // file runs against a build whose waits overran the interval and shows the overrun there.
 func TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses(t *testing.T) {
+	// Not parallel: its rows fix duty.JitterN (fixJitter), the package variable every jittered
+	// wait reads.
 	for _, loop := range []struct {
 		name     string
 		interval time.Duration
@@ -55,8 +57,15 @@ func TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses(t *testing.T) {
 							duty.RunJittered(ctx, loop.interval, func() bool { return false }, func(context.Context, time.Time) { passes.record() })
 						}()
 						time.Sleep(20 * loop.interval)
+						// Inline rather than woken_test.go's stop, so this file still names only
+						// what the comment above lists and runs against an older build.
 						cancel()
-						<-done
+						synctest.Wait()
+						select {
+						case <-done:
+						default:
+							t.Fatal("RunJittered had not returned once its context ended")
+						}
 
 						at := passes.times()
 						if len(at) < 10 {

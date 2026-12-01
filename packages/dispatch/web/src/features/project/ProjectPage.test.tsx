@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -18,8 +18,15 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { ArchitectureSource, InboxRow, IssueSummary } from "../../api/types";
 import { withWaitingOnPerson } from "../inbox/inbox-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { ProjectPage } from "./ProjectPage";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 function LocationProbe() {
   const location = useLocation();
@@ -78,6 +85,8 @@ function inboxRow(overrides: Partial<InboxRow> = {}): InboxRow {
       route_status_reason: null,
     },
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     snoozed_until: null,
     question: "Which approach?",
     state: "open",
@@ -103,6 +112,7 @@ function renderPage(
       name: "Core",
       open_asks: 0,
       gated_steps: [],
+      proven_sessions: false,
     },
   ],
   login: string | null = "alice",
@@ -218,6 +228,28 @@ test("the bare project path opens on Architecture when the project has sources, 
   }
 });
 
+test("the bare project path with a query opens on Architecture without it when the project has sources", async () => {
+  const page = renderPage(
+    "/projects/CORE?label=frontend&q=core",
+    undefined,
+    "alice",
+    [],
+    [coreSource]
+  );
+  try {
+    // The filter parameters are the Issues tab's; the Architecture tab carries no query.
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/architecture")
+    );
+    expect(screen.getByRole("tab", { name: "Architecture" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+  } finally {
+    page.restore();
+  }
+});
+
 test("the bare project path opens on Issues with the filter parameters forwarded when there is no source, and the tab is absent", async () => {
   const page = renderPage("/projects/CORE?label=frontend&q=core");
   try {
@@ -246,6 +278,35 @@ test("any other failure of the source lookup is shown, never silently turned int
     expect(screen.queryByRole("tab", { name: "Issues" })).not.toBeInTheDocument();
   } finally {
     page.restore();
+  }
+});
+
+// The Layout rule (`web/src/AGENTS.md`), point 6: on Issues, the Architecture tab exists only
+// once the source read says there is a source, so Navigation says the read is still out, or that
+// it failed and can be retried, rather than gaining a tab from a read the reader never saw.
+test("on Issues, Navigation says the source read is pending, or failed with a Retry that brings the Architecture tab", async () => {
+  const user = userEvent.setup();
+  const pending = renderPage("/projects/CORE/issues", undefined, "alice", [], "pending");
+  try {
+    expect(await screen.findByText("Checking for an architecture…")).toHaveAttribute(
+      "role",
+      "status"
+    );
+    expect(screen.queryByRole("tab", { name: "Architecture" })).not.toBeInTheDocument();
+  } finally {
+    pending.restore();
+  }
+
+  const failed = renderPage("/projects/CORE/issues", undefined, "alice", [], new ApiError(500, {}));
+  try {
+    const alert = await screen.findByText(/^Could not check for an architecture\./);
+    expect(alert).toHaveAttribute("role", "alert");
+    failed.listProjectArchitectureSources.mockResolvedValue([coreSource]);
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("tab", { name: "Architecture" })).toBeInTheDocument();
+    expect(screen.queryByText("Could not check for an architecture.")).not.toBeInTheDocument();
+  } finally {
+    failed.restore();
   }
 });
 
@@ -456,7 +517,7 @@ test("keeps an unpersisted List or Board choice while identity is pending", asyn
   }
 });
 
-test("List table and Board strip share the URL's status, labels and search", async () => {
+test("List table and Board control row share the URL's status, labels and search", async () => {
   const user = userEvent.setup();
   const viewKey = "dispatch.project.issue-view:alice";
   const page = renderPage("/projects/CORE?label=frontend&q=core&status=todo");
@@ -466,7 +527,7 @@ test("List table and Board strip share the URL's status, labels and search", asy
     expect(screen.getByRole("button", { name: "Filter Labels: 1 picked" })).toBeTruthy();
     expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
     await user.click(screen.getByRole("button", { name: "Board" }));
-    expect(await screen.findByRole("button", { name: "Filters · 2 active" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Filters · 2" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove Label: frontend filter" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove Search: core filter" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "List" }));
@@ -479,7 +540,7 @@ test("List table and Board strip share the URL's status, labels and search", asy
   }
 });
 
-test("typing v in the strip's search input never toggles the view", async () => {
+test("typing v in the control row's search input never toggles the view", async () => {
   const user = userEvent.setup();
   const viewKey = "dispatch.project.issue-view:alice";
   const page = renderPage("/projects/CORE?label=frontend");
@@ -575,6 +636,8 @@ function todo(key: string, title: string): IssueSummary {
     parent: null,
     primary_artifact_id: "artifact-1",
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     progress: { tasks: null, children: null },
     rank: "a",
     repo: null,
@@ -605,6 +668,7 @@ test("a move refused on one project's board leaves no refusal above the board th
         name: "Core",
         open_asks: 0,
         gated_steps: [],
+        proven_sessions: false,
       },
       {
         created_at: "2026-09-10T00:00:00Z",
@@ -612,6 +676,7 @@ test("a move refused on one project's board leaves no refusal above the board th
         name: "Other",
         open_asks: 0,
         gated_steps: [],
+        proven_sessions: false,
       },
     ]
   );

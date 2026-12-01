@@ -2,20 +2,23 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The item-writer census (item_writer_census_test.go) is a map of names: it catches a writer of a
@@ -49,16 +52,6 @@ import (
 // it decides on the row as the lock froze it, or on a row it read before it - shows only where the
 // row changed underneath it while it waited. The anchor-block backfill is driven that way, and why
 // is written at readyAnchorBlockBackfill.
-
-// itemRowOwnerLockQueued bounds the wait for a writer's backend to queue behind the held lock. A
-// writer reaches its owner lock in milliseconds - the reads before it are the request's own - so
-// this bound is reached only by a call stuck somewhere other than that lock, and the failure then
-// names the backend rather than hanging the package until go test's -timeout.
-const itemRowOwnerLockQueued = 30 * time.Second
-
-// itemRowOwnerLockFinish bounds the wait for the writer to answer once the lock is given back. A
-// writer that queued has only its own work left, so this is far longer than any row takes.
-const itemRowOwnerLockFinish = 60 * time.Second
 
 // lockedItemWrite is one writer readied to run against a held owner lock.
 type lockedItemWrite struct {
@@ -115,52 +108,59 @@ func (c itemRowLockCase) writer() string { return c.file + " " + c.function }
 
 // itemRowLockTable is the table: the serving writers of item rows this test holds behind an owner
 // lock. Every writer the census names that takes its owner lock in a transaction of its own is
-// here - the five comment routes, the four ask routes, the two approval-request writers, the two
-// message writers and the anchor-block backfill - and such a writer added to the census is added
-// here too, as a row of its own. Those that write inside a transaction their caller opened rest
-// on that caller's lock, which no row here drives; the gap map (itemRowLockNoRow) names each with
-// why, and TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one.
+// here - the five comment routes, the comment delete's clear, the four ask routes, the two
+// approval-request writers, the three message writers and the anchor-block backfill - and such a
+// writer added to the census is added here too, as a row of its own. Those that write inside a
+// transaction their caller opened rest on that caller's lock, which no row here drives; the gap
+// map (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames
+// keeps the two lists one.
 var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
 		file:     "internal/dispatch/api/comment_create.go",
-		function: "createCommentFor",
+		function: "writeComment",
 		ready:    readyCommentCreate,
 	},
 	{
 		name:     "the comment edit route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "editComment",
+		function: "editCommentAs",
 		ready:    readyCommentEdit,
 	},
 	{
 		name:     "the comment resolve route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "commentAction",
+		function: "commentActionAs",
 		ready:    readyCommentResolve,
 	},
 	{
 		name:     "the comment reopen route",
 		file:     "internal/dispatch/api/comment_actions.go",
-		function: "reopenComment",
+		function: "reopenCommentAs",
 		ready:    readyCommentReopen,
+	},
+	{
+		name:     "the comment delete route",
+		file:     "internal/dispatch/api/post_history.go",
+		function: "clearDeletedPostBody",
+		ready:    readyCommentDelete,
 	},
 	{
 		name:     "the mention reply route",
 		file:     "internal/dispatch/api/comment_delivery.go",
-		function: "replyComment",
+		function: "answerCommentDelivery",
 		ready:    readyCommentReply,
 	},
 	{
 		name:     "the ask create route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "createAskFor",
+		function: "openAsk",
 		ready:    readyAskCreate,
 	},
 	{
 		name:     "the ask edit route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "editAsk",
+		function: "rewordAsk",
 		ready:    readyAskEdit,
 	},
 	{
@@ -172,7 +172,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the ask hand-on route",
 		file:     "internal/dispatch/api/ask_asked_of.go",
-		function: "putAskAskedOf",
+		function: "handAskOn",
 		ready:    readyAskHandOn,
 	},
 	{
@@ -192,6 +192,12 @@ var itemRowLockTable = []itemRowLockCase{
 		file:     "internal/dispatch/api/messages.go",
 		function: "createStoredMessage",
 		ready:    readyIssueMessage,
+	},
+	{
+		name:     "the issue message edit route",
+		file:     "internal/dispatch/api/message_corrections.go",
+		function: "editMessageAs",
+		ready:    readyMessageEdit,
 	},
 	{
 		name:     "the session reply route",
@@ -240,7 +246,9 @@ func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testin
 // file's, or the route table's (route_owner_lock_test.go): it holds write's owner lock in a
 // transaction of its own, runs the writer, and requires it to wait for that lock having written
 // nothing, then gives the lock back (running the row's meanwhile first, where it has one) and
-// requires the writer to finish and write what it meant to. writer names it for the failures.
+// requires the writer to finish and write what it meant to. writer names it for the failures. The
+// wait for the writer's answer once the lock is back has one bound, the test binary's deadline
+// (testwait.Receive): a writer a loaded machine merely slows still answers.
 func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrite) {
 	t.Helper()
 	ctx := context.Background()
@@ -255,7 +263,7 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 
 	answered := make(chan string, 1)
 	go func() { answered <- write.call() }()
-	if answer, early := storetest.WaitForQueuedBehind(t, holder, write.pid, answered, itemRowOwnerLockQueued); early {
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, write.pid, answered); early {
 		t.Fatalf("%s answered %s while this test held %s, the owner lock of %s: it writes that "+
 			"row under no owner lock, so a writer holding the owner does not exclude it, and "+
 			"main's row lock did. Take the owner's lock (store.LockOwner, refs.LockItemOwner) "+
@@ -278,12 +286,7 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
 	}
-	select {
-	case <-answered:
-	case <-time.After(itemRowOwnerLockFinish):
-		t.Fatalf("%s never answered within %s of the owner lock being released",
-			writer, itemRowOwnerLockFinish)
-	}
+	testwait.Receive(t, writer+"'s answer once the owner lock was released", answered)
 	write.wrote(t)
 }
 
@@ -454,34 +457,98 @@ func readyCommentReopen(t *testing.T) lockedItemWrite {
 		})
 }
 
-// itemRowSessionListener is an Envoy listener with one live session, s1, which takes every send
-// and answers it: the fixture a row whose writer answers a delivery needs, since the delivery it
-// answers is only made where a listener took it. capabilities are the session's, as the delivery
-// the row drives needs them - a mention is steered, a targeted message is a btw.
-func itemRowSessionListener(t *testing.T, capabilities ...string) *httptest.Server {
+// readyCommentDelete drives DELETE /api/v1/comments/{id}, which clears the comment row's body and
+// stamps its delete under its owner's lock (deleteComment, lockedCommentForCorrection) through
+// the clear both deletes plan (clearDeletedPostBody), the writer this row names: the message
+// delete plans the same clear under its issue's lock, which the message edit's row holds.
+func readyCommentDelete(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{}, "Comment delete", "A spec.\n")
+	comment := createThreadComment(t, fixture.handler, fixture.issueKey, map[string]any{"body": "Withdraw this."}, "alice")
+	return fixture.routeWrite(t, "the comment row it clears",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("delete the comment once the lock was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+			if stored := fixture.commentBody(t, comment.ID); stored != "" {
+				t.Fatalf("the deleted comment's stored body = %q, want it cleared", stored)
+			}
+		})
+}
+
+// listenedFrame is one send a session listener took: the body the send carries beside its frame,
+// and the body the frame's event carries.
+type listenedFrame struct {
+	message, eventBody string
+}
+
+// recordingSessionListener is an Envoy listener with one live session, s1, which takes every send,
+// answers it and keeps it, in the order the sends arrive; frames answers them. It is the fixture a
+// row whose writer answers a delivery needs, since the delivery it answers is only made where a
+// listener took it, and a row that asks what a send carried reads it from frames. capabilities are
+// the session's, as the delivery the row drives needs them - a mention is steered, a targeted
+// message is a btw.
+func recordingSessionListener(t *testing.T, capabilities ...string) (listener *httptest.Server, frames func() []listenedFrame) {
 	t.Helper()
 	sessions := `[{"session_id":"s1","title":"planner","capabilities":["` +
 		strings.Join(capabilities, `","`) + `"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var mu sync.Mutex
+	var taken []listenedFrame
+	listener = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
 			writeSessionRecord(t, w, sessions, "s1")
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			var send struct {
+				Message string `json:"message"`
+				Payload string `json:"payload"`
+			}
+			var frame struct {
+				Event struct {
+					Payload struct {
+						Body string `json:"body"`
+					} `json:"payload"`
+				} `json:"event"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
+				t.Errorf("decode a send: %v", err)
+			} else if err := json.Unmarshal([]byte(send.Payload), &frame); err != nil {
+				t.Errorf("decode a send's frame %q: %v", send.Payload, err)
+			}
+			mu.Lock()
+			taken = append(taken, listenedFrame{message: send.Message, eventBody: frame.Event.Payload.Body})
+			mu.Unlock()
 			_, _ = w.Write([]byte(`{"event_id":"item-row-envelope","recipient":"s1"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(listener.Close)
+	return listener, func() []listenedFrame {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]listenedFrame(nil), taken...)
+	}
+}
+
+// itemRowSessionListener is recordingSessionListener for a row that reads none of the sends it
+// takes: its server alone.
+func itemRowSessionListener(t *testing.T, capabilities ...string) *httptest.Server {
+	t.Helper()
+	listener, _ := recordingSessionListener(t, capabilities...)
 	return listener
 }
 
 // readyCommentReply drives POST /api/v1/comments/{id}/reply, the mentioned agent's answer, which
 // stores a comment of its own under the mentioned comment's owner lock (replyComment,
-// lockedCommentForDelivery). The mention it answers needs a listener to resolve against, so this
-// row stands one up and lets the create's delivery settle before the reply takes its attempt.
+// lockedCommentAllowingClosed). The mention it answers needs a listener to resolve against, so
+// this row stands one up and lets the create's delivery settle before the reply takes its attempt.
 func readyCommentReply(t *testing.T) lockedItemWrite {
 	t.Helper()
 	listener := itemRowSessionListener(t, "steer")
@@ -707,12 +774,62 @@ func readyIssueMessage(t *testing.T) lockedItemWrite {
 		})
 }
 
+// readyMessageEdit drives PATCH /api/v1/messages/{id}, which rewrites the message row under its
+// issue's owner lock (editMessage, lockedMessageForCorrection's lockIssue).
+func readyMessageEdit(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{}, "Issue message edit", "A spec.\n")
+	message := createIssueMessage(t, fixture.handler, fixture.issueKey, map[string]any{"body": "The first wording."}, "alice")
+	const edited = "The wording the held lock delays."
+	return fixture.routeWrite(t, "the message row it rewrites",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPatch,
+				"/api/v1/messages/"+message.ID, map[string]any{"body": edited}, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("edit the message once the lock was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+			if stored := fixture.messageBody(t, message.ID); stored != edited {
+				t.Fatalf("the message's stored body = %q, want %q", stored, edited)
+			}
+		})
+}
+
 // readySessionReply drives POST /api/v1/messages/{id}/reply, the session's answer to a message
 // delivered to it, which inserts the reply message under the issue's owner lock the route takes
 // before it plans anything (insertSessionReply, replyMessage's lockIssue). The delivery it
 // answers needs a listener to take it, so this row stands one up and sends the message to that
 // session before the lock is held.
 func readySessionReply(t *testing.T) lockedItemWrite {
+	t.Helper()
+	return sessionReplyWrite(t,
+		func(t *testing.T, answer *httptest.ResponseRecorder, fixture itemRowFixture, messageID string) {
+			if answer.Code != http.StatusCreated {
+				t.Fatalf("reply to the message once the lock was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+			var replies int
+			if err := fixture.database.Pool.QueryRow(context.Background(),
+				`select count(*) from messages where in_reply_to = $1`, messageID).Scan(&replies); err != nil {
+				t.Fatalf("count the message's replies: %v", err)
+			}
+			if replies != 1 {
+				t.Fatalf("the message has %d replies, want the one the route answered with", replies)
+			}
+		}, nil)
+}
+
+// sessionReplyWrite is readySessionReply's write with what it must leave given by its caller:
+// answered checks the reply's answer once the lock is given back, and meanwhile, where it is not
+// nil, is the holder's write while the reply waits. Each is handed the fixture and the id of the
+// message the reply answers.
+func sessionReplyWrite(
+	t *testing.T,
+	answered func(t *testing.T, answer *httptest.ResponseRecorder, fixture itemRowFixture, messageID string),
+	meanwhile func(t *testing.T, holder pgx.Tx, fixture itemRowFixture, messageID string),
+) lockedItemWrite {
 	t.Helper()
 	listener := itemRowSessionListener(t, "btw")
 	fixture := newItemRowFixture(t, testServerOptions{envoyURL: listener.URL}, "Session reply", "A spec.\n")
@@ -723,7 +840,7 @@ func readySessionReply(t *testing.T) lockedItemWrite {
 		t.Fatalf("the message this row is answered = %#v, want one attempt sent to the listener's session",
 			message.Deliveries)
 	}
-	return fixture.routeWrite(t, "the reply message it inserts",
+	write := fixture.routeWrite(t, "the reply message it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/reply", map[string]any{
 				"actor":   map[string]any{"kind": "session", "id": "s1"},
@@ -731,20 +848,11 @@ func readySessionReply(t *testing.T) lockedItemWrite {
 				"body":    "The reply the held lock delays.",
 			})
 		},
-		func(t *testing.T, answer *httptest.ResponseRecorder) {
-			if answer.Code != http.StatusCreated {
-				t.Fatalf("reply to the message once the lock was released: status=%d body=%s",
-					answer.Code, answer.Body.String())
-			}
-			var replies int
-			if err := fixture.database.Pool.QueryRow(context.Background(),
-				`select count(*) from messages where in_reply_to = $1`, message.ID).Scan(&replies); err != nil {
-				t.Fatalf("count the message's replies: %v", err)
-			}
-			if replies != 1 {
-				t.Fatalf("the message has %d replies, want the one the route answered with", replies)
-			}
-		})
+		func(t *testing.T, answer *httptest.ResponseRecorder) { answered(t, answer, fixture, message.ID) })
+	if meanwhile != nil {
+		write.meanwhile = func(t *testing.T, holder pgx.Tx) { meanwhile(t, holder, fixture, message.ID) }
+	}
+	return write
 }
 
 // backfillAnchorQuote is the quote the backfilled comment is anchored to when the row is seeded,
@@ -782,10 +890,18 @@ const (
 // (docs.refreshAnchors), and the row then asks which quote's block the command pinned. Under the
 // lock it is the moved quote's, read under the lock it waited for; without the lock it is the old
 // quote's, pinned over an anchor that no longer holds that quote.
+//
+// The fixture's server settles past the run (pastTheRun), so the only writer of the anchor while
+// the command waits is the holder. A settlement refreshes every open anchor of the document from
+// its mark (docs.refreshAnchors), and the comment's mark still sits on the first passage. On the
+// harness's settle, 20 ms of the real clock after the fixture's writes, a settlement that came
+// late, queued behind the holder and was let through ahead of the command would put the old quote
+// back before the command re-read it: the row would fail a command that took the lock, at a
+// moment the machine chose and not the row.
 func readyAnchorBlockBackfill(t *testing.T) lockedItemWrite {
 	t.Helper()
 	ctx := context.Background()
-	fixture := newItemRowFixture(t, testServerOptions{}, "Anchor block backfill", "Introduction.\n\nTarget passage.\n")
+	fixture := newItemRowFixture(t, testServerOptions{settle: pastTheRun}, "Anchor block backfill", "Introduction.\n\nTarget passage.\n")
 	comment := createThreadComment(t, fixture.handler, fixture.issueKey, map[string]any{
 		"body":   "Please clarify this.",
 		"anchor": map[string]any{"artifact": "spec", "quote": backfillAnchorQuote},
@@ -955,8 +1071,14 @@ func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	}
 	callStore := &store.Store{Pool: store.NewPool(opened)}
 	// Registered before anything the caller registers over this store - a server's wait, a
-	// document service's shutdown - so that those run first and the pool closes after them.
-	t.Cleanup(callStore.Pool.Close)
+	// document service's shutdown - so that those run first and the pool closes after them. The
+	// close waits for every connection in use to come back, which a writer a failed row left held
+	// never does, so it runs through the shared wait and fails naming the pool rather than hanging
+	// the binary to its timeout.
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the call's one-connection pool to come back, so the pool closes",
+			callStore.Pool.Close)
+	})
 	conn, err := callStore.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("acquire the call's connection: %v", err)
@@ -973,15 +1095,15 @@ func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
 	service := docs.New(docs.Deps{
-		Store:     callStore,
-		Events:    deps.Events,
-		Identity:  deps.Identity,
-		ServerURL: deps.ServerURL,
+		Store:    callStore,
+		Events:   deps.Events,
+		Identity: deps.Identity,
+		Origins:  deps.Origins,
 	})
 	// Registered after the store's close and so run before it, cleanups running last registered
 	// first, which leaves the service its connection while it shuts down.
 	t.Cleanup(func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown the command's document service: %v", err)
 		}
 	})

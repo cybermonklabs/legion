@@ -28,7 +28,7 @@ const (
 	// slackWithin is the Slack route's slackAnswerBudget (2.5 s) and a margin: Slack takes an event
 	// it has no answer to within 3 s as failed.
 	slackWithin = 3 * time.Second
-	// callerGivesUpAfter is when the caller of a Ghost Wispr or GitHub publish drops its request,
+	// callerGivesUpAfter is when the caller of a GitHub publish drops its request,
 	// and callerGoneWithin how soon after its start the route must then have answered: before the
 	// bus's own 5 s bound.
 	callerGivesUpAfter = time.Second
@@ -88,16 +88,6 @@ func slackDelivery(body string) *http.Request {
 	return req
 }
 
-func ghostWisprDelivery(delivery, body string) *http.Request {
-	mac := hmac.New(sha256.New, []byte(webhookSecret))
-	mac.Write([]byte(body))
-	req := httptest.NewRequest(http.MethodPost, "/webhook/ghostwispr", strings.NewReader(body))
-	req.Header.Set("X-GhostWispr-Delivery", delivery)
-	req.Header.Set("X-GhostWispr-Event", "summary_ready")
-	req.Header.Set("X-GhostWispr-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	return req
-}
-
 // wantDeliveryServed asserts the route's 200 "ok".
 func wantDeliveryServed(t *testing.T, route string, recorder *httptest.ResponseRecorder) {
 	t.Helper()
@@ -126,6 +116,8 @@ func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseR
 // the answer a record that failed always got, 503, inside the CI store's 4 s record wait. The
 // negative control is a delivery recorded on the same store before the freeze.
 func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
+	// Not parallel: it requires each 503 within githubRecordWithin (5 s), 1 s past the CI store's
+	// 4 s record wait (wantDeliveryFailed).
 	frozen := newFrozenWebhookBus(t)
 	store, err := cistore.Open(t.Context(), frozen.client.Conn, logging.New("test"), cistore.WithReplicas(1))
 	if err != nil {
@@ -137,7 +129,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	if err := store.WaitForCacheReady(ready); err != nil {
 		t.Fatalf("wait for the CI cache: %v", err)
 	}
-	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", "", frozen.client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	checkSuite := func(number string) string {
 		return `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
 			`"updated_at":"2026-10-26T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":77},` +
@@ -161,20 +153,19 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 }
 
 // A webhook's publish waits for the bus within the request: Slack's within the 3 s Slack waits for
-// an answer, Ghost Wispr's and a GitHub event's until their caller drops the request. Each used
-// the bus's own 5 s bound alone, so a bus that went silent was answered after Slack had given up,
-// and after the others' callers had gone. Each must still get the answer a failed publish always
-// got, 503. The negative control is each route served on the same bus before the freeze.
+// an answer, a GitHub event's until its caller drops the request. On a bus that went silent each
+// answers 503 inside its caller's wait, before the bus's own 5 s bound. The negative control is
+// each route served on the same bus before the freeze.
 func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T) {
+	// Not parallel: it requires each 503 within slackWithin (3 s) of a 2.5 s Slack budget, and
+	// within callerGoneWithin (2 s) of a caller that gives up at 1 s (wantDeliveryFailed).
 	frozen := newFrozenWebhookBus(t)
 	slack := webhook.SlackHandler(webhookSecret, frozen.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
-	ghostWispr := webhook.GhostWisprHandler(webhookSecret, frozen.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
-	github := webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	github := webhook.GitHubHandler(webhookSecret, "@legion", "", "", frozen.client, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	slackEvent := func(eventID string) string {
 		return `{"type":"event_callback","event_id":"` + eventID + `","team_id":"T01234567",` +
 			`"event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello world","ts":"1700000000.000100"}}`
 	}
-	summary := `{"event_type":"summary_ready","payload":{"session_id":"20261026041629","type":"summary_ready"}}`
 	comment := func(id string) string {
 		return `{"action":"created","repository":{"name":"widgets","owner":{"login":"acme"},"full_name":"acme/widgets"},` +
 			`"issue":{"number":7,"title":"t","html_url":"https://github.com/acme/widgets/issues/7"},` +
@@ -184,8 +175,6 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 
 	recorder, _ := serveDelivery(slack, slackDelivery(slackEvent("Ev_control")))
 	wantDeliveryServed(t, "a Slack event", recorder)
-	recorder, _ = serveDelivery(ghostWispr, ghostWisprDelivery("gw-control", summary))
-	wantDeliveryServed(t, "a Ghost Wispr event", recorder)
 	recorder, _ = serveDelivery(github, githubDelivery("issue_comment", "delivery-comment-control", comment("101")))
 	wantDeliveryServed(t, "a GitHub issue_comment", recorder)
 
@@ -194,19 +183,10 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 		recorder, elapsed := serveDelivery(slack, slackDelivery(slackEvent("Ev_frozen")))
 		wantDeliveryFailed(t, "a Slack event", recorder, elapsed, slackWithin)
 	})
-	for _, route := range []struct {
-		name    string
-		handler http.Handler
-		req     *http.Request
-	}{
-		{"a Ghost Wispr event", ghostWispr, ghostWisprDelivery("gw-frozen", summary)},
-		{"a GitHub issue_comment", github, githubDelivery("issue_comment", "delivery-comment-frozen", comment("102"))},
-	} {
-		t.Run(route.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), callerGivesUpAfter)
-			defer cancel()
-			recorder, elapsed := serveDelivery(route.handler, route.req.WithContext(ctx))
-			wantDeliveryFailed(t, route.name, recorder, elapsed, callerGoneWithin)
-		})
-	}
+	t.Run("a GitHub issue_comment", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), callerGivesUpAfter)
+		defer cancel()
+		recorder, elapsed := serveDelivery(github, githubDelivery("issue_comment", "delivery-comment-frozen", comment("102")).WithContext(ctx))
+		wantDeliveryFailed(t, "a GitHub issue_comment", recorder, elapsed, callerGoneWithin)
+	})
 }
