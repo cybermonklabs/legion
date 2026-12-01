@@ -1,4 +1,4 @@
-import { MAX_COMMENT_MENTIONS } from "@legion/contracts";
+import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
