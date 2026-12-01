@@ -1653,8 +1653,9 @@ closes, cancelling what still waits or runs, and a merged pull request's closed 
 github.ref = the base branch, so the number is the only key that names the pull request on every
 event. A reopen within about a minute of the close can race tests-closed.yaml's run:
 tests-closed.yaml says what happens and what to do. A merge group is a group of its own per
-commit (its head) and is never cancelled: the queue waits for its ci-ok. A dispatched run of a
-ref other than main keys on that ref (`ci-refs/heads/<branch>`) and cancels the ref's older
+commit (its head) and is never cancelled: the queue waits for its ci-ok. A `formal-models-deep`
+dispatch uses its run ID in the workflow's concurrency key and cancels nothing. Other dispatches
+of a ref other than main key on that ref (`ci-refs/heads/<branch>`) and cancel the ref's older
 dispatched run, waiting or running: the newer dispatch tests the ref's newer state, and the
 older run's `ci-ok (dispatch)` is required by nothing
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own), so a
@@ -1670,9 +1671,9 @@ cancels the other: the deployment repository's move of Dispatch can read a run o
 Two dispatches of one ref that name the same previous build share a group, and the newer cancels
 the older. Keyed on the ref alone, the second cancelled the first: on 2026-11-29, run 46273103161
 at legion-envoy-v35.60.2, naming legion-envoy-v35.51.1's commit, cancelled that tag's
-release_publish run 46271851086, which named legion-envoy-v35.60.1's. A
-dispatch of main keys on the commit it runs at and is never
-cancelled: each bypass check's run answers for its own push. That one comparison is GitHub's
+release_publish run 46271851086, which named legion-envoy-v35.60.1's. A dispatch of main
+without `formal-models-deep` keys on its commit and is never cancelled: each bypass check's
+run answers for its own push. That one comparison is GitHub's
 `github.ref != 'refs/heads/main'`, which ignores case, so a dispatch of a branch spelled
 refs/heads/Main keys on its commit and is never cancelled either; it errs toward running, and
 the selection reads the ref step's exact shell test, not this. GitHub compares concurrency group
@@ -3836,10 +3837,9 @@ and installs Bun only for a generator that needs it. The command prints its summ
 log and to the Actions step summary, and uploads the Go test events on failure as well as
 on success.
 
-All jobs run on the standard `ubuntu-24.04-arm` runner. The select job has a 25-minute
-limit, and the two models in the current manifest add at most 50 runner-minutes at `ci`
-depth or 700 runner-minutes at `deep` depth per run. The schedule starts one run per day, with
-four jobs and a combined 730-minute limit when it selects both models and cleans up the fuzz cache.
+All jobs run on the standard `ubuntu-24.04-arm` runner. The limit is 25 minutes for the
+select job, 25 minutes per selected model's leg at `ci` or 350 minutes at `deep`, and
+5 minutes for the fuzz corpus cleanup. The schedule starts one run per day.
 Standard runners in this public repository cost $0 in runner charges.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
@@ -3849,8 +3849,9 @@ theorems Axioms.lean names rest on are printed and held to the three Lean's own 
 FuzzAirlock drives Validate, Decide and Rewrite against the model's program, so a change made
 on one side and not on the other fails here rather than in production.
 
-The `ci` depth fuzzes for 120 seconds; the deep run fuzzes for 1,800 seconds.
-The leg restores the Go fuzz corpus at both depths and saves it only at deep depth.
+The `ci` depth fuzzes for two minutes because that time counts against the model's five-minute
+limit and the leg is part of the required verdict. The deep run fuzzes for 1,800 seconds.
+The leg restores the Go fuzz corpus at both depths and saves it only at deep depth on main.
 The standalone deep workflow [deletes superseded corpora](ci-caches.md#what-fuzz-corpus-superseded-deletes)
 after the legs finish.
 

@@ -16,14 +16,13 @@ on:
         description: Space-separated model IDs. Leave empty for the default selection.
         type: string
         default: ''
-      all-models:
-        description: Select every model instead of comparing changed paths.
-        type: boolean
-        default: false
     outputs:
       models:
         description: The selected matrix, including which models run fuzz tests.
         value: ${{ jobs.formal-models.outputs.models }}
+      save-fuzz-corpus:
+        description: Whether this run may save and prune fuzz corpora.
+        value: ${{ jobs.formal-models.outputs.save-fuzz-corpus }}
 
 env:
   GOPROXY: https://proxy.golang.org|direct
@@ -36,6 +35,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 25
     outputs:
       models: ${{ steps.select.outputs.models }}
+      save-fuzz-corpus: ${{ steps.select.outputs.save-fuzz-corpus }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,26 +59,35 @@ jobs:
         id: select
         env:
           MODELS_DEPTH: ${{ inputs.depth }}
-          MODELS_ALL: ${{ inputs.all-models }}
           MODEL_IDS: ${{ inputs.models }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          FUZZ_KEY_PREFIX: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-
         run: |
           args=()
-          if [[ "$MODELS_ALL" != true ]]; then
-            if [[ -n "$MODEL_IDS" ]]; then
-              read -r -a ids <<< "$MODEL_IDS"
-              for id in "${ids[@]}"; do args+=("--model=$id"); done
-            elif [[ "$MODELS_DEPTH" == ci ]]; then
-              if [[ -n "$MERGE_GROUP_BASE" ]]; then
-                .github/scripts/fetch-depth-if-shallow.sh --depth=1 --no-tags origin "$MERGE_GROUP_BASE"
-                base=$MERGE_GROUP_BASE
-              else
-                base=$(.github/scripts/edited-migrations-base.sh)
-              fi
-              args+=(--changed-since "$base")
+          if [[ -n "$MODEL_IDS" ]]; then
+            read -r -a ids <<< "$MODEL_IDS"
+            for id in "${ids[@]}"; do args+=("--model=$id"); done
+          elif [[ "$MODELS_DEPTH" == ci && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            if [[ -n "$MERGE_GROUP_BASE" ]]; then
+              .github/scripts/fetch-depth-if-shallow.sh --depth=1 --no-tags origin "$MERGE_GROUP_BASE"
+              base=$MERGE_GROUP_BASE
+            else
+              base=$(.github/scripts/edited-migrations-base.sh)
             fi
+            args+=(--changed-since "$base")
           fi
           models=$("$RUNNER_TEMP/models" select --depth "$MODELS_DEPTH" "${args[@]}")
+          # A colon ends the model ID so one model can't restore another model's corpus.
+          models=$(jq -c --arg prefix "$FUZZ_KEY_PREFIX" --arg run "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" '
+            map(if .fuzz then
+              .fuzz_cache_prefix = ($prefix + .id + ":")
+              | .fuzz_cache_key = (.fuzz_cache_prefix + $run)
+            else . end)
+          ' <<< "$models")
+          # GitHub's expressions compare strings case-insensitively.
+          if [[ "$MODELS_DEPTH" == deep && "$GITHUB_REF" == refs/heads/main ]]; then
+            printf 'save-fuzz-corpus=true\n' >> "$GITHUB_OUTPUT"
+          fi
           printf '%s\n' "$models"
           printf 'models=%s\n' "$models" >> "$GITHUB_OUTPUT"
       - name: Report ci-ok when this job decides a merge-group run
@@ -158,12 +167,13 @@ jobs:
         run: printf 'path=%s/fuzz\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the Go fuzz corpus
+        id: fuzz-restore
         if: matrix.model.fuzz
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}
-          key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ matrix.model.id }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ matrix.model.id }}-
+          key: ${{ matrix.model.fuzz_cache_key }}
+          restore-keys: ${{ matrix.model.fuzz_cache_prefix }}
       - name: Run the formal models
         env:
           MODEL_ID: ${{ matrix.model.id }}
@@ -176,11 +186,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/go-test-events"
           "$RUNNER_TEMP/models" run "$MODEL_ID" --depth "$MODELS_DEPTH" --report "$RUNNER_TEMP/go-test-events/formal-models.jsonl" --summary "$GITHUB_STEP_SUMMARY"
       - name: Save the Go fuzz corpus
-        if: always() && inputs.depth == 'deep' && steps.fuzz-cache.outcome == 'success'
+        if: always() && needs.formal-models.outputs.save-fuzz-corpus == 'true' && steps.fuzz-restore.outputs.cache-primary-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}
-          key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ matrix.model.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.fuzz-restore.outputs.cache-primary-key }}
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()

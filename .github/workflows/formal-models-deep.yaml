@@ -2,7 +2,7 @@ name: Formal models deep
 
 # GitHub starts the schedule from main at 07:23 UTC.
 # A failed run fails this workflow. Its step summary names each failed model, property, fault
-# and witness. It keeps the fuzz corpus and test events, and posts no merge-gate verdict.
+# and witness. It keeps test events, saves fuzz corpora only on main, and posts no merge-gate verdict.
 # Until this file is on the default branch, run the deep depth with a dispatch of ci.yaml
 # with formal-models-deep=true (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth).
 on:
@@ -29,13 +29,11 @@ jobs:
     with:
       depth: deep
       models: ${{ inputs.models }}
-      all-models: ${{ inputs.models == '' }}
 
   # why: .github/ci-notes/ci-caches.md#what-fuzz-corpus-superseded-deletes
   fuzz-corpus-superseded:
     needs: formal-models
-    if: ${{ !cancelled() && contains(fromJSON(needs.formal-models.outputs.models || '[]').*.fuzz, true) }}
-    # Match the fuzz legs' OS and architecture for the cache keys.
+    if: ${{ !cancelled() && needs.formal-models.outputs.save-fuzz-corpus == 'true' && contains(fromJSON(needs.formal-models.outputs.models || '[]').*.fuzz, true) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     permissions:
@@ -52,10 +50,9 @@ jobs:
           JOB_TIMEOUT_MINUTES: 5
           MODELS: ${{ needs.formal-models.outputs.models }}
           REF: ${{ github.ref }}
-          KEY_PREFIX: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}
-          RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
+        shell: bash
         run: |
-          jq -r '.[] | select(.fuzz) | .id' <<< "$MODELS" | while IFS= read -r model; do
-            family="$KEY_PREFIX-$model"
-            KEEP="$family-$RUN_KEY" .github/scripts/cache-superseded.sh fuzz "$family"
-          done
+          jq -r '.[] | select(.fuzz) | [.fuzz_cache_prefix, .fuzz_cache_key] | @tsv' <<< "$MODELS" |
+            while IFS=$'\t' read -r prefix key; do
+              KEEP="$key" .github/scripts/cache-superseded.sh fuzz "$prefix"
+            done

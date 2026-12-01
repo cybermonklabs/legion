@@ -2117,8 +2117,10 @@ ENV_ALLOWED = frozenset({
     # .github/scripts/edited-migrations-base.sh, which that step runs, reads it and hands the base
     # it picks to the command as an argument, and go reads it nowhere.
     "MIGRATION_BASE",
+    # Select uses this prefix to name the fuzz cache, not to configure Go.
+    "FUZZ_KEY_PREFIX",
     # These inputs select model checks or locate pinned tools, and do not change a Go build.
-    "MERGE_GROUP_BASE", "MODEL_ID", "MODEL_IDS", "MODELS_ALL", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
+    "MERGE_GROUP_BASE", "MODEL_ID", "MODEL_IDS", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
     "PREVIOUS_COMMIT",
     "TESTCONTAINERS_RYUK_DISABLED",
     # The deployment's term list .github/scripts/check-private-names.sh reads. The private-names

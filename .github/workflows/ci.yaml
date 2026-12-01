@@ -929,7 +929,6 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       depth: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && 'deep' || 'ci' }}
       models: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && inputs.formal-models-models || '' }}
-      all-models: ${{ github.event_name == 'workflow_dispatch' && (!inputs.formal-models-deep || inputs.formal-models-models == '') }}
 
   # why: .github/ci-notes/ci.md#why-the-container-smoke-test-is-a-job-of-its-own
   envoy-smoke:

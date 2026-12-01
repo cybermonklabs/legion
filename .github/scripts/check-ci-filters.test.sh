@@ -84,6 +84,9 @@ colon=':'
 
 # The narrow mode and the shared READS process run the same formal-models cases.
 formal_models_source=$(cat <<'PY'
+import json
+import os
+import subprocess
 import sys
 from contextlib import chdir, redirect_stdout
 from dataclasses import replace
@@ -128,6 +131,73 @@ def require_model_tree(rule, label):
         raise AssertionError(f"{label}: malformed manifest prevented selection")
 
 
+def check_fuzz_cache(repo):
+    def jobs(name):
+        return yaml.safe_load((repo / f".github/workflows/{name}.yaml").read_text())["jobs"]
+
+    reusable = jobs("ci-job-formal-models")
+    select = next(s for s in reusable["formal-models"]["steps"] if s.get("id") == "select")
+    legs = reusable["formal-models-legs"]
+    restore = next(s for s in legs["steps"] if s.get("name") == "Restore the Go fuzz corpus")
+    save = next(s for s in legs["steps"] if s.get("name") == "Save the Go fuzz corpus")
+    assert reusable["formal-models"]["runs-on"] == legs["runs-on"]
+    assert restore["with"]["key"] == "${{ matrix.model.fuzz_cache_key }}"
+    assert restore["with"]["restore-keys"] == "${{ matrix.model.fuzz_cache_prefix }}"
+    assert save["with"]["key"] == "${{ steps." + restore["id"] + ".outputs.cache-primary-key }}"
+
+    main = "refs/heads/main"
+    with TemporaryDirectory() as scratch:
+        tmp = Path(scratch)
+        model_cmd = tmp / "models"
+        model_cmd.write_text("""#!/usr/bin/env bash
+[[ "$#" == 3 && "$1 $2" == "select --depth" ]] || exit 2
+printf '%s\\n' '[{"id":"airlock","fuzz":true},{"id":"airlock-v2","fuzz":true},{"id":"fixture","fuzz":false}]'
+""")
+        model_cmd.chmod(0o755)
+        output = tmp / "output"
+        prefix = select["env"]["FUZZ_KEY_PREFIX"].replace("${{ runner.os }}", "Linux").replace("${{ runner.arch }}", "ARM64")
+        env = dict(os.environ, RUNNER_TEMP=scratch, GITHUB_OUTPUT=str(output), FUZZ_KEY_PREFIX=prefix,
+                   MODEL_IDS="", MERGE_GROUP_BASE="", GITHUB_EVENT_NAME="workflow_dispatch",
+                   GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="2")
+        for depth, ref, can_save in (("ci", main, False), ("deep", "refs/heads/topic", False),
+                                     ("deep", "refs/heads/Main", False), ("deep", main, True)):
+            output.write_text("")
+            subprocess.run(["bash", "-e", "-c", select["run"]], check=True, capture_output=True,
+                           env=dict(env, MODELS_DEPTH=depth, GITHUB_REF=ref))
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            assert (outputs.get("save-fuzz-corpus") == "true") == can_save, (depth, ref, outputs)
+        airlock, airlock_v2, fixture = json.loads(outputs["models"])
+        airlock_prefix = airlock["fuzz_cache_prefix"]
+        assert airlock_prefix == "formal-models-fuzz-Linux-ARM64-airlock:"
+        assert airlock["fuzz_cache_key"] == airlock_prefix + "100-2"
+        assert airlock_v2["fuzz_cache_prefix"] == "formal-models-fuzz-Linux-ARM64-airlock-v2:"
+        assert not airlock_v2["fuzz_cache_key"].startswith(airlock_prefix)
+        assert "fuzz_cache_key" not in fixture
+
+        entries = [(1, airlock_prefix + "101-1", main), (2, airlock["fuzz_cache_key"], main),
+                   (3, airlock_prefix + "100-1", main), (4, airlock_v2["fuzz_cache_prefix"] + "99-1", main),
+                   (5, airlock_prefix + "99-1", "refs/heads/topic"), (6, airlock_prefix + "wrong", main)]
+        fake_gh = tmp / "gh"
+        fake_gh.write_text("""#!/usr/bin/env bash
+case "$1 $2" in
+  'cache list') [[ "$3 $4 $5" == "--ref $REF --key" && "$6" == *: ]] || exit 64
+                printf '%s\\n' "$ENTRIES" ;;
+  'cache delete') printf '%s\\n' "$3" >> "$DELETED" ;;
+  *) exit 64 ;;
+esac
+""")
+        fake_gh.chmod(0o755)
+        deleted = tmp / "deleted"
+        cleanup = jobs("formal-models-deep")["fuzz-corpus-superseded"]["steps"][-1]
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", cleanup["run"]], check=True,
+                                capture_output=True, text=True, cwd=repo,
+                                env=dict(env, GH_READ_GH=str(fake_gh), REF=main, MODELS=outputs["models"],
+                                         DELETED=str(deleted), ENTRIES=json.dumps([
+                                             dict(id=i, key=k, ref=r) for i, k, r in entries])))
+        assert deleted.read_text().splitlines() == ["3"], result.stdout
+    print("fuzz cache: only deep main saves; cleanup keeps other models, refs and newer entries")
+
+
 def check_formal_models(filters):
     import ci_job_reads as reads
 
@@ -164,6 +234,7 @@ def check_formal_models(filters):
         raise AssertionError("the negative control did not fail")
 
     repo = Path.cwd()
+    check_fuzz_cache(repo)
     gate_file = repo / ".github/ci-gates/formal-models.py"
     with TemporaryDirectory() as scratch, chdir(scratch):
         model_dir = Path("tests/models")
