@@ -27,7 +27,8 @@ const (
 	//     (recordSessionToken);
 	//   - the insert into session_reached_projects of the private projects a non-approve-only
 	//     broker token lists, the first time this process sees each project in a token list of
-	//     the session, whether or not the token names an expiry (recordSessionToken);
+	//     the session since it last forgot its reach memory, whether or not the token names an
+	//     expiry (recordSessionToken);
 	//   - the upsert of session_token_projects that records a dated, non-approve-only broker
 	//     token's project list for its session, the first time this process records a token of the
 	//     session that expires later than every one whose list it recorded before

@@ -360,41 +360,37 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 }
 
 // sessionRecord is what recordSessionToken has recorded for one session in this process: the person
-// of the last tie this process wrote for the session ("" before it wrote any), the expiry of the
-// latest-expiring token whose project list it recorded (the zero time before it recorded any), and
-// the set of projects it has passed to access.RecordListedReach for the session since the last
-// forgetSessionReach.
+// of the last tie this process wrote for the session ("" before it wrote any), and the expiry of the
+// latest-expiring token whose project list it recorded (the zero time before it recorded any).
 type sessionRecord struct {
 	person  string
 	expires time.Time
-	reached map[string]struct{}
 }
 
 // sessionRecords is, for each session, what this process has recorded of the broker-issued tokens
-// that proved it (server.sessionRecords). A map under an RWMutex, not a sync.Map, so the lookup
-// each broker-token request makes boxes no key; the mutex guards both the outer map and each
-// entry's reached set. forgets counts forgetSessionReach calls so a request whose writes raced with
-// a forget does not put pre-forget projects back into reached.
+// that proved it (server.sessionRecords): in recorded, the person of its tie and the expiry of its
+// list, and in reached, its reach memory, the set of projects passed to access.RecordListedReach
+// for the session since the last forgetSessionReach, a map of its own so a forget drops it whole.
+// Maps under an RWMutex, not a sync.Map, so the lookup each broker-token request makes boxes no
+// key; the mutex guards both maps and each session's set. forgets counts forgetSessionReach calls,
+// so a request whose writes raced with a forget puts no project of before the forget back into
+// reached.
 type sessionRecords struct {
 	mu       sync.RWMutex
 	forgets  uint64
 	recorded map[string]sessionRecord
+	reached  map[string]map[string]struct{}
 }
 
-// forgetSessionReach drops every session's remembered reached-project set in this process while
-// keeping each entry's person and expiry. cmd/dispatch calls it on each notification of
-// store.AccessChangedChannel and after each LISTEN of its shared listener
-// (Background.ForgetSessionReach), so a project that was public when first seen in a token list
-// and later became private is recorded as reached from the session's next token.
+// forgetSessionReach drops every session's reach memory in this process, and keeps each session's
+// person and expiry. cmd/dispatch calls it on each notification of store.AccessChangedChannel and
+// after each LISTEN of its shared listener (Background.ForgetSessionReach), so a project that was
+// public when first seen in a token list and later became private is recorded as reached from
+// the session's next token.
 func (s *server) forgetSessionReach() {
 	s.sessionRecords.mu.Lock()
+	s.sessionRecords.reached = nil
 	s.sessionRecords.forgets++
-	for session, record := range s.sessionRecords.recorded {
-		if record.reached != nil {
-			record.reached = nil
-			s.sessionRecords.recorded[session] = record
-		}
-	}
 	s.sessionRecords.mu.Unlock()
 }
 
@@ -453,8 +449,9 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	last, seen := s.sessionRecords.recorded[session]
 	tie = person != "" && (!seen || last.person != person)
 	if !caller.ApproveOnly {
+		reached := s.sessionRecords.reached[session]
 		for _, project := range caller.Projects {
-			if _, ok := last.reached[project]; !ok {
+			if _, ok := reached[project]; !ok {
 				reach = append(reach, project)
 			}
 		}
@@ -480,27 +477,34 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 		}
 	}
 	s.sessionRecords.mu.Lock()
-	if s.sessionRecords.recorded == nil {
-		s.sessionRecords.recorded = map[string]sessionRecord{}
-	}
-	// The expiry remembered only rises: a request that wrote an earlier token's list while
-	// another of the same session wrote a later one leaves the later expiry remembered.
-	record := s.sessionRecords.recorded[session]
-	if tie {
-		record.person = person
+	if tie || list {
+		if s.sessionRecords.recorded == nil {
+			s.sessionRecords.recorded = map[string]sessionRecord{}
+		}
+		// The expiry remembered only rises: a request that wrote an earlier token's list while
+		// another of the same session wrote a later one leaves the later expiry remembered.
+		record := s.sessionRecords.recorded[session]
+		if tie {
+			record.person = person
+		}
+		if list && expires.After(record.expires) {
+			record.expires = expires
+		}
+		s.sessionRecords.recorded[session] = record
 	}
 	if len(reach) > 0 && s.sessionRecords.forgets == forgets {
-		if record.reached == nil {
-			record.reached = make(map[string]struct{}, len(reach))
+		if s.sessionRecords.reached == nil {
+			s.sessionRecords.reached = map[string]map[string]struct{}{}
+		}
+		reached := s.sessionRecords.reached[session]
+		if reached == nil {
+			reached = make(map[string]struct{}, len(reach))
+			s.sessionRecords.reached[session] = reached
 		}
 		for _, project := range reach {
-			record.reached[project] = struct{}{}
+			reached[project] = struct{}{}
 		}
 	}
-	if list && expires.After(record.expires) {
-		record.expires = expires
-	}
-	s.sessionRecords.recorded[session] = record
 	s.sessionRecords.mu.Unlock()
 	return nil
 }

@@ -665,8 +665,9 @@ func RecordListedReach(ctx context.Context, q Querier, session string, projects 
 // projectMadePrivateFunctionBody is the body of record_project_made_private(), the function of
 // the projects table's trigger projects_made_private_reached (migration
 // 20261121173500_project_private_reached, its function replaced by
-// 20261121200500_project_private_listed), which runs at the commit of a transaction that switched
-// a project from public to private, by SetVisibility or by an SQL statement alone.
+// 20261121200500_project_private_listed and 20261201053000_project_private_announced), which runs
+// at the commit of a transaction that switched a project from public to private, by SetVisibility
+// or by an SQL statement alone.
 //
 // A switch to private hides what is written in the project from the switch on; it does not
 // withdraw what sessions read while the project was public, which every full member could read
@@ -679,6 +680,11 @@ func RecordListedReach(ctx context.Context, q Querier, session string, projects 
 // (route_roster_session_projects), whoever proved it: such a session's credential still reads the
 // project after the switch, so its transcript carries the project's private content from the
 // switch on, as route_roster's trigger keeps a private project a list names.
+//
+// It also notifies store.AccessChangedChannel, so every way of switching a project to private is
+// heard, an SQL statement alone included, and each Dispatch process forgets its reach memory
+// (api.Background.ForgetSessionReach): a session whose token listed the project while it was
+// public records it as reached from its next token.
 //
 // It takes no lock of its own. It runs as its owner (security definer), since it writes pairs of
 // sessions the writer does not see, with search_path pinned to pg_catalog, public, and names every
@@ -697,6 +703,7 @@ begin
 		and not exists (
 			select 1 from public.session_reached_projects recorded
 			where recorded.session_id = held.session and recorded.project_key = new.key);
+	perform pg_notify('` + store.AccessChangedChannel + `', '');
 	return null;
 end
 `

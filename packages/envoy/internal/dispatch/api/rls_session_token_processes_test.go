@@ -11,8 +11,8 @@ package api
 // changes none, and still ties its session to its person. Each private project any
 // non-approve-only token lists is recorded as one the session reached and stays so, whether or not
 // that token's list is the one recorded (T6, T7), and a project that was public when first listed
-// and later became private is recorded as reached from the session's next token once the access
-// change forgets the process's remembered reached sets (T8).
+// and later became private is skipped while the process keeps its reach memory and recorded as
+// reached from the session's next token once the access change forgets that memory (T8).
 
 import (
 	"context"
@@ -93,6 +93,13 @@ func (w *latestTokenWorld) listed(t *testing.T, session string) string {
 	return w.servers[0].text(t, `select coalesce((select projects::text from session_token_projects where session_id = $1), 'no row')`, session)
 }
 
+// reached is the comma-separated sorted keys session_reached_projects holds for session, or ""
+// where it holds none.
+func (w *latestTokenWorld) reached(t *testing.T, session string) string {
+	t.Helper()
+	return w.servers[0].text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, session)
+}
+
 // requireListed fails t unless session_token_projects holds want for writesTokenListed once the
 // requests after names were made.
 func (w *latestTokenWorld) requireListed(t *testing.T, after, want string) {
@@ -110,7 +117,7 @@ func (w *latestTokenWorld) requireListed(t *testing.T, after, want string) {
 func (w *latestTokenWorld) requireReachedHush(t *testing.T, after string) {
 	t.Helper()
 	a := w.servers[0]
-	if reached := a.text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, writesTokenListed); reached != rlsHush {
+	if reached := w.reached(t, writesTokenListed); reached != rlsHush {
 		t.Errorf("after %s, session_reached_projects holds %q for %s, want %s", after, reached, writesTokenListed, rlsHush)
 	}
 	// The listener now lists the session's credential as the renewal's, and the deployment's
@@ -160,8 +167,10 @@ func (w *latestTokenWorld) requireReachedHush(t *testing.T, after string) {
 // transcript is relayed to no viewer that does not see rlsHush (T6), and the same holds when the
 // renewal arrives first in one server and the older token arrives after it, leaving the recorded
 // list rlsOpen while still recording rlsHush as reached (T7). A project that was public when a
-// session's token first listed it and later became private is recorded as reached from the
-// session's next token once the access change clears the process's remembered reached sets (T8).
+// session's token first listed it and later became private is skipped while the process keeps its
+// reach memory (the control: another request under the same token records nothing), and is
+// recorded as reached from the session's next token once the access change forgets that memory
+// (T8).
 func TestTheRecordedTokenListIsTheLatestExpiringTokens(t *testing.T) {
 	t.Parallel()
 	hush, open := "{"+rlsHush+"}", "{"+rlsOpen+"}"
@@ -234,7 +243,7 @@ func TestTheRecordedTokenListIsTheLatestExpiringTokens(t *testing.T) {
 		if listed := w.listed(t, tokenUndatedMember); listed != "no row" {
 			t.Errorf("after a request under %s's only token, which names no expiry, session_token_projects holds %s for it, want no row", tokenUndatedMember, listed)
 		}
-		if reached := a.text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, tokenUndatedMember); reached != rlsHush {
+		if reached := w.reached(t, tokenUndatedMember); reached != rlsHush {
 			t.Errorf("after a request under %s's only token, which names no expiry and lists %s, session_reached_projects holds %q for %s, want %s", tokenUndatedMember, rlsHush, reached, tokenUndatedMember, rlsHush)
 		}
 		a.requireRefused(t, route, tokenUndatedMember, rlsHush)
@@ -295,16 +304,22 @@ func TestTheRecordedTokenListIsTheLatestExpiringTokens(t *testing.T) {
 		a := w.servers[0]
 		first := w.says("a-broker-token-of-bobs-listing-open-while-public", writesTokenListed, rlsMember, time.Hour, rlsOpen)
 		a.whoamiUnder(t, w.caller, first)
-		if reached := a.text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, writesTokenListed); reached != "" {
+		if reached := w.reached(t, writesTokenListed); reached != "" {
 			t.Errorf("while %s is public, session_reached_projects holds %q for %s, want empty", rlsOpen, reached, writesTokenListed)
 		}
 		makeRLSPrivate(t, a.database, a.deps.Events, rlsOpen)
+		// Without the forget, another request under the same token records nothing: the control
+		// that shows the process's reach memory skips the project it saw while public.
+		a.whoamiUnder(t, w.caller, first)
+		if reached := w.reached(t, writesTokenListed); reached != "" {
+			t.Errorf("after %s became private and before the forget, another request under the same token left session_reached_projects with %q for %s, want empty (the memory skips it)", rlsOpen, reached, writesTokenListed)
+		}
 		// The test server runs without cmd/dispatch's shared listener hub, so deliver the
 		// store.AccessChangedChannel handler's forget call directly as main.go does.
 		a.served.forgetSessionReach()
 		next := w.says("a-broker-token-of-bobs-listing-open-after-private", writesTokenListed, rlsMember, 2*time.Hour, rlsOpen)
 		a.whoamiUnder(t, w.caller, next)
-		if reached := a.text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, writesTokenListed); reached != rlsOpen {
+		if reached := w.reached(t, writesTokenListed); reached != rlsOpen {
 			t.Errorf("after %s became private and the session's next token listed it, session_reached_projects holds %q for %s, want %s", rlsOpen, reached, writesTokenListed, rlsOpen)
 		}
 	})

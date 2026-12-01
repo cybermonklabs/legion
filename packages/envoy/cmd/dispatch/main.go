@@ -1225,19 +1225,22 @@ func main() {
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	go runRoomSync(ctx)
 	// An access change - a project's owner, visibility or access list, a group (the access
-	// package's writes, store.AccessChangedChannel), or what a session is tied to
+	// package's writes and the projects table's trigger record_project_made_private,
+	// store.AccessChangedChannel), or what a session is tied to or reached
 	// (events.SessionAccessChannel) - reaches every open document socket and every open live socket
 	// of this process through one handler on the hub's connection, so it opens none of its own:
 	// each document socket reads its room again under its person's viewer
 	// (docs.Service.AccessChanged), and each live socket resolves what its caller sees again
 	// (api.Background.AccessChanged, bound once the router has built the API server, below). An
-	// access change on store.AccessChangedChannel, and each LISTEN, also forgets every session's
-	// remembered reached projects (api.Background.ForgetSessionReach), so a project made private
-	// after a session's token first listed it is recorded as reached from its next token;
-	// events.SessionAccessChannel does not. It runs after each LISTEN too, since a change notified
-	// while the hub had no connection reached nobody. Each socket's heartbeat is the backstop for
-	// one this process missed all the same. All only signal their sockets or clear process memory,
-	// so the hub's goroutine never waits on them.
+	// access change on store.AccessChangedChannel also forgets every session's reach memory
+	// (api.Background.ForgetSessionReach), so a project made private after a session's token first
+	// listed it is recorded as reached from its next token; events.SessionAccessChannel does not,
+	// because access.RecordListedReach (and access.TieSession) announce there when they write, so
+	// a forget on that channel would make every reach write clear the memory that bounds it. Both
+	// run after each LISTEN too, since a change notified while the hub had no connection reached
+	// nobody. Each socket's heartbeat is the backstop for one this process missed all the same.
+	// All only signal their sockets or clear process memory, so the hub's goroutine never waits on
+	// them.
 	var liveSocketsAccessChanged atomic.Pointer[func()]
 	var forgetSessionReach atomic.Pointer[func()]
 	accessChanged := func() {
