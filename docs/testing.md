@@ -1273,6 +1273,15 @@ A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
 process and removes the directory when `testbuild.Main` ends the run.
 
+A test that needs the Envoy listener production runs, rather than the checkout's, takes
+`packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
+the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.
+`PinnedBinary` refuses a binary whose Go build information names another commit or a modified
+tree, and skips the test where the script named none. The package's own tests run the
+checkout's listener (`testbuild.EnvoyBinary(t, "./cmd/listener")`), since they hold the helper
+and not a release. `packages/daemon/internal/daemon/RIG.md` says how a live proof runs on the
+rig that starts it.
+
 A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
 `packages/envoy/scripts/dev-postgres.sh`'s container.
