@@ -506,8 +506,13 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 
 // goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
 // count of the tool specs: the description is committed in the OpenAPI documents, where a count
-// would change with every tool spec added. The answer's own rows are the count.
-const goingCatalogueDescription = "The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but dispatch_review and dispatch_project_update, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves the two out on purpose: a review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off, and the loop that proposes operations must never propose either. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it."
+// would change with every tool spec added. The answer's own rows are the count. The tools it
+// leaves out, and why, are read from goingToolsLeftOut, so a tool added there changes this text
+// and no prose copy of the list is left behind.
+func goingCatalogueDescription() string {
+	return fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but %s, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: %s. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it.",
+		goingToolsLeftOutNames(), goingToolsLeftOutReasons())
+}
 
 // replyQuoteDescription is what each of the six rows that write a reply to a block says of the
 // words of that block the reply quotes (replyQuoteRefusal, namedBlock.setQuote): field is the
