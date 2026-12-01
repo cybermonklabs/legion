@@ -1,6 +1,6 @@
-// spec_results_v2_test.go holds POST and GET /api/v2/projects/{key}/spec-check-results, the
-// successors of POST and GET /api/v1/projects/{key}/results, to R1 and R2 of
-// dispatch://INFRA-6278/spec: the write stores what the /api/v1 write of the same run's result
+// spec_results_v2_test.go tests POST and GET /api/v2/projects/{key}/spec-check-results, the
+// successors of POST and GET /api/v1/projects/{key}/results: the write stores what the /api/v1
+// write of the same run's result
 // stores and answers {id, seq, commit, check, kind, attestation}, every refusal keeps its /api/v1
 // status under a declared /api/v2 code but a GitHub read that did not answer, which is one
 // condition and one code (502 GITHUB_UNREADABLE), and the read pages the commit's results newest
@@ -92,8 +92,8 @@ func stored201V2(t *testing.T, response *httptest.ResponseRecorder) v2ResultAnsw
 // the /api/v1 write of that same run's result stores - every column but the row's own id, record
 // number and recorded_at, and the same in-toto statement - and answers 201 with {id, seq, commit,
 // check, kind, attestation}, the commit and the check beside what /api/v1 answers. A body member
-// the route does not declare is ignored, as it is on every /api/v2 write
-// (dispatch://INFRA-2946/spec R4), where /api/v1 refuses it 400 RESULT_INPUT.
+// the route does not declare is ignored, as it is on every /api/v2 write, where /api/v1 refuses
+// it 400 RESULT_INPUT.
 func TestAV2ResultWriteStoresWhatTheV1WriteStores(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -134,7 +134,7 @@ func TestAV2ResultWriteStoresWhatTheV1WriteStores(t *testing.T) {
 }
 
 // TestAV2ResultWriteAnswersGitHubUnreadable: a read of GitHub that did not answer is one
-// condition on /api/v2 (dispatch://INFRA-2946/spec R7), so the check run's, the spec files' and
+// condition on /api/v2, so the check run's, the spec files' and
 // the workflow file's each answer 502 GITHUB_UNREADABLE, where /api/v1 answers 503 under a code of
 // its own (TestGitHubUnreadableIsAServiceError), and nothing is stored.
 func TestAV2ResultWriteAnswersGitHubUnreadable(t *testing.T) {

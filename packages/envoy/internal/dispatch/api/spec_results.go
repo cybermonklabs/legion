@@ -2,8 +2,8 @@ package api
 
 // spec_results.go is the route a CI job writes the result of a check of the spec files with, POST
 // /api/v1/projects/{key}/results and its /api/v2 successor POST
-// /api/v2/projects/{key}/spec-check-results, and the read beside each of them (R12 of the spec,
-// R1 and R2 of dispatch://INFRA-6278/spec). The job holds a results token the secrets broker
+// /api/v2/projects/{key}/spec-check-results, and the read beside each of them (R12 of the spec).
+// The job holds a results token the secrets broker
 // minted for its run (ciphertoken.Caller.ResultsOnly), and those two routes are the two routes
 // that token reaches, one per version, from the one statement its /api/v1 route file makes
 // (routeDecl.ResultsScope, results_policy.go). Dispatch takes who wrote the
@@ -83,7 +83,7 @@ type specCheckResults struct {
 // specCheckResultV2 is one result as POST and GET /api/v2/projects/{key}/spec-check-results
 // answer it: what /api/v1 answers (model.SpecCheckResult), with the commit and the check the
 // result is of beside it, from the stored row (storedSpecCheckResult), so a client reads both
-// without opening the statement (R1).
+// without opening the statement.
 type specCheckResultV2 struct {
 	ID          string                     `json:"id"`
 	Seq         int64                      `json:"seq"`
@@ -173,7 +173,7 @@ func (c *specResultReads) init() {
 // specCheckReadCodes are what a version calls a read of GitHub that did not answer, one code per
 // read the write makes: /api/v1 names the read that failed, each a 503 that asks for the write
 // again (CHECK_RUN_UNREADABLE, FILES_UNREADABLE, WORKFLOW_UNREADABLE), and /api/v2 answers the
-// one condition GitHubReadFailed, 502 GITHUB_UNREADABLE (dispatch://INFRA-2946/spec R7). Both
+// one condition GitHubReadFailed, 502 GITHUB_UNREADABLE. Both
 // versions make the same reads and differ in nothing else.
 type specCheckReadCodes struct {
 	checkRun, files, workflow apicode.Code
@@ -192,7 +192,7 @@ var (
 // resultsScopeRequired is the 403 RESULTS_SCOPE_REQUIRED of a write of a result by a credential
 // that is no CI job's results token, which both versions answer: /api/v1 in its handler, after
 // the keyed layer, and /api/v2 in the route wrapper that runs before its body is read
-// (gateResultsScope, R2).
+// (gateResultsScope).
 const resultsScopeRequired = "only a CI job's results token writes the result of a spec check, and this request's credential is not one"
 
 // resultsTokenRun is the run of the CI job whose results token actor holds, and false for every
@@ -240,8 +240,8 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 
 // recordSpecCheckResultV2 is POST /api/v2/projects/{key}/spec-check-results: the write
 // recordSpecCheckResult makes, from the body the decoder read - a member the route does not
-// declare ignored, as on every /api/v2 write (dispatch://INFRA-2946/spec R4) - answered 201 with
-// {id, seq, commit, check, kind, attestation} (R1). A credential that is no results token, and a
+// declare ignored, as on every /api/v2 write - answered 201 with
+// {id, seq, commit, check, kind, attestation}. A credential that is no results token, and a
 // project that does not exist, were refused before the body was read (gateResultsScope), so the
 // run is read off the credential here as /api/v1 reads it; a results token of another project's
 // path was refused 403 PROJECT_SCOPE further out (withinProjectScope).
@@ -372,7 +372,7 @@ func (s *server) writeSpecCheckResult(
 // undeclaredResultInput refuses a body that names a member other than the four, 400 RESULT_INPUT
 // naming it. Only /api/v1 refuses one: the identity on a result is never a field the caller set,
 // and a body that names one is a caller that thinks it sets it, where /api/v2 ignores every member
-// its route does not declare, as it does on every write (dispatch://INFRA-2946/spec R4).
+// its route does not declare, as it does on every write.
 func undeclaredResultInput(input specCheckResultInput, body []byte) error {
 	if undeclared := undeclaredMembers(&input, body); len(undeclared) > 0 {
 		return errorf(apicode.ResultInput,
@@ -921,7 +921,7 @@ type storedSpecCheckResult struct {
 	Check  string
 }
 
-// answerV2 is the row as /api/v2 answers it: {id, seq, commit, check, kind, attestation} (R1).
+// answerV2 is the row as /api/v2 answers it: {id, seq, commit, check, kind, attestation}.
 func (row storedSpecCheckResult) answerV2() specCheckResultV2 {
 	return specCheckResultV2{
 		ID: row.ID, Seq: row.Seq, Commit: row.Commit, Check: row.Check, Kind: row.Kind, Attestation: row.Attestation,
@@ -1055,8 +1055,8 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 
 // listSpecCheckResultsV2 is GET /api/v2/projects/{key}/spec-check-results: the rows GET
 // /api/v1/projects/{key}/results answers at ?commit=, in the envelope, paged by limit and offset
-// (R1.4) and newest first by record number, as the /api/v1 read answers them. The project must
-// exist (404 PROJECT_NOT_FOUND, dispatch://INFRA-2946/spec R7) and the commit is required, 40
+// and newest first by record number, as the /api/v1 read answers them. The project must
+// exist (404 PROJECT_NOT_FOUND) and the commit is required, 40
 // lowercase hex characters. A page that holds no row, none at the commit or an offset at or past
 // the last, is answered without the page's read.
 func (s *server) listSpecCheckResultsV2(w http.ResponseWriter, r *http.Request) {

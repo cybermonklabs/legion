@@ -1,5 +1,5 @@
-// as_of_v2_routes_test.go holds the /api/v2 reads at a past time, the cut, to R7 of
-// dispatch://INFRA-6278/spec: a /api/v2 GET route answers at a cut where some /api/v1 row of kind
+// as_of_v2_routes_test.go holds the /api/v2 reads at a past time, the cut, to their rules: a
+// /api/v2 GET route answers at a cut where some /api/v1 row of kind
 // asOfAnswers names it as its Successor, or as the route that answers for its deletion; each
 // element of its query answers a cut or answers it 400 AS_OF_NOT_SERVED as the plan's inventory of
 // the answering routes says; the as_of gate refuses a malformed, a repeated or a future as_of 400
@@ -26,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// theInventorysV2Cuts is the plan's inventory of the 24 /api/v2 GET routes that answer at a cut
-// (step 9 of dispatch://INFRA-6278/plan, "The inventory of the answering routes"), written out
-// here and not read from the table, so a route or an element that changes its answer at a cut is
+// theInventorysV2Cuts is the inventory of the 24 /api/v2 GET routes that answer at a cut, written
+// out here and not read from the table, so a route or an element that changes its answer at a cut
+// is
 // a decision made here on purpose. Each route maps every element of its query to whether it
 // answers at a cut (true) or answers a cut 400 AS_OF_NOT_SERVED (false). An element is a key the
 // route's query declares (`to`), one value of a key that takes values (`state=answered`, a
@@ -503,9 +503,9 @@ var (
 )
 
 // theAbsentFieldsOntoV2 is, for each /api/v1 row of kind answers, where each member its answer can
-// leave out at a cut stands in the answer of its /api/v2 successor (step 9 of
-// dispatch://INFRA-6278/plan, "Members at a cut"), written out here rather than derived, so a member
-// moved in either answer is a decision made here: a list's rows are its items; the one document a
+// leave out at a cut stands in the answer of its /api/v2 successor, written out here rather than
+// derived, so a member moved in either answer is a decision made here: a list's rows are its
+// items; the one document a
 // slug names, and its blocks, are a list's one item and that item's blocks; the one post or ask of
 // a single read is the answer itself, its replies beside it; the reach of an ask's route is its
 // thread's (include=thread), and that of an issue's route, with its claim's liveness, the issue's
@@ -714,8 +714,8 @@ func openAPIMemberPlaces(document, schema map[string]any, at string, segments []
 	return places
 }
 
-// absentListMembers are the members of a list's envelope that a list's answer always holds (R1.4
-// of dispatch://INFRA-2946/spec): an answer at a cut whose items or total the records at the cut do
+// absentListMembers are the members of a list's envelope that a list's answer always holds: an
+// answer at a cut whose items or total the records at the cut do
 // not give is refused 400 AS_OF_NOT_SERVED, so they stay required.
 var absentListMembers = []string{"/items", "/total"}
 
@@ -780,7 +780,7 @@ func absentHolders(answer any, pointer string) map[string]map[string]any {
 
 // theMembersOnlyACutLeavesOut are, by the schema of dispatch-openapi-v2.json that declares them,
 // the members an asof.AbsentFields entry of a /api/v2 route names that the document required
-// before a cut could leave them out (step 9 of dispatch://INFRA-6278/plan, "Members at a cut"):
+// before a cut could leave them out:
 // every present answer that holds their object holds them. Every other member such an entry names
 // is one the present answer leaves out too where its object says nothing of it, as it did before:
 // a display tree without Dispatch-Trees, a member an include adds, an anchored block's place, an

@@ -97,8 +97,7 @@ func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token strin
 // (withinProjectScope) and the /api/v2 row's project check (gateResultsScope) find the project
 // the token names. Each listed row answers the mounted walk's probe body, which names actor,
 // 400 RESULT_INPUT: the handler's own answer. /api/v1 refuses the body for the member it names,
-// and /api/v2 ignores that member and refuses the four fields it leaves unset
-// (dispatch://INFRA-2946/spec R4).
+// and /api/v2 ignores that member and refuses the four fields it leaves unset.
 func resultsLimitedToken() limitedToken {
 	return limitedToken{
 		kind:    "a results token",
@@ -286,7 +285,7 @@ func keyed(request *http.Request, key string) *http.Request {
 // TestANonResultsCredentialIsRefusedBeforeTheV2BodyIsRead: the results check of POST
 // /api/v2/projects/{key}/spec-check-results runs before the body is read, so a person's request
 // carrying malformed JSON is told it may write no result (403 RESULTS_SCOPE_REQUIRED) rather than
-// that its JSON does not read (400 INVALID_JSON), and nothing is stored (R2).
+// that its JSON does not read (400 INVALID_JSON), and nothing is stored.
 func TestANonResultsCredentialIsRefusedBeforeTheV2BodyIsRead(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -297,7 +296,7 @@ func TestANonResultsCredentialIsRefusedBeforeTheV2BodyIsRead(t *testing.T) {
 }
 
 // TestAResultsTokensKeyOnAnotherV2WriteIsRefusedNotReplayed: the results checks of both versions
-// run before the keyed layer looks a key up, claims it or replays what it holds (R2). A run's
+// run before the keyed layer looks a key up, claims it or replays what it holds. A run's
 // token writes its result under a key and then sends that key to another /api/v2 write: it is
 // answered 403 RESULTS_ONLY_TOKEN, not 422 KEY_REUSED, and its own key still answers its write
 // when it is sent again. A person's refused write of a result claims no key either: the key it

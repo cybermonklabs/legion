@@ -314,8 +314,7 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 	})
 }
 
-// formerAwaitingRows are the /api/v1 rows a merge on main added after /api/v2's freeze that named
-// no Successor until their /api/v2 routes landed (R3 of dispatch://INFRA-6278/spec), by
+// formerAwaitingRows are the /api/v1 rows checked below, each declaring a Successor, by
 // "<METHOD> <path>".
 var formerAwaitingRows = []string{
 	"GET /api/v1/artifacts/{id}/spec-form",
@@ -329,9 +328,9 @@ var formerAwaitingRows = []string{
 // TestAV1RowWithNoSuccessorFailsTheBuild: a /api/v1 route file's declaration that names neither
 // the /api/v2 route that answers it nor its deletion (Successor) is refused as the table is built,
 // naming the row, so no server mounts it and none of its answers links a route that does not
-// answer it (R3 of dispatch://INFRA-6278/spec). Each row that awaited its /api/v2 route until it
-// landed, planted with no Successor, is refused, and all of them at once in one refusal that names
-// each; such a row naming its deletion builds. The table as it stands builds, with its test hooks
+// answer it. Each row of formerAwaitingRows, planted with no Successor, is refused, and all of
+// them at once in one refusal that names each; such a row naming its deletion builds. The table as
+// it stands builds, with its test hooks
 // mounted too, whose declarations name no Successor: a hook's successor is its own /api/v2/_test
 // path, which the table gives it (testHookRoutes).
 func TestAV1RowWithNoSuccessorFailsTheBuild(t *testing.T) {

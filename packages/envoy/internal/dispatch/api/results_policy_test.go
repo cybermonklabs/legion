@@ -3,7 +3,7 @@ package api
 // results_policy_test.go holds the results list to the route table: both versions' admissions
 // come from the one statement each /api/v1 route file makes (routeDecl.ResultsScope), compiled
 // onto that route and its /api/v2 successor, and the table refuses a list that does not map onto
-// it (R2 of dispatch://INFRA-6278/spec). The walks of the mounted server are
+// it. The walks of the mounted server are
 // results_token_test.go's.
 
 import (

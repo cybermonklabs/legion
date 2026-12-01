@@ -1,7 +1,7 @@
 // as_of_routes_test.go holds the table to its as_of kinds (readEntry.AsOf). Every GET row names
 // a kind, and register refuses a table with a GET row that names none. The rows that answer
 // as_of are the rows of the plan's table "Routes and their kinds" (INFRA-4620) and the /api/v2
-// routes of INFRA-6278's inventory of the answering routes, and whoami and its /api/v2 successor
+// routes of the inventory of the answering routes, and whoami and its /api/v2 successor
 // GET /api/v2/me alone describe the caller now. Every other row, every method, refuses a request
 // that sends as_of before its handler runs: 400 AS_OF_NOT_SERVED (asOfGate), or on a row whose
 // query the decoder reads, which declares as_of only where it answers one, 400 QUERY_KEY_UNKNOWN.
@@ -28,7 +28,7 @@ import (
 
 // thePlansAnswersRows is every row of kind asOfAnswers, written out from the plan's table
 // "Routes and their kinds" (INFRA-4620) and, for /api/v2, from the inventory of the answering
-// routes of INFRA-6278's plan (theInventorysV2Cuts), and not read from the routes' declarations,
+// routes (theInventorysV2Cuts), and not read from the routes' declarations,
 // so a row that joins the kind or leaves it is a decision made here on purpose.
 var thePlansAnswersRows = []string{
 	"GET /api/v1/issues/{key}",

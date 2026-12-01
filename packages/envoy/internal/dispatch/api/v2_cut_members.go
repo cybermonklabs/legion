@@ -1,7 +1,7 @@
 package api
 
-// v2_cut_members.go is the /api/v2 shapes of the members an answer at a cut can leave out (R7 of
-// dispatch://INFRA-6278/spec, asof.AbsentFields). Each such member is a field the marshaller
+// v2_cut_members.go is the /api/v2 shapes of the members an answer at a cut can leave out
+// (asof.AbsentFields). Each such member is a field the marshaller
 // leaves out only where nothing set it, which only an answer at a cut does: a pointer with
 // omitempty for a member the present answers as a value, never null, and, for one the present may
 // answer as null, a field an embedded pointer carries (openAPIThroughPointer), written null while

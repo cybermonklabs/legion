@@ -292,7 +292,7 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 // issue.
 var goingExamplesResolvingTheDocument = []string{"dispatch_request_approval", "dispatch_plan_approve"}
 
-// TestEveryGoingActionsExampleFillsARowOfItsVersion is R12 of dispatch://INFRA-6278/spec over every
+// TestEveryGoingActionsExampleFillsARowOfItsVersion checks every
 // action of both catalogues: the example each action publishes is a call its own version's caller
 // sends, its schema and the one-of rule accepting it (checkGoingArguments, checkGoingOneOf) and a
 // row of that version filling from it (chooseGoingRoute). The actions of

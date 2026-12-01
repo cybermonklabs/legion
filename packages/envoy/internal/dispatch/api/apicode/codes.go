@@ -478,10 +478,10 @@ var (
 	// (refuseCutElements), and GET /api/v2/agents/{session_id}/answers where its window holds an
 	// event the outbox had not settled by the cut.
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
-	// The refusals of a read at a past time that answers as_of, on both versions (R7 of
-	// dispatch://INFRA-6278/spec). InvalidAsOf is an as_of the gate cannot read, one sent more than
-	// once, or a cut later than the database's present time (asOfGate); AsOfSearchNotFilled is a
-	// search at a cut that the keyword table's fill has not reached (writeSearchNotFilled).
+	// The refusals of a read at a past time that answers as_of, on both versions. InvalidAsOf is
+	// an as_of the gate cannot read, one sent more than once, or a cut later than the database's
+	// present time (asOfGate); AsOfSearchNotFilled is a search at a cut that the keyword table's
+	// fill has not reached (writeSearchNotFilled).
 	InvalidAsOf         = both(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
 	AsOfSearchNotFilled = both(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
@@ -587,7 +587,7 @@ var (
 	// ThreadRootless refuses a follow or a leave of a comment whose thread reaches no root comment
 	// within the replies the outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the
 	// comment's code at 409. /api/v2 answers INVALID_COMMENT at 400 (InvalidComment), so it names
-	// this condition apart (R7).
+	// this condition apart.
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "COMMENT_THREAD_ROOTLESS")
 )
 
@@ -734,7 +734,7 @@ var (
 	// of a check of the spec files (spec_results.go): the result was not judged, and the job
 	// writes it again. Only /api/v1 names the read that failed: on POST
 	// /api/v2/projects/{key}/spec-check-results a read of GitHub that did not answer is one
-	// condition with one code, 502 GITHUB_UNREADABLE (GitHubUnreadable, R7). Every other refusal
+	// condition with one code, 502 GITHUB_UNREADABLE (GitHubUnreadable). Every other refusal
 	// of that write is a code both versions answer at one status.
 	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)

@@ -108,7 +108,7 @@ const (
 // The comment beside a route whose entry names no member of an ask's wording says why the route
 // gives none that can be unknown at the cut.
 //
-// Each /api/v2 route that answers at a cut (R7 of dispatch://INFRA-6278/spec) holds the members
+// Each /api/v2 route that answers at a cut holds the members
 // of the /api/v1 rows of kind answers that name it as their successor, or as the route that answers
 // for their deletion, each at its pointer into the /api/v2 answer and with its reason: a list's
 // rows are its items, the one row of a single read is the answer itself, the reach of an issue's

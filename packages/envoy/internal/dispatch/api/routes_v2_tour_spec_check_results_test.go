@@ -149,8 +149,8 @@ func specCheckResultsTourSteps() []tourStep {
 
 // refusalResultsRunThatGitHubDoesNotAnswer is a tourRefusal's change that sends its step's write
 // as a run of a repository of its own whose check run GitHub does not answer: the result was not
-// judged, and /api/v2 answers 502 GITHUB_UNREADABLE for every read of GitHub that did not answer
-// (R1). The repository is its own because the server keeps each successful read for the life of
+// judged, and /api/v2 answers 502 GITHUB_UNREADABLE for every read of GitHub that did not answer.
+// The repository is its own because the server keeps each successful read for the life of
 // the process (specResultReads).
 func refusalResultsRunThatGitHubDoesNotAnswer(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
@@ -163,7 +163,7 @@ func refusalResultsRunThatGitHubDoesNotAnswer(t *testing.T, tour *routeTour, req
 
 // refusalResultsOfAPerson is a tourRefusal's change that sends its step's write as a person, whom
 // the route refuses 403 RESULTS_SCOPE_REQUIRED before it reads the body: only a CI job's results
-// token writes a result (R2).
+// token writes a result.
 func refusalResultsOfAPerson(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	request.As = tourPerson("alice")
 	return request

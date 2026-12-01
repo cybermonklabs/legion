@@ -117,12 +117,11 @@ type askWriteV2 struct {
 // answers it (askWriteV2), the priority its issue resolves to, and the members include= adds.
 // Its wording, its anchor and its approval are the read's own (v2_cut_members.go), so a read at a
 // cut can leave out what the records at the cut do not give of them (asof.AbsentFields), and a
-// write's answer (askWriteV2) keeps its own (dispatch://INFRA-6278/spec R9).
+// write's answer (askWriteV2) keeps its own.
 type askV2 struct {
 	askWriteV2
 	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's), null on a project
-	// document's ask, which has no issue. A write's answer (askWriteV2) carries neither
-	// (dispatch://INFRA-6278/spec R9).
+	// document's ask, which has no issue. A write's answer (askWriteV2) carries neither.
 	ResolvedPriority *int    `json:"resolved_priority"`
 	PriorityFrom     *string `json:"priority_from"`
 	// Question, Options, Multiple and Urgency are the ask's wording, which a cut leaves out where a

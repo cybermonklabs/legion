@@ -2091,7 +2091,7 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // A row whose query the decoder reads and that does not answer as_of declares its query keys, and
 // as_of is none of them, so the layer reads no as_of of such a row's query, and the decoder
 // refuses one 400 QUERY_KEY_UNKNOWN as it refuses every key the row does not declare (R4). A row
-// of kind answers whose query the decoder reads declares as_of (R7 of dispatch://INFRA-6278/spec),
+// of kind answers whose query the decoder reads declares as_of,
 // and the layer reads it as below before the decoder, which would refuse an as_of sent twice, or a
 // query whose as_of pair does not decode, 400 INVALID_QUERY; the decoder then reads the as_of that
 // is left, a cut this layer has read. For every other caller on every other row:

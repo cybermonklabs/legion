@@ -265,7 +265,7 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	}
 }
 
-// TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter (R10, D14; R10 of dispatch://INFRA-6278/spec):
+// TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter (R10, D14):
 // BuildAppContext hands the router's one origin table's list (hostOrigins.origins) to
 // api.DepsInput.WhoamiOrigins, so GET /api/v1/whoami and GET /api/v2/me name the exact origins GET
 // /auth/whoami names at every Host on both their user and their agent forms:

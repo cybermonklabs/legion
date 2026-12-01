@@ -58,14 +58,12 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 	}
 }
 
-// Each route a merge on main added after /api/v2's freeze, which named no Successor and linked GET
-// /api/v2 until its /api/v2 route landed, links that route on each answer, filled from the
-// request's own path values, a refusal the handler writes included (R3 of
-// dispatch://INFRA-6278/spec): the spec-form read of a document and of an id no artifact holds, a
-// person's follow and leave of a comment thread for a session, the bodies of an issue's handoffs,
-// and #4184's results read with and without its ?commit= and the write's 403
-// RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results token. The router adds
-// Deprecation to each (routes/api_v1_end_test.go).
+// Each of these /api/v1 routes links its /api/v2 route on each answer, filled from the request's
+// own path values, a refusal the handler writes included: the spec-form read of a document and of
+// an id no artifact holds, a person's follow and leave of a comment thread for a session, the
+// bodies of an issue's handoffs, and the results read with and without its ?commit= and the
+// write's 403 RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results token. The
+// router adds Deprecation to each (routes/api_v1_end_test.go).
 func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -1,7 +1,7 @@
 package api
 
 // handoff_bodies_v2_test.go holds GET /api/v2/issues/{key}/handoffs/bodies to the read it succeeds,
-// GET /api/v1/issues/{key}/handoffs/bodies (R13 of dispatch://INFRA-6278/spec): one answer for the
+// GET /api/v1/issues/{key}/handoffs/bodies: one answer for the
 // same ids, and each refusal of the /api/v1 read answered at its status with a code the /api/v2
 // document declares on the operation.
 
@@ -35,8 +35,8 @@ func mountedV1Route(t *testing.T, tour *routeTour, method, pattern string) apiRo
 	return apiRoute{}
 }
 
-// TestTheV2HandoffBodiesReadAnswersAsTheV1Read is c-handoff-bodies (dispatch://INFRA-6278's
-// verification document) for the answer: on one issue with three handoffs, ids naming two of them
+// TestTheV2HandoffBodiesReadAnswersAsTheV1Read checks the answer: on one issue with three
+// handoffs, ids naming two of them
 // and an id no handoff has is answered on /api/v2 as /api/v1 answers it - the two bodies as stored
 // and the unknown id null, in the order asked, and left - without Dispatch-Trees and with it, where
 // each entry's field_trees are those /api/v1 answers too. Each /api/v2 answer holds to the committed
@@ -85,7 +85,7 @@ func TestTheV2HandoffBodiesReadAnswersAsTheV1Read(t *testing.T) {
 	}
 }
 
-// TestTheV2HandoffBodiesReadRefusesAsTheV1ReadRefuses is c-handoff-bodies for the refusals: each
+// TestTheV2HandoffBodiesReadRefusesAsTheV1ReadRefuses checks the refusals: each
 // request GET /api/v1/issues/{key}/handoffs/bodies refuses is refused by GET
 // /api/v2/issues/{key}/handoffs/bodies at the same status - the ids held to their rules (400
 // INVALID_QUERY, and 400 HANDOFF_ID_INPUT for an id that is no uuid), no credential (401

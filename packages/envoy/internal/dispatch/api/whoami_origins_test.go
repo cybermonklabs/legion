@@ -32,7 +32,7 @@ func decodedWhoamiOrigins(t *testing.T, what string, response *httptest.Response
 	return origins, true
 }
 
-// TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames (R10, D14; R10 of dispatch://INFRA-6278/spec): GET
+// TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames (R10, D14): GET
 // /api/v1/whoami and GET /api/v2/me write the list DepsInput.WhoamiOrigins holds (wired from the
 // router's origin table in routes; held against GET /auth/whoami by routes'
 // TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter) at every Host on both forms, a person's

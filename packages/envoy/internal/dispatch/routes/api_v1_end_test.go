@@ -107,13 +107,12 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	}
 }
 
-// Each route a merge on main added after /api/v2's freeze, which named no Successor and linked GET
-// /api/v2 until its /api/v2 route landed, answers as every /api/v1 route does, with Deprecation,
-// and links its own /api/v2 route, filled from the request's path values, on a refusal the
-// handler writes too (R3 of dispatch://INFRA-6278/spec): the spec-form read of an id no artifact
-// holds, a follow and a leave of the thread of a comment that does not exist, the handoff bodies of
-// an issue that does not exist, #4184's results read, and a person's results write, 403
-// RESULTS_SCOPE_REQUIRED since only a CI job's results token writes a result.
+// Each of these /api/v1 routes answers as every /api/v1 route does, with Deprecation, and links
+// its own /api/v2 route, filled from the request's path values, on a refusal the handler writes
+// too: the spec-form read of an id no artifact holds, a follow and a leave of the thread of a
+// comment that does not exist, the handoff bodies of an issue that does not exist, the results
+// read, and a person's results write, 403 RESULTS_SCOPE_REQUIRED since only a CI job's results
+// token writes a result.
 func TestAFormerAwaitingRouteCarriesDeprecationAndLinksItsV2Route(t *testing.T) {
 	t.Parallel()
 	handler := storeRouter(t, storetest.Open(t))
