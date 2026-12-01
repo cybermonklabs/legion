@@ -32,6 +32,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -287,12 +288,12 @@ func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 }
 
 // asReaderOfAsks is login's header for a read of a text route as every reader of this build that
-// reads the asks member sends it: `Dispatch-Asks: 1` (api's asksHeader), which is served markdown
-// with none of an ask block's server-owned attributes. A request without it is served the form
-// kept for one release for the readers of the release before.
+// reads the asks member sends it: `Dispatch-Asks: 1` (contracts.DispatchAsksHeader), which is
+// served markdown with none of an ask block's server-owned attributes. A request without it is
+// served the form kept for one release for the readers of the release before.
 func asReaderOfAsks(login string) http.Header {
 	header := asUser(login)
-	header.Set("Dispatch-Asks", "1")
+	header.Set(contracts.DispatchAsksHeader, "1")
 	return header
 }
 

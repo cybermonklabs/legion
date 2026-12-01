@@ -41,9 +41,11 @@
 -- and its decoder ignores the two fields it does not know (`parents`, `markdown`). So it installs
 -- the schema it installed then and keeps serving.
 --
--- It sorts above 20261125125703_btree_gin: a pending `create extension` takes the census's size
--- exemptions from every later pending migration, and this migration needs them, so it needs a
--- store where 20261125125703 is applied already. It is written after the store's backfill, as
+-- It sorts above 20261125125703_btree_gin and 20261129073743_pull_request_window_facts: a pending
+-- `create extension`, or `create sequence` (off the census's keep-on list, pgmigrate's listedKind),
+-- takes the census's size exemptions from every later pending migration, and this migration needs
+-- them, so it needs a store where both 20261125125703 and 20261129073743 are applied already, and
+-- its release follows legion-envoy-v35.69.0. It is written after the store's backfill, as
 -- 20261123080000, 20261125125701, 20261127114415, 20261128205540 and 20261129030553 are: it is
 -- numbered above backfillVersion (cmd/dispatch/supertag_nodes_test.go) and above every earlier
 -- type migration, 20261129030553 the newest of them, so it runs after all of them on every store,

@@ -367,9 +367,10 @@ func currentLinks(fromKind, kinds string) string {
 // nobody. The login an actor of kind user carries is a person, and so is the owner a personal
 // token's actor carries, each canonicalised the way user_threads_login canonicalises a login
 // (migration 0095, which is model.CanonicalLogin in SQL); a session's id is the session. It is
-// spelled once here for the readings of who wrote a comment: the far end of the authored_by a row
-// states (commentAuthor), the people a comment names (commentWriterPeople) and the person whose
-// aliases the sizing counts (sizingWritesWith).
+// spelled once here for the readings of who wrote a comment or an ask: the far end of the
+// authored_by a row states (commentAuthor), the people an actor names (actorPeople, read by
+// commentWriterPeople and commentPeople) and the person whose aliases the sizing counts
+// (sizingWritesWith).
 func actorAuthor(actor string) string {
 	return `case
 			when ` + actor + `->>'kind' = 'user' and coalesce(` + actor + `->>'id', '') <> ''
@@ -379,6 +380,19 @@ func actorAuthor(actor string) string {
 			when coalesce(` + actor + `->>'owner', '') <> ''
 				then array['` + graphstore.KindPerson + `', user_threads_login(` + actor + `->>'owner')]
 		end`
+}
+
+// actorPeople is the people a stored actor, the SQL expression actor, names to the store, as a
+// lateral subquery of (login): the person graphstore.AuthorOf reads off it (actorAuthor), and the
+// owner of a session the server proved (provedSessionOwner). Spelled once here so
+// commentWriterPeople and the asks arm of commentPeople hold comments and asks to one rule.
+func actorPeople(actor string) string {
+	return `
+		select authored.node[2] from (select ` + actorAuthor(actor) + `) authored (node)
+		where authored.node[1] = '` + graphstore.KindPerson + `'
+		union all
+		select ` + actor + `->>'owner'
+		where ` + provedSessionOwner(actor)
 }
 
 // commentAuthor is the far end of the authored_by tuple a comment row states, written kind:id:
@@ -396,14 +410,14 @@ var commentWriters = `
 
 // commentWriterPeople is each person a comment the store holds names as its writer
 // (commentWriters), one row for each such comment and person, with the time the comment was
-// written. It reads an actor as graphstore.AuthorOf does (actorAuthor): the login an actor of kind
-// user carries, or the owner a personal token's actor carries, each canonicalised the way
-// user_threads_login canonicalises a login (migration 0095, which is model.CanonicalLogin in SQL).
-// Beside them are the owners of the sessions the server proved that wrote a comment: the
-// comment's author is the session, whose act names that same session and whose owner is the
-// person it belongs to, and the write that ties the two with an alias_of tuple makes the owner's
-// node with it (graphstore.AuthorFacts), except for a session past the store's bound, of which
-// nothing is written.
+// written. It reads an actor through actorPeople: as graphstore.AuthorOf does (actorAuthor) — the
+// login an actor of kind user carries, or the owner a personal token's actor carries, each
+// canonicalised the way user_threads_login canonicalises a login (migration 0095, which is
+// model.CanonicalLogin in SQL) — and beside them the owners of the sessions the server proved that
+// wrote a comment (provedSessionOwner): the comment's author is the session, whose act names that
+// same session and whose owner is the person it belongs to, and the write that ties the two with an
+// alias_of tuple makes the owner's node with it (graphstore.AuthorFacts), except for a session past
+// the store's bound, of which nothing is written.
 //
 // Only the comments the store holds name anybody here (refs.CommentInTheStore): a comment
 // anchored to or owned by a document whose address is past the bound is left whole out of the
@@ -417,12 +431,7 @@ var commentWriters = `
 var commentWriterPeople = `
 	select user_threads_login(author.login) as login, written.at
 	from (` + commentWriters + `) written
-	cross join lateral (
-		select authored.node[2] from (select ` + actorAuthor("written.actor") + `) authored (node)
-		where authored.node[1] = '` + graphstore.KindPerson + `'
-		union all
-		select written.actor->>'owner'
-		where ` + provedSessionOwner("written.actor") + `
+	cross join lateral (` + actorPeople("written.actor") + `
 	) author (login)
 	where author.login is not null and user_threads_login(author.login) <> ''`
 
@@ -430,8 +439,8 @@ var commentWriterPeople = `
 // server proved: the actor is the session, its act names that same session, and the session is
 // within the store's bound. Its `owner`, where it names one, is then the person the session
 // belongs to, whom the write that stored the actor ties to the session by an alias_of tuple and
-// makes a node of (graphstore.AuthorFacts). It is commentWriterPeople's second arm, spelled once
-// here so that commentWriterPeople and the sizing's count of a comment's aliases
+// makes a node of (graphstore.AuthorFacts). It is actorPeople's second arm, spelled once here so
+// that commentWriterPeople, commentPeople and the sizing's count of a comment's aliases
 // (sizingWritesWith) read one rule.
 func provedSessionOwner(actor string) string {
 	return actor + `->>'kind' = 'session' and coalesce(` + actor + `->>'id', '') <> ''
@@ -447,12 +456,12 @@ func provedSessionOwner(actor string) string {
 // pass.
 //
 // An ask whose row names its node names people too: its author, read as a comment's is
-// (graphstore.AskFacts states its authored_by), and the person whose answer it holds, whose node
-// its answered_by and decided_by point at (asks.Settle). A node is history and never goes, as a
-// session that once followed an ask still owes its node (recordedSessions), so a person whose
-// answer a reopen took off the row is still the person that answer named: every person an ask's
-// answered_by or decided_by ever named, asserted or retracted since, is read here off the store's
-// own log (answeredHistory). The store holds no decision or reading node, so no author of a
+// (actorPeople; graphstore.AskFacts states its authored_by), and the person whose answer it holds,
+// whose node its answered_by and decided_by point at (asks.Settle). A node is history and never
+// goes, as a session that once followed an ask still owes its node (recordedSessions), so a person
+// whose answer a reopen took off the row is still the person that answer named: every person an
+// ask's answered_by or decided_by ever named, asserted or retracted since, is read here off the
+// store's own log (answeredHistory). The store holds no decision or reading node, so no author of a
 // decision or a reading is read here.
 var commentPeople = `
 	select distinct user_threads_login(author.login) as login
@@ -460,18 +469,11 @@ var commentPeople = `
 		select named.login
 		from (` + commentWriterPeople + `) named
 		union all
-		select case
-			when k.author->>'kind' = 'user' and coalesce(k.author->>'id', '') <> '' then k.author->>'id'
-			when k.author->>'kind' = 'session' and coalesce(k.author->>'id', '') <> '' then null
-			when coalesce(k.author->>'owner', '') <> '' then k.author->>'owner'
-		end
-		from asks k where k.node_kind is not null
-		union all
-		select k.author->>'owner'
+		select ask_author.login
 		from asks k
-		where k.node_kind is not null and k.author->>'kind' = 'session' and coalesce(k.author->>'id', '') <> ''
-		  and k.author->'act'->>'session' = k.author->>'id'
-		  and octet_length(k.author->>'id') <= ` + addressBound + `
+		cross join lateral (` + actorPeople("k.author") + `
+		) ask_author (login)
+		where k.node_kind is not null
 		union all
 		select k.answer->>'user' from asks k where k.node_kind is not null and k.answer is not null
 		union all
