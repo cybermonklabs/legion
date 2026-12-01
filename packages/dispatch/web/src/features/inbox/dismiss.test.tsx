@@ -682,13 +682,20 @@ test("`e` dismisses the thread row in hand and does nothing on an ask", async ()
 test.each([
   {
     hasNext: true,
+    scrollerOutOfSight: false,
     title: "`e` on a focused thread row gives the focus to the thread now at its place",
   },
   {
     hasNext: false,
+    scrollerOutOfSight: false,
     title: "`e` on the last focused thread row gives the focus to the Inbox's fallback",
   },
-])("$title", async ({ hasNext }) => {
+  {
+    hasNext: false,
+    scrollerOutOfSight: true,
+    title: "`e` on the last thread lets the shared walk focus View when the list is out of sight",
+  },
+])("$title", async ({ hasNext, scrollerOutOfSight }) => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<{ dismissed: number }>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
@@ -701,13 +708,22 @@ test.each([
     );
     const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
     if (row === null) throw new Error("no row reply:c1");
+    const list = screen.getByTestId("inbox-list");
+    const view = screen.getByRole("button", { name: "View" });
+    if (scrollerOutOfSight) {
+      // The empty list starts below the viewport after its last row leaves.
+      list.getBoundingClientRect = () =>
+        row.isConnected ? new DOMRect() : new DOMRect(0, window.innerHeight + 1, 200, 40);
+    }
     act(() => row.focus());
     await user.keyboard("e");
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(rowIds()).toEqual(hasNext ? ["reply:c9"] : []));
     const landing = hasNext
       ? document.querySelector('[data-inbox-row="reply:c9"]')
-      : screen.getByTestId("inbox-list");
+      : scrollerOutOfSight
+        ? view
+        : list;
     expect(landing).toHaveFocus();
   } finally {
     stopFocusFixup();

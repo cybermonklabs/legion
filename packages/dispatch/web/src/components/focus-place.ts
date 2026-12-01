@@ -359,14 +359,13 @@ export function focusLossOwnerOf(control: Element): FocusLossReader | null {
  * ends that wait: a frame and a task after its arm where nothing holds it (`armHandOff`), and
  * never later than its bound (`ACTION_BOUND_MS`), so a loss held back never waits longer.
  * A component with its own replacement rule reads it in a layout effect before this hook.
- * When it takes responsibility for a loss, it calls the returned handler with `null` to
- * discard the local walk. It can register that rule with `useFocusLossOwner` so a lost held
+ * It can register that rule with `useFocusLossOwner` so a lost held
  * control or dialog opener can also reach it after a descendant-only commit.
  */
 export function useFocusPlace(
   containerOf: (element: Element) => Element | null,
   fallback: (container: Element) => HTMLElement | null
-): (event: FocusEvent | null) => void {
+): (event: FocusEvent) => void {
   const place = useRef<Place | null>(null);
   useLayoutEffect(() => {
     const held = place.current;
@@ -390,7 +389,7 @@ export function useFocusPlace(
     // the list's to hand on, as `MultiSelect` does in an effect of this commit or a later one. The
     // place is kept for the focus the list hands on (`portalRegionOf`).
     if (held.portal !== null && !held.element.isConnected && present(held.portal)) return;
-    if (held.element.isConnected || !focusLost() || outOfSight(held.element)) {
+    if (!lostInSight(held.element)) {
       place.current = null;
       return;
     }
@@ -431,10 +430,6 @@ export function useFocusPlace(
     if (target !== null && armed === press) press.keepRedraw(target);
   });
   return (event) => {
-    if (event === null) {
-      place.current = null;
-      return;
-    }
     const element = event.target;
     const container = containerOf(element);
     if (container === null || inRegionWithin(container, element)) {
@@ -993,6 +988,11 @@ function readSight(watched: Sight): void {
 export function outOfSight(element: Element): boolean {
   const watched = armed?.sight ?? null;
   return watched?.element === element && !watched.seen;
+}
+
+/** The element left the page, focus fell to the body, and the reader had not scrolled it away. */
+export function lostInSight(element: Element): boolean {
+  return !element.isConnected && focusLost() && !outOfSight(element);
 }
 
 /** Whether the reader had scrolled the element the armed press last noted the focus on out of

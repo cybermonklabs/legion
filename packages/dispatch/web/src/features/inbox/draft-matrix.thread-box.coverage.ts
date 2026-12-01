@@ -411,10 +411,7 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers('useInboxHandOff | - | form | (mode === "columns") ? …', { reason: REASONS[15] }),
   ...answers('useInboxHandOff | - | form | if (mode === "list") return …', { reason: REASONS[15] }),
-  ...answers(
-    "useInboxHandOff | - | form | if (!left || pressOnRowMark() || outOfSight(place.element)) return …",
-    { reason: REASONS[15] }
-  ),
+  ...answers("useInboxHandOff | - | form | if (!left) return …", { reason: REASONS[15] }),
   ...answers(
     'Inbox | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
     { reason: REASONS[13] }

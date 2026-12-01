@@ -13,6 +13,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { InboxRow, Issue } from "../../api/types";
+import { pressArmed } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
@@ -599,6 +600,52 @@ test("below 1280 px Escape on an answer option steps out to the view and keeps t
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("below 1280 px picking an option after j does not hand off the previous item's lost focus", async () => {
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?", {
+    options: [{ label: "JSON" }, { label: "YAML" }],
+  });
+  const rows = [first, second];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox("/?item=ask-a");
+
+  try {
+    const view = await screen.findByTestId("inbox-reading-view");
+    const oldControl = within(view).getByRole("button", { name: "Decline to answer" });
+    act(() => oldControl.focus());
+    expect(oldControl).toHaveFocus();
+    expect(pressArmed()).toBe(false);
+
+    await user.keyboard("j");
+    const option = await within(view).findByRole("radio", { name: "JSON" });
+    const scroller = within(view).getByTestId("inbox-pane-scroller");
+    expect(address()).toBe("/?item=ask-b");
+    expect(oldControl).not.toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+    expect(pressArmed()).toBe(false);
+
+    act(() => {
+      // Send just the keydown so the live update commits in the turn that arms the option's
+      // click. The shortcut changes the picked option without focusing it.
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "1" }));
+      expect(pressArmed()).toBe(true);
+      queryClient.setQueryData(["inbox"], [second]);
+    });
+    expect(option).toBeChecked();
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(scroller).not.toHaveFocus();
+    expect(document.body).toHaveFocus();
   } finally {
     unmount();
     getAsk.mockRestore();

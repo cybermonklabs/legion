@@ -12,14 +12,13 @@ import {
   ARM_ON_PRESS,
   armHandOff,
   causedByReader,
-  focusLost,
   focusNoScroll,
   holdHandOff,
   inSightNow,
   keepFocusThroughRedraw,
   landFirstInSight,
   landNearest,
-  outOfSight,
+  lostInSight,
   pressMadeIn,
   pressOfWrite,
   pressOnRowMark,
@@ -39,11 +38,11 @@ const dismissSelector = "[data-inbox-dismiss]";
 type ItemPlace = {
   element: Element;
   container: HTMLElement;
-  id: string;
   index: number;
   ask: boolean;
-  kind: "row" | "pane";
-};
+} & ({ kind: "row" } | { kind: "pane"; id: string });
+
+type PanePlace = Extract<ItemPlace, { kind: "pane" }>;
 
 type HandOff = {
   next: string;
@@ -88,7 +87,7 @@ export function useInboxHandOff({
     readingHandOff.current = null;
   }, []);
 
-  const nextPaneControl = (place: ItemPlace, target: HandOff["target"]) => {
+  const nextPaneControl = (place: PanePlace, target: HandOff["target"]) => {
     // The item can leave a commit before the next pane is drawn.
     const next =
       paneSelection.id === place.id ? paneSelection.nextAfterSelected() : paneSelection.id;
@@ -141,7 +140,10 @@ export function useInboxHandOff({
 
   const readItemLoss = (): boolean => {
     const place = itemPlace.current;
-    if (place === null || place.element.isConnected || !focusLost()) return false;
+    if (place === null || place.element.isConnected) return false;
+    // A later press must not take responsibility for a loss we decline now.
+    itemPlace.current = null;
+    if (!lostInSight(place.element)) return false;
     // A control can go without its item going. Leave that loss to the local walk or dialog return.
     const left =
       place.kind === "row"
@@ -151,13 +153,13 @@ export function useInboxHandOff({
             (place.id !== paneSelection.id ||
               place.container !== paneRef.current ||
               !byId.has(place.id)));
-    if (!left || pressOnRowMark() || outOfSight(place.element)) return false;
+    if (!left) return false;
+    // Leave presses on a row's mark to the selection hand-off.
+    if (pressOnRowMark()) return false;
     const press = pressOfWrite();
     if (press === null || !(causedByReader(place.element) || pressMadeIn(place.container))) {
       return false;
     }
-    itemPlace.current = null;
-    noteFocus(null);
     const target = replacementOf(place);
     if (target === null) return false;
     const landed =
@@ -233,9 +235,15 @@ export function useInboxHandOff({
       const id = row?.dataset.inboxRow;
       const index = row === null ? -1 : rows().indexOf(row);
       itemPlace.current =
-        row === null || id === undefined || index < 0
+        row === null || index < 0
           ? null
-          : { kind: "row", element, container: row, id, index, ask: byId.get(id)?.kind === "ask" };
+          : {
+              kind: "row",
+              element,
+              container: row,
+              index,
+              ask: id !== undefined && byId.get(id)?.kind === "ask",
+            };
     }
     noteFocus(event);
   };

@@ -385,9 +385,7 @@ export function AgentTokensSection(): ReactNode {
       // The hooks show their own refusals. Release the offer even if another press
       // replaced either hook's observer before this replacement settled.
       .catch(() => undefined)
-      .finally(() => {
-        if (mounted.current) setReplacement(null);
-      });
+      .finally(() => setReplacement(null));
   };
   const replacing = replacement !== null || revokeToken.isPending || createToken.isPending;
   const mintBusyLabel = createToken.isPending ? "Creating token…" : undefined;
