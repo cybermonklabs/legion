@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // TraceCacheEnv names a per-run trace directory shared by replay packages and fault trees.
@@ -40,7 +42,7 @@ func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) []Trace
 		t.Fatalf("model replay unavailable: trace cache lock: %v", err)
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockTraceCache(t, lock); err != nil {
 		t.Fatalf("model replay unavailable: trace cache lock: %v", err)
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
@@ -58,6 +60,42 @@ func (q QuintRunner) cached(t testing.TB, cache string, opts RunOptions) []Trace
 		t.Fatalf("model replay unavailable: publish the cached traces: %v", err)
 	}
 	return traces
+}
+
+// The lock file is stable: unlinking it would let callers lock different inodes.
+func lockTraceCache(t testing.TB, lock *os.File) error {
+	t.Helper()
+	ctx := t.Context()
+	var retry *time.Ticker
+	defer func() {
+		if retry != nil {
+			retry.Stop()
+		}
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return err
+		}
+		if retry == nil {
+			t.Logf("waiting for trace cache lock %s", lock.Name())
+			retry = time.NewTicker(10 * time.Millisecond)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-retry.C:
+		}
+	}
 }
 
 func hasTraces(dir string) bool {
