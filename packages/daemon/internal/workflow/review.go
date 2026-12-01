@@ -1876,7 +1876,7 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			e.cfg.ReviewRoundCap, counted, counts.ConflictRounds)
 		if len(waitingOn) > 0 {
 			message += fmt.Sprintf(" %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s.",
-				issue.Key, openChildNames(waitingOn))
+				issue.Key, openChildNames(waitingOn)) + " " + otherProjectChild
 		}
 		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message}); err != nil {
 			return err

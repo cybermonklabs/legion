@@ -2742,8 +2742,9 @@ const childrenLeave = otherProjectChild + " A child you released and a child you
 // otherProjectChild is what each text that tells a parent's architect to release and run each
 // open Dispatch child says of a child of another project, which counts as an open child of the
 // parent though no act of the parent's tree moves it: the children-first and the awaiting-children
-// notices (childrenLeave), and the sign-off's refusal over an open Dispatch child and the
-// retro-held notice of a parent such a child holds (childrenAcceptedAfter).
+// notices (childrenLeave), the sign-off's and the close's refusals over an open Dispatch child and
+// the retro-held notice of a parent such a child holds (childrenAcceptedAfter, acceptanceHolds),
+// the WAITING_ON_CHILDREN refusal (waitingRefusal), and the review-cap notice (recordRound).
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
@@ -2854,7 +2855,7 @@ var acceptanceHolds = map[string]holdTexts{
 		holding: openChildHolding,
 		refusals: map[architectAct]string{
 			actSignOff:   "%[1]s is not accepted while " + openChildHolding + ": %[2]s. " + childrenAcceptedAfter + " Unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + ownTreeChildMover + " " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + ownTreeChildMover + " " + endChildrenFirst("close"),
+			actCloseRoot: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
 		},
 		retro:      childrenAcceptedAfter + " " + ownTreeChildMover,
 		childRules: true,

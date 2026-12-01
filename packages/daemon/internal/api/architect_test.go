@@ -1079,8 +1079,7 @@ func TestWaveReleaseEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {
 // release_children's refusal of an issue whose walk ends before a parent of another project says
 // why, and what runs the issue: the issue at the top of a tree of its own, which the daemon of its
 // own project runs once that issue has the legion label and is todo. An issue under such an issue
-// is told the issue at the top of the tree it is in. Before, each was told only that it is outside
-// the architect tree.
+// is told the issue at the top of the tree it is in.
 func TestReleaseOfAChildOfAnotherProjectNamesItsProject(t *testing.T) {
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	root, top := "LEGION-208", "OTHR-5"

@@ -683,12 +683,11 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 // released — a child the architect filed and left unreleased — is none of these: releasing that
 // child is the tree's own work, which nothing but that architect does. Such a waiter is answered
 // false here and read by waitsByDesign as every other wait of the daemon's is, so a project that
-// fails every term of lineCanMove names its tree (the architect's ruling on
-// cybermonklabs/legion#3715). An open child of another project (its key's project not the
-// waiter's, claim.KeyOfProject) is work outside the tree, as a released child is: this daemon
-// never releases it, since it runs as the top of a tree of its own in its own project, once it has
-// the legion label, and only its own architect or a person moves it, so no act of the waiting tree
-// can.
+// fails every term of lineCanMove names its tree. An open child of another project (its key's
+// project not the waiter's, claim.KeyOfProject) is work outside the tree, as a released child is:
+// this daemon never releases it, since it runs as the top of a tree of its own in its own project,
+// once it has the legion label, and only its own architect or a person moves it, so no act of the
+// waiting tree can.
 //
 // A parent waiting in awaiting_children on its open children is read as that children-first
 // wait is (dispatch://INFRA-3320 R13): it stands in no line, since the phase keeps no slot, and

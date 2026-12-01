@@ -278,6 +278,8 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		message = refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, "LEGION-303 (backlog)")
 		if want := "LEGION-100 is not closed while these Dispatch children of it are open: LEGION-303 (backlog). " +
 			"A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " +
+			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+			"once it has the legion label, and its own architect or a person moves it. " +
 			"A child that runs as a tree of its own is moved by its own architect or a person. " +
 			endChildrenFirst("close"); message != want {
 			t.Fatalf("the refusal = %q, want %q", message, want)
