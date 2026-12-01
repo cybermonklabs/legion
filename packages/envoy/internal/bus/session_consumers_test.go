@@ -1552,6 +1552,8 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 // as a grant's (503 no_grant for a session), not a bare publish refusal. The control is the same
 // read under a grant that allows it, which the server answers itself: no such candidate.
 func TestAnAdoptionReadWithoutTheInfoGrantIsErrConsumerNotGranted(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv
+	// (NATS_NKEY_SEED, in each row).
 	for _, tc := range []struct {
 		name    string
 		granted bool

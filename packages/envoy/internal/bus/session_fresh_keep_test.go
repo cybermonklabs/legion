@@ -20,6 +20,7 @@ import (
 // record's current, which is kept. Before this row, deleting the current check in freshKeepListed
 // left every test of the package green (the review's planted fault).
 func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
+	t.Parallel()
 	_, consumers, store := freshSessionConsumersOnStream(t)
 	ctx := context.Background()
 	const session = "ses_fresh_keep_listed"

@@ -20,6 +20,7 @@ import (
 // compared the create's unset max deliver (0) and ack wait (0) with the server's stored -1 and 30 s,
 // and sent an update on every bind of such a durable.
 func TestACandidateStoredFromItsFamilysCreateNeedsNoCorrection(t *testing.T) {
+	t.Parallel()
 	owner, consumers, _ := freshSessionConsumersOnStream(t)
 	ctx := context.Background()
 	js, err := jetstream.New(owner.Connection())
