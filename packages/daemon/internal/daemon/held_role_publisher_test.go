@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -303,10 +302,10 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 		}
 	}
 	publisher := &outboxPublisher{}
-	var pool *store.Pool
-	var records record.Store
+	// The executors read the claim of the worker on a role's step from the record (workerToken),
+	// so the runner always has a store.
+	pool, records := isolatedOutboxPool(t), record.Store(record.NewStore())
 	if opts.controllerSession != "" {
-		pool, records = isolatedOutboxPool(t), record.NewStore()
 		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)
 		publisher.holds(legionController, opts.controllerSession)
 	}

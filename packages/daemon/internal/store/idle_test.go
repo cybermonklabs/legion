@@ -1066,6 +1066,66 @@ func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
 	}
 }
 
+// A hook prompt that names its claim (record.HookPrompt.Claim) is for that claim, which the daemon
+// delivers it to, not the claim that works the step of its role when the idle rule reads it. Here
+// the implementer's phases row names the claim of one keyed agent, `…-implementer-2`, on its step,
+// and the prompt names another's, `…-implementer-3`, the worker of the round the move opened; the
+// two stand in opposite states. The row holds the pod, and cancels a release at its boundary, only
+// while the claim it names is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
+// are each other's control: a predicate that read the step's worker, as the one before did,
+// decides both the other way.
+func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
+	t.Parallel()
+	worker := claim.Token("legion-legion-legion-208-implementer-2")
+	named := claim.Token("legion-legion-legion-208-implementer-3")
+	for _, tc := range []struct {
+		name                string
+		workerState, nState supervise.ClaimState
+		holds               bool
+	}{
+		{name: "the claim it names failed and the step's worker is idle", workerState: supervise.StateIdle, nState: supervise.StateFailed},
+		{name: "the claim it names is idle and the step's worker failed", workerState: supervise.StateFailed, nState: supervise.StateIdle, holds: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			for _, c := range []supervise.Claim{
+				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
+				{Token: worker, Role: claim.RoleImplementer, State: tc.workerState},
+				{Token: named, Role: claim.RoleImplementer, State: tc.nState},
+			} {
+				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
+				if err := st.PutClaim(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task)
+				values ($1, $2, $3, '', 0, '', 'a')`, rootIssue, string(claim.RoleImplementer), string(worker)); err != nil {
+				t.Fatal(err)
+			}
+			queueWaitingKeptRow(t, st, record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, Claim: named,
+				From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."})
+
+			if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
+				t.Fatalf("the view reads a row waiting for a role of the pod = %t where %s, want %t", view.Waiting, tc.name, tc.holds)
+			}
+			_, boundary, _ := releaseThroughTheStore(t, st, rootIssue)
+			decision, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
+			if err != nil {
+				t.Fatalf("IssueReleaseStop: %v", err)
+			}
+			want := ReleaseActs
+			if tc.holds {
+				want = ReleaseCancel
+			}
+			if decision.Act != want {
+				t.Fatalf("the boundary = %s for %s where %s, want %s", decision.Act, decision.Cause, tc.name, want)
+			}
+		})
+	}
+}
+
 // A hook prompt or a phase-ended message on an issue of this project is for a claim of this
 // project. Another project's operator spawn can make a claim of the issue under that project's
 // token, `legion-acme-legion-208-<role>`, which this pod does not answer. So with ACME's claim of

@@ -1369,9 +1369,9 @@ type SuperviseRequest struct {
 	// own token: a row of a walk over every claim of an issue names each stored claim it reaches
 	// that is not its role's own (workflow's claimTargets, SuperviseClaimNamed). A row that names
 	// none stands for Role's own token (ClaimOf), so a row of a role's own claim carries no claim
-	// key, and with no plan that names a key no row carries one. The executor of this release
-	// reads Role alone, and acts on that role's own token. A release before this field refuses a
-	// row that carries it (DisallowUnknownFields).
+	// key, and with no plan that names a key no row carries one. The executor acts on the claim a
+	// row reads back as (ClaimOf). A release before this field refuses a row that carries it
+	// (DisallowUnknownFields).
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
@@ -1665,7 +1665,9 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 // SuperviseClaimNamed is the claim a supervise row of role on issue names for the claim token
 // stands for (SuperviseRequest.Claim): none where token is role's own token (claim.NewToken), the
 // claim a row that names none reads back as (SuperviseRequest.ClaimOf), so a row of a role's own
-// claim carries no claim key, and token otherwise. project is the project's token.
+// claim carries no claim key, and token otherwise. It is the one rule of every row and fact that
+// names a claim beside its role (HookPrompt, MergeForwardMessage, and intake's ClaimReady,
+// ClaimFailed, RetryOrEscalate, RestartPhase and SessionLost). project is the project's token.
 func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Token) (claim.Token, error) {
 	own, err := claim.NewToken(project, issue, role)
 	if err != nil {
@@ -1679,12 +1681,21 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
-// (SuperviseClaimNamed). It is the one reading of a row's claim. project is the project's token.
+// (SuperviseClaimNamed). It is the one reading of a row's claim (ClaimOrOwn). project is the
+// project's token.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
-	if r.Claim != "" {
-		return r.Claim, nil
+	return ClaimOrOwn(project, issue, r.Role, r.Claim)
+}
+
+// ClaimOrOwn is the claim a row or fact of role on issue that names named stands for: named, else
+// role's own token (claim.NewToken), which every writer names none of (SuperviseClaimNamed), and
+// which a row or fact written before it named claims stands for as well. project is the project's
+// token.
+func ClaimOrOwn(project, issue string, role claim.Role, named claim.Token) (claim.Token, error) {
+	if named != "" {
+		return named, nil
 	}
-	return claim.NewToken(project, issue, r.Role)
+	return claim.NewToken(project, issue, role)
 }
 
 // GateSeed records the design document version that starts a gate, and the step whose row it
@@ -2469,6 +2480,11 @@ type HookPrompt struct {
 	Counts      map[string]int `json:"counts"`
 	PullRequest string         `json:"pullRequest,omitempty"`
 	Prompt      string         `json:"prompt"`
+	// Claim is the claim the prompt is for, the agent that works Role's step in the round the move
+	// opened, where it is not Role's own token (SuperviseClaimNamed). A row that names none, a row
+	// a release before wrote among them, is for Role's own token (ClaimOrOwn). A release before
+	// this field refuses a row that carries it (DisallowUnknownFields).
+	Claim claim.Token `json:"claim,omitempty"`
 }
 
 func (HookPrompt) OutboxKind() OutboxKind { return OutboxKindHookPrompt }
@@ -2864,6 +2880,11 @@ type MergeForwardMessage struct {
 	PullRequest int              `json:"pullRequest"`
 	Why         ConflictWhy      `json:"why,omitempty"`
 	SentLaunch  uint64           `json:"sentLaunch,omitempty"`
+	// Claim is the claim the message is for, the agent that works Role's step when the workflow
+	// writes it, where it is not Role's own token (SuperviseClaimNamed). A row that names none, a
+	// row a release before wrote among them, is for Role's own token (ClaimOrOwn). A release before
+	// this field refuses a row that carries it (DisallowUnknownFields).
+	Claim claim.Token `json:"claim,omitempty"`
 }
 
 func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForward }
@@ -3688,6 +3709,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
 			return fmt.Errorf("a hook prompt goes to a phase worker of the issue, never to an architect, whose own wake the daemon writes as a notice; %q is neither", value.Role)
 		}
+		if err := namedClaim(value.Claim); err != nil {
+			return err
+		}
 		// A move back is one by the order of the issue's task (workflow's Walk.MovesBack), which need
 		// not be today's, so the pair is any of two different workflow phases (phase.MovePairs).
 		if !phase.IsMovePair(value.From, value.To) {
@@ -3730,6 +3754,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if !MergeForwardReaches(value.Step, value.Role) {
 			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer; a %s to %q is none of these", value.Step, value.Role)
+		}
+		if err := namedClaim(value.Claim); err != nil {
+			return err
 		}
 		if value.Head == "" || value.Base == "" || value.Phase == "" || value.PullRequest < 1 {
 			return fmt.Errorf("a merge-forward message names the head, the base branch, the phase the issue stays in and the pull request; it names %q, %q, %q and #%d", value.Head, value.Base, value.Phase, value.PullRequest)

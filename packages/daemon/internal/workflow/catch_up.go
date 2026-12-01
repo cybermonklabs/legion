@@ -87,6 +87,16 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err != nil {
 			return intake.Result{}, err
 		}
+		// Two claims of one issue can hold one role: only the ready of the claim of the worker on
+		// the role's step (intake.ClaimReady.Claim, the role's own claim where it names none) asks
+		// that step's merge forward again, holds its worker and gives it its phase's task.
+		ready, err := claimOf(*issue, fact.Role, fact.Claim)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if ready != token {
+			return intake.Result{}, nil
+		}
 		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact, token); err != nil {
 			return intake.Result{}, err
 		}
@@ -379,7 +389,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if named {
 		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, workers.row(claim.RoleReviewer))
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role,
+	worker, err := claimNamed(issue, role, token)
+	if err != nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker,
 		Generation: issue.Generation, Phase: issue.Phase, Task: resume, ResumeTask: true, RoundNamed: named}); err != nil {
 		return err
 	}

@@ -271,7 +271,7 @@ func (r *outbox) declineFor(ctx context.Context, issue string, payload record.Is
 	if payload.Launcher {
 		return r.keptDecline(ctx, issue, readAt, work, failed)
 	}
-	return r.roleDecline(issue, payload.Role, readAt, work, failed)
+	return r.roleDecline(ctx, issue, payload.Role, readAt, work, failed)
 }
 
 // declineOf is what every decline records of its read: its moment, readAt, the moment the read
@@ -326,12 +326,14 @@ func readError(failed error) string {
 
 // roleDecline is the decline of a check read through a live role's shim. Its pod is the one the
 // runtime holds for the issue now, so a later pass can tell a decline taken in a pod a relaunch
-// since replaced (pods.IdleDecline.Stands). The role is told that the release waits for its push
-// (declineMessage), and the store queues that message only where the decline names other work than
-// the decline on record (store's recordDecline). A read that failed tells nobody, since there is
-// nothing the role can push on its word; it is a log line and a hold record, and the decline lets
-// the pass ask again after an hour (pods.DeclineUnreadRetry).
-func (r *outbox) roleDecline(issue string, role claim.Role, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
+// since replaced (pods.IdleDecline.Stands). The claim of the worker on the role's step is told
+// that the release waits for its push (declineMessage, workerToken): two claims of one issue can
+// hold one role — the agent of a key on a step of another role, beside that role's own claim — so
+// the role's own token could tell the other one. The store queues that message only where the
+// decline names other work than the decline on record (store's recordDecline). A read that failed
+// tells nobody, since there is nothing the role can push on its word; it is a log line and a hold
+// record, and the decline lets the pass ask again after an hour (pods.DeclineUnreadRetry).
+func (r *outbox) roleDecline(ctx context.Context, issue string, role claim.Role, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
 	pod := ""
 	if podRuntime, ok := r.supervisor.deps.Runtime.(issuePods); ok {
 		if uid, read := podRuntime.IssuePod(issue); read {
@@ -343,7 +345,7 @@ func (r *outbox) roleDecline(issue string, role claim.Role, readAt time.Time, wo
 	if failed != nil {
 		return decline, hold, why, nil
 	}
-	token, err := claim.NewToken(r.project, issue, role)
+	token, err := r.workerToken(ctx, issue, role)
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("name the role told of %s's declined release: %w", issue, err)
 	}

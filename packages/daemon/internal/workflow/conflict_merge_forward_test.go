@@ -130,12 +130,16 @@ func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictCheckNotGreen
 	both := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why)}
+	// The hold to the claim on the tester's step that is not the tester's own names it.
+	reviewerHeld := heldIn(claim.RoleTester, phase.Testing, why)
+	reviewerHeld.Claim = seededClaim(t, claim.RoleReviewer)
 	for _, tc := range []struct {
 		name string
 		row  record.PhaseRow
 		want []record.MergeForwardMessage
 	}{
-		{name: "another claim on the tester's step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleReviewer), StepTask: "b", StepPlace: 2}, want: both},
+		{name: "another claim on the tester's step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleReviewer), StepTask: "b", StepPlace: 2},
+			want: []record.MergeForwardMessage{both[0], reviewerHeld}},
 		{name: "the implementer's claim on the tester's step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleImplementer), StepTask: "b", StepPlace: 2},
 			want: both[:1]},
 		{name: "the tester's own claim, on no step", row: record.PhaseRow{Claim: seededClaim(t, claim.RoleImplementer)}, want: both},
@@ -183,7 +187,12 @@ func TestAReadyOfTheClaimThatAlsoWorksTheAskedRolesStepAsksTheMergeAgain(t *test
 				}
 			}
 			before := len(mergeForwardMessages(t, pool))
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Launch: 2})
+			ready := intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Launch: 2}
+			if tc.one {
+				// The ready of the claim that works both steps names it, not being the tester's own.
+				ready.Claim = seededClaim(t, claim.RoleImplementer)
+			}
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), ready)
 			if got := mergeForwardMessages(t, pool)[before:]; !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("the tester's ready of launch 2 queued the merge-forward messages %+v, want %+v", got, tc.want)
 			}

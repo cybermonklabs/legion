@@ -83,8 +83,12 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return err
 	}
 	for _, to := range addressed {
-		if err := e.enqueue(ctx, tx, to.issue, record.MergeForwardMessage{Role: to.role, Step: steps[to.role], Head: pr.HeadSHA, Base: pr.Base,
-			Phase: at, PullRequest: pr.Number, Why: why}); err != nil {
+		named, err := claimNamed(issue, to.role, to.token)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, to.issue, record.MergeForwardMessage{Role: to.role, Claim: named, Step: steps[to.role], Head: pr.HeadSHA,
+			Base: pr.Base, Phase: at, PullRequest: pr.Number, Why: why}); err != nil {
 			return err
 		}
 	}
@@ -409,7 +413,10 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {
 		return nil, err
 	}
-	ask := mergeForwardMessageOf(issue, *pr, asked.Asked(), record.MergeForwardAsk, asked.Why)
+	ask, err := mergeForwardMessageOf(issue, *pr, asked.Asked(), token, record.MergeForwardAsk, asked.Why)
+	if err != nil {
+		return nil, err
+	}
 	ask.SentLaunch = launch
 	row, err := queuedRow(ctx, tx, store, issue.Key, ask, now)
 	if err != nil {
@@ -425,12 +432,11 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // role on issue key, which the daemon's executor deletes in tx under the fact lock tx holds
 // (intake.SerializeFacts), so the end is ordered with every fact, the ready of each launch of the
 // role's claim among them (askAgainAtLaunch). token is the claim the executor's row reached: the
-// executor of this release builds it from the row's role, that role's own token (the daemon's
-// roleToken), whatever claim works the role's step. delivered says whether the row was delivered;
-// told is the launch of that claim the delivery reached, which the executor reads before the
-// publish, and 0 for a row that ends undelivered; launch is the claim's launch as the executor
-// reads it in tx, 0 where the claim has failed or retired or the daemon holds none. It answers
-// whether it sent the ask again.
+// claim of the worker on the row's role's step as the executor read it when the row ran (the
+// daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
+// claim the delivery reached, which the executor reads before the publish, and 0 for a row that
+// ends undelivered; launch is the claim's launch as the executor reads it in tx, 0 where the claim
+// has failed or retired or the daemon holds none. It answers whether it sent the ask again.
 //
 // Where the record's ask is the row's own - of its head, naming its role, not landed - a delivered
 // row records on it (record.MergeForward.SentLaunch) the latest of the launch it names, told, and
@@ -564,7 +570,7 @@ func (e *Engine) holdOf(ctx context.Context, tx pgx.Tx, issue record.Issue, pr r
 }
 
 // tellRole queues the merge-forward message of step to role about the record's ask of pr's head
-// (mergeForwardMessageOf).
+// (mergeForwardMessageOf), naming the claim of the worker on role's step it reaches.
 // workers is the issue's phases rows where the caller read them in this fact, nil for none
 // (addressRoles).
 func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep, why record.ConflictWhy,
@@ -574,7 +580,11 @@ func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 		return err
 	}
 	for _, to := range addressed {
-		if err := e.enqueue(ctx, tx, to.issue, mergeForwardMessageOf(issue, *pr, role, step, why)); err != nil {
+		message, err := mergeForwardMessageOf(issue, *pr, role, to.token, step, why)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, to.issue, message); err != nil {
 			return err
 		}
 	}
@@ -582,10 +592,16 @@ func (e *Engine) tellRole(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 }
 
 // mergeForwardMessageOf is the merge-forward message of step to role about the record's ask of pr's
-// head, naming the phase issue stands at and why: what tellRole queues, and askAgain.
-func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim.Role, step record.MergeForwardStep, why record.ConflictWhy) record.MergeForwardMessage {
-	return record.MergeForwardMessage{Role: role, Step: step, Head: pr.MergeForward.Head, Base: pr.MergeForward.Base,
-		Phase: record.StandsAt(issue), PullRequest: pr.Number, Why: why}
+// head, naming the phase issue stands at, why, and token, the claim of the worker on role's step it
+// is for, where that claim is not role's own token (claimNamed): what tellRole queues, and askAgain.
+func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim.Role, token claim.Token, step record.MergeForwardStep,
+	why record.ConflictWhy) (record.MergeForwardMessage, error) {
+	named, err := claimNamed(issue, role, token)
+	if err != nil {
+		return record.MergeForwardMessage{}, err
+	}
+	return record.MergeForwardMessage{Role: role, Claim: named, Step: step, Head: pr.MergeForward.Head, Base: pr.MergeForward.Base,
+		Phase: record.StandsAt(issue), PullRequest: pr.Number, Why: why}, nil
 }
 
 // holdStartedWorker holds the worker that has just started in the phase issue stands at, where
@@ -709,8 +725,12 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 		return err
 	}
 	for _, to := range addressed {
-		if err := e.enqueue(ctx, tx, to.issue, record.MergeForwardMessage{Role: to.role, Step: record.MergeForwardLanded, Head: asked.Head,
-			Landed: pr.HeadSHA, Base: asked.Base, Phase: at, PullRequest: pr.Number, Why: asked.Why}); err != nil {
+		named, err := claimNamed(issue, to.role, to.token)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, to.issue, record.MergeForwardMessage{Role: to.role, Claim: named, Step: record.MergeForwardLanded,
+			Head: asked.Head, Landed: pr.HeadSHA, Base: asked.Base, Phase: at, PullRequest: pr.Number, Why: asked.Why}); err != nil {
 			return err
 		}
 	}

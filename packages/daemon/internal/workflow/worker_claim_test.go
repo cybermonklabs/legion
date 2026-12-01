@@ -104,8 +104,9 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	sentTheEntry := func(t *testing.T, pool *pgxpool.Pool, what string) {
 		t.Helper()
 		starts := superviseRowsOf(t, pool, entryIssue, "start")
-		if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Task != seededEntryTask || starts[0].Entry != seededEntry {
-			t.Fatalf("%s queued %+v, want the one start of the tester's step on entry %d's work, which the runner gives %s",
+		if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Claim != keyed || starts[0].Task != seededEntryTask ||
+			starts[0].Entry != seededEntry {
+			t.Fatalf("%s queued %+v, want the one start of the tester's step on entry %d's work, naming %s, the claim that works it",
 				what, starts, seededEntry, keyed)
 		}
 	}
@@ -150,11 +151,26 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	t.Run("its ready is sent the entry it stands behind", func(t *testing.T) {
 		pool := seed(t, "ready", "")
 		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
-			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2},
+			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
 		}
 		sentTheEntry(t, pool, "the ready")
+	})
+
+	// The ready of the tester's own claim names no claim, and so stands for the tester's own token
+	// (record.ClaimOrOwn), which works no step here: it is given no phase task. Read as no claim at
+	// all, the ready would be taken as the step's worker's and sent the entry.
+	t.Run("the ready of the tester's own claim is sent nothing", func(t *testing.T) {
+		pool := seed(t, "ready", "")
+		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester-own:2:ready",
+			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2},
+			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			t.Fatalf("apply the ready: %v", err)
+		}
+		if starts := superviseRowsOf(t, pool, entryIssue, "start"); len(starts) != 0 {
+			t.Fatalf("the ready of the tester's own claim queued %+v, want nothing: %s works the step", starts, keyed)
+		}
 	})
 }
 
@@ -189,8 +205,8 @@ func TestAWakeStartsTheWorkerOfTheRolesStep(t *testing.T) {
 	t.Run("a settlement while the step's agent is released", func(t *testing.T) {
 		rig := seed(t, "suspended")
 		rig.apply("settled", settlement("head1", "build"))
-		if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 1 || starts[0].Role != claim.RoleReviewer {
-			t.Fatalf("the settlement queued %+v, want the one start of the reviewer's step", starts)
+		if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Claim != agent {
+			t.Fatalf("the settlement queued %+v, want the one start of the reviewer's step, naming the claim that works it, %s", starts, agent)
 		}
 		if resumes := wakeResumes(t, rig.pool); len(resumes) != 1 || resumes[0] != [2]string{string(claim.RoleReviewer), pods.WakeChecks} {
 			t.Fatalf("pod resumes = %v, want the one %s wake of the reviewer", resumes, pods.WakeChecks)
@@ -312,8 +328,8 @@ type everyClaimRow struct {
 // here, still queues the row that names `…-checker` and no row by the tester's role, which stands
 // for the tester's own token, the claim left out. Where the tester's row runs no step, the tester's
 // own claim is its worker, so leaving it out leaves out the row by role and `…-checker` still gets
-// its own row. The test proves which rows are queued: the executor at this head stops each row's
-// role's own token (everyClaim).
+// its own row. The test proves which rows are queued; the executor acts on the claim each row reads
+// back as (record.SuperviseRequest.ClaimOf).
 func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 	t.Parallel()
 	const keyed = claim.Token("legion-legion-legion-208-checker")

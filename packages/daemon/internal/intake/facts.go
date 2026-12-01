@@ -1474,13 +1474,16 @@ const (
 // leaves the daemon's own words in both. By and Generation are the architect's retry_or_escalate
 // (api's phaseRetry): its claim and the issue's generation its route read, which the workflow
 // judges again under the fact lock (ArchitectRequest). The operator's retry of a held claim
-// (`legion claims retry`, api's retryClaim) is no architect's request, and carries neither.
+// (`legion claims retry`, api's retryClaim) is no architect's request, and carries neither; Claim
+// is the claim that operator retries, where it is not the held role's own token (NamedClaim), ""
+// for an architect's response and for the role's own claim.
 type RetryOrEscalate struct {
 	Issue      string
 	Decision   RetryOrEscalateDecision
 	Reason     string
 	By         claim.Token
 	Generation uint64
+	Claim      claim.Token
 }
 
 func (f RetryOrEscalate) namedIssue() (string, bool) { return f.Issue, true }
@@ -1496,10 +1499,14 @@ func (f RetryOrEscalate) namedIssue() (string, bool) { return f.Issue, true }
 // claim in a new session rather than resuming the one it recorded (supervise's RequestRetry). It
 // rides the fact so that the session is forgotten inside the retry decision itself, which means a
 // restart the workflow refuses leaves the claim's session where the operator still has it.
+//
+// Claim is the claim the operator retries, where it is not Role's own token (NamedClaim), and ""
+// for that token, which a fact that names none stands for (record.ClaimOrOwn).
 type RestartPhase struct {
 	Issue        string
 	Role         claim.Role
 	FreshSession bool
+	Claim        claim.Token
 }
 
 func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
@@ -1800,8 +1807,15 @@ func (f CloseRoot) Message() string {
 // cluster did — and because it is persisted on the claim, so the boot's replay of a failure no
 // daemon applied reports the same end (the daemon's replayTerminal).
 type ClaimFailed struct {
-	Issue        string
-	Role         claim.Role
+	Issue string
+	Role  claim.Role
+	// Claim is the claim that failed, where it is not Role's own token (NamedClaim). Two claims of
+	// one issue can hold one role — the agent of a key on a step of another role, beside that
+	// role's own claim — so the role does not name the claim: only the failure of the claim that
+	// works the role's step holds the issue, and only the failure of a look's claim ends that look
+	// (workflow's claimFailed). A fact that names none stands for Role's own token
+	// (record.ClaimOrOwn), as a fact from a daemon before the claim was carried does.
+	Claim        claim.Token
 	Reason       string
 	Death        string
 	StartFailure string
@@ -1833,15 +1847,28 @@ func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 // OpenAI's cyber-policy refusal, which tells the workflow of that failure again where it now holds
 // the issue (the daemon outbox's heldStartRefused).
 func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
-	return ClaimFailed{Issue: c.Issue, Role: c.Role, Reason: c.Failure, PodEnd: c.PodEnd,
+	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
 		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits}
 }
 
+// NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,
+// RestartPhase.Claim, RetryOrEscalate.Claim, SessionLost.Claim): c's token where it is not its
+// role's own token, and none where it is (record.SuperviseClaimNamed), so with no plan that names
+// a key no fact names a claim. A claim whose key makes no token is named as it is.
+func NamedClaim(c supervise.Claim) claim.Token {
+	named, err := record.SuperviseClaimNamed(c.Project, c.Issue, c.Role, c.Token)
+	if err != nil {
+		return c.Token
+	}
+	return named
+}
+
 // SessionLost is a claim that forgot its recorded session: its worker now runs a fresh agent that
-// has read none of its own earlier work (supervise's startFresh). Detail is why, as the supervisor
-// said it. It is told on the issue and to its architect, because a worker that silently lost its
-// memory looks like one that is merely slow; the controller gets no copy (#4065).
+// has read none of its own earlier work (supervise's startFresh). Claim is that claim where it is
+// not Role's own token (NamedClaim), and Role the role of the step it runs. Detail is why, as the
+// supervisor said it. It is told on the issue and to its architect, because a worker that silently
+// lost its memory looks like one that is merely slow; the controller gets no copy (#4065).
 //
 // Cause is why the claim forgot the session; empty reads as gone (supervise.SessionLossGone).
 // Session is the session the claim forgot (supervise.AbandonedSession.Session), which the
@@ -1849,6 +1876,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 type SessionLost struct {
 	Issue   string
 	Role    claim.Role
+	Claim   claim.Token
 	Detail  string
 	Cause   supervise.SessionLoss
 	Session string
@@ -1971,8 +1999,14 @@ func (f VolumeNearFull) namedIssue() (string, bool) { return f.Issue, true }
 // already running, whose launch has no second ready (the outbox's start). Launch is the claim's
 // launch generation the ready belongs to, the running one for the second source.
 type ClaimReady struct {
-	Issue  string
-	Role   claim.Role
+	Issue string
+	Role  claim.Role
+	// Claim is the claim that became ready, where it is not Role's own token (NamedClaim), which
+	// each source takes from the claim itself. Two claims of one issue can hold one role, so the
+	// role does not name the claim: only the ready of the claim that works the role's step asks
+	// that step's merge forward again, holds its worker and gives it its phase's task (workflow's
+	// claimReady). A fact that names none stands for Role's own token (record.ClaimOrOwn).
+	Claim  claim.Token
 	Launch uint64
 	// Paced is the second source alone saying that the catch-up this ready writes stands in place
 	// of a launch, and so is a wake the daemon's pacing holds to its turn like the launch it

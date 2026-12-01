@@ -790,15 +790,10 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 //     that volume: its pod and its Secrets go (runtime.IssueReleaser).
 //
 // The role the check reads through, which the mark names, is the role told when the check
-// declines (declineRelease): the worker of one of the issue's steps that take work where it is
-// live (openRoleIn), since that is a role whose work the issue stands at, and otherwise the
-// first live role. Every role of the issue shares the one workspace, so any of them reads the
-// same answer.
+// declines (declineRelease): checkClaim's. Every role of the issue shares the one workspace, so
+// any of them reads the same answer.
 func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
-	told := decision.Roles[0]
-	if open := openRoleIn(view, decision.Roles); open != "" {
-		told = open
-	}
+	told := checkClaim(view, decision.Roles)
 	mark := store.IdleReleaseMark{Generation: view.Generation, Role: told}
 	rows := markRows{issue: view.Issue, act: "release", now: now, rows: make([]store.IdleReleaseRow, 0, len(decision.Roles)+2)}
 	if err := rows.add(record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
@@ -819,15 +814,24 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 	return mark, nil
 }
 
-// openRoleIn is the role of the first of the steps that take work of view's issue whose role is
-// among roles, in task id order, and "" where none is (workflow.IdleOpenSteps).
-func openRoleIn(view pods.IdleView, roles []claim.Role) claim.Role {
+// checkClaim is the role a workspace check reads through and whose worker it tells of unpushed
+// work (the outbox's workerToken): the role of the live claim that works the first of the steps
+// that take work of view's issue, in task id order (workflow.IdleOpenSteps, record.WorkerClaim
+// over view.Phases), and otherwise the first of live, the roles of the live claims. Two live
+// claims may hold one role, but only the claim the phases row gives the step does its work.
+func checkClaim(view pods.IdleView, live []claim.Role) claim.Role {
 	for _, step := range workflow.IdleOpenSteps(view) {
-		if slices.Contains(roles, step.Role) {
-			return step.Role
+		row := view.Phases[step.Role]
+		worker, err := record.WorkerClaim(view.Project, view.Issue, step.Role,
+			[]record.PhaseRow{{Issue: view.Issue, Role: step.Role, Claim: row.Claim, StepTask: row.StepTask}})
+		if err != nil {
+			continue
+		}
+		if i := slices.IndexFunc(view.Claims, func(c pods.IdleClaim) bool { return c.Live() && c.Token == worker }); i >= 0 {
+			return view.Claims[i].Role
 		}
 	}
-	return ""
+	return live[0]
 }
 
 // markRows is the outbox rows of one release's or close's mark as the store writes them
@@ -855,9 +859,10 @@ func (m *markRows) add(payload record.OutboxPayload, boundary bool) error {
 // which queues the stops and the suspension only where its read finds nothing that origin does not
 // hold (checkLeftPodWorkspace), since those delete the disk. A close that is Read runs no role to
 // read through, so its pod's launcher reads the pod (launcherCheck, with Close: R6 of
-// #5285); any other close names its live roles, and is read through the open
-// phase's worker where it is live, else the first live role (CloseRoles). The rows carry no
-// release and the store writes them with no mark (store.IdleReleaseMark.Close).
+// #5285); any other close names its live roles, and is read through checkClaim's role (the role
+// of the open step's worker where that claim is live, else the first live role), with those roles
+// as its CloseRoles. The rows carry no release and the store writes them with no mark
+// (store.IdleReleaseMark.Close).
 func leftPodCloseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
 	var check record.IssueWorkspaceCheck
 	if decision.Read {
@@ -865,10 +870,7 @@ func leftPodCloseRows(view pods.IdleView, decision workflow.IdleDecision, now ti
 		check.Close = true
 	} else {
 		check = record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
-			TreeGeneration: view.Root.Generation, Role: decision.Roles[0], CloseRoles: decision.Roles}
-		if open := openRoleIn(view, decision.Roles); open != "" {
-			check.Role = open
-		}
+			TreeGeneration: view.Root.Generation, Role: checkClaim(view, decision.Roles), CloseRoles: decision.Roles}
 	}
 	check.TurnStart = view.NewestTurnStart()
 	rows := markRows{issue: view.Issue, act: "close", now: now}

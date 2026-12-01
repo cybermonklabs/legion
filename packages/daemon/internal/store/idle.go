@@ -61,11 +61,12 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //     the slot stands the start is due, and it holds the pod as any start does.
 //
 // A hook prompt (record.HookPrompt) or a phase-ended message (record.PhaseEnded) whose claim — the
-// claim that works the step of the row's role, as record.WorkerClaim gives it — the issue does not
-// have, or whose claim failed, was retired or was suspended for any cause but an idle
-// release (heldMessageForNoClaimThisPodAnswers). Such a claim comes back only by a start or a
-// resume, the operator's or the controller's, and either brings a pod of its own, so a release
-// under the row loses it nothing: the row waits on and ends undelivered once its hour has passed,
+// claim the row names (record.HookPrompt.Claim), else the claim that works the step of the row's
+// role, as record.WorkerClaim gives it — the issue does not have, or whose claim failed, was
+// retired or was suspended for any cause but an idle release (heldMessageForNoClaimThisPodAnswers).
+// Such a claim comes back only by a start or a resume, the operator's or the controller's, and
+// either brings a pod of its own, so a release under the row loses it nothing: the row waits on and
+// ends undelivered once its hour has passed,
 // a hook prompt with a message on the issue and a phase-ended message with a log line (the daemon's
 // keptRoleMessageEnded). A claim that runs or is starting holds the pod, since its session is in
 // this pod or coming to it, and so does a claim an idle release suspended, since the row's own
@@ -93,13 +94,15 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
 // `outbox`, of a hook prompt or a phase-ended message with no claim on the issue that runs, is
-// starting, or was suspended by an idle release, of the one claim the row is for: the claim
+// starting, or was suspended by an idle release, of the one claim the row is for: the claim the row
+// names (record.HookPrompt.Claim, which the daemon's executor delivers to), else the claim
 // record.WorkerClaim gives the row's role, which is the claim of the role's phases row while that
 // row runs a step of the plan (step_task set), else the role's own claim, whose token names the
 // role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
-// that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
-// row's role need not be the claim the row reaches: a row whose role's own claim has failed holds
-// no pod, though a keyed agent's claim on that role runs. The phases table keys a row by issue
+// that claim is on now. A phase-ended row names no claim. A claim takes the role of each step its
+// agent runs, so a claim on the row's role need not be the claim the row reaches: a row whose
+// role's own claim has failed holds no pod, though a keyed agent's claim on that role runs. The
+// phases table keys a row by issue
 // and role, so the subquery reads one row at most. The claims it reads are the issue's own
 // project's, the project the issue's key names, in the spelling claims.project holds
 // (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
@@ -111,7 +114,7 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // project's issue. The idle rule leaves such a row out (idleWaitingRow).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
-		and c.token = coalesce((select p.claim from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
+		and c.token = coalesce(outbox.payload->>'claim', (select p.claim from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
 				and p.step_task <> '' and p.claim <> ''),
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
