@@ -360,8 +360,8 @@ func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 	if !ok || id < ids[0] {
 		t.Fatalf("the first worker start of %s = %d %+v (%t), want one after the branch row %d", waitChild, id, start, ok, ids[0])
 	}
-	if start.StartAt == nil || *start.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main"}) {
-		t.Fatalf("the first worker start of %s starts its working copy at %+v, want %s from main", waitChild, start.StartAt, claim.IssueBranch(waitChild))
+	if start.StartAt == nil || *start.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main", MergedHead: headTwo}) {
+		t.Fatalf("the first worker start of %s starts its working copy at %+v, want %s from main past the merged head %s", waitChild, start.StartAt, claim.IssueBranch(waitChild), headTwo)
 	}
 }
 
@@ -413,9 +413,9 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	if starts[0] < ids[0] {
 		t.Fatalf("the retry's start %d of %s comes before the branch row %d, want it after", starts[0], waitChild, ids[0])
 	}
-	if retry.StartAt == nil || *retry.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main"}) {
-		t.Fatalf("the retry's start of %s starts its working copy at %+v, want %s from main, as the start it replaced did",
-			waitChild, retry.StartAt, claim.IssueBranch(waitChild))
+	if retry.StartAt == nil || *retry.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main", MergedHead: headTwo}) {
+		t.Fatalf("the retry's start of %s starts its working copy at %+v, want %s from main past the merged head %s, as the start it replaced did",
+			waitChild, retry.StartAt, claim.IssueBranch(waitChild), headTwo)
 	}
 }
 

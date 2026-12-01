@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -151,5 +152,85 @@ func TestANextChangeStartWithNoHeadAnywhereSendsNoStartAndTellsTheArchitect(t *t
 	if len(told) != 1 || told[0][0] != "next-change-workspace" ||
 		!strings.Contains(told[0][1], startMergedBranch) || !strings.Contains(told[0][1], "LEGION-208") {
 		t.Fatalf("told %v, want one next-change-workspace notice naming the branch and the issue, once per generation", told)
+	}
+}
+
+// nextChangeWorkspaceNotices is how many next-change-workspace notices the outbox holds for issue.
+func nextChangeWorkspaceNotices(t *testing.T, r *adoptionRig, issue string) int {
+	t.Helper()
+	var count int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		issue, string(record.OutboxKindNotice), "next-change-workspace").Scan(&count); err != nil {
+		t.Fatalf("count the next-change-workspace notices of %s: %v", issue, err)
+	}
+	return count
+}
+
+// callerStartRow enqueues a next change's supervise start row for issue's implementer, carrying
+// StartAt at, as the outbox's supervise reads one (record.SuperviseRequest.StartAt).
+func callerStartRow(t *testing.T, r *adoptionRig, issue string, at *record.StartAt) {
+	t.Helper()
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue, record.SuperviseRequest{Op: "start", Tree: issue,
+		Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: "implement the next change", StartAt: at},
+		time.Now().UTC()))
+}
+
+// callerIssue is a root of its own tree in implementing, with the merge snapshot merge, as a next
+// change's start is driven against.
+func callerIssue(key string, merge record.Merge) record.Issue {
+	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: adoptionProject, Tree: key, Title: "Workflow", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Rank: "U", HandedOver: true, Merge: merge}
+}
+
+// Rule 3, through the caller: the outbox's supervise runs a next change's start row carrying a
+// StartAt with no merged head, for an issue whose merge names no pull request. It sends no start —
+// the fake runtime receives no StartAtBranch — and tells the owning architect which head is missing
+// in one next-change-workspace notice, once per issue generation for the two role starts.
+func TestTheStartCallerWithNoMergedHeadSendsNoStartAndTellsTheArchitect(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-2611"
+	r := newAdoptionRig(t)
+	r.put(callerIssue(key, record.Merge{}))
+	r.openTree(key)
+	r.admitClaims(r.suspended(key, key, claim.RoleImplementer))
+	r.restoreClaims()
+
+	at := &record.StartAt{Bookmark: claim.IssueBranch(key), Base: "main"}
+	callerStartRow(t, r, key, at)
+	callerStartRow(t, r, key, at)
+	r.run()
+	r.boot(key, claim.RoleImplementer)
+
+	if starts := r.rt.CallsOf("StartAtBranch"); len(starts) != 0 {
+		t.Fatalf("the fake runtime received %d StartAtBranch requests, want none where no merged head is known", len(starts))
+	}
+	if told := nextChangeWorkspaceNotices(t, r, key); told != 1 {
+		t.Fatalf("the outbox holds %d next-change-workspace notices of %s, want one, once for the generation's two starts", told, key)
+	}
+}
+
+// Rule 1, through the caller: the outbox's supervise runs a next change's start row whose record
+// carries a merged head, and the fake runtime receives a StartAtBranch request carrying that head.
+func TestTheStartCallerSendsTheMergedHeadToTheRuntime(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-2610"
+	head := strings.Repeat("d", 40)
+	r := newAdoptionRig(t)
+	r.put(callerIssue(key, record.Merge{}))
+	r.openTree(key)
+	r.admitClaims(r.suspended(key, key, claim.RoleImplementer))
+	r.restoreClaims()
+
+	callerStartRow(t, r, key, &record.StartAt{Bookmark: claim.IssueBranch(key), Base: "main", MergedHead: head})
+	r.run()
+	r.boot(key, claim.RoleImplementer)
+
+	starts := r.rt.CallsOf("StartAtBranch")
+	if len(starts) != 1 || starts[0].StartAt.MergedHead != head {
+		t.Fatalf("the fake runtime received %+v, want one StartAtBranch carrying the record's merged head %s", starts, head)
+	}
+	if told := nextChangeWorkspaceNotices(t, r, key); told != 0 {
+		t.Fatalf("the outbox holds %d next-change-workspace notices of %s, want none where the head is known", told, key)
 	}
 }
