@@ -1714,20 +1714,26 @@ test("the Enter that confirms an input method's word picks no mention, and a pla
 
 // The ask builder's option label adds an option on Enter, and not on the Enter that confirms an
 // input method's word in it, marked or sent with keyCode 229 as above.
-test("the Enter that confirms an input method's word in an option's label adds no option, and a plain Enter adds one", () => {
+test("the Enter that confirms an input method's word in an option's label adds no option, and a plain Enter adds one", async () => {
+  const user = userEvent.setup();
   const { view } = renderComposer({ kind: "ask" });
 
   try {
-    const labels = () => screen.getAllByLabelText<HTMLTextAreaElement>(/^Option \d+ label$/);
-    const before = labels().length;
-    const first = labels()[0];
-    if (first === undefined) throw new Error("the ask builder drew no option label");
+    const optionLabel = /^Option \d+ label$/;
+    const first = screen.getByLabelText<HTMLTextAreaElement>("Option 1 label");
+    const draft = "Wait for review";
+    await user.type(first, draft);
     expect(
       pressAsInputMethod(first, "Enter", {
-        beforePlain: () => expect(labels()).toHaveLength(before),
+        beforePlain: () => {
+          expect(screen.getAllByLabelText(optionLabel)).toHaveLength(1);
+          expect(first.value).toBe(draft);
+        },
       })
     ).toEqual({ composing: true, plain: false, safari: true });
-    expect(labels()).toHaveLength(before + 1);
+    expect(
+      screen.getAllByLabelText<HTMLTextAreaElement>(optionLabel).map((field) => field.value)
+    ).toEqual([draft, ""]);
   } finally {
     view.unmount();
   }

@@ -5834,8 +5834,9 @@ interface DraftControl {
 }
 
 /** Each control a reader types or picks a draft in that its own Escape closes: the route and
- *  parent editors. The repository box opened from a row of Details takes the same keys in
- *  `RepoControl.test.tsx`, marked either way. */
+ *  parent editors inside `NoTooltips`, and the shared Repository list outside it. The repository
+ *  box a row of Details draws inside `NoTooltips` takes the same keys in `RepoControl.test.tsx`,
+ *  marked either way. */
 const DRAFT_CONTROLS: readonly DraftControl[] = [
   ...FIELD_EDITORS.map(
     ([field, label]): DraftControl => ({
@@ -5854,6 +5855,27 @@ const DRAFT_CONTROLS: readonly DraftControl[] = [
       surface: "inside",
     })
   ),
+  {
+    draft: "acme/web",
+    fieldOf: (view) =>
+      within(view.baseElement).queryByRole("combobox", { name: "Search repositories" }),
+    node: <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
+    open: async (view, user, draft) => {
+      const trigger = within(view.container).getByRole("button", {
+        name: pickNamed("Repository of CORE-1"),
+      });
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+      await settleReads();
+      await user.keyboard("{Enter}");
+      const box = within(panelOf(trigger)).getByRole<HTMLInputElement>("combobox", {
+        name: "Search repositories",
+      });
+      expect(document.activeElement).toBe(box);
+      await user.keyboard(draft);
+      return box;
+    },
+    surface: "outside",
+  },
 ];
 
 // An Escape that ends an IME composition gives up what the reader was composing, not the control
