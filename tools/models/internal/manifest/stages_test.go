@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// Ports the Python stage/depth refusal cases: accepting a field must also
-// guarantee that its check can run at every depth which selects its property.
+// Accepting a stage must also guarantee that its check can run at every depth which selects its
+// property.
 func TestPropertyAndFaultStages(t *testing.T) {
 	for _, field := range []string{"property", "fault"} {
 		t.Run(field, func(t *testing.T) {
