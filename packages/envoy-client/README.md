@@ -255,8 +255,8 @@ closes a dial during its handshake, as
 nats-server does to a CONNECT that comes more than 2 s after its INFO, fails it at once
 (`patches/nats@2.29.3.patch`). A failed connect is logged as
 `natsDialFailure(named, error, presenting)`: `could not connect to NATS at <servers> presenting
-<credential>: <reason>`, built once for every caller (pi-envoy, the channel server, the e2e bridge,
-`nats-stream` and `dispatch-user-turns`). The servers are named by the setting that holds them
+<credential>: <reason>`, built once for every caller (pi-envoy, the channel server, and
+`nats-stream`). The servers are named by the setting that holds them
 (`natsServersForLog(setting, count)`: `the server ENVOY_NATS_URL names`, `the 2 servers
 envoy.natsUrls in <file> names`), never by any part of their text: a server's text can be a
 credential, and every rule that tried to tell a host from a secret by its spelling missed one. The

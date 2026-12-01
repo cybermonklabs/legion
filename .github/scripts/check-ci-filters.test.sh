@@ -4178,7 +4178,7 @@ done
 
 # Neither a shared basename in another directory nor a suffix inside a basename is a match.
 rig_script=packages/pi-legion/scripts/skill-scenarios/rig.sh
-for word in scripts/e2e/lib/rig.sh namespace-rig.sh; do
+for word in scripts/e2e/lib/rig.sh other-rig.sh; do
   echo "case: $word does not name $rig_script"
   root=$(fixture "script-word-rig-${word//\//_}")
   script_job "$root" "$rig_script"

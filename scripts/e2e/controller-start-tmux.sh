@@ -423,9 +423,8 @@ begin status-from-an-operator-shell
 # This rig has no Dispatch, so no issue has a last_seq to read: each call passes the fixed
 # --sequence 1, a whole number from 1 as the command and the route require. The route that took
 # the minted grant answers 500 DISPATCH_UNAVAILABLE: the bearer minted a grant and the status
-# request reached the Dispatch client, before any write the sequence would fence. The status
-# write itself is the full-tree proof's (stage4b-sandbox-tree.sh, controller), against a real
-# Dispatch. Both refusals are coded, so the command prints each one's code beside its status.
+# request reached the Dispatch client, before any write the sequence would fence.
+# Both refusals are coded, so the command prints each one's code beside its status.
 st=0
 out=$(legion issue status "$project-1" backlog --sequence 1 --operator-token-file "$work/operator-token" --port "$daemon_port" 2>&1) || st=$?
 grep -qF 'the daemon answered 500 Internal Server Error (DISPATCH_UNAVAILABLE): Dispatch is unavailable' <<<"$out" || fail "exit $st: $out"

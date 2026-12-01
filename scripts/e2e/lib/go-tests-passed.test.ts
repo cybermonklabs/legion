@@ -4,13 +4,13 @@ import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
 
-// lib/go-tests-passed.sh's go_tests_passed, and three of the live proofs that read a Go test's
+// lib/go-tests-passed.sh's go_tests_passed, and two of the live proofs that read a Go test's
 // result with it. `go test`, and a test binary `go test -c` built, exits 0 when its -run pattern
 // matches no test and when the test it runs skips, so a proof that reads the exit status alone
 // passes having proved nothing. Each proof passes only when the run printed each test's own
 // `--- PASS: <name> (` line, and a non-zero exit fails it first. The rows drive the real
-// function; controller-sweep-kind.sh's drive and stage4a-sandbox-runtime.sh's run_harness, each
-// taken from its script by name with the script's own fail; and the whole of dispatch-broker.sh.
+// function, controller-sweep-kind.sh's drive taken with the script's own fail, and the whole of
+// dispatch-broker.sh.
 // Stand-ins of docker, go, psql, python3 and the Go test binary print what each row names, so no
 // row runs a real go, docker or database.
 
@@ -249,75 +249,6 @@ drive kept "$1" 'the driver'`,
     const run = drive([`=== RUN   ${testName}`, `--- PASS: ${testName} (0.01s)`, "FAIL"], 1);
     expect(run.code).toBe(1);
     expect(lineStarting(run.err, "FAIL sweep: ")).toBe("FAIL sweep: the driver failed");
-  });
-});
-
-describe("stage4a-sandbox-runtime.sh's run_harness", () => {
-  const script = join(e2e, "stage4a-sandbox-runtime.sh");
-  const fn = scriptFunctions(script);
-  const helperGuard = nameMissingHelpers(script);
-  const testName = "TestStage4aSandboxRuntimeLive";
-
-  /** The script's run_harness, called as the build check calls it (through env), over a harness
-   *  that prints LINES and exits with STATUS. */
-  function runHarness(lines: readonly string[], status: number) {
-    const dir = scratch();
-    const work = join(dir, "work");
-    mkdirSync(work);
-    const harness = standIn(join(dir, "stage4a.test"), lines, status);
-    const run = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        `set -euo pipefail
-${helperGuard}
-. ${JSON.stringify(lib)}
-${fn("fail")}
-${fn("run_harness")}
-work=${JSON.stringify(work)}
-check=build
-run_harness "$work/harness.log" env LEGION_E2E_PROJECT=s4a-fixture "$1" -test.v`,
-        "bash",
-        harness.path,
-      ],
-      { env: { PATH: process.env.PATH ?? "" } }
-    );
-    const out = run.stdout.toString();
-    const err = run.stderr.toString();
-    expectNoMissingHelpers(out, err);
-    return { code: run.exitCode, out, err, harness, work };
-  }
-
-  test("fails a harness that exits 0 with no PASS line, naming the test", () => {
-    const run = runHarness(noTestsRan, 0);
-    expect(run.code).toBe(1);
-    expect(lineStarting(run.out, "CHECK harness: FAIL: ")).toContain(testName);
-  });
-
-  test("passes a harness that prints its test's PASS line, its pid the harness's own", () => {
-    const lines = [
-      `=== RUN   ${testName}`,
-      "CHECK identity: PASS",
-      `--- PASS: ${testName} (0.01s)`,
-      "PASS",
-    ];
-    const run = runHarness(lines, 0);
-    expect(run.code).toBe(0);
-    expect(run.out).not.toContain("FAIL");
-    // The watchdog's and the cleanup's kill reaches the test binary itself, not a tee or a shell.
-    expect(readFileSync(join(run.work, "harness.pid"), "utf8").trim()).toBe(run.harness.pid());
-    expect(readFileSync(join(run.work, "harness.log"), "utf8")).toBe(text(lines));
-    expect(run.harness.args()).toEqual(["-test.v", "-test.run", `^${testName}$`]);
-    // The terminal's copy, which the transcript keeps.
-    expect(run.out).toContain(text(lines));
-  });
-
-  test("fails a harness that exits non-zero on its status, though it printed the PASS line", () => {
-    const run = runHarness([`=== RUN   ${testName}`, `--- PASS: ${testName} (0.01s)`, "FAIL"], 1);
-    expect(run.code).toBe(1);
-    expect(lineStarting(run.out, "CHECK harness: FAIL: ")).toBe(
-      "CHECK harness: FAIL: a harness check failed (above)"
-    );
   });
 });
 

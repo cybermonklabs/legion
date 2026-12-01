@@ -3,8 +3,7 @@
 // The Stage 4a live proof (LEGION-208 Stage 4 plan, Task 4.7): this package's runtime driven on a
 // real cluster through the Legion daemon's own restricted identity, with the devbox's admin
 // identity only for what an operator does beside it — exec, PVC reads, a Secret's hash, the
-// namespace list. scripts/e2e/stage4a-sandbox-runtime.sh builds it with `-tags e2e`, runs it, and
-// owns the run's inputs, its teardown, and the namespace comparison; see scripts/e2e/README.md.
+// namespace list. Build it with `-tags e2e`.
 //
 // Each check prints what it observed, each line naming the identity that observed it, and then
 // `CHECK <name>: PASS`. The first check that does not hold prints `CHECK <name>: FAIL: <why>` and
@@ -319,7 +318,7 @@ func readLiveEnv(t *testing.T) liveEnv {
 	get := func(name string) string {
 		value := os.Getenv(name)
 		if value == "" {
-			fmt.Printf("CHECK identity: FAIL: %s is unset; the harness refuses to start (scripts/e2e/stage4a-sandbox-runtime.sh sets it)\n", name)
+			fmt.Printf("CHECK identity: FAIL: %s is unset; the harness refuses to start\n", name)
 			t.FailNow()
 		}
 		return value
@@ -1506,14 +1505,14 @@ func (r *liveRig) awaitHelloAgain(c *liveClaim, since time.Time) (registration, 
 // node it runs on (from the node's EC2NodeClass, read as the operator) — Karpenter's EC2NodeClass
 // CRD is an AWS concept, meaningless off it. Under bridge, there is no node-level diagnostic to
 // read (the pod reaches a Service, not the devbox's own address), so the message instead points at
-// the reverse-tunnel bridge (scripts/e2e/lib/bridge-tunnel.sh), whose chisel client or kubectl
-// port-forward dying is what a network-path failure there actually means. This keys off
+// the reverse-tunnel bridge, whose chisel client or kubectl port-forward dying is what a
+// network-path failure there actually means. This keys off
 // podReachability, not runtimeIdentityKind or platform: the diagnostic is about how the pod was
 // told to reach the devbox, which is independent of how the runtime authenticates or which
 // platform the cluster runs.
 func (r *liveRig) networkPathFailure(pod *corev1.Pod) error {
 	if r.env.podReachability != "aws-private-ip" {
-		return fmt.Errorf("network path: pod %s (uid %s) runs on node %s but no hello reached tcp://%s:%s within %s; check that the reverse-tunnel bridge is still up (its chisel client and kubectl port-forward processes, and the bridge pod's log, scripts/e2e/lib/bridge-tunnel.sh)",
+		return fmt.Errorf("network path: pod %s (uid %s) runs on node %s but no hello reached tcp://%s:%s within %s; check that the reverse-tunnel bridge is still up (its chisel client and kubectl port-forward processes, and the bridge pod's log)",
 			pod.Name, pod.UID, pod.Spec.NodeName, r.env.streamAdvertiseHost, r.env.streamPort, liveBootTimeout)
 	}
 	nodeClass, err := r.kubectl("get", "node", pod.Spec.NodeName, "-o", `jsonpath={.metadata.labels.karpenter\.k8s\.aws/ec2nodeclass}`)

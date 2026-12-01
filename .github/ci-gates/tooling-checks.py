@@ -5,7 +5,7 @@
 # here is what a step reads outside any program.
 GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     (CONTRACTS_SRC, f"`scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload` ({at(TOOLING_JOB, 'Typecheck the Dispatch census script')}); "
-                    f"`scripts/e2e/lib/envoy-bridge.ts#EnvelopeSchema` and `scripts/e2e/lib/envoy-bridge.ts#githubSubject` ({at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')})"),
+                    f"`scripts/e2e/lib/session-settings-services.ts#agentStreamControlSubject` ({at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')})"),
     (TEST_FIXTURES_SRC, f"{at(TOOLING_JOB, 'Typecheck the Dispatch census script')} and "
                         f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compile tests that import "
                         "@legion/test-fixtures"),

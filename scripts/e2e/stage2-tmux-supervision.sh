@@ -143,7 +143,7 @@ cleanup() {
   # A second Ctrl-C, TERM or HUP must not end the teardown part way: its own signal traps would
   # exit from inside this one, leaving panes running and, under box-login, the profile's link to
   # the operator's login in a kept workspace. Every wait below is bounded, so ignoring them costs
-  # at most those bounds (lib/teardown.sh and stage4b-sandbox-tree.sh do the same).
+  # at most those bounds.
   trap '' HUP INT TERM
   # First, before anything slower can hang or be SIGKILLed mid-teardown: the key-file route's own
   # key command, which bakes in --key-file's resolved path, must never survive this script on any

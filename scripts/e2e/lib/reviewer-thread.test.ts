@@ -6,10 +6,8 @@ import { scriptFunctions } from "./script-functions";
 
 // review_threads and reviewer_thread, taken from lib/workflow.sh by name and run against a
 // stubbed gh api graphql answer: reviewer_thread must pick the thread the Legion reviewer's
-// CHANGES_REQUESTED review opened, never a thread a COMMENT review's reviewer also left (the
-// round-no-review-decides checkpoint in stage4b-sandbox-tree.sh runs that COMMENT review first,
-// on the same proof pull request, before the requested round that actually opens a thread
-// answered by a correction), nor one another account opened. The review App's login is the one
+// CHANGES_REQUESTED review opened, never a thread a COMMENT review's reviewer also left,
+// nor one another account opened. The review App's login is the one
 // read_app_logins would have read from GitHub; GraphQL names its bot by the bare slug.
 const fn = scriptFunctions(join(import.meta.dir, "workflow.sh"));
 const reviewApp = "example-review";

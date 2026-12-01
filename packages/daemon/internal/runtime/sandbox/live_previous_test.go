@@ -38,13 +38,13 @@ type previousLaunch struct {
 	Names   []string        `json:"containers"`
 }
 
-// previousLayoutBlocked reports why previous-layout cannot run: the script builds the previous
-// release's fixture and names it with the previous release's worker image, both or neither.
+// previousLayoutBlocked reports why previous-layout cannot run: it needs the previous release's
+// fixture and the previous release's worker image, both or neither.
 func previousLayoutBlocked(r *liveRig) string {
 	if r.env.previousHarness != "" && r.env.previousImage != "" {
 		return ""
 	}
-	return "LEGION_E2E_PREVIOUS_HARNESS and LEGION_E2E_PREVIOUS_IMAGE are unset: scripts/e2e/stage4a-sandbox-runtime.sh builds the previous release's fixture only when LEGION_E2E_PREVIOUS_IMAGE names a worker image of main from before one container"
+	return "LEGION_E2E_PREVIOUS_HARNESS and LEGION_E2E_PREVIOUS_IMAGE are unset: LEGION_E2E_PREVIOUS_IMAGE must name a worker image of main from before one container"
 }
 
 // adopt makes gen, with its boot token, claim c's current generation, as a daemon's store carries a

@@ -1,11 +1,9 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the variables below are the caller's (listed below)
 # What a Claude Code backend proof reads in its implementer's transcript: Claude Code's own session
-# JSONL, one entry per line, that the implementer's generation writes as it works. Shared by
-# claude-backend-tmux.sh, whose transcript is a file on the devbox, and claude-backend-sandbox.sh,
-# whose transcript is a file on the implementer pod's own disk. Each judges the same entries; only
-# the way it reads the file's bytes is its own.
+# JSONL, one entry per line, that the implementer's generation writes as it works. Used by
+# claude-backend-tmux.sh, whose transcript is a file on the devbox.
 #
-# Sourced after lib/workflow.sh (both callers source both), whose wait_for_phase, role_handoff,
+# Sourced after lib/workflow.sh, whose wait_for_phase, role_handoff,
 # assert_round_handoff, assert_handoff_record and smoke_commit_files the functions below call. The
 # caller sets (beside note and fail):
 #   issue         the proof's issue, whose implementer handoff implementer_handoff reads

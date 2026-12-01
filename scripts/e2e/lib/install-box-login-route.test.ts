@@ -297,29 +297,17 @@ describe("the box-login lock", () => {
   });
 });
 
-// The stage proofs themselves, run only as far as their first lines: a refused run must leave no
-// work or evidence directory. The lock is one of the test's own, named in the stage's environment
-// (lib/box-login.sh), so this case neither blocks a live box-login proof of this box nor waits on
-// one.
+// Run the proof only as far as its first lines: a refusal must create no work directory.
+// Use the test's own lock so the case does not block a live proof.
 describe("a box-login stage proof refused at its first lines", () => {
   const e2e = join(lib, "..");
   const lockFile = join(dir, "stage-box-login.lock");
-  // A refused stage exits before its `mktemp -d /tmp/legion-e2e…` and prints no directory, so the
-  // only way to see the one it must not have made is to look where it would have made it: the
-  // literal /tmp of stage2-tmux-supervision.sh and stage3-devbox-workflow.sh. The child's own pid
-  // is in every such name, so this read never sees another run's directory.
-  const runDirs = (pid: number) =>
-    readdirSync("/tmp").filter(
-      (name) => name.startsWith(`legion-e2e2.${pid}.`) || name.startsWith(`legion-e2e3.${pid}.`)
-    );
-  const stage = (script: string, env: Record<string, string>) => {
-    const evidence = join(dir, `evidence-${script}-${Object.keys(env).join("-")}`);
-    const child = Bun.spawnSync(["bash", join(e2e, script)], {
+  const stage = (env: Record<string, string>) => {
+    const child = Bun.spawnSync(["bash", join(e2e, "stage2-tmux-supervision.sh")], {
       env: {
         PATH: process.env.PATH ?? "",
         HOME: callerHome,
         LEGION_E2E_MODEL_ROUTE: "box-login",
-        STAGE3_EVIDENCE_DIR: evidence,
         box_login_lock_file: lockFile,
         ...env,
       },
@@ -327,19 +315,18 @@ describe("a box-login stage proof refused at its first lines", () => {
     return {
       code: child.exitCode,
       stderr: child.stderr.toString(),
-      left: [...runDirs(child.pid), ...(existsSync(evidence) ? [evidence] : [])],
+      left: readdirSync("/tmp").filter((name) => name.startsWith(`legion-e2e2.${child.pid}.`)),
     };
   };
-  const scripts = ["stage2-tmux-supervision.sh", "stage3-devbox-workflow.sh"];
 
-  test.each(scripts)("%s takes the lock before it makes any run state", async (script) => {
+  test("stage2-tmux-supervision.sh takes the lock before it makes any run state", async () => {
     const holder = Bun.spawn(
       ["bash", "-c", helpers(lockFile, "take_box_login_lock && echo ready && exec sleep 60")],
       { stdout: "pipe", env: { PATH: process.env.PATH ?? "", HOME: callerHome } }
     );
     try {
       await holder.stdout.getReader().read();
-      const r = stage(script, {});
+      const r = stage({});
       expect(r.stderr).toContain(
         "FAIL setup: another box-login proof is running on this box (the holder is named above)"
       );
@@ -351,8 +338,8 @@ describe("a box-login stage proof refused at its first lines", () => {
     }
   });
 
-  test.each(scripts)("%s refuses LEGION_OMP_PATH under box-login, naming it", (script) => {
-    const r = stage(script, { LEGION_OMP_PATH: "/opt/other/omp" });
+  test("stage2-tmux-supervision.sh refuses LEGION_OMP_PATH under box-login, naming it", () => {
+    const r = stage({ LEGION_OMP_PATH: "/opt/other/omp" });
     expect(r.stderr).toContain(
       "FAIL setup: LEGION_OMP_PATH is set (/opt/other/omp); under LEGION_E2E_MODEL_ROUTE=box-login"
     );

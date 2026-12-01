@@ -20,14 +20,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
-// deploymentBrokerAudience is the audience Stage 4a enrolls its pods for, and the one the script
-// mints the run's login token for: the audience the deployment's own daemons use, so the run proves
-// enrollment against the broker they enroll with. configMaps is `kubectl get configmaps -o json` of
+// deploymentBrokerAudience is the audience the Stage 4a Go harness enrolls its pods for: the
+// audience the deployment's own daemons use, so the run proves enrollment against the broker they
+// enroll with. configMaps is `kubectl get configmaps -o json` of
 // the run's namespace. Each ConfigMap with a legion.yaml key is a daemon's configuration, and one
 // whose runtime.kubernetes.agent_secrets block names no audience uses the daemon's default
 // (config.DefaultAgentSecretsAudience), as the loader does; with no such block at all the run takes
 // that default too. Daemons that use different audiences are refused, each named: no one audience
-// is the deployment's. scripts/e2e/lib/broker-audience.ts is the script's copy of this rule.
+// is the deployment's.
 func deploymentBrokerAudience(configMaps []byte) (string, error) {
 	var list struct {
 		Items []struct {

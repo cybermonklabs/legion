@@ -63,19 +63,4 @@ describe.each(cases)("a failed NATS connect at %s", (_, url, named, secret) => {
     expect(result.output).toContain(`nats-stream: could not connect to NATS at ${named}: `);
     expect(result.output.toLowerCase()).not.toContain(secret.toLowerCase());
   });
-
-  for (const [command, ...rest] of [
-    ["publish", "subject", "data"],
-    ["envelope", "session", "message-id", "1"],
-  ]) {
-    test(`dispatch-user-turns ${command} names it and never prints the credential`, () => {
-      const [subjectOrSession, ...more] = rest;
-      const result = run("dispatch-user-turns.ts", command, url, subjectOrSession, ...more);
-      expect(result.exitCode).toBe(1);
-      expect(result.output).toContain(
-        `dispatch-user-turns: could not connect to NATS at ${named}: `
-      );
-      expect(result.output.toLowerCase()).not.toContain(secret.toLowerCase());
-    });
-  }
 });
