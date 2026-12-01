@@ -953,7 +953,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
     const statement = (index: number) => blockNodeId(specSlug, requirementBlockId(index));
     const decisionNode = (index: number) => blockNodeId(specSlug, seeded.decisions[index] ?? "");
-    // A person's decision is the answered ask itself (dispatch://INFRA-1150/spec#b-r-decision-node).
+    // A person's decision is the answered ask itself.
     // The seed's answered question is an issue-level ask, which its second decision settles as an
     // agent's decision waiting for review (R9), drawn as the agent's. The row asks a question of
     // its own in the spec, tied to statements 3 to 5, which the reader answers, and the planner

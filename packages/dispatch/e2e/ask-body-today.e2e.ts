@@ -982,16 +982,20 @@ test("each surface sends main's reads and no other", async ({ context }) => {
 
 // SLOW(>=2s): seed the real records, then load today's Decisions tab and its Spec tab, whose
 // margin draws the cards beside the document.
-test("today's Decisions tab and Spec margin read every statement's first line in one batch", async ({
+test("today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone", async ({
   context,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
-  // R21's batch reads the first lines the Decisions read does not carry. This release's read
-  // names each statement a decision shaped by its node's text (`shaped[].to.text`), so a card
-  // reads none; a read that names none sends the one batch of every statement.
+  // R21's batch reads the first lines the Decisions read does not carry. The read names each
+  // statement a decision shaped by its node's text (`shaped[].to.text`), so a card reads none,
+  // and the tab and the margin send no batch of the statements' lines.
   const entries = (await getIssueDecisions(data.key)).entries ?? [];
-  const unnamed = entries.some((entry) => (entry.shaped ?? []).some((link) => !link.to.text));
+  const unnamed = entries.flatMap((entry) => (entry.shaped ?? []).filter((link) => !link.to.text));
+  expect(
+    unnamed,
+    "the Decisions read names a statement a decision shaped without its text"
+  ).toEqual([]);
   for (const where of ["decisions", "spec"] as const) {
     const page = await context.newPage();
     try {
@@ -1014,8 +1018,8 @@ test("today's Decisions tab and Spec margin read every statement's first line in
       await expectLoadSettled(traffic);
       expect(
         referenceTargetReads(traffic),
-        `today's ${where} tab read its statements' lines other than in one batch of them all`
-      ).toEqual(unnamed ? [shapedStatements(data)] : []);
+        `today's ${where} tab read its statements' lines, which the Decisions read names`
+      ).toEqual([]);
     } finally {
       await page.close();
     }

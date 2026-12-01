@@ -944,7 +944,7 @@
         "the answer box stands in place on every surface": 12.49,
         "the first line's shape holds when the Conversation marks the issue read between its reads": 5.46,
         "the reading pane keeps its approval view and the block draws the body without its question": 6.53,
-        "today's Decisions tab and Spec margin read every statement's first line in one batch": 12.11,
+        "today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone": 12.11,
         "today's Decisions tab and the margin draw every decision with the one card": 13.12
       },
       "ask-concurrent-edit.e2e.ts": {
