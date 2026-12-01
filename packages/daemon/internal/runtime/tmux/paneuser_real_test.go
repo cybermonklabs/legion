@@ -15,25 +15,52 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// thePaneUserOfTheLiveRun is the second Unix user a live run of the pane user gives this test,
-// and the sudo the operator's rule admits: LEGION_TEST_PANE_USER and LEGION_TEST_SUDO, which the
-// Job of the live check sets and neither CI nor the development pod does (the pod has no sudo
-// and no second account). Without them the row has nothing to run and skips; with them it never
-// skips again, because a switch that does not work is exactly what this row is for.
-func thePaneUserOfTheLiveRun(t *testing.T) (paneuser.Account, string) {
+// thePaneUserOfTheLiveRun is what a live run of the pane user gives this row: the second Unix
+// user, the sudo the operator's rule admits, and the `legion` that rule names, which the Job
+// sets as LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION. Neither CI nor the
+// development pod sets any of them (the pod has no sudo and no second account), and the row
+// then has nothing to run and skips.
+//
+// The three go together: the rule an operator writes admits one binary run as one user through
+// one sudo (docs/deployment.md), so a run given any of them without the others would start a
+// pane the rule refuses and read the refusal as a defect. Once any is set the row never skips
+// again, because a switch that does not work is exactly what it is for.
+func thePaneUserOfTheLiveRun(t *testing.T) (paneuser.Account, string, string) {
 	t.Helper()
-	name, sudo := os.Getenv("LEGION_TEST_PANE_USER"), os.Getenv("LEGION_TEST_SUDO")
-	if name == "" && sudo == "" {
-		t.Skip("LEGION_TEST_PANE_USER and LEGION_TEST_SUDO are not set: a pane under a user of its own needs a second Unix account and the operator's sudo rule")
+	name, sudo, legion := os.Getenv("LEGION_TEST_PANE_USER"), os.Getenv("LEGION_TEST_SUDO"), os.Getenv("LEGION_TEST_LEGION")
+	if name == "" && sudo == "" && legion == "" {
+		t.Skip("LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION are not set: a pane under a user of its own needs a second Unix account, the operator's sudo rule and the legion that rule admits")
 	}
-	if name == "" || sudo == "" {
-		t.Fatalf("LEGION_TEST_PANE_USER is %q and LEGION_TEST_SUDO is %q: a pane under a user of its own needs both", name, sudo)
+	if missing := unsetLiveVariables(name, sudo, legion); missing != "" {
+		t.Fatalf("not set: %s. A pane under a user of its own needs all three of LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION", missing)
 	}
 	account, err := paneuser.Lookup(name)
 	if err != nil {
 		t.Fatalf("LEGION_TEST_PANE_USER names %s: %v", name, err)
 	}
-	return account, sudo
+	for variable, path := range map[string]string{"LEGION_TEST_SUDO": sudo, "LEGION_TEST_LEGION": legion} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("%s is %s: %v", variable, path, err)
+		}
+		if !filepath.IsAbs(path) || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("%s is %s, which is no absolute executable file", variable, path)
+		}
+	}
+	return account, sudo, legion
+}
+
+// unsetLiveVariables names the live run's variables that are not set, "" when all three are.
+func unsetLiveVariables(name, sudo, legion string) string {
+	var missing []string
+	for _, variable := range []struct{ name, value string }{
+		{"LEGION_TEST_PANE_USER", name}, {"LEGION_TEST_SUDO", sudo}, {"LEGION_TEST_LEGION", legion},
+	} {
+		if variable.value == "" {
+			missing = append(missing, variable.name)
+		}
+	}
+	return strings.Join(missing, ", ")
 }
 
 // A pane of a deployment that names a pane user runs as that user, through the operator's own
@@ -46,16 +73,9 @@ func thePaneUserOfTheLiveRun(t *testing.T) (paneuser.Account, string) {
 // modes of decision D14), and the directories above the rig's own are opened so that the second
 // user can walk down to them: a test's temporary tree belongs to the test's user alone.
 func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
-	account, sudo := thePaneUserOfTheLiveRun(t)
-	if _, err := os.Stat(sudo); err != nil {
-		t.Fatalf("LEGION_TEST_SUDO is %s: %v", sudo, err)
-	}
+	account, sudo, legion := thePaneUserOfTheLiveRun(t)
 	modes := paneuser.ModesFor(account)
 	r := newRig(t, func(o *Options) {
-		legion, err := o.Executable()
-		if err != nil {
-			t.Fatalf("the stand-in legion: %v", err)
-		}
 		var environ []string
 		for name, value := range PaneUserEnvironment(o.Environ, o.StateDir, account) {
 			environ = append(environ, name+"="+value)
@@ -64,6 +84,11 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the switch of the pane user %s: %v", account.Name, err)
 		}
+		// The legion every word of this run hands sudo is the one the operator's rule admits
+		// (LEGION_TEST_LEGION), and never the rig's own copy under a temporary directory: the
+		// rule names one binary, and `sudo -u <pane user> -- <any other legion>` is refused
+		// before the shim starts. It is built from this checkout, as the rig's copy is.
+		o.Executable = func() (string, error) { return legion, nil }
 		o.PaneUser, o.PaneSudo, o.PaneSwitch = account, sudo, host
 	})
 	// The state directory, its secrets and the panes' own, each at the mode and group the table
@@ -78,7 +103,7 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 		t.Fatalf("give the worker stream socket to the pane user's group: %v", err)
 	}
 	openTheWayDown(t, r.dir)
-	openTheWayDown(t, filepath.Dir(r.legion))
+	openTheWayDown(t, filepath.Dir(legion))
 
 	spec := r.spec("LEGION-8", "LEGION-8", claim.RoleTester)
 	loc, err := r.rt.Spawn(testwait.Context(t), spec)

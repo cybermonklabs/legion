@@ -284,7 +284,7 @@ var refusalsNoFixtureDrives = map[string]string{
 		"`legion config check` makes (resolveTmuxBinary, internal/runtime/tmux): internal/runtime/tmux's TestTheDaemonRunsTheTmuxLegionTmuxPathNames drives each of these refusals",
 	"runtime.tmux.pane_user is <name>, and this daemon could not run …": "the probe runs `legion worker-shim host self-test` as a second Unix user through the operator's sudo rule, " +
 		"which no CI host and no issue pod has: internal/daemon's TestTheDaemonRefusesThePaneUserItsOwnKeys drives each of these refusals with a fake switch, and " +
-		"TestRealBootProbeThroughTheSudoRule runs the real one where LEGION_TEST_PANE_USER and LEGION_TEST_SUDO name a second account and its rule",
+		"TestRealBootProbeThroughTheSudoRule runs the real one where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION name a second account, its rule's sudo and the legion that rule admits",
 	"runtime.tmux.pane_user is <name>, and that user can read <setting> (<path>), which is a key of this daemon's own: every pane would read it. …": "the same probe, " +
 		"one row per key of the daemon's: internal/daemon's TestTheDaemonRefusesThePaneUserItsOwnKeys drives each key, and config's TestDaemonKeyFilesNamesEachKeyTheDaemonRead " +
 		"holds the list of keys to what the daemon read",

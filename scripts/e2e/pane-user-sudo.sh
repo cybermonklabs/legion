@@ -40,7 +40,8 @@
 # A tree's root claim ends only when its tree closes, so the two claims the stops are read on are
 # worker claims of the tree and the root is a third pane: three panes, two stops.
 #
-# Last, as the daemon user with LEGION_TEST_PANE_USER and LEGION_TEST_SUDO set, the three Go rows
+# Last, as the daemon user with LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION
+# set — the second account, the sudo and the one binary the rule admits — the three Go rows
 # that need a real second Unix user and a real sudo, each of which must print its `--- PASS` line:
 # TestRealTmuxAPaneUnderThePaneUser, TestRealBootProbeThroughTheSudoRule and
 # TestTheRealSwitchRoundTripsEachOpWithTheHost.
@@ -380,6 +381,7 @@ the_go_row() {
   GOTMPDIR=$work/gotmp \
     LEGION_TEST_PANE_USER=$pane_account \
     LEGION_TEST_SUDO=$sudo_path \
+    LEGION_TEST_LEGION=$legion_binary \
     LEGION_TEST_PG_DSN=$LEGION_E2E_PG_DSN \
     go -C "$root/packages/daemon" test -v -count=1 -run "^($name)\$" \
     -exec "$work/open-to-the-pane-user" "./$package/" >"$log" 2>&1 || status=$?

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -325,17 +324,29 @@ func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 
 // The boot probe through a real sudo rule and a real second Unix user: the daemon runs `legion
 // worker-shim host` as that user, reads who it turned out to be, and asks it which of the
-// daemon's own files it can read. It skips where the Job's two variables are not set — in CI and
-// in the development pod, which has no sudo and no second account — and once they are set it
-// never skips again: a switch that does not work is what this row is for.
+// daemon's own files it can read. It skips where the Job's three variables are not set — in CI
+// and in the development pod, which has no sudo and no second account — and once any of them is
+// set it never skips again: a switch that does not work is what this row is for.
+//
+// The legion it runs through sudo is LEGION_TEST_LEGION, the one binary the operator's rule
+// admits (docs/deployment.md). A legion of this row's own, under its own temporary directory,
+// is refused by that rule before the helper starts.
 func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 	t.Parallel()
-	name, sudo := os.Getenv("LEGION_TEST_PANE_USER"), os.Getenv("LEGION_TEST_SUDO")
-	if name == "" && sudo == "" {
-		t.Skip("LEGION_TEST_PANE_USER and LEGION_TEST_SUDO are not set: the boot probe needs a second Unix account and the operator's sudo rule")
+	name, sudo, legion := os.Getenv("LEGION_TEST_PANE_USER"), os.Getenv("LEGION_TEST_SUDO"), os.Getenv("LEGION_TEST_LEGION")
+	if name == "" && sudo == "" && legion == "" {
+		t.Skip("LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION are not set: the boot probe needs a second Unix account, the operator's sudo rule and the legion that rule admits")
 	}
-	if name == "" || sudo == "" {
-		t.Fatalf("LEGION_TEST_PANE_USER is %q and LEGION_TEST_SUDO is %q: the boot probe needs both", name, sudo)
+	var missing []string
+	for _, variable := range []struct{ name, value string }{
+		{"LEGION_TEST_PANE_USER", name}, {"LEGION_TEST_SUDO", sudo}, {"LEGION_TEST_LEGION", legion},
+	} {
+		if variable.value == "" {
+			missing = append(missing, variable.name)
+		}
+	}
+	if len(missing) != 0 {
+		t.Fatalf("not set: %s. The boot probe needs all three of LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION", strings.Join(missing, ", "))
 	}
 	account, err := paneuser.Lookup(name)
 	if err != nil {
@@ -349,14 +360,6 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 			t.Fatalf("open %s to the pane user: %v", at, err)
 		}
 	}
-	legion := filepath.Join(dir, "legion")
-	build := exec.Command("go", "build", "-o", legion, "./cmd/legion")
-	build.Dir = ".."
-	build.Env = append(os.Environ(), "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the legion the sudo rule names: %v\n%s", err, out)
-	}
-
 	environ := []string{"PATH=" + os.Getenv("PATH"), "LEDGER_ENDPOINT=https://ledger.example"}
 	paneEnv := tmux.PaneUserEnvironment(environ, dir, account)
 	host, err := paneuser.NewSwitch(account, environPairs(paneEnv), sudo, legion)

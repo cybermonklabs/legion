@@ -355,23 +355,47 @@ func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 	waitForTheGroupToGo(t, group)
 }
 
-// paneUserForTheSwitch is the account the round-trip runs its helpers as, and the sudo it runs
-// them through: in CI and in this pod, this process's own user and no sudo, so the helper is a
-// copy of this test binary run as the same user and what the row reads is the protocol itself;
-// in the Job of the live check, where LEGION_TEST_PANE_USER names a second Unix user and
-// LEGION_TEST_SUDO the real sudo, the deployment's own pane user through the operator's rule.
-func paneUserForTheSwitch(t *testing.T) (paneuser.Account, string) {
+// paneUserForTheSwitch is who the round-trip runs its helpers as, the sudo it runs them through
+// and the `legion` each helper is: in CI and in this pod, this process's own user, no sudo and
+// a copy of this test binary, which TestMain runs as legion (testMainEnv), so what the rows read
+// is the protocol itself; in the Job of the live check, where LEGION_TEST_PANE_USER names a
+// second Unix user, LEGION_TEST_SUDO the real sudo and LEGION_TEST_LEGION the legion the
+// operator's rule admits, the deployment's own pane user through that rule.
+//
+// The three go together: the rule admits one binary run as one user through one sudo
+// (docs/deployment.md), so a copy of this test binary handed to that sudo is refused before the
+// helper starts. A run that sets some of them and not the others is told which are missing
+// rather than run as this process's own user, which would read none of what the Job is for.
+func paneUserForTheSwitch(t *testing.T) (paneuser.Account, string, string) {
 	t.Helper()
-	if name := os.Getenv("LEGION_TEST_PANE_USER"); name != "" {
+	name, sudo, legion := os.Getenv("LEGION_TEST_PANE_USER"), os.Getenv("LEGION_TEST_SUDO"), os.Getenv("LEGION_TEST_LEGION")
+	var missing []string
+	for _, variable := range []struct{ name, value string }{
+		{"LEGION_TEST_PANE_USER", name}, {"LEGION_TEST_SUDO", sudo}, {"LEGION_TEST_LEGION", legion},
+	} {
+		if variable.value == "" {
+			missing = append(missing, variable.name)
+		}
+	}
+	switch len(missing) {
+	case 0:
 		account, err := paneuser.Lookup(name)
 		if err != nil {
 			t.Fatalf("LEGION_TEST_PANE_USER names %s: %v", name, err)
 		}
-		sudo := os.Getenv("LEGION_TEST_SUDO")
-		if sudo == "" {
-			t.Fatal("LEGION_TEST_PANE_USER is set and LEGION_TEST_SUDO is not: a run as another user needs the sudo the operator's rule admits")
+		for variable, path := range map[string]string{"LEGION_TEST_SUDO": sudo, "LEGION_TEST_LEGION": legion} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("%s is %s: %v", variable, path, err)
+			}
+			if !filepath.IsAbs(path) || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+				t.Fatalf("%s is %s, which is no absolute executable file", variable, path)
+			}
 		}
-		return account, sudo
+		return account, sudo, legion
+	case 3:
+	default:
+		t.Fatalf("not set: %s. A run of these rows as another user needs all three of LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION", strings.Join(missing, ", "))
 	}
 	me, err := user.Current()
 	if err != nil {
@@ -385,7 +409,11 @@ func paneUserForTheSwitch(t *testing.T) (paneuser.Account, string) {
 	if err != nil {
 		t.Fatalf("this process's gid is %q, which is no number", me.Gid)
 	}
-	return paneuser.Account{Name: me.Username, UID: uid, GID: gid, Home: me.HomeDir}, ""
+	own, err := filepath.Abs(legionCopy(t))
+	if err != nil {
+		t.Fatalf("the path of this test binary: %v", err)
+	}
+	return paneuser.Account{Name: me.Username, UID: uid, GID: gid, Home: me.HomeDir}, "", own
 }
 
 // paneDir is a directory of the round-trip's own, made under its one temporary directory with
@@ -421,11 +449,7 @@ func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
 // own answerer (daemon.PaneAct).
 func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	t.Parallel()
-	account, sudo := paneUserForTheSwitch(t)
-	legion, err := filepath.Abs(legionCopy(t))
-	if err != nil {
-		t.Fatalf("the path of this test binary: %v", err)
-	}
+	account, sudo, legion := paneUserForTheSwitch(t)
 	// One directory for everything the rows write, which the helper must be able to walk into:
 	// Go's t.TempDir makes its tree the test user's own, and under the Job's sudo the helper is
 	// another user. In CI and in this pod it is the same user and this gives away nothing it did
@@ -463,8 +487,12 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	}
 	slices.Sort(paneEnviron)
 	// The marker that makes a copy of this test binary run as `legion`, which the daemon's own
-	// environment cannot carry: the pane environment drops every LEGION_* name, this one among them.
-	paneEnviron = append(paneEnviron, testMainEnv+"=1")
+	// environment cannot carry: the pane environment drops every LEGION_* name, this one among
+	// them. Under the Job's sudo the helper is the legion the operator's rule admits, which is
+	// legion already and is told no marker of a test binary's.
+	if sudo == "" {
+		paneEnviron = append(paneEnviron, testMainEnv+"=1")
+	}
 	paneEnviron = append(paneEnviron, testDeadlineEnviron()...)
 
 	host, err := paneuser.NewSwitch(account, paneEnviron, sudo, legion)
