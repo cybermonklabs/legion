@@ -1,4 +1,4 @@
-# The tar-check: lines of `sh packages/daemon/docker/tar/tar-check.sh /usr/bin/tar any debian-kernel`, run as uid 1000 outside CI on Debian 13's stock tar 1.35+dfsg-3.1 (dpkg-query -W tar), with path any; the tar-check: lines of the first e2e.yaml run of tar-pin.sh replace them
+# The tar-check: lines of `setpriv --reuid=1000 --regid=1000 --clear-groups sh packages/daemon/docker/tar/tar-check.sh /usr/bin/tar kernel debian-kernel` on Debian 13's stock tar 1.35+dfsg-3.1, captured from the evidence of https://github.com/cybermonklabs/legion/actions/runs/46685542027/job/142782768856 (scripts/e2e/tar-pin.sh at 47eb6d37e3b1, e2e.yaml workflow_dispatch)
 tar-check: debian-kernel create pass
 tar-check: debian-kernel extract pass
 tar-check: debian-kernel create-gzip pass
