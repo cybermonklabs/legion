@@ -51,9 +51,9 @@ Migration `20261129030553_graph_supertags_plan_task_merges` requires `2026112820
 
 Migration `20261129151022_graph_supertags_decision_reading` requires `20261129030553_graph_supertags_plan_task_merges` first. It makes the `decision` and `reading` supertag nodes block types and adds `decision`'s attribute nodes and `ask/shaped`. It moves every block type to version 12 and leaves `plan_task/merges`, `plan_task/owner` and `plan_task/parent` unchanged.
 
-Migration `20261201075000_graph_supertags_check_branches` adds `check/branches`, which version 13 reads and version 14 can create. It moves all seven block types to version 13 and appends a version-13 value tuple to each. It moves the creation gate for `decision`, `reading`, `decision`'s attributes and `ask/shaped` to 14. Version 12 still reads them.
-
 Migration `20261201075933_graph_supertags_plan_role` requires `20261129151022_graph_supertags_decision_reading` first. It moves every block type to version 13 over what `20261129151022` left: it adds the `plan_role` supertag node, a block type read from version 13 and created from version 14, with its attribute nodes `plan_role/type` and `plan_role/model`, and moves the `creatable_since` of the `decision` and `reading` type nodes, of `decision`'s attribute nodes and of `ask/shaped` from 13 to 14, leaving their `since` at 12.
+
+Migration `20261201080000_graph_supertags_check_branches` runs after the `plan_role` migration. It adds `check/branches`, which version 14 reads and version 15 can create. It moves all eight block types to version 14 and appends a version-14 value tuple to each. It moves the creation gate for `plan_role`, `decision`, `reading`, `decision`'s attributes and `ask/shaped` to 15. Their read versions do not change.
 
 It holds the keyword table of each past version of the searchable text, in two tables with no foreign key (`20261120021308_search_text_versions`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.

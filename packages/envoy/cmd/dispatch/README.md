@@ -1840,10 +1840,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  This build serves manifest version 13 and reads `check.branches` and the `plan_role` block.
+  This build serves manifest version 14 and reads `check.branches` from that version.
+  It reads the `plan_role` block from version 13.
   It reads `decision`, `reading`, the `decision` attributes, and `ask.shaped` from version 12.
-  All these elements stay staged until version 14.
-  Version 13 refuses a write that adds one to a document that does not already hold it.
+  All these elements stay staged until version 15.
+  Version 14 refuses a write that adds one to a document that does not already hold it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -4736,20 +4737,21 @@ It makes `decision` and `reading` block types and adds the `decision` attributes
 It makes them readable from version 12 and initially stages creation for 13.
 It marks `ask`'s `invalid` `markdown: false` and sets every block type to version 12.
 The attribute nodes of `plan_task`'s `parent`, `owner` and `merges` stay as `20261127114415`, `20261128205540` and `20261129030553` wrote them, so `merges` is creatable without changing its node.
-Migration `20261201075000` follows `20261129151022`.
-It adds the `check/branches` attribute node, read from version 13 and created from 14.
-It moves all seven block types to version 13 and appends a version-13 tuple to each, leaving the version-12 tuples in history.
-Migration `20261201075933` also requires `20261129151022` to be applied first.
+Migration `20261201075933` requires `20261129151022` to be applied first.
 It adds the typed block `plan_role` after `reading`, with its `type` and `model` attribute nodes.
-Version 13 reads `plan_role`, and version 14 creates it.
+It sets `since` to 13 and the initial `creatable_since` to 14 on `plan_role`.
 This migration also writes version 13 on the existing block types.
-Both migrations set `creatable_since` to 14 on `decision`, `reading`, `decision`'s eight attribute nodes and `ask/shaped`, leaving `since` at 12.
-A raise by a change that is not an element's writer sets the element's `creatable_since` to the new version plus one.
+It sets `creatable_since` to 14 on `decision`, `reading`, `decision`'s eight attribute nodes and `ask/shaped`, leaving `since` at 12.
 The `plan_role` migration also requires `20261129073743_pull_request_window_facts` to be applied first.
 Its `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does.
 The release that contains it, `legion-envoy-v35.69.0`, must therefore be applied first.
 `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census with the migrations through `20261129073743` applied first.
 `TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` exercises the migration over a backfilled store migrated through `releaseBeforePlanRole` in `supertag_nodes_test.go`.
+Migration `20261201080000` runs after `20261201075933`.
+It adds `check/branches`, read from version 14 and created from 15.
+It moves all eight block types to version 14 and appends a version-14 tuple to each.
+It moves `creatable_since` to 15 on `plan_role`, `decision`, `reading`, `decision`'s eight attribute nodes and `ask/shaped`.
+A raise by a change that is not an element's writer sets the element's `creatable_since` to the new version plus one.
 
 ### The view over the store
 
