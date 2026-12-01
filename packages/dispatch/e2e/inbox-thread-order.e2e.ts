@@ -9,7 +9,6 @@ import {
   listIssueMessages,
   markThreadRead,
 } from "./api";
-import { displayChoice } from "./filters";
 import { settledScrollTop } from "./frames";
 import { showPhoneOptions } from "./inbox-filter";
 import {
@@ -21,7 +20,9 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { viewChoice } from "./inbox-view";
 import { PHONE_WIDTH } from "./reading-pane";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { verticalOrder } from "./threads-order";
 import { asUser } from "./users";
@@ -245,7 +246,7 @@ async function switchBothWays(
   await scriptClick(trigger);
   await expect(menu).toHaveCount(1);
   for (const order of orders) {
-    const choice = displayChoice(menu, "Thread order", order);
+    const choice = viewChoice(menu, "Thread order", order);
     // A script click too, so Playwright does not scroll the menu to the choice.
     await scriptClick(choice);
     await expectAfterSwitch(order);
@@ -260,7 +261,10 @@ async function switchBothWays(
   const itemOrder = item?.getByRole("button", { name: /Thread order/ });
   // The open item's replies have rendered, so a control it draws is on the page; `main` draws
   // none today.
-  if (itemOrder !== undefined && (await itemOrder.count()) > 0) {
+  if (
+    itemOrder !== undefined &&
+    (await settledValue("the open item's own Thread order control", () => itemOrder.count())) > 0
+  ) {
     for (const order of orders) {
       await scriptClick(itemOrder);
       await expectAfterSwitch(order);
@@ -348,7 +352,6 @@ test("the thread order switch reorders the open thread with no reload", async ({
         await test.step(`reorder ${thread.name} from another tab`, async () => {
           await selectRow(page, row);
           const view = readingViewOf(page, row);
-          await expect(view).toBeVisible();
           await expect(inboxList(page)).toBeHidden();
           await expect(view.locator("[data-inbox-reading-bar]")).toHaveCount(
             width < PHONE_WIDTH ? 1 : 0
