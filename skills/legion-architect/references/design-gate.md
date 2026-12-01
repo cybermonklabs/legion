@@ -12,9 +12,9 @@ Read this before you write a root spec, before any edit to an approved one, and 
   `negative_control` names the test row or run that drives it. A requirement over every member of
   a class iterates the class's list, never a sample.
 - Your `Production check` line says whether this project checks production after a merge. When it
-  names a role, write one `after_merge` check for the production check in the Verification
-  document, with the spec and while the issue is open, because a closed issue refuses every new
-  document. Under `Production check: off`, write none.
+  names a role, write one `after_merge` check in the Verification document, with the spec and
+  while the issue is open: a closed issue refuses every new document. Under
+  `Production check: off`, write none.
 - Where a real recorded input exists (a stored record, a captured log, a real service's answer),
   hold at least one read-only check against it, or say in an ask block why none can be
   written. A requirement of the form "try X and see" is accepted by an observed real run.
@@ -26,7 +26,7 @@ Read this before you write a root spec, before any edit to an approved one, and 
 A check carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`): it names
 the check run that proves it at the head, takes no `run`, its `when` is `before_merge`, and no
 role runs or records it. Where a CI job already makes a check's proof, write that check as
-`ci_check` rather than as a command. A `run` that names tests names specific tests or files; a
+`ci_check`, not as a command. A `run` that names tests names specific tests or files; a
 whole suite is the CI job that runs it.
 
 1. Name the check run of the job that runs the proof, never a roll-up. On cybermonklabs/legion
@@ -36,9 +36,9 @@ whole suite is the CI job that runs it.
 3. Name a held-back job only when a test that job alone runs is the proof: while a check names it,
    its label (on cybermonklabs/legion `lane:<output>`, never `full-ci`) reruns it on every push, and
    without the label the check reads `absent` or `skipped`. The merge queue runs a slow suite when
-   the queue's own selection, against the queue's base, picks it, and on cybermonklabs/legion
-   ci-ok's `not run at this head:` line names a held-back job that a pull request's paths select and
-   that it did not run.
+   its own selection, against its base, picks it; on cybermonklabs/legion ci-ok's
+   `not run at this head:` line names each held-back job a pull request's paths select and it did
+   not run.
    On cybermonklabs/legion, a `dispatch-browser-pr / <job>` check reads `absent` only while the
    pull request's run selects the full browser lane, which runs the `@pr` rows instead. Name
    `dispatch-browser / <job>` for the `@pr` rows only when another check of the issue already
@@ -66,7 +66,7 @@ For each gated step, once every child is filed:
 2. Settle every ask block (`skill://dispatch-writing-specs`, "Approval").
 3. Where the spec is large, or changed in a way you cannot check alone,
    `task(agent="plan-gap-analyst")` can find its gaps and `task(agent="plan-reviewer")`, told the
-   document is a spec, can check its factual claims; each runs as a job: `wait` for its result.
+   document is a spec, can check its factual claims; `wait` for each result.
 4. Request approval only once the person has agreed to every point; a new point gets its own
    ask block first. `--include-verification` covers `spec` and `criteria` in one request:
 
@@ -74,7 +74,7 @@ For each gated step, once every child is filed:
    dispatch request-approval --issue <root> --include-verification --summary '<what they approve>'
    ```
 
-   `--summary` says in one to three sentences what the person approves, and nothing else. A
+   `--summary` says in one to three sentences what the person approves, and nothing else; a
    measurement or test result the design rests on goes in the document the request names.
 
 5. Register each step on its own document, with the id and version the request printed, never a
@@ -87,13 +87,14 @@ For each gated step, once every child is filed:
 6. End your turn. The person's review brings your next task (the `design-approved` row of
    `skill://legion-architect/references/wake-routing.md`).
 
-- A version you write moves the request to your turn and out of the person's sight: once they
-  agree, request approval again. A version of only their answer, resolve or decline keeps the
-  turn and the approval; browser text settled into it sends the request to its agent.
+- A version you write moves the request to your turn, out of the person's sight: once they
+  agree, request approval again. One of only their answer, resolve or decline keeps the turn and
+  the approval; browser text settled into it sends the request to its agent.
 - `already approved at version <N>`: still `register_gate` that id and version.
 - A view (no requirement of its own; each check `serves` the nearest reviewed ancestor's latest
   spec) skips steps 4 and 6: register with `basis` (its `dispatch://<KEY>/spec`), `basisVersion`
-  and `reason`. `open_on_basis` and `pending_on_basis` ask no person.
+  and `reason`. `open_on_basis` and `pending_on_basis` ask no person. A root needing its own
+  approval takes steps 4 to 6.
 - Refusals record nothing: `VERSION_NOT_IN_DISPATCH` (register the latest version),
   `GATE_STEP_REQUIRED` (name the step),
   `GATE_STEP_NOT_CONFIGURED` (register only gated steps, and `criteria` where the line names `spec` and not `criteria`),
@@ -102,14 +103,15 @@ For each gated step, once every child is filed:
 
 ## After approval
 
-An approval is pinned to its version: a new version closes that step, and the daemon tells each
-phase holder. Four keep it: the approver's answer to an ask block (one added since too),
-given after the approval at a browser or under a credential with the approve scope; the approved
-text restored exactly, with no ask block decided since; a change of readings in a decision or an
-answered ask, server-owned ask attributes or the decisions step's `## Decisions` write alone; and,
-after a reopen, the approved text with only the questions the close withdrew open again. For
-each, Dispatch records an `approved` review and the daemon sends `design-approved`: request
-nothing unless `gatedSteps` (`read_record`) reads the step `waiting`.
+An approval is pinned to its version: a new version closes that step, and the daemon tells you
+and each phase holder. Four keep it: the approver's later answer to an ask block (one
+added since too), at a browser or with an approve-scope credential; the approved text restored
+exactly, with no ask block decided since; a change only of readings in decisions or answered asks,
+server-owned ask attributes or the decisions step's `## Decisions` write; and, after a reopen, the
+approved text with only the questions the close withdrew open again. For each, Dispatch records an
+`approved` review and the daemon sends `design-approved`: request nothing unless `read_record`'s
+`gatedSteps` reads the step `waiting`. A close's own version keeps none: the approval reads
+stale until the reopen's.
 
 Edit an approved spec only where its Summary, a requirement, a check, the scope or a settled
 decision changes: put the problem to the person as an ask block at the end of the section it
@@ -123,7 +125,7 @@ person's later request is a requirement only once written into the spec and appr
 
 ## An ask block for a read no pod can make
 
-When a check needs evidence from a production or outside system, first check whether a credential
-the pod carries reaches it: read the pod's environment (for example `AWS_CONFIG_FILE` or
+When a check needs evidence from a production or outside system, check whether a credential the
+pod carries reaches it: read the pod's environment (such as `AWS_CONFIG_FILE` or
 `AGENT_SECRETS_URL`) and `skill://agent-secrets`. If none does, write the missing capability as an
 ask block (which system, which read, why); never fold in a read another session made.
