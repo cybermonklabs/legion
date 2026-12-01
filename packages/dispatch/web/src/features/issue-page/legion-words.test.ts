@@ -115,6 +115,8 @@ const HOMONYMS: Readonly<Record<string, string>> = {
   "NODE_FACT_LABELS.failed": "a fact of a check's result",
   "CONTROL_LABELS.step_results.failed": "how a run of a step ended",
   "CONTROL_LABELS.legion.read_failed.after": "the end of the block's line: Legion's read failed",
+  "SPEC_WORDS.failed": "how many of a statement's checks failed, in its checks' link",
+  "VERIFICATION_WORDS.counted.failed": "how many of a group's checks failed, in its heading",
 };
 
 // The tables `page-words.ts` declares are the ones it joins (`JOINED_TABLES`). The board's words
