@@ -94,10 +94,12 @@ export const ArtifactApprovalSchema = z
     /** The latest review's kind, so a reader can say an approval is a plan review's rather than a
      *  person's; absent while no review stands, and from a Dispatch older than review kinds. */
     kind: ArtifactReviewKindSchema.optional(),
-    /** The latest review's `carries_version`: the version of the review that Dispatch carried to
-     *  it (`ArtifactReview`), null where that review is no carry or no review stands. Dispatch
-     *  sets it on its own carries alone, never from a reason's words. Absent from a Dispatch
-     *  older than the field, which tells such a Dispatch from one that records the carry. */
+    /** The latest review's `carries_version`: the version of the person's approval that
+     *  Dispatch carried to it (`ArtifactReview`), the version the person approved however many
+     *  carries stand between, null where that review is no carry or no review stands.
+     *  Dispatch sets it on its own carries alone, never from a reason's words. Absent from a
+     *  Dispatch older than the field, which tells such a Dispatch from one that records the
+     *  carry. */
     carries_version: z.number().int().nullable().optional(),
     /** Every document the open request covers, each at the version the request names, this one
      *  included; absent when it covers this document alone. It is the request's own list
@@ -241,11 +243,12 @@ export const ArtifactHumanEditedEventPayloadSchema = z.object({
  *  pinned to `version`; `reason` is required for changes requested; `ask_id` names the
  *  approval ask the review answered, null when given from the document header with no
  *  approval ask open at that version. A third provenance is the carry: Dispatch records an
- *  `artifact.approved` in a human's name at the version his answer to a decision block writes,
- *  when that answer is the whole change since the version he approved, and at a version whose
- *  text is byte for byte the approved version's with no decision block in it decided since; its
- *  `carries_version` is the version it follows, which its `reason` names too, and its `ask_id` is
- *  null unless a request was open at the carry, which it answers (see `ArtifactReview`). */
+ *  `artifact.approved` in the name and kind of the approval it carries, at a later version whose
+ *  text is the approved version's (a restore), or whose every difference from it is a carry case
+ *  (today the server-owned attributes of its ask blocks); its `carries_version` is the version
+ *  the person approved, however many carries stand between, which its `reason` names too, and
+ *  its `ask_id` is null unless a request was open at the carry, which it answers (see
+ *  `ArtifactReview`). */
 export const artifactReviewEventPayloadFields = {
   artifact_id: z.string(),
   name: z.string(),
@@ -255,7 +258,8 @@ export const artifactReviewEventPayloadFields = {
   ask_id: z.string().nullable(),
   /** Who gave the review; absent from a Dispatch older than review kinds. */
   kind: ArtifactReviewKindSchema.optional(),
-  /** The version of the review that Dispatch carried to this one: set on a carry alone, null on
+  /** The version of the person's approval that Dispatch carried to this one, the version the
+   *  carry's reason names however many carries stand between: set on a carry alone, null on
    *  every other review, whatever its `reason` says. Absent from a Dispatch older than the
    *  field, whose payload holds no such key, which is how a reader tells that Dispatch from one
    *  that records the carry. */

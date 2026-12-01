@@ -31,16 +31,24 @@
 -- still refuses every row written or updated after it; no release validates it, since every row
 -- below it is null.
 --
--- The rule, which the trigger and the back-fill read: a review is a carry when it is itself an
--- approval, its reason is one of the sentences below, which the releases before this one write
--- when they carry an approval, naming a version N, and the same document holds another approval,
--- at version N, whose actor has the same kind and the same id (artifact_review_carried_approval).
--- Such a review carries that approval's own carries_version where that approval records one,
--- and N otherwise (artifact_review_carried_version), so that every stored carries_version is the
--- version the person approved: the earlier releases name in a carry's reason the version of the
--- review it carried, which can itself be a carry, and the later ones the version the person
--- approved. Every other review carries null. The sentences, each opening "Carried forward from the
--- approval of version N: " and ending with its full stop:
+-- The rule, which the trigger and the back-fill read (artifact_review_carried_version): a review
+-- is a carry when it is itself an approval, its reason is one of the sentences below, which the
+-- releases before this one write when they carry an approval, naming a version N below the
+-- review's own version (artifact_review_named_version), and the same document holds an approval
+-- at version N whose actor has the same kind and the same id. Every other review carries null.
+-- The approval a carry's reason names can itself be a carry: the earlier releases name the version
+-- of the review they carried, and a later release's carry of a chain they began can name a
+-- version that holds only carries too. So the rule walks the chain of reasons itself, through the
+-- same actor's approvals at each version a reason names. Where one of them is no carry by this
+-- rule, a person's own approval of that version, or one with no reason, the walk ends there.
+-- Where each of them is a carry, the walk goes on from the reason of the newest of them in
+-- docs.ReviewOrder, the review a carry of the earlier releases carried. The review carries the
+-- version of the approval the walk ends at, the version the person approved. The rule reads the
+-- reviews' reasons, versions, states and actors, never a stored carries_version, so its answer
+-- does not depend on which rows the back-fill or the trigger have filled: a carry the release
+-- before inserts while the back-fill runs gets from the trigger the answer the back-fill gives
+-- every row it reads, whatever the back-fill has not yet written or committed. The sentences,
+-- each opening "Carried forward from the approval of version N: " and ending with its full stop:
 --   - whole, the three the earlier releases write: "the answer to a decision block was the whole
 --     change since it", "this version's text is that version's, unchanged" and "this version's
 --     text is that version's, with the questions it showed resolved open again";
@@ -63,14 +71,16 @@
 --   - The kind and the id, compared exactly, read as every other statement here reads an actor
 --     (actor->>'kind', actor->>'id'): a carry copies the carried review's actor whole
 --     (writeCarriedReview passes review.Actor), so every real carry matches, and no looser match
---     is needed.
---   - Another approval: the review is not the approval it carries. The trigger runs before its
---     row is stored and cannot meet it, and the back-fill leaves the row itself out by its id, so
+--     is needed. Each step of the walk reads the review's own actor, so a chain is one actor's.
+--   - A version below the review's own: a carry takes an approval of an earlier version to a
+--     later one, and its reason names that approval's version or a version below it
+--     (docs.approvalOrigin answers the approval's own version or the version it carries), so a
+--     reason that names the review's own version or a later one is no carry. Each step of the walk
+--     therefore reaches a lower version, so the walk ends, and no step reaches the review itself:
+--     the trigger runs before its row is stored, the back-fill reads the row among the others, and
 --     both answer alike for every row.
---   - Where the same actor approved version N more than once, an approval that records no carry
---     answers first, so a person's own approval of N gives N.
 -- The functions read the reviews of the review's own document alone, by artifact_id, which the
--- indexes of 0014 and 0120 key first, and the approval they found, by its id.
+-- indexes of 0014 and 0120 key first.
 --
 -- Every statement here is one the census admits as catalog-only (cmd/dispatch/README.md,
 -- "Pre-deploy census": an alter table of add column with no default, set default and a not valid
@@ -85,36 +95,61 @@ alter table artifact_reviews alter column carries_version set default 0;
 alter table artifact_reviews add constraint artifact_reviews_carries_version_check
   check (carries_version is null or carries_version >= 1) not valid;
 
--- The literal dot that ends each sentence is written `[.]`, not with a backslash, so the pattern
--- reads the same whatever standard_conforming_strings a session that calls the function has.
-create function artifact_review_carried_approval(
-  review_id uuid, review_artifact_id uuid, review_state text, review_actor jsonb, review_reason text
-) returns uuid language sql stable as $$
-  select carried.id
-  from artifact_reviews carried
-  where review_state = 'approved'
-    and carried.artifact_id = review_artifact_id
-    and carried.version = (regexp_match(review_reason,
-      '^Carried forward from the approval of version ([1-9][0-9]{0,8}): (?:the answer to a decision block was the whole change since it|this version''s text is that version''s, unchanged|this version''s text is that version''s, with the questions it showed resolved open again|this version''s text is version [1-9][0-9]{0,8}''s, unchanged, which that approval was carried to|.+, were the whole change since it)[.]$'))[1]::integer
-    and carried.state = 'approved'
-    and carried.actor->>'kind' = review_actor->>'kind'
-    and carried.actor->>'id' = review_actor->>'id'
-    and carried.id <> review_id
-  order by carried.carries_version nulls first
-  limit 1
+-- artifact_review_named_version is the version N a reason names when it is, whole, one of the
+-- sentences above and N is below the review's own version, and null for every other reason. The
+-- literal dot that ends each sentence is written `[.]`, not with a backslash, so the pattern reads
+-- the same whatever standard_conforming_strings a session that calls the function has.
+create function artifact_review_named_version(review_version integer, review_reason text)
+returns integer language sql immutable as $$
+  select named.version
+  from (select (regexp_match(review_reason,
+    '^Carried forward from the approval of version ([1-9][0-9]{0,8}): (?:the answer to a decision block was the whole change since it|this version''s text is that version''s, unchanged|this version''s text is that version''s, with the questions it showed resolved open again|this version''s text is version [1-9][0-9]{0,8}''s, unchanged, which that approval was carried to|.+, were the whole change since it)[.]$'))[1]::integer) named (version)
+  where named.version < review_version
 $$;
 
+-- artifact_review_carried_version is the rule's answer for a review: `walk` is the review, then
+-- each approval the walk reaches. From each row it steps to the same actor's approvals at the
+-- version that row's reason names, taking first one that is no carry, one whose own reason names
+-- no version holding an approval of that actor, and else the newest in docs.ReviewOrder. A row
+-- that is no carry has nowhere to step, so the walk ends at it. The answer is the lowest version
+-- the walk reached, the last, and null where it reached none below the review's own.
 create function artifact_review_carried_version(
-  review_id uuid, review_artifact_id uuid, review_state text, review_actor jsonb, review_reason text
+  review_artifact_id uuid, review_version integer, review_state text, review_actor jsonb, review_reason text
 ) returns integer language sql stable as $$
-  select coalesce(carried.carries_version, carried.version)
-  from artifact_reviews carried
-  where carried.id = artifact_review_carried_approval(review_id, review_artifact_id, review_state, review_actor, review_reason)
+  with recursive walk (version, reason) as (
+    select review_version, review_reason
+    where review_state = 'approved'
+    union all
+    select step.version, step.reason
+    from walk
+    cross join lateral (
+      select approval.version, approval.reason
+      from artifact_reviews approval
+      where approval.artifact_id = review_artifact_id
+        and approval.version = artifact_review_named_version(walk.version, walk.reason)
+        and approval.state = 'approved'
+        and approval.actor->>'kind' = review_actor->>'kind'
+        and approval.actor->>'id' = review_actor->>'id'
+      order by
+        exists (
+          select 1
+          from artifact_reviews carried
+          where carried.artifact_id = review_artifact_id
+            and carried.version = artifact_review_named_version(approval.version, approval.reason)
+            and carried.state = 'approved'
+            and carried.actor->>'kind' = review_actor->>'kind'
+            and carried.actor->>'id' = review_actor->>'id'
+        ),
+        approval.event_seq desc nulls last, approval.created_at desc, approval.id desc
+      limit 1
+    ) step
+  )
+  select nullif(min(walk.version), review_version) from walk
 $$;
 
 create function artifact_reviews_carries_version() returns trigger language plpgsql as $$
 begin
-  new.carries_version := artifact_review_carried_version(new.id, new.artifact_id, new.state, new.actor, new.reason);
+  new.carries_version := artifact_review_carried_version(new.artifact_id, new.version, new.state, new.actor, new.reason);
   return new;
 end $$;
 

@@ -11,8 +11,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "List a document's reviews, newest first in the order their events committed: each {id, " +
 			"artifact_id, version, state, kind (person or plan_review), carries_version, actor, reason, ask_id, created_at, " +
 			"content_sha256, content_sha256_source}" +
-			"; carries_version is the version of the review Dispatch carried to this one, null on every review that is " +
-			"no carry, whatever its reason says" +
+			"; carries_version is the version of the person's approval that Dispatch carried to this one (the version " +
+			"the person approved, however many carries stand between), null on every review that is no carry, " +
+			"whatever its reason says" +
 			"; a file or an image has none. limit 1 to 200 (default 50) and offset" +
 			". 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.listArtifactReviewsV2,

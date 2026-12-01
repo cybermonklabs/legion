@@ -1760,8 +1760,12 @@ type ArtifactReview struct {
 	// review's approval of a plan version. A review Dispatch carried forward to a later version
 	// keeps the kind of the review it carried.
 	Kind string `json:"kind"`
-	// CarriesVersion is the version of the review Dispatch carried to this one, set by its carry
-	// alone (docs.writeCarriedReview), and nil on every other review, whatever its Reason says.
+	// CarriesVersion is the version of the person's approval that Dispatch carried to this one:
+	// the version the person approved, however many carries stand between, so a carry of a
+	// carried approval records the version first approved. Its carry alone sets it
+	// (docs.writeCarriedReview), and that carry's reason names the same version
+	// (docs.approvalOrigin); a carry stored before the column can name a later version of its
+	// chain. It is nil on every other review, whatever its Reason says.
 	// The key is on every review, null included, so a reader tells a Dispatch that records the
 	// carry from one released before it.
 	CarriesVersion      *int      `json:"carries_version"`

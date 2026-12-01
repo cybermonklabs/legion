@@ -83,10 +83,11 @@
 # again every 3 s while it answers 503 and stops once a 503 outlasts the check's 120 s bound (41
 # sends and 40 waits of 3 s on a fake clock, none after the deadline), naming it as a listener still
 # starting or one that cannot read its issuer, makes a send that did not run again 3 s later and
-# goes on, stops once such sends outlast the bound, checks nothing at a listener that names no
-# Dispatch principal, stops before any manifest when the mint fails or answers a token of another
-# shape, refuses before the lock a loadgen that answers no oidc-mint -sub, and db-size and redeploy
-# refuse a run whose state.json holds no oidc_key before they change anything; (e) every manifest
+# goes on, stops once such sends outlast the bound, stops at a listener that names no Dispatch
+# principal, naming the setting and sending nothing, stops before any manifest when the mint fails
+# or answers a token of another shape, refuses before the lock a loadgen that answers no
+# oidc-mint -sub, and db-size and redeploy refuse a run whose state.json holds no oidc_key before
+# they change anything; (e) every manifest
 # renders with no placeholder left and every
 # image by digest, and a value of the wrong shape is refused (an issuer outside the namespace or
 # of another namespace among them, a token, redacted, and a session that is no label value); with
@@ -2732,16 +2733,18 @@ for answer in $'{"error":"role is taken from Dispatch\'s own principal alone, an
 done
 pass "up stops when the listener answers Dispatch's role-marked send 403 or 401, after one send, naming the answer"
 
-# A listener rendered without ENVOY_DISPATCH_PRINCIPAL takes no role mark at all: nothing to check.
+# A listener rendered without ENVOY_DISPATCH_PRINCIPAL takes a send's source dispatch from no one,
+# so it refuses every send Dispatch makes: up stops, naming the setting and why, and sends nothing.
 reset_fake
 FAKE_LISTENER_NO_PRINCIPAL=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-((RC == 0)) || fail "up whose listener names no ENVOY_DISPATCH_PRINCIPAL exited $RC"
-grep -qF "the listener names no ENVOY_DISPATCH_PRINCIPAL, so it takes no send's role mark from anyone: Dispatch's identity is not checked" "$tmp/out" ||
-  fail "up did not say it checks no identity of a listener that names no principal"
-[ ! -e "$fake/identity-probes" ] || fail "up checked Dispatch's identity at a listener that names no principal"
+((RC == 1)) || fail "up whose listener names no ENVOY_DISPATCH_PRINCIPAL exited $RC, not 1"
+grep -qF "the listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $ns get deployment listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and Dispatch sends no direct message through its send route (a message to a session no store of the listener knows still goes, as Dispatch publishes it itself)" "$tmp/out" ||
+  fail "up's refusal of a listener that names no principal does not name the setting and why"
+! grep -q 'the copy is up' "$tmp/out" || fail "up said the copy is up at a listener that names no principal"
+[ ! -e "$fake/identity-probes" ] || fail "up sent Dispatch's role-marked send to a listener that names no principal"
 run_cluster down --namespace "$ns"
-((RC == 0)) || fail "down after the up without a principal exited $RC"
-pass "up checks no identity at a listener that names no Dispatch principal, and says so"
+((RC == 0)) || fail "down after the up refused for no principal exited $RC"
+pass "up stops at a listener that names no Dispatch principal, naming the setting and why, and sends nothing"
 
 # A listener still starting answers 503 (its readiness passes on /healthz's "starting"): up sends
 # again 3 s later and goes on once it is taken.

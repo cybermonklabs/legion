@@ -38,6 +38,7 @@ import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -47,10 +48,6 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
-
-/** The pane waits this long after the last change of the selected question before it opens
- *  another document (`DOCUMENT_SETTLE_MS` in `PaneDocument.tsx`). */
-const SETTLE_MS = 200;
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
@@ -1077,7 +1074,10 @@ test.each([
       seed: (client) => {
         seedDocument(
           client,
-          document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+          document({
+            approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+            versions: [version(4)],
+          }),
           { 4: latest }
         );
         client.setQueryData(["asks", "CORE-1"], [answered]);
@@ -1150,7 +1150,10 @@ test("an approval of a plan document's version starts neither the owner's asks r
     seed: (client) => {
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       );
       // Neither read is answered from the cache, so one that starts reaches the network, where
@@ -1930,7 +1933,7 @@ test("a selection changed twice inside the settle opens the second document alon
     await waitFor(() => expect(opened).toEqual(["artifact-2"]));
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     // Long past the settle, the first selection has still opened nothing.
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     expect(opened).toEqual(["artifact-2"]);
   } finally {
     realClock();
@@ -2185,7 +2188,7 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
     expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/spec?comment=comment-1");
     // Nothing opened the document: an anchor nothing can be placed at opens no room.
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     expect(runtime.connections).toHaveLength(0);
   } finally {
     realClock();
