@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // sessionStreamState is what SessionConsumers reads of the stream: its identity, the first sequence
@@ -84,7 +85,8 @@ func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 }
 
 // readStreamStates sends the stream reads streamState calls wait for, one at a time, each within
-// sessionStreamReadWait, until none waits.
+// sessionStreamReadWait on the connection's own clock (WithClock), shown to the calls under it as
+// the client's other own bounds are, until none waits.
 func (s *SessionConsumers) readStreamStates() {
 	for {
 		s.streamMu.Lock()
@@ -96,7 +98,7 @@ func (s *SessionConsumers) readStreamStates() {
 			return
 		}
 		s.streamMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), sessionStreamReadWait)
+		ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), sessionStreamReadWait)
 		read.state, read.err = s.client.readStreamState(ctx)
 		cancel()
 		close(read.done)
