@@ -246,16 +246,36 @@ func TestHarnessReadsAndWritesScoreSetsFiles(t *testing.T) {
 		t.Errorf("a run with results on a query no request answered was written: %v", err)
 	}
 	for name, lines := range map[string]string{
-		"a header with no mode":     `{"saved_run": {"label": "x", "set_version": 1}}`,
-		"a header with no version":  `{"saved_run": {"label": "x", "mode": "full"}}`,
-		"a query id that repeats":   `{"saved_run": {"mode": "full", "set_version": 1}}` + "\n" + `{"id": "Q", "requests": [{"status": 200}], "results": []}` + "\n" + `{"id": "Q", "requests": [{"status": 200}], "results": []}`,
-		"a request with no status":  `{"saved_run": {"mode": "full", "set_version": 1}}` + "\n" + `{"id": "Q", "requests": [{"at": "now"}], "results": []}`,
+		"a header with no mode":    `{"saved_run": {"label": "x", "set_version": 1}}`,
+		"a header with no version": `{"saved_run": {"label": "x", "mode": "full"}}`,
+		"a query id that repeats":  `{"saved_run": {"mode": "full", "set_version": 1}}` + "\n" + `{"id": "Q", "requests": [{"status": 200}], "results": []}` + "\n" + `{"id": "Q", "requests": [{"status": 200}], "results": []}`,
+		"a request with no status": `{"saved_run": {"mode": "full", "set_version": 1}}` + "\n" + `{"id": "Q", "requests": [{"at": "now"}], "results": []}`,
+		"a query with no results":  `{"saved_run": {"mode": "full", "set_version": 1}}` + "\n" + `{"id": "Q", "requests": [{"status": 200}]}`,
+		"a query whose results are null": `{"saved_run": {"mode": "full", "set_version": 1}}` + "\n" +
+			`{"id": "Q", "requests": [{"status": 200}], "results": null}`,
 		"results out of rank order": `{"saved_run": {"mode": "full", "set_version": 1}}` + "\n" + `{"id": "Q", "requests": [{"status": 200}], "results": [{"id": "A-1", "kind": "issue", "rank": 2}]}`,
 	} {
 		refused := filepath.Join(t.TempDir(), "refused.jsonl.gz")
 		writeGzip(t, refused, lines+"\n")
 		if _, err := ReadSavedRun(refused); err == nil {
 			t.Errorf("%s: the reader read the run", name)
+		}
+	}
+	// The set reader refuses what score_set.py's own set reader refuses, and reads no line past
+	// the one value a line holds.
+	query := `{"id": "Q1", "text": "a query", "part": "a", "class": "short", "held_out": false, "filters": {}, "pool": {}}`
+	for name, lines := range map[string]string{
+		"a line with a stray bracket past its value": `{"set": {"version": 1, "queries": 1}}` + "\n" + query + `]`,
+		"a first line with a stray bracket":          `{"set": {"version": 1, "queries": 1}}}` + "\n" + query,
+		"a query that leaves out a member":           `{"set": {"version": 1, "queries": 1}}` + "\n" + `{"id": "Q1", "text": "a query", "part": "a", "class": "short", "held_out": false, "filters": {}}`,
+		"a count of queries that is not the set's":   `{"set": {"version": 1, "queries": 2}}` + "\n" + query,
+	} {
+		refused := filepath.Join(t.TempDir(), "refused.jsonl")
+		if err := os.WriteFile(refused, []byte(lines+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadSet(refused); err == nil {
+			t.Errorf("%s: the reader read the set", name)
 		}
 	}
 }

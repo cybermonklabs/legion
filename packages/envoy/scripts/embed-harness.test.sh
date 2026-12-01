@@ -138,6 +138,14 @@ run_harness dump-set --set "$set_file" --set-issue "$set_issue" --out "$work/dum
   no_text "$work/err" || fail
 pass
 
+case_name='dump-set over a file that anyone can read leaves the set for its owner alone'
+printf 'the dump of an earlier run\n' > "$work/dump.jsonl"
+chmod 644 "$work/dump.jsonl"
+run_harness dump-set --set "$set_file" --set-issue "$set_issue" --out "$work/dump.jsonl"
+[[ $status == 0 ]] && cmp -s "$work/dump.jsonl" "$fixtures/set-dump.jsonl" &&
+  [[ $(stat -c %a "$work/dump.jsonl") == 600 ]] || fail
+pass
+
 case_name='compare runs TestEmbeddingHarness alone, in packages/envoy, with each option as the variable the test reads, and prints each saved run whole'
 printf 'a stand-in for the federated token the Job projects\n' > "$work/federated"
 HARNESS_TEST_RUNS='embed-v4.text-1 embed-v5.text-2-issue-2000' run_harness compare --set "$set_file" --set-issue "$set_issue" \
@@ -219,8 +227,11 @@ run_harness unpack --log "$work/raw.log" --out "$work/from-log"
 [[ $status == 0 && ! -s $work/calls ]] && unpacked "$work/from-log" embed-v4.text-1 embed-v5.text-2-issue-2000 || fail
 pass
 
-case_name='unpack refuses an output that was cut, a run whose lines changed, an output or a log with no saved run and a log with no end, and writes no run of any'
+case_name='unpack refuses an output that was cut inside a run or after a whole one, a run whose lines changed, an output or a log with no saved run and a log with no end, and writes no run of any'
 head -n -2 "$work/printed" > "$work/cut"
+# Cut after the first run's end line: every frame it holds is whole, and the count line
+# print_runs ends with is what says how many there were.
+head -n "$(grep -n -m 1 'embed-harness: saved run .* ends: ' "$work/printed" | cut -d: -f1)" "$work/printed" > "$work/cut-whole"
 sed 's/"rank": 1,/"rank": 2,/' "$work/printed" > "$work/changed"
 cmp -s "$work/printed" "$work/changed" && fail
 printf 'ok\n' > "$work/empty"
@@ -232,6 +243,7 @@ while IFS='|' read -r source file message; do
 done <<'REFUSALS'
 output|cut|saved run embed-v5.text-2-issue-2000 has no end: the output was cut
 output|changed|is not whole
+output|cut-whole|the output holds 1 saved runs and no count of them
 output|empty|the output holds no saved run
 output|missing|cannot read the script's output
 log|other.log|the log frames no output of embed-harness.sh

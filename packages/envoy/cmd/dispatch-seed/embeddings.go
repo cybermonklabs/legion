@@ -65,22 +65,15 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The step next set gives a vector to the same rows, and reads them from here rather than
+	// running embeddedRows, the run's heaviest read, a second time.
+	r.embedded.kinds, r.embedded.ids = kinds, ids
 	random := rand.New(rand.NewPCG(randomSeed+2, randomSeed^0xd1b54a32d192ed03))
 	literal := make([]string, 0, embeddingBatch)
 	at := baseTime.Add(seedSpan)
 	if err := r.inBatches(ctx, "embeddings", len(ids), embeddingBatch,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			literal = literal[:0]
-			for index := from; index < to; index++ {
-				centre := centres[index%embeddingCentres]
-				// The first row of each cluster is the centre itself, so the command can name a
-				// row whose vector is exactly the query a measurement binds.
-				if index < embeddingCentres {
-					literal = append(literal, vectorLiteral(centre))
-					continue
-				}
-				literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
-			}
+			literal = vectorBatch(literal, centres, random, from, to)
 			_, err := tx.Exec(ctx, `
 				update embeddings e
 				   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
@@ -214,6 +207,24 @@ func newEmbeddingCentres(dimension int) [][]float64 {
 		centres[index] = unitVector(random, dimension)
 	}
 	return centres
+}
+
+// vectorBatch is the literals of the rows from up to to of a draw around centres, appended to
+// literal emptied: the first row of each cluster is the centre itself, so the command can name a
+// row whose vector is exactly the query a measurement binds, and every later row is drawn around
+// its cluster's centre out of random. The embeddings store's vectors and the next set's are each
+// drawn this way, out of a random stream of their own, and one slice serves a whole run.
+func vectorBatch(literal []string, centres [][]float64, random *rand.Rand, from, to int) []string {
+	literal = literal[:0]
+	for index := from; index < to; index++ {
+		centre := centres[index%embeddingCentres]
+		if index < embeddingCentres {
+			literal = append(literal, vectorLiteral(centre))
+			continue
+		}
+		literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
+	}
+	return literal
 }
 
 // unitVector is a vector of dimension normal components, normalised.

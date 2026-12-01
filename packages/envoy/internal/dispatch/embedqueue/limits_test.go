@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
@@ -829,6 +831,16 @@ func TestAzureSendsOneCallForEachChunkForBudgetGroup(t *testing.T) {
 	defer server.Close()
 	client := callErrors{Embedder: azureClientFor(t, server), t: t}
 
+	// The rows the queue will carry, read from the database before it runs: the comparison below
+	// holds the calls to the rows that were seeded, not to the texts the calls themselves carried.
+	// The order the queue claims them in is the order its UPDATE returns them, which the planner
+	// chooses and this statement's `order by` does not fix, so the rows are compared as a set and
+	// the groups are cut over the order the calls came in.
+	seeded := pendingInQueueOrder(t, database)
+	if len(seeded) != 25 {
+		t.Fatalf("the queue holds %d pending rows, want the 25 that were seeded", len(seeded))
+	}
+
 	queueClock := newQueueClock(t, database)
 	succeeded, failed, blocked, throttled, err := processBatchOnQueueClock(t, queueClock, nil, Deps{Store: database, Embedder: client, Clock: queueClock}.Paced())
 	if err != nil || succeeded != 25 || failed != 0 || blocked || throttled {
@@ -836,14 +848,25 @@ func TestAzureSendsOneCallForEachChunkForBudgetGroup(t *testing.T) {
 	}
 	calls, answers := fake.takeAnswered()
 	var batch []pendingRow
+	var carried []string
 	for _, call := range calls {
 		for _, text := range call {
 			batch = append(batch, pendingRow{kind: "issue", id: fmt.Sprint(len(batch)), text: text})
+			carried = append(carried, text)
 		}
 	}
+	want := make([]string, len(seeded))
+	for index, row := range seeded {
+		want[index] = row.text
+	}
+	slices.Sort(carried)
+	slices.Sort(want)
+	if !slices.Equal(carried, want) {
+		t.Fatalf("the calls carried %d texts, and the queue held %d seeded rows; want each seeded row's text once", len(carried), len(want))
+	}
 	groups := chunkForBudget(batch, client.Limits())
-	if len(batch) != 25 || len(groups) != 3 {
-		t.Fatalf("the calls carried %d texts, which chunkForBudget cuts into %d groups; want 25 texts in three groups", len(batch), len(groups))
+	if len(groups) != 3 {
+		t.Fatalf("chunkForBudget cuts the 25 carried rows into %d groups; want three", len(groups))
 	}
 	if len(calls) != len(groups) {
 		t.Fatalf("Azure saw %d calls of %v texts for chunkForBudget's %d groups; want one call for each group; Azure answered %v", len(calls), callSizes(calls), len(groups), answers)
@@ -860,6 +883,28 @@ func TestAzureSendsOneCallForEachChunkForBudgetGroup(t *testing.T) {
 	if got := pendingCount(t, database); got != 0 {
 		t.Errorf("pending after the batch = %d, want 0", got)
 	}
+}
+
+// pendingInQueueOrder is every row of embeddings that is pending now, in the order scanPending
+// claims them (next_attempt_at, kind, id), as the rows a batch would carry. A test that reads it
+// before ProcessBatch holds the calls to the rows that were seeded.
+func pendingInQueueOrder(t *testing.T, database *store.Store) []pendingRow {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select kind, id, text_snapshot from embeddings
+		 where embedded_hash is distinct from content_hash and next_attempt_at <= now() and not dead
+		 order by next_attempt_at, kind, id`)
+	if err != nil {
+		t.Fatalf("read the pending rows: %v", err)
+	}
+	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingRow, error) {
+		var read pendingRow
+		return read, row.Scan(&read.kind, &read.id, &read.text)
+	})
+	if err != nil {
+		t.Fatalf("read the pending rows: %v", err)
+	}
+	return pending
 }
 
 // timeoutEmbedder answers like a place whose request timeout a call over its byte budget passes:

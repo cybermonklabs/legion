@@ -167,6 +167,9 @@ source, path, fixtures = sys.argv[2:5]
 NAME = r"([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)\.json"
 BEGIN = re.compile(r"embed-capture: fixture " + NAME + " begins")
 END = re.compile(r"embed-capture: fixture " + NAME + r" ends: ([0-9]+) lines, sha256 ([0-9a-f]{64})")
+# The line print_fixtures ends with, which says how many fixtures it printed: an output cut
+# after a whole fixture holds every frame it holds, and this count is what says it holds them all.
+COUNT = re.compile(r"embed-capture: ([0-9]+) fixtures in .+")
 
 
 def refuse(message):
@@ -193,12 +196,16 @@ else:
 # place, so a refused output leaves every fixture as it was.
 found = {}
 for text in texts:
-    name, lines = None, []
+    name, lines, held, counted = None, [], 0, None
     for line in text.split("\n"):
         if name is None:
             begun = BEGIN.fullmatch(line)
             if begun:
                 name, lines = (begun[1], begun[2]), []
+                continue
+            tallied = COUNT.fullmatch(line)
+            if tallied:
+                counted = int(tallied[1])
             continue
         ended = END.fullmatch(line)
         if not ended:
@@ -219,9 +226,13 @@ for text in texts:
         if not isinstance(fixture, dict) or (fixture.get("candidate"), fixture.get("shape")) != name:
             refuse(f"fixture {shown} names another candidate or shape")
         found[name] = body
-        name = None
+        name, held = None, held + 1
     if name is not None:
         refuse(f"fixture {'/'.join(name)} has no end: the output was cut")
+    if held and counted is None:
+        refuse(f"the output holds {held} fixtures and no count of them: it was cut")
+    if counted is not None and counted != held:
+        refuse(f"the output holds {held} fixtures, and it says it printed {counted}: it was cut")
 if not found:
     refuse("the output holds no fixture")
 root = Path(fixtures)

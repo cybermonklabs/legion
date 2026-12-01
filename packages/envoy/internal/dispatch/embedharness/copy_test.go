@@ -139,6 +139,15 @@ func meaningOnlyStatement(t testing.TB, set vectorsets.Set, scoped bool) string 
 	return arms + meaningOnlyTail
 }
 
+// meaningOnlyStatements is set's meaning-only rendering in both its forms, by whether the query
+// is narrowed to a project (meaningOnlyStatement): a loop over queries renders them once here
+// and reads each query's, rather than reading the golden and rebuilding the statement for every
+// query.
+func meaningOnlyStatements(t testing.TB, set vectorsets.Set) map[bool]string {
+	t.Helper()
+	return map[bool]string{false: meaningOnlyStatement(t, set, false), true: meaningOnlyStatement(t, set, true)}
+}
+
 // meaningScan is the two settings of the index walk a meaning statement of search runs under
 // (api's searchMeaningScan), which decide the rows an arm's index hands it: a meaning-only list
 // read under other settings is another list.

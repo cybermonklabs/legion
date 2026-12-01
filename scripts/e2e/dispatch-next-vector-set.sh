@@ -195,10 +195,6 @@ json_value() {
 # has_member JSON PATH succeeds when JSON holds the member PATH.
 has_member() { printf '%s' "$1" | json_value "$2" >/dev/null; }
 
-# value_of JSON PATH prints the member PATH of JSON, nothing where it holds none; a poll reads
-# with it.
-value_of() { printf '%s' "$1" | json_value "$2" || true; }
-
 # member JSON PATH prints the member PATH of JSON, and fails the check naming it where JSON holds
 # none. A poll never calls it: a poll's output is discarded, and so would the failure's be.
 member() {
@@ -486,23 +482,28 @@ write_on id "/api/v1/artifacts/$handbook/comments" "{\"body\":\"The orrery key i
 write_on id "/api/v1/artifacts/$handbook/asks" "{\"question\":\"Who winds the orrery when its keeper is away?\",$actor}" >/dev/null ||
   fail "the base build refused the ask on the project document"
 note "issues $bench_key and $mount_key, the comment $target_comment, a document, an ask and a message on $bench_key, and a project document with a comment and an ask"
-# every_kind_embedded URL succeeds once the build at URL counts items of every kind of its current
-# set, which this seed writes every one of, and none lacking a vector, keeping its reading for the
-# timeout hook. An item's windows are written by the block index's leased pass, not by the write,
-# so the issues are counted, and embedded, before any window is.
-coverage_reading=''
+# every_kind_embedded URL succeeds once the build at URL counts items of each of the five kinds
+# this seed writes, with none lacking a vector and none failed, keeping the answer it read for
+# the timeout hook. An item's windows are written by the block index's leased pass, not by the
+# write, so the issues are counted, and embedded, before any window is. The answer is summarised
+# where it is logged and not on every poll, which would start a bun for each one.
+coverage_answer=''
 every_kind_embedded() {
   get "$1/api/v1/search/coverage"
   [ "$answer_status" = 200 ] || return 1
-  coverage_reading=$(coverage_summary "$answer_body") || return 1
+  coverage_answer=$answer_body
   # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
-  printf '%s' "$answer_body" | bun -e 'let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const a = JSON.parse(data); const kinds = Object.values(a.kinds ?? {}); process.exit(kinds.length > 0 && kinds.every((counts) => counts.items > 0) && a.total.lacking === 0 ? 0 : 1); });'
+  printf '%s' "$answer_body" | bun -e 'let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const a = JSON.parse(data); const seeded = ["issue", "document_block", "comment_block", "message_block", "ask_part"]; process.exit(seeded.every((kind) => (a.kinds ?? {})[kind]?.items > 0) && a.total.lacking === 0 && a.total.failed === 0 ? 0 : 1); });'
 }
-report_coverage() { note "the last coverage reading: ${coverage_reading:-none taken}"; }
+report_coverage() {
+  local reading='none taken'
+  [ -z "$coverage_answer" ] || reading=$(coverage_summary "$coverage_answer")
+  note "the last coverage reading: $reading"
+}
 timeout_hook=report_coverage
 until_true 240 "the base build to write and embed every seeded item's windows" every_kind_embedded "$base_url"
 timeout_hook=''
-note "base build coverage: $coverage_reading"
+note "base build coverage: $(coverage_summary "$coverage_answer")"
 # The current set's text for the target comment's one window, which a search sends as its query.
 target_window=$(sql "select id from embeddings where kind = 'comment_block' and text_snapshot like '%zephyrine%'") ||
   fail "could not read the target comment's window"
@@ -651,12 +652,16 @@ begin base-pass
 # roll, at the head of a period, so its boot pass runs before this build's tick of that period,
 # and its tick stays first in every period after.
 counts_before=$(new_store_counts) || fail "could not count the new store's rows"
-passes_before=$(grep -c 'msg="dispatch embedqueue: coverage pass' "$evidence/logs/base.log" || true)
+# The message a pass that ran to its end logs, with the quote that closes it: the pass also logs
+# `coverage pass failed; it runs again later` and `coverage pass report failed`, and a run that
+# counted either as a pass would read the rows while the pass that is awaited had not run.
+coverage_pass='msg="dispatch embedqueue: coverage pass"'
+passes_before=$(grep -cF "$coverage_pass" "$evidence/logs/base.log" || true)
 wait_for_phase 0 1
 stop_pid "$base_pid"
 start_server base "$work/bin/dispatch-base" "$base_port" "${current_env[@]}"
 await_start base "$base_pid" 120 "the base build to answer /healthz again" curl -fsS --max-time 2 "$base_url/healthz"
-base_passed() { (($(grep -c 'msg="dispatch embedqueue: coverage pass' "$evidence/logs/base.log" || true) > passes_before)); }
+base_passed() { (($(grep -cF "$coverage_pass" "$evidence/logs/base.log" || true) > passes_before)); }
 until_true 60 "the restarted base build's coverage pass" base_passed
 counts_after=$(new_store_counts) || fail "could not count the new store's rows"
 [ -z "$(block_index_ticks "$evidence/logs/head.log" ran)" ] ||
@@ -668,7 +673,7 @@ for i in 0 1 2 3; do
   ((after[i] >= before[i])) ||
     fail "the base build's coverage pass took rows from ${tables[i]}: ${before[i]} before it, ${after[i]} after"
 done
-base_pass_line=$(grep 'msg="dispatch embedqueue: coverage pass' "$evidence/logs/base.log" | sed -n '$p')
+base_pass_line=$(grep -F "$coverage_pass" "$evidence/logs/base.log" | sed -n '$p')
 note "the base build's coverage pass: ${base_pass_line#*msg=}"
 note "the new store's rows (embedding_sets, embedding_set_rows, embedding_windows_owed, embedding_set_counts): $counts_before before it, $counts_after after"
 pass
@@ -792,19 +797,22 @@ note "no passage embedded again, and the old set still stands"
 pass
 
 begin old-set-dropped
-# old_sets_dropped succeeds once the old set and the probe's are dropped and their rows are gone,
-# keeping the reading for the timeout hook.
-drop_reading=''
+# old_sets_dropped succeeds once the old set and the probe's are dropped and their rows are gone.
+# The poll runs that one query; the reading the note and the timeout hook print is read once,
+# where it is printed, since a poll of up to 900 s would otherwise open a connection for it
+# twice a second.
 old_sets_dropped() {
-  drop_reading=$(sql "select (select count(*) from embeddings) || ' rows in embeddings, the old set dropped ' || (select coalesce(dropped_at::text, 'no') from embedding_sets where id = $current_set) || ', ' || (select count(*) from embedding_set_rows where set_id = $probe_set) || ' rows of the probe set, dropped ' || (select coalesce(dropped_at::text, 'no') from embedding_sets where id = $probe_set)") ||
-    return 1
   [ "$(sql "select (select dropped_at is not null from embedding_sets where id = $current_set) and (select dropped_at is not null from embedding_sets where id = $probe_set) and not exists (select 1 from embeddings) and not exists (select 1 from embedding_set_rows where set_id = $probe_set)")" = t ]
 }
-report_drop() { note "the last reading: ${drop_reading:-none taken}"; }
+drop_reading() {
+  sql "select (select count(*) from embeddings) || ' rows in embeddings, the old set dropped ' || (select coalesce(dropped_at::text, 'no') from embedding_sets where id = $current_set) || ', ' || (select count(*) from embedding_set_rows where set_id = $probe_set) || ' rows of the probe set, dropped ' || (select coalesce(dropped_at::text, 'no') from embedding_sets where id = $probe_set)" ||
+    printf 'none taken\n'
+}
+report_drop() { note "the last reading: $(drop_reading)"; }
 timeout_hook=report_drop
 until_true 900 "the closing build's coverage recheck to drop the old set and the probe's" old_sets_dropped
 timeout_hook=''
-note "dropped: $drop_reading"
+note "dropped: $(drop_reading)"
 history=$(sql "select count(*) from embedding_sets where id in ($current_set, $probe_set)") || fail "could not read the catalog"
 [ "$history" = 2 ] || fail "the catalog keeps $history of the two dropped sets' rows, want both as history"
 expect_search "$head_url" "$next_text" "$next_deployment" meaning "a search after the drop"

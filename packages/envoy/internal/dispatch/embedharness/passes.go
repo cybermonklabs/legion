@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
@@ -61,14 +62,7 @@ func (p *Pace) wait(ctx context.Context, tokens int) error {
 	}
 	p.next = start.Add(time.Duration(tokens) * p.perToken)
 	p.mu.Unlock()
-	timer := time.NewTimer(start.Sub(now))
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return clock.Real().Sleep(ctx, start.Sub(now))
 }
 
 // batches cuts texts into the calls a client of limits takes them in: runs of neighbouring texts,
@@ -151,12 +145,8 @@ func embedBatch(ctx context.Context, client Client, texts []string, inputType em
 		if ctx.Err() != nil || attempt == embedAttempts || !(embed.IsThrottled(err) || embed.IsOutage(err)) {
 			return nil, fmt.Errorf("embed through %s: %w", client.Identity(), err)
 		}
-		wait := time.NewTimer(retry.Delay(attempt))
-		select {
-		case <-wait.C:
-		case <-ctx.Done():
-			wait.Stop()
-			return nil, ctx.Err()
+		if err := clock.Real().Sleep(ctx, retry.Delay(attempt)); err != nil {
+			return nil, err
 		}
 	}
 }

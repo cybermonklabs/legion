@@ -1,7 +1,6 @@
 package embedharness
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,17 +14,14 @@ import (
 
 // Client is what the harness asks of a candidate's client: one vector a text, embedded as a
 // passage or as a query in the model's documented form for each, the identity of the model and
-// its place, and the batch limits and token budget the harness paces its calls by. It is the
-// methods of embed.Embedder, so a client of internal/dispatch/embed is one as it stands, and a
+// its place, and the batch limits and token budget the harness paces its calls by. It is
+// embed.Embedder itself, so a client of internal/dispatch/embed is one as it stands, and a
 // measurement client of this package, written for a candidate no setting of Dispatch names, is
-// one by declaring those three methods.
+// one by declaring that interface's three methods. It is named here because the harness asks for
+// a candidate's client and not for the server's embedder.
 type Client interface {
-	Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error)
-	Identity() string
-	Limits() embed.Limits
+	embed.Embedder
 }
-
-var _ Client = embed.Embedder(nil)
 
 // Steps is which text steps of the change a candidate is measured at.
 type Steps string

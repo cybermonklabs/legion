@@ -29,12 +29,7 @@ const controlTop = 10
 
 // topItems is the items of the first controlTop of results.
 func topItems(results []RunResult) []Item {
-	results = results[:min(len(results), controlTop)]
-	items := make([]Item, len(results))
-	for index, result := range results {
-		items[index] = result.Item()
-	}
-	return items
+	return items(results[:min(len(results), controlTop)])
 }
 
 // fusedThroughTheArms is, for each of queries, the answer the harness's fusion gives the
@@ -45,13 +40,14 @@ func topItems(results []RunResult) []Item {
 func fusedThroughTheArms(t testing.TB, ctx context.Context, database *store.Store, set vectorsets.Set, identity string, floor float64, queries []Query, vectors [][]float32, keywords SavedRun) [][]FusedRow {
 	t.Helper()
 	fused := make([][]FusedRow, len(queries))
+	statements := meaningOnlyStatements(t, set)
 	for index, query := range queries {
 		line, _ := keywords.Line(query.ID)
 		answer, err := keywordAnswerOf(ctx, database, query, line)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := meaningOnlyRows(ctx, database, meaningOnlyStatement(t, set, query.Project != ""), vectors[index], floor, identity, query.Project)
+		rows, err := meaningOnlyRows(ctx, database, statements[query.Project != ""], vectors[index], floor, identity, query.Project)
 		if err != nil {
 			t.Fatalf("query %s: %v", query.ID, err)
 		}
@@ -322,8 +318,9 @@ func TestHarnessSampleControl(t *testing.T) {
 		t.Fatalf("embed the queries for the head's vectors: %v", err)
 	}
 	head := make([][]Row, len(queries))
+	statements := meaningOnlyStatements(t, set)
 	for index, query := range queries {
-		if head[index], err = meaningOnlyRows(ctx, rig.database, meaningOnlyStatement(t, set, query.Project != ""), vectors[index], floor.Value(), set.Identity, query.Project); err != nil {
+		if head[index], err = meaningOnlyRows(ctx, rig.database, statements[query.Project != ""], vectors[index], floor.Value(), set.Identity, query.Project); err != nil {
 			t.Fatalf("query %s: the head's meaning list: %v", query.ID, err)
 		}
 	}

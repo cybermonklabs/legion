@@ -472,6 +472,7 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 			}
 			arms := fusedThroughTheArms(t, ctx, w.rig.database, read, identity, floor.Value(), queries, vectors, keywords)
 			head := make([][]Row, len(queries))
+			statements := meaningOnlyStatements(t, read)
 			for index, query := range queries {
 				want := items(fullAnswers[index].results())
 				line, _ := fusedRun.Line(query.ID)
@@ -489,7 +490,7 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 				if answer.Broadened != keywordAnswers[index].Query.Broadened {
 					t.Errorf("query %s: the harness reads its keyword-only answer as broadened=%t, and the head answered it broadened=%t", query.ID, answer.Broadened, keywordAnswers[index].Query.Broadened)
 				}
-				if head[index], err = meaningOnlyRows(ctx, w.rig.database, meaningOnlyStatement(t, read, query.Project != ""), vectors[index], floor.Value(), identity, query.Project); err != nil {
+				if head[index], err = meaningOnlyRows(ctx, w.rig.database, statements[query.Project != ""], vectors[index], floor.Value(), identity, query.Project); err != nil {
 					t.Fatalf("query %s: %v", query.ID, err)
 				}
 			}

@@ -77,14 +77,16 @@ printed() {
       grep -Fxq "embed-capture: fixture $name.json ends: 1 lines, sha256 $(fixture "${name%/*}" "${name#*/}" | sha256sum | cut -d' ' -f1)" "$file" || return 1
   done
 }
-# unpacked DIR NAME...: DIR holds each fixture NAME, its line byte for byte, and nothing else.
+# unpacked DIR NAME...: DIR holds each fixture NAME, its bytes as the fixture producer writes
+# them, and nothing else. The bytes are compared with cmp, since a command substitution would
+# strip the trailing newline of both sides and a writer that dropped it would pass.
 unpacked() {
   local directory=$1 name want=''
   shift
   (($# == 0)) || want=$(printf '%s.json\n' "$@" | LC_ALL=C sort)
   [[ $(cd -- "$directory" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) == "$want" ]] || return 1
   for name in "$@"; do
-    [[ $(cat "$directory/$name.json") == "$(fixture "${name%/*}" "${name#*/}")" ]] || return 1
+    fixture "${name%/*}" "${name#*/}" | cmp -s - "$directory/$name.json" || return 1
   done
 }
 
@@ -152,8 +154,11 @@ run_capture unpack --log "$work/raw.log" --fixtures "$work/from-log"
 [[ $status == 0 && ! -s $work/calls ]] && unpacked "$work/from-log" cohere-v5-pro/query cohere-v5-pro/throttled gemini-001/query || fail
 pass
 
-case_name='unpack refuses an output that was cut, a fixture whose lines changed or that names another candidate, an output or a log with no fixture and a log with no end, and writes no fixture of any'
+case_name='unpack refuses an output that was cut inside a fixture or after a whole one, a fixture whose lines changed or that names another candidate, an output or a log with no fixture and a log with no end, and writes no fixture of any'
 head -n -2 "$work/printed" > "$work/cut"
+# Cut after the first fixture's end line: every frame it holds is whole, and the count line
+# print_fixtures ends with is what says how many there were.
+head -n "$(grep -n -m 1 'embed-capture: fixture .* ends: ' "$work/printed" | cut -d: -f1)" "$work/printed" > "$work/cut-whole"
 sed 's/"took_ms":5/"took_ms":6/' "$work/printed" > "$work/changed"
 cmp -s "$work/printed" "$work/changed" && fail
 other_line=$(fixture gemini-001 query)
@@ -176,6 +181,7 @@ output|cut|fixture gemini-001/query has no end: the output was cut
 output|changed|is not whole
 output|misnamed|names another candidate or shape
 output|twice|is printed twice
+output|cut-whole|the output holds 1 fixtures and no count of them
 output|empty|the output holds no fixture
 output|missing|cannot read the script's output
 log|other.log|the log frames no output of embed-capture.sh

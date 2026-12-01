@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"regexp"
@@ -131,14 +132,17 @@ type queryLine struct {
 	Pool    *map[string]int             `json:"pool"`
 }
 
-// strict decodes one line into value, refusing a member value does not name.
+// strict decodes one line into value, refusing a member value does not name and any byte past
+// the value. The end of the input is what it asks for, rather than Decoder.More: More reports
+// another element of the array or the object being read, and is false for a stray ] or } after a
+// top-level value, which would let such a line through.
 func strict(line []byte, value any) error {
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
 		return err
 	}
-	if decoder.More() {
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return errors.New("more than one value")
 	}
 	return nil

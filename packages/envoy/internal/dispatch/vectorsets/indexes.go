@@ -18,9 +18,11 @@ type Index struct {
 	Name, Statement string
 }
 
-// meaningKinds is the kinds the meaning arms read, in the order main's embeddings_kind_project
-// (migration 20261110155257) lists them in its predicate, which the B-tree of a set lists too.
-const meaningKinds = `('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')`
+// MeaningKinds is the kinds the meaning arms read, as a SQL list, in the order main's
+// embeddings_kind_project (migration 20261110155257) lists them in its predicate, which the
+// B-tree of a set lists too. It is exported because a caller that writes a set's rows itself
+// (cmd/dispatch-seed) splices the same list rather than keeping a copy of it.
+const MeaningKinds = `('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')`
 
 // setRowsTable is the table of every set of the new store, which the index statements name as
 // main's index migrations name theirs, without the schema.
@@ -45,7 +47,7 @@ func IndexStatements(set Set) []Index {
 	cosine := setRowsTable + "_" + id + "_cosine"
 	return []Index{
 		{kindProject, "create index concurrently if not exists " + kindProject + " on " + setRowsTable +
-			" (kind, project_key) where set_id = " + id + " and kind in " + meaningKinds},
+			" (kind, project_key) where set_id = " + id + " and kind in " + MeaningKinds},
 		{cosine, "create index concurrently if not exists " + cosine + " on " + setRowsTable +
 			" using hnsw ((" + vectorExpression(set, "embedding") + ") vector_cosine_ops) where set_id = " + id + " and embedding is not null"},
 	}

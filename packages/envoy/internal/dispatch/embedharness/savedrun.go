@@ -118,10 +118,53 @@ type headerLine struct {
 	SavedRun *RunHeader `json:"saved_run"`
 }
 
+// answerLine is one query's answer as its line gives it, which is what ReadSavedRun judges: a
+// RunLine whose requests keep each status as it was written, and whose results say whether the
+// line held the array at all. A RunLine's own fields say neither, since a missing member and a
+// null one leave a pointer and a slice alike nil, so one decode of the line answers everything
+// score_set.py's reader asks of it.
+type answerLine struct {
+	ID       string          `json:"id"`
+	Requests []answerRequest `json:"requests"`
+	Results  *[]RunResult    `json:"results"`
+}
+
+// answerRequest is one request of answerLine, with its status as the line wrote it: nil where the
+// line leaves the member out, and the JSON null where it holds one, which the reader tells apart.
+type answerRequest struct {
+	At       string          `json:"at"`
+	Status   json.RawMessage `json:"status"`
+	TookMS   *float64        `json:"took_ms"`
+	WallMS   *float64        `json:"wall_ms"`
+	Degraded *string         `json:"degraded"`
+	Error    *string         `json:"error"`
+}
+
+// line is the answer as a SavedRun holds it, and false where a request leaves its status member
+// out or holds one that is neither null nor a number: the lines score_set.py's reader refuses.
+func (a answerLine) line() (RunLine, bool) {
+	line := RunLine{ID: a.ID, Requests: make([]RunRequest, len(a.Requests))}
+	if a.Results != nil {
+		line.Results = *a.Results
+	}
+	for index, request := range a.Requests {
+		if request.Status == nil {
+			return RunLine{}, false
+		}
+		line.Requests[index] = RunRequest{At: request.At, TookMS: request.TookMS, WallMS: request.WallMS,
+			Degraded: request.Degraded, Error: request.Error}
+		if err := json.Unmarshal(request.Status, &line.Requests[index].Status); err != nil {
+			return RunLine{}, false
+		}
+	}
+	return line, true
+}
+
 // ReadSavedRun reads the saved run at path as score_set.py's own reader does (read_saved_run),
 // and refuses what that reader refuses: a header with no mode it knows or no set version, a query
-// id that repeats, a query with no request or more than two, a request with no status member,
-// results out of rank order, and results on a query no request answered 200.
+// id that repeats, a query with no request or more than two, a request with no status member, a
+// query whose results are missing or null, results out of rank order, and results on a query no
+// request answered 200.
 func ReadSavedRun(path string) (SavedRun, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -149,15 +192,19 @@ func ReadSavedRun(path string) (SavedRun, error) {
 	run := SavedRun{Header: *first.SavedRun}
 	seen := map[string]bool{}
 	for number := 2; lines.Scan(); number++ {
-		var line RunLine
-		if err := json.Unmarshal(lines.Bytes(), &line); err != nil {
+		var answer answerLine
+		if err := json.Unmarshal(lines.Bytes(), &answer); err != nil {
 			return SavedRun{}, fmt.Errorf("read the saved run %s: line %d is not a query's answer", path, number)
 		}
-		if line.ID == "" || seen[line.ID] {
+		if answer.ID == "" || seen[answer.ID] {
 			return SavedRun{}, fmt.Errorf("read the saved run %s: line %d: expected a unique query id", path, number)
 		}
-		if len(line.Requests) < 1 || len(line.Requests) > 2 || !eachRequestHasAStatus(lines.Bytes()) {
-			return SavedRun{}, fmt.Errorf("read the saved run %s: query %s: expected one or two requests with statuses", path, line.ID)
+		line, read := answer.line()
+		if !read || len(line.Requests) < 1 || len(line.Requests) > 2 {
+			return SavedRun{}, fmt.Errorf("read the saved run %s: query %s: expected one or two requests with statuses", path, answer.ID)
+		}
+		if answer.Results == nil {
+			return SavedRun{}, fmt.Errorf("read the saved run %s: query %s: expected a results array", path, answer.ID)
 		}
 		for index, result := range line.Results {
 			if result.ID == "" || result.Kind == "" || result.Rank != index+1 {
@@ -192,23 +239,6 @@ func hasInteger(line []byte, object, member string) bool {
 	}
 	_, err := number.Int64()
 	return err == nil
-}
-
-// eachRequestHasAStatus reports whether every request of line, a query's answer, holds a status
-// member, null or not, as score_set.py's reader asks.
-func eachRequestHasAStatus(line []byte) bool {
-	var answer struct {
-		Requests []map[string]json.RawMessage `json:"requests"`
-	}
-	if err := json.Unmarshal(line, &answer); err != nil {
-		return false
-	}
-	for _, request := range answer.Requests {
-		if _, held := request["status"]; !held {
-			return false
-		}
-	}
-	return true
 }
 
 // WriteSavedRun writes run at path as score_set.py's runner writes one (write_saved_run): gzipped

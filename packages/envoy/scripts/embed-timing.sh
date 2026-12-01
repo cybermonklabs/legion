@@ -68,8 +68,10 @@ done
 for spec in "${candidates[@]}"; do
   [[ $spec != *$'\n'* ]] || usage_error 'a --candidate holds a line break'
 done
-# A span in Go's form of hours, minutes and seconds, at least an hour in all.
-[[ $span =~ ^([0-9]+h)?([0-9]+m)?([0-9]+s)?$ && -n $span ]] || usage_error "--span $span: expected a duration such as 1h, 90m or 1h30m"
+# A span in Go's form of hours, minutes and seconds, at least an hour in all. The argument loop
+# refuses --span with no value, and the check below refuses a span of no hours, minutes or
+# seconds, which is what an empty one adds up to.
+[[ $span =~ ^([0-9]+h)?([0-9]+m)?([0-9]+s)?$ ]] || usage_error "--span $span: expected a duration such as 1h, 90m or 1h30m"
 seconds=0
 [[ -z ${BASH_REMATCH[1]} ]] || seconds=$((seconds + 10#${BASH_REMATCH[1]%h} * 3600))
 [[ -z ${BASH_REMATCH[2]} ]] || seconds=$((seconds + 10#${BASH_REMATCH[2]%m} * 60))

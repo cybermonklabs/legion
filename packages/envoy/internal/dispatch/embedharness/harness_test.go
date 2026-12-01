@@ -244,9 +244,9 @@ func buildSample(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessC
 		if err != nil {
 			t.Fatalf("embed the queries for the copy's current vectors: %v", err)
 		}
+		statements := meaningOnlyStatements(t, read)
 		for index, query := range queries {
-			statement := meaningOnlyStatement(t, read, query.Project != "")
-			rows, err := meaningOnlyRows(ctx, rig.database, statement, vectors[index], 0, read.Identity, query.Project)
+			rows, err := meaningOnlyRows(ctx, rig.database, statements[query.Project != ""], vectors[index], 0, read.Identity, query.Project)
 			if err != nil {
 				t.Fatalf("query %s: its nearest items by the copy's current vectors: %v", query.ID, err)
 			}

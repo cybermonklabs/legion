@@ -33,15 +33,16 @@ type NextSet struct {
 // both registers them (vectorsets.Register). The next set takes a row for every row of the
 // embeddings store's set, its text, hash, blocks and project, which is the text of version 1 the
 // window writers and the issue triggers wrote, so a server of that setup finds nothing to write
-// again. Its vectors are drawn as writeEmbeddings draws the seed's (embeddedRows, at the set's
-// size, around centres of that size), for the first share Filled of the rows that hold one in
-// the embeddings store, issues first, so the query vector's issue holds one in both sets once
-// Filled is 1. It records every owner marked and every issue held, builds the set's indexes
-// (vectorsets.BuildIndexes), folds its counts (vectorsets.Fold, which records it filled), and,
-// where Moved, records a move of search to it with the counts of both sets, as the move records
-// them (vectorsets.Move): the set's rows that lack a vector, its failed rows and the embeddings
-// store's. A move is recorded only once a set is whole in production; the step records one at
-// any share, so a measurement after the move gives --next-set-filled 1.
+// again. Its vectors are drawn as writeEmbeddings draws the seed's (the rows that step read,
+// seedRun.embedded, at the set's size, around centres of that size), for the first share Filled
+// of the rows that hold one in the embeddings store, issues first, so the query vector's issue
+// holds one in both sets once Filled is 1. It records every owner marked and every issue held,
+// builds the set's indexes (vectorsets.BuildIndexes), folds its counts (vectorsets.Fold, which
+// records it filled), and, where Moved, records a move of search to it with the counts of both
+// sets, as the move records them (vectorsets.Move): the set's rows that lack a vector, its
+// failed rows and the embeddings store's. A move is recorded only once a set is whole in
+// production; the step records one at any share, so a measurement after the move gives
+// --next-set-filled 1.
 func (r *seedRun) writeNextSet(ctx context.Context) error {
 	sets, err := vectorsets.Register(ctx, r.database, vectorsets.Setup{
 		Current: &vectorsets.Key{Identity: embeddingModel, TextVersion: itemblocks.TextOne, Dimension: embeddingDimensions},
@@ -58,31 +59,20 @@ func (r *seedRun) writeNextSet(ctx context.Context) error {
 		                                created_at, pending_since, next_attempt_at)
 		select $1, e.kind, e.id, e.text_snapshot, e.content_hash, e.covers, e.project_key, $2, $2, $2
 		  from embeddings e
-		 where e.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+		 where e.kind in `+vectorsets.MeaningKinds+`
 		 order by e.kind, e.id
 	`, next.ID, at); err != nil {
 		return fmt.Errorf("copy the embeddings store's rows into %s: %w", next, err)
 	}
 
-	kinds, ids, err := r.embeddedRows(ctx)
-	if err != nil {
-		return err
-	}
+	kinds, ids := r.embedded.kinds, r.embedded.ids
 	filled := int(math.Round(r.nextSet.Filled * float64(len(ids))))
 	centres := newEmbeddingCentres(r.nextSet.Size)
 	random := rand.New(rand.NewPCG(randomSeed+4, randomSeed^0x94d049bb133111eb))
 	literal := make([]string, 0, embeddingBatch)
 	if err := r.inBatches(ctx, "next set vectors", filled, embeddingBatch,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
-			literal = literal[:0]
-			for index := from; index < to; index++ {
-				centre := centres[index%embeddingCentres]
-				if index < embeddingCentres {
-					literal = append(literal, vectorLiteral(centre))
-					continue
-				}
-				literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
-			}
+			literal = vectorBatch(literal, centres, random, from, to)
 			_, err := tx.Exec(ctx, `
 				update embedding_set_rows e
 				   set embedding = v.embedding::vector, embedded_hash = e.content_hash, embedded_at = $2, attempt_count = 0

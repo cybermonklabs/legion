@@ -17,7 +17,9 @@ cat > "$work/bin/pg_dump" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
 work=$NIGHT_TEST_WORK
-{ printf 'pg_dump'; printf ' %s' "$@"; printf '\n'; } >> "$work/calls"
+# One write for the whole line: the night dumps several tables at once, and an append of this
+# size is atomic, where three writes of one line could interleave with another dump's.
+printf 'pg_dump%s\n' "$(printf ' %s' "$@")" >> "$work/calls"
 table= file=
 while (($#)); do
   case $1 in

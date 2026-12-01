@@ -1151,11 +1151,12 @@ request asks for, 1,024 or 1,536 floats, and refuses every other size and what A
 batch past 96 texts or 320,000 bytes of input, a deployment it does not serve, and a request whose
 api-key header is not the key it was given. It serves each deployment `-deployment` names (the
 request's `model`), and `embed-v-4-0`, Dispatch's default deployment, when none is named. Each
-vector is derived from its text alone, so the same text has the same vector in every process and
-on every machine: a seed embedded twice ranks the same both times. `GET /calls`, with the same
+vector is derived from its text and the size asked for, so one text has one vector of each size
+in every process and on every machine: a seed embedded twice ranks the same both times, and the
+same text at another size is another vector. `GET /calls`, with the same
 api-key header, answers how many batches the stub answered with vectors, and how many texts they
 carried, for each deployment and input type (`document` for a passage, `query` for a search's
-query), which is how `scripts/e2e/dispatch-next-vector-set.sh` reads which of its two deployments
+query), which is how `scripts/e2e/dispatch-next-vector-set.sh` reads which of its deployments
 embedded what. It serves **https** with a certificate it generates and
 writes to `-cert-out` as PEM, because Dispatch refuses an endpoint that is not an absolute https
 URL with a host and no query or fragment (`cmd/dispatch/embedder.go`); whoever starts Dispatch

@@ -37,6 +37,12 @@ type seedRun struct {
 	// shares and which a table-row anchor names (renderVersion).
 	tableRow string
 
+	// embedded is every (kind, id) the step embeddings gave a vector, in the order it drew them
+	// (embeddedRows): the step next set gives a vector to the same rows, in the same order, and
+	// the step list below runs embeddings before it, so it reads them here rather than running
+	// that statement, the run's heaviest read, a second time.
+	embedded struct{ kinds, ids []string }
+
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
 }

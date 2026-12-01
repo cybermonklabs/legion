@@ -69,10 +69,31 @@ dump_table() {
   "$pg_bin/pg_dump" --dbname "$1" --table="public.$2" --no-owner --no-privileges \
     --compress=gzip --file "$partial/$2.sql.gz"
 }
+# The tables are dumped a few at a time: each pg_dump takes a snapshot of its own and the tables
+# share nothing, and the seeded embeddings and embedding_set_rows take most of a night's time.
+# A started dump is always waited for before the night is judged, so the EXIT trap never removes
+# $partial under a pg_dump that is still writing into it.
+dump_at_once=4
+started=() dumping=()
+await_dumps() {
+  local index failed=''
+  for index in "${!started[@]}"; do
+    if wait "${started[index]}"; then
+      printf 'Dumped public.%s\n' "${dumping[index]}" >&2
+    elif [[ -z $failed ]]; then
+      failed=${dumping[index]}
+    fi
+  done
+  started=() dumping=()
+  [[ -z $failed ]] || fail "could not dump public.$failed"
+}
 for table in "${tables[@]}"; do
-  pg_url_run "$DATABASE_URL" dump_table "$table" || fail "could not dump public.$table"
-  printf 'Dumped public.%s\n' "$table" >&2
+  pg_url_run "$DATABASE_URL" dump_table "$table" &
+  started+=("$!")
+  dumping+=("$table")
+  ((${#started[@]} < dump_at_once)) || await_dumps
 done
+await_dumps
 mv -T -- "$partial" "$destination"
 trap - EXIT
 printf '%s\n' "$destination"

@@ -303,10 +303,11 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 		return batch(stubEmbedRefuse(http.StatusTooManyRequests, "rate_limit_exceeded"))
 	}
 	// The size is the list's own entry, never the request's number, so no value a caller sends
-	// sizes an allocation.
-	size := slices.Index(stubEmbedSizes, request.Dimensions)
-	if size >= 0 {
-		size = stubEmbedSizes[size]
+	// sizes an allocation. It stays below zero for a size the list does not hold, which the
+	// refusals below answer.
+	size := -1
+	if at := slices.Index(stubEmbedSizes, request.Dimensions); at >= 0 {
+		size = stubEmbedSizes[at]
 	}
 	switch {
 	case len(request.Input) == 0:
@@ -496,18 +497,6 @@ func (h *stubEmbedHosts) Set(value string) error {
 	return nil
 }
 
-// stubEmbedDeployments is the repeatable -deployment flag: each value is the name of an Azure
-// deployment the stub serves. Its Set never fails, since the flag set exits on a parse error;
-// stubEmbedArgs refuses an empty name and a name given twice.
-type stubEmbedDeployments []string
-
-func (d *stubEmbedDeployments) String() string { return strings.Join(*d, ",") }
-
-func (d *stubEmbedDeployments) Set(value string) error {
-	*d = append(*d, strings.TrimSpace(value))
-	return nil
-}
-
 // stubEmbedArgs is what `loadgen stub-embed` was given, as options newStubEmbed takes: every
 // input checked and the key read out of the file -key-file names, before the port is taken. The
 // caller sets lg. It is a function of its own so a test reads the options a command line resolves
@@ -522,8 +511,15 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	certOut := fs.String("cert-out", "", "where the certificate is written as PEM, for Dispatch's SSL_CERT_FILE (default $LOADTEST_ROOT/stub-embed.pem)")
 	var hosts stubEmbedHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
-	var deployments stubEmbedDeployments
-	fs.Var(&deployments, "deployment", "an Azure deployment the stub serves, the model a request names; repeatable (default "+stubEmbedDefaultDeployment+", Dispatch's default deployment)")
+	// -deployment takes each value as it is given, trimmed; stubEmbedArgs refuses an empty name
+	// and a name given twice below, so the order the refusals come in stays the order they are
+	// written in rather than the order the flags were parsed in.
+	var deployments []string
+	fs.Func("deployment", "an Azure deployment the stub serves, the model a request names; repeatable (default "+stubEmbedDefaultDeployment+", Dispatch's default deployment)",
+		func(value string) error {
+			deployments = append(deployments, strings.TrimSpace(value))
+			return nil
+		})
 	throttleEvery := fs.Int("throttle-every", 0, "answer 429 to every nth batch, to exercise the queue's throttle path; 0 never does")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-deployment <name>]... [-throttle-every 0]")

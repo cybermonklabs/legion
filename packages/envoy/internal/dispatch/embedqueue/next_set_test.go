@@ -105,17 +105,13 @@ func setRows(t *testing.T, database *store.Store, set vectorsets.Set) map[string
 	if err != nil {
 		t.Fatalf("read the rows of %s: %v", set, err)
 	}
-	defer rows.Close()
 	read := map[string]setRow{}
-	for rows.Next() {
-		var key string
-		var row setRow
-		if err := rows.Scan(&key, &row.text, &row.current, &row.dimension); err != nil {
-			t.Fatalf("read the rows of %s: %v", set, err)
-		}
+	var key string
+	var row setRow
+	if _, err := pgx.ForEachRow(rows, []any{&key, &row.text, &row.current, &row.dimension}, func() error {
 		read[key] = row
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	}); err != nil {
 		t.Fatalf("read the rows of %s: %v", set, err)
 	}
 	return read

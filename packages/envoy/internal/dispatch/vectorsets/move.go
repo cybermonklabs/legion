@@ -37,7 +37,7 @@ func embeddingsClasses(identity string) string {
 		from (select kind, model, matched, dead, items from public.search_coverage_counts
 		      union all
 		      select kind, model, matched, dead, items from public.search_coverage_deltas) kept
-		where kind in ` + meaningKinds + `
+		where kind in ` + MeaningKinds + `
 		group by kind, matched and model = ` + identity + `, dead`
 }
 

@@ -646,6 +646,14 @@ func (c *capturer) burst(ctx context.Context) (throttled exchange, others map[in
 	return *got, others, record, nil
 }
 
+// succeeded reports whether the service answered a call with a success status. A fixture of a
+// success shape, the query's and the passages', holds such an answer alone: a client is written
+// against it as what a call that worked gives back, and a 429 written there would satisfy the
+// throttled shape's own check as well.
+func succeeded(answered exchange) bool {
+	return answered.Answer.Status >= 200 && answered.Answer.Status < 300
+}
+
 // capture asks for each shape of the candidate's answers and writes each into its fixture file
 // under out/<candidate>/, and answers what it wrote and each shape it could not capture.
 func capture(ctx context.Context, deps captureDeps, candidate captureCandidate, out string) (written []string, failures []error) {
@@ -669,9 +677,12 @@ func capture(ctx context.Context, deps captureDeps, candidate captureCandidate, 
 		failures = append(failures, fmt.Errorf("%s: %s: %w", candidate.Name, shape, err))
 	}
 
-	if answered, err := c.call(ctx, []string{captureQuery}, embed.InputQuery); err != nil {
+	switch answered, err := c.call(ctx, []string{captureQuery}, embed.InputQuery); {
+	case err != nil:
 		failed(shapeQuery, err)
-	} else {
+	case !succeeded(answered):
+		failed(shapeQuery, fmt.Errorf("the service answered %d, and this shape is a success answer", answered.Answer.Status))
+	default:
 		write(shapeQuery, c.fixture(shapeQuery, embed.InputQuery, answered))
 	}
 	if !candidate.QueriesOnly {
@@ -687,6 +698,11 @@ func capture(ctx context.Context, deps captureDeps, candidate captureCandidate, 
 			answered, err := c.call(ctx, texts, embed.InputDocument)
 			if err != nil {
 				failed(shapePassages, err)
+				exchanges = nil
+				break
+			}
+			if !succeeded(answered) {
+				failed(shapePassages, fmt.Errorf("the service answered %d, and this shape is a success answer", answered.Answer.Status))
 				exchanges = nil
 				break
 			}
@@ -806,6 +822,8 @@ func (s standInTokens) Token(context.Context) (string, error) { return string(s)
 func TestTheCaptureWritesEachShapeAndNoNameOfTheDeployment(t *testing.T) {
 	t.Parallel()
 	const deployment, fastDeployment, project, projectNumber = "eval-pro-of-the-test", "eval-fast-of-the-test", "project-of-the-test", "424242"
+	// The deployment that answers every call 500, for the shapes that take a success answer alone.
+	const failingDeployment = "eval-failing-of-the-test"
 	const azureToken, googleToken = standInTokens("azure-stand-in"), standInTokens("google-stand-in")
 	var azureBursts, googleBursts atomic.Int64
 	vector := func(size int) []float64 {
@@ -831,6 +849,10 @@ func TestTheCaptureWritesEachShapeAndNoNameOfTheDeployment(t *testing.T) {
 		case r.URL.Path == "/models/embeddings":
 			if r.Header.Get("Authorization") != "Bearer "+string(azureToken) {
 				answer(w, http.StatusUnauthorized, map[string]any{"error": map[string]any{"code": "401"}})
+				return
+			}
+			if body["model"] == failingDeployment {
+				answer(w, http.StatusInternalServerError, map[string]any{"error": map[string]any{"code": "InternalServerError"}})
 				return
 			}
 			inputs, _ := body["input"].([]any)
@@ -976,6 +998,23 @@ func TestTheCaptureWritesEachShapeAndNoNameOfTheDeployment(t *testing.T) {
 	if throttled, raw := read("gemini-001/throttled.json"); throttled.Exchanges[0].Answer.Status != http.StatusTooManyRequests ||
 		!strings.Contains(raw, "RESOURCE_EXHAUSTED") || !strings.Contains(raw, "project {project_number} ({project})") {
 		t.Errorf("the Gemini throttled fixture is %s", raw)
+	}
+
+	// A shape that stands for a success answer is written from one alone: a service answering 500
+	// leaves no query.json and no passages.json, and the capture says so for each.
+	failing, err := parseCaptureCandidate("name=cohere-failing,form=cohere-azure,endpoint=" + server.URL +
+		"/models,deployment=" + failingDeployment + ",limit_tokens=2000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused, refusals := capture(context.Background(), deps, failing, out)
+	for _, shape := range []string{shapeQuery, shapePassages} {
+		if slices.Contains(refused, failing.Name+"/"+shape+".json") {
+			t.Errorf("the capture wrote %s from a 500 answer; it wrote %v", shape, refused)
+		}
+		if !strings.Contains(fmt.Sprint(refusals), failing.Name+": "+shape+": the service answered 500") {
+			t.Errorf("the capture of a service answering 500 reports %v, want the %s shape named", refusals, shape)
+		}
 	}
 
 	for name, line := range map[string]string{

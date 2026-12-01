@@ -167,6 +167,7 @@ dump_set() {
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
@@ -178,14 +179,24 @@ try:
 except (OSError, SetRefused) as refused:
     print(f"embed-harness: the set reader refused {set_path}:\n{refused}", file=sys.stderr)
     raise SystemExit(1)
-descriptor = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-    stream.write(json.dumps({"set": {"version": query_set.version, "queries": len(query_set.queries)}}) + "\n")
-    for query in query_set.queries:
-        stream.write(json.dumps({
-            "id": query.id, "text": query.text, "part": query.part, "class": query.query_class,
-            "held_out": query.held_out, "filters": query.filters, "pool": query.pool,
-        }) + "\n")
+# The dump holds query text, so it is its owner's alone. It is staged beside the destination,
+# where tempfile makes it 0600, and renamed over it: a mode given to os.open is the mode of a
+# file it creates and no mode at all for one that already stands, which would leave the text of
+# the queries in whatever file was there (copy_token._write_token writes a token the same way).
+destination = Path(out)
+stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent, delete=False)
+try:
+    with stream:
+        stream.write(json.dumps({"set": {"version": query_set.version, "queries": len(query_set.queries)}}) + "\n")
+        for query in query_set.queries:
+            stream.write(json.dumps({
+                "id": query.id, "text": query.text, "part": query.part, "class": query.query_class,
+                "held_out": query.held_out, "filters": query.filters, "pool": query.pool,
+            }) + "\n")
+    os.rename(stream.name, destination)
+except BaseException:
+    Path(stream.name).unlink(missing_ok=True)
+    raise
 print(f"embed-harness: set version {query_set.version}, {len(query_set.queries)} queries", file=sys.stderr)
 PY
 }
@@ -233,16 +244,21 @@ prepare() {
 
 # print_runs: each saved run of the run's directory, as text, between a begin and an end line
 # that names its line count and the sha256 of its lines, so unpack can refuse a run the log cut.
+# Each run is decompressed once, into a file of the run's own directory that is removed again:
+# the count, the digest and the text are all read from it.
 print_runs() {
-  local file name lines digest printed=0
+  local file name plain lines digest printed=0
   for file in "$work"/*.jsonl.gz; do
     [[ -e $file ]] || continue
     name=$(basename -- "$file" .jsonl.gz)
-    lines=$(gzip -dc -- "$file" | wc -l)
-    digest=$(gzip -dc -- "$file" | sha256sum | cut -d' ' -f1)
+    plain=$(mktemp -- "$work/print.XXXXXX")
+    gzip -dc -- "$file" > "$plain"
+    lines=$(wc -l < "$plain")
+    digest=$(sha256sum < "$plain" | cut -d' ' -f1)
     printf 'embed-harness: saved run %s begins\n' "$name"
-    gzip -dc -- "$file"
+    cat -- "$plain"
     printf 'embed-harness: saved run %s ends: %d lines, sha256 %s\n' "$name" "$lines" "$digest"
+    rm -f -- "$plain"
     printed=$((printed + 1))
   done
   printf 'embed-harness: %d saved runs in %s\n' "$printed" "$work"
@@ -314,6 +330,9 @@ import quality_run
 source, path, out = sys.argv[2:5]
 BEGIN = re.compile(r"embed-harness: saved run ([A-Za-z0-9_.-]+) begins")
 END = re.compile(r"embed-harness: saved run ([A-Za-z0-9_.-]+) ends: ([0-9]+) lines, sha256 ([0-9a-f]{64})")
+# The line print_runs ends with, which says how many runs it printed: an output cut after a
+# whole run holds every frame it holds, and this count is what says that it holds them all.
+COUNT = re.compile(r"embed-harness: ([0-9]+) saved runs in .+")
 
 
 def refuse(message):
@@ -340,12 +359,16 @@ else:
 # refused output leaves no run in --out.
 runs = {}
 for text in texts:
-    name, lines = None, []
+    name, lines, held, counted = None, [], 0, None
     for line in text.split("\n"):
         if name is None:
             begun = BEGIN.fullmatch(line)
             if begun:
                 name, lines = begun[1], []
+                continue
+            tallied = COUNT.fullmatch(line)
+            if tallied:
+                counted = int(tallied[1])
             continue
         ended = END.fullmatch(line)
         if not ended:
@@ -363,9 +386,13 @@ for text in texts:
             runs[name] = (rows[0]["saved_run"], rows[1:])
         except (ValueError, LookupError, TypeError):
             refuse(f"saved run {name} holds a line that is no saved run's")
-        name = None
+        name, held = None, held + 1
     if name is not None:
         refuse(f"saved run {name} has no end: the output was cut")
+    if held and counted is None:
+        refuse(f"the output holds {held} saved runs and no count of them: it was cut")
+    if counted is not None and counted != held:
+        refuse(f"the output holds {held} saved runs, and it says it printed {counted}: it was cut")
 if not runs:
     refuse("the output holds no saved run")
 with tempfile.TemporaryDirectory(dir=out, prefix=".unpack.") as scratch:
