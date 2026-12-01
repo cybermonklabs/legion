@@ -1,12 +1,9 @@
 package sandbox
 
 import (
-	"context"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -129,30 +126,6 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 	}
 }
 
-// unpushedConn is a role's connection whose shim answers each read for unpushed work with work,
-// and records each read it was asked.
-type unpushedConn struct {
-	*fake.Conn
-	work runtime.UnpushedWork
-
-	mu    sync.Mutex
-	reads []runtime.UnpushedRead
-}
-
-func (c *unpushedConn) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, _ time.Duration) (runtime.UnpushedWork, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.reads = append(c.reads, read)
-	return c.work, nil
-}
-
-// unpushedReads is each read for unpushed work the shim was asked.
-func (c *unpushedConn) unpushedReads() []runtime.UnpushedRead {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.reads)
-}
-
 // The project release's read for unpushed work is never made through the reviewer: its shim reads
 // its own clone of the issue (workspace.ReviewLocation), and would answer none of the unpushed
 // work of the issue workspace every other role shares. ReadUnpushed refuses the reviewer before it
@@ -170,8 +143,8 @@ func TestReadUnpushedRefusesTheReviewer(t *testing.T) {
 		{Token: otherToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, Locator: &reviewer},
 	}
 	g.store.mu.Unlock()
-	clone := &unpushedConn{Conn: fake.NewConn()}
-	shared := &unpushedConn{Conn: fake.NewConn(), work: runtime.UnpushedWork{Commits: 1, WorkingCopyChanged: true}}
+	clone, shared := fake.NewConn(), fake.NewConn()
+	shared.SetUnpushedWork(runtime.UnpushedWork{Commits: 1, WorkingCopyChanged: true})
 	g.conns.Register(otherToken, clone)
 	g.conns.Register(workerToken, shared)
 	read := runtime.UnpushedRead{Issue: testTree, Sessions: []string{"ses_tester"}}
@@ -181,7 +154,7 @@ func TestReadUnpushedRefusesTheReviewer(t *testing.T) {
 	if err == nil || err.Error() != want || work != (runtime.UnpushedWork{}) {
 		t.Fatalf("the read through the reviewer = %+v, %v; want the refusal %q", work, err, want)
 	}
-	if reads := clone.unpushedReads(); len(reads) != 0 {
+	if reads := clone.UnpushedReads(); len(reads) != 0 {
 		t.Fatalf("the reviewer's shim, which reads only its own clone, was asked %+v", reads)
 	}
 
@@ -189,7 +162,7 @@ func TestReadUnpushedRefusesTheReviewer(t *testing.T) {
 	if err != nil || work.Commits != 1 || !work.WorkingCopyChanged {
 		t.Fatalf("control: the read through the tester = %+v, %v; want its shim's count of one commit", work, err)
 	}
-	if reads := shared.unpushedReads(); len(reads) != 1 || reads[0].Issue != testTree {
+	if reads := shared.UnpushedReads(); len(reads) != 1 || reads[0].Issue != testTree {
 		t.Fatalf("control: the tester's shim was asked %+v, want one read of %s", reads, testTree)
 	}
 }
