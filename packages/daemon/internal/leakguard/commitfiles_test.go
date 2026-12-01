@@ -61,12 +61,14 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 // which then decides from its attributes and drivers (diff_filespec_is_binary). -diff, binary and
 // the rest of .gitattributes, the pushed commit's own included, change nothing for a file with no
 // zero byte, where git's own diff would write "Binary files ... differ" for it. A binary file adds
-// no line, and a line added to one adds none. Each row with a zero byte follows git's patch of the
-// same commit: diff set, a driver whose diff.<name>.binary is false, and the default driver's
-// diff.default.binary false, for no attribute or a driver no diff.<name> key defines, make it
-// text; a driver the config defines (binary true or auto, or any other key), python and -diff
-// leave it binary. The parent's file is decided so too, and a line the commit keeps of it adds
-// none. The glob and icase pathspec settings a hook can inherit change no answer.
+// no line, and a line added to one adds none. Each file with a zero byte is binary or text as
+// git's diff decides that file: diff set, a driver whose diff.<name>.binary is false, and the
+// default driver's diff.default.binary false, for no attribute or a driver no diff.<name> key
+// defines, make it text; a driver the config defines (binary true or auto, or any other key),
+// python and -diff leave it binary. The parent's file is decided so too, on its own: where only
+// it is binary, every line of the commit's text file is added, though git's patch of the commit
+// shows "Binary files ... differ", and a line the commit keeps of a text parent's file adds none.
+// The glob and icase pathspec settings a hook can inherit change no answer.
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	refused := []string{"notes.lock: " + leakguardtest.RulesHostClass}
