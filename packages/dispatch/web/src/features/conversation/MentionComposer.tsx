@@ -1975,20 +1975,15 @@ export function MentionComposer({
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the buttons inside from moving the focus, and each of them is its own control. */}
         <div className={pageComposer.controls} onMouseDown={keepFocusOnPress}>
           {outline.kinds.map((choice) => (
-            <button
-              aria-pressed={kind === choice.kind}
-              className={`${pageComposer.chip} ${pageComposerControl} ${
-                kind === choice.kind
-                  ? pageComposer.chipOn[choice.kind]
-                  : pageComposer.chipOff[choice.kind]
-              }`}
-              data-composer-kind={choice.kind}
+            <Chip
+              hooks={{ "data-composer-kind": choice.kind }}
               key={choice.kind}
               onClick={() => onKindChange?.(choice.kind)}
-              type="button"
+              pageShape={{ composerKind: choice.kind }}
+              selected={kind === choice.kind}
             >
               {choice.label}
-            </button>
+            </Chip>
           ))}
           <RefusableButton
             busy={sendBusy}
