@@ -221,18 +221,19 @@ const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
 // every GitHub notification (internal/dispatch/delivery): the family table's
-// (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
+// (consumernames.DispatchDeliveryDurable), one of the three keys of Dispatch's selection store.
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
 // DispatchJobDurable is the stream's durable consumer Dispatch's job intake binds, over a deploy
 // run's job events (internal/dispatch/delivery): the family table's
-// (consumernames.DispatchJobDurable), the other key of Dispatch's selection store.
+// (consumernames.DispatchJobDurable), another key of Dispatch's selection store.
 const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,
 // over every Legion daemon's state lane, notifications.legion.*.state
-// (internal/dispatch/legion, intake.go).
-const DispatchLegionStateDurable = "legion-state-events"
+// (internal/dispatch/legion, intake.go): the family table's
+// (consumernames.DispatchLegionStateDurable), the third key of Dispatch's selection store.
+const DispatchLegionStateDurable = consumernames.DispatchLegionStateDurable
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
 // binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the

@@ -90,7 +90,7 @@ type Config struct {
 	// then set after.
 	RecordFloor func(ctx context.Context, logical string, floor uint64) (uint64, error)
 	// MissingRecord, when set, decides a key never written: an error refuses the call (Dispatch's
-	// two durables, a daemon checkpoint with no selection row); nil makes it a new name.
+	// three durables, a daemon checkpoint with no selection row); nil makes it a new name.
 	MissingRecord func(ctx context.Context, logical string) error
 	// Owner names this process in each operation it reserves.
 	Owner string
@@ -117,7 +117,7 @@ type Config struct {
 	CreateBound time.Duration
 	// CheckKey refuses a logical name before anything is written: CheckKey when nil. A
 	// creator takes it from its family's Naming (FamilyNaming), whose rule is the family's own:
-	// CheckDurableKey for a family keyed by DurableKey, Dispatch's two durables, a daemon's
+	// CheckDurableKey for a family keyed by DurableKey, Dispatch's three durables, a daemon's
 	// legion-go-<project>-<kind>.
 	CheckKey func(logical string) error
 	// NativeFirstCreate keeps a family's native first create (CreateRequest.First answering a
