@@ -43,16 +43,10 @@ func countedWalkLine(walk string, n int, walking, answer string) string {
 	return fmt.Sprintf("%s|%d|%s: %s", walk, n, walking, answer)
 }
 
-// countedWalkPackages are the packages whose statements the counts hold: this one, whose walks
-// they are, and the three packages of the standard library that a walk of the list could move a
-// walk for each of its units into. slices.Contains over the list being built made three of these
-// walks walk for each pair before 378551cf3290 (the unread record, the issues whose moves the join
-// order reads and the next step up of the parent history), and a sort or a map's helpers could
-// carry another. Any other call counts as the one statement that calls it, unless it calls back
-// into a counted package. The form's own table counts the packages outside the standard library
-// that a read of a document reaches (specform's countedPackages): the parse of each document is
-// its, and counted here it would add its statements to both sizes of a read, beside which a walk
-// for each pair of this package's own would grow the count less.
+// Count the API and the standard-library helpers that can do a scan or sort on
+// its behalf. Counting only the API would treat slices.Contains as one step,
+// regardless of how many elements it examines. The specform tests separately
+// count document parsing so that its cost does not hide a repeated list walk.
 var countedWalkPackages = []string{"github.com/sjawhar/envoy/internal/dispatch/api", "slices", "sort", "maps"}
 
 // countedWalkBuild is this process's one counted test binary (countedWalkBinary): the first test
