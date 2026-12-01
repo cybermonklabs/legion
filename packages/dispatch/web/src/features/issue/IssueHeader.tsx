@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -81,7 +81,13 @@ import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueHeaderMenu } from "./IssueHeaderMenu";
 import { IssueLabels } from "./IssueLabels";
-import { CollaboratorsValue, EmptyValue, SidebarGroup, SidebarRow } from "./IssueSidebar";
+import {
+  CollaboratorsValue,
+  EmptyValue,
+  SidebarGroup,
+  SidebarRefusals,
+  SidebarRow,
+} from "./IssueSidebar";
 import { PriorityEditor } from "./PriorityControl";
 import { ProgressChips } from "./ProgressChips";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
@@ -139,6 +145,7 @@ export function IssueHeader({
   onRevealSidebar,
   priorityWrite,
   sidebar = null,
+  sidebarFolded = false,
   state,
 }: {
   documentArtifact: Artifact | undefined;
@@ -153,15 +160,32 @@ export function IssueHeader({
   /** Where the page places the sidebar (`IssuePage`); null until it is mounted, and on a host
    *  that draws no sidebar. */
   sidebar?: HTMLElement | null;
+  /** Whether the page has folded the sidebar away (`SidebarFold`, closed): a refusal a row of it
+   *  holds is then said under this header's state line, named by its row. */
+  sidebarFolded?: boolean;
   state: UserIssueState;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
-  // Whether the route's and the parent's editors in Details are open: the header holds them,
-  // since Details closing closes them. The Advances picker saves its draft as it closes, which a
-  // press outside it does, so it needs no such hold.
+  // Whether the route's and the parent's editors in the sidebar are open: the header holds
+  // them, so the "⋯" menu's Set the parent opens one of them in a sidebar the header does not
+  // own. The Advances picker saves its draft as it closes, which a press outside it does, so it
+  // needs no such hold.
   const [routeEditing, setRouteEditing] = useState(false);
   const [parentEditing, setParentEditing] = useState(false);
+  /** What each row of the sidebar holds that Dispatch refused, by that row's label: said under
+   *  the state line below while the sidebar is folded out of sight, since a write refused there
+   *  would otherwise roll back with no word anywhere. */
+  const [refusals, setRefusals] = useState<Readonly<Record<string, string>>>({});
+  const reportRefusal = useCallback((label: string, refusal: string | null) => {
+    setRefusals((current) => {
+      if ((current[label] ?? null) === refusal) return current;
+      const { [label]: _gone, ...rest } = current;
+      return refusal === null ? rest : { ...rest, [label]: refusal };
+    });
+  }, []);
+  // In the order the rows reported them, which is the order the sidebar draws them.
+  const refusedRows = Object.entries(refusals);
   /** The route a save landed with when Dispatch kept no answer for it, and the issue's sequence
    *  then, until the issue is read again (`onSuccess`): the route's warnings would otherwise
    *  judge the route the issue held before the save. */
@@ -509,7 +533,7 @@ export function IssueHeader({
   // Pinned on a desktop, beside the body while that margin is collapsed, under the header folded
   // to one line from 761 to 1279 px, after the body on a phone. It is drawn from here because its
   // editors - the route, the parent - share this header's one write of the issue.
-  const sidebarContent = (
+  const sidebarGroups = (
     // As many columns of groups as the sidebar's place holds: one in a column, two or more where
     // it opens under the header, so it costs the body little height there.
     <div
@@ -678,6 +702,9 @@ export function IssueHeader({
         </div>
       ) : null}
     </div>
+  );
+  const sidebarContent = (
+    <SidebarRefusals.Provider value={reportRefusal}>{sidebarGroups}</SidebarRefusals.Provider>
   );
 
   return (
@@ -868,6 +895,23 @@ export function IssueHeader({
           <div className="min-w-0 min-[761px]:hidden">{pullRequestNode}</div>
         )}
       </div>
+      {/* A refusal a sidebar row holds, while that sidebar is folded away: its words under the
+          state line, in red, named by its row ("Repository: …"), with no Retry, which nothing
+          here can press (the design's Part 2, 11.6). Opened again, the row says it itself. A
+          failed read is no refusal and stays in its row. */}
+      {!sidebarFolded || refusedRows.length === 0 ? null : (
+        <div className="mt-2 min-w-0 space-y-1" data-testid="issue-sidebar-refusals">
+          {refusedRows.map(([label, refusal]) => (
+            <p
+              className={`text-sm [overflow-wrap:anywhere] ${dangerText}`}
+              key={label}
+              role="alert"
+            >
+              {label}: {refusal}
+            </p>
+          ))}
+        </div>
+      )}
       {sidebar === null ? null : createPortal(sidebarContent, sidebar)}
       {drafts.titleError === null ? null : (
         <p className={`mt-1 text-sm ${dangerText}`} id="issue-title-help">

@@ -23,7 +23,7 @@ import {
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME, wholeValue } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { pickLook } from "./issue-field-looks";
 import { useIssueRepo } from "./useIssueRepo";
 
@@ -301,7 +301,7 @@ export function RepoControl({
     : write.failed && write.stopped === undefined
       ? (write.error ?? `Could not update the repository of ${issueKey}.`)
       : null;
-  useDetailsRefusal(refusal);
+  useSidebarRefusal(refusal);
   // The issue's own repository and the one it resolves to, as every part of the control draws
   // them: the write's `shown` (`IssueFieldWrite.shown`), and while that is a pick the host does
   // not pass, the repository the pick resolves to as the caches draw it (`pickLook`), which for

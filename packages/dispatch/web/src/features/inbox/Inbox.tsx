@@ -1252,8 +1252,22 @@ export function Inbox({
             `[data-ask-card="${CSS.escape(paneSelection.id)}"]`
           ) ?? null)
       : focusedRow();
-  const inAnswerHand = (selector: string) =>
-    answerHand()?.querySelector<HTMLElement>(selector) ?? null;
+  /** Every control `selector` names in the hand's own question, in the order it draws them, and
+   *  none of another question's: the card of a question written as a decision block holds the
+   *  whole live document under its own options (`AskBody`'s document panel), and every other
+   *  open block of that document hosts a card of its own in there, whose options and answer box
+   *  are that block's. In the list the hand is the row, whose own card is the first one in it. */
+  const answerHandControls = (selector: string): HTMLElement[] => {
+    const hand = answerHand();
+    if (hand === null) return [];
+    const card = hand.matches("[data-ask-card]")
+      ? hand
+      : hand.querySelector<HTMLElement>("[data-ask-card]");
+    return [...hand.querySelectorAll<HTMLElement>(selector)].filter(
+      (found) => card === null || found.closest("[data-ask-card]") === card
+    );
+  };
+  const inAnswerHand = (selector: string) => answerHandControls(selector)[0] ?? null;
   // The bar is reached through its own ref, which holds wherever the header draws it.
   const bulkPicker = () => bulkBarRef.current?.querySelector<HTMLElement>(BULK_PICKER_SELECTOR);
   // Which row `h` was pressed on, so Escape from the bulk picker - which sits above the bands and
@@ -1332,8 +1346,7 @@ export function Inbox({
           if (focusedAskWithOptions() !== undefined) openFocused({ index, kind: "option" });
           return;
         }
-        const options = answerHand()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-        options?.[index]?.click();
+        answerHandControls("[data-ask-option]")[index]?.click();
       },
       when: () =>
         mode === "list"

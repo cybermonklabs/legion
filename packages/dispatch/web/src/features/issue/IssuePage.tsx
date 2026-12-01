@@ -264,6 +264,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const marginSidebar = useMarginSidebarBox();
   const desktopLayout = useMediaQuery(READING_PANE_QUERY);
   const phoneLayout = useMediaQuery(HEADER_SCROLLS_QUERY);
+  // Whether the sidebar's groups are folded out of sight: the page folds them to one line under
+  // the header from 761 to 1279 px (`SidebarFold`), and the header says a refusal one of their
+  // rows holds while they are.
+  const sidebarFolded = marginSidebar === null && !desktopLayout && !phoneLayout && !sidebarOpen;
   const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
     setSpecToolbar(next);
     if (next === undefined) {
@@ -480,6 +484,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         onRevealSidebar={() => setSidebarOpen(true)}
         state={issueState}
         sidebar={marginSidebar ?? sidebar}
+        sidebarFolded={sidebarFolded}
       />
       <div
         className={

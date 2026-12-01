@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
@@ -55,9 +63,38 @@ export function SidebarGroup({
   );
 }
 
+type ReportRefusal = (refusal: string | null) => void;
+
+/** The reporter of the row a control is drawn in, which each row below gives its value. */
+const RowRefusal = createContext<ReportRefusal | null>(null);
+
+/** Takes a row's refusal, named by that row's label: the header holds them all and says them
+ *  under its state line while the sidebar is folded away (`IssueHeader`, `SidebarFold`). */
+export const SidebarRefusals = createContext<
+  ((label: string, refusal: string | null) => void) | null
+>(null);
+
+/** Says, from a control drawn in a row of the sidebar, the words of a write of it that Dispatch
+ *  refused, or of a value it refused, while they stand, and null once none does: the header says
+ *  them under its state line while the sidebar is folded out of sight. A stopped write is no
+ *  refusal. Drawn anywhere else, the control says them in its own line alone. */
+export function useSidebarRefusal(refusal: string | null): void {
+  const report = useContext(RowRefusal);
+  useEffect(() => {
+    report?.(refusal);
+  }, [report, refusal]);
+}
+
 /** One field of a group: its 12 px label, then its value as plain 14 px text beside it, or under
  *  it on a phone, so a long value never wraps in a narrow column. */
 export function SidebarRow({ children, label }: { children: ReactNode; label: string }): ReactNode {
+  const report = useContext(SidebarRefusals);
+  // One reporter per row, kept across renders, so a control's effect runs only when the refusal
+  // it holds changes.
+  const reportRow = useMemo<ReportRefusal | null>(
+    () => (report === null ? null : (refusal) => report(label, refusal)),
+    [label, report]
+  );
   return (
     <div
       className="grid min-w-0 grid-cols-[7rem_minmax(0,1fr)] items-start gap-x-3 max-[760px]:grid-cols-1 max-[760px]:gap-y-1"
@@ -65,7 +102,7 @@ export function SidebarRow({ children, label }: { children: ReactNode; label: st
     >
       <span className={`pt-1 text-xs leading-4 ${textMutedOnSurface}`}>{label}</span>
       <div className={`flex min-w-0 flex-wrap items-center gap-2 text-sm ${textPrimaryOnSurface}`}>
-        {children}
+        <RowRefusal.Provider value={reportRow}>{children}</RowRefusal.Provider>
       </div>
     </div>
   );

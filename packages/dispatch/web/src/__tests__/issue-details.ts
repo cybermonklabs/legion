@@ -33,3 +33,25 @@ export async function openIssueDetails(user: UserEvent): Promise<HTMLElement> {
   expect(sidebar).toBeVisible();
   return sidebar;
 }
+
+/** The control that folds the page's sidebar away and opens it again, where the page folds it
+ *  under the header (from 761 to 1279 px, `SidebarFold`). */
+export function issueSidebarFold(): HTMLElement {
+  const fold = document.querySelector<HTMLElement>("[data-sidebar-fold] button[aria-controls]");
+  if (fold === null) throw new Error("the page folded no sidebar under its header");
+  return fold;
+}
+
+/** Folds the sidebar away again, as a reader does, so what its rows hold is out of sight. */
+export async function closeIssueDetails(user: UserEvent): Promise<void> {
+  const fold = issueSidebarFold();
+  await user.click(fold);
+  expect(fold).toHaveAttribute("aria-expanded", "false");
+}
+
+/** One field of the sidebar, by the label it stands under (`SidebarRow`). */
+export function sidebarRow(sidebar: HTMLElement, label: string): HTMLElement {
+  const row = sidebar.querySelector<HTMLElement>(`[data-sidebar-row="${label}"]`);
+  if (row === null) throw new Error(`the sidebar has no ${label} row`);
+  return row;
+}

@@ -1815,7 +1815,9 @@ test("?assignee=unassigned lists nothing, and the two rows nobody was handed are
   }
 
   // The same two rows under the person their project names: neither is missing, both are hers.
-  const theirs = renderInbox(`/?assignee=${FIXTURE_PROJECT_DEFAULT}`);
+  // The list of cards, where a card stands in its row and its head carries Assign to me: from
+  // the split width the page is two columns and a row holds no card of its own.
+  const theirs = renderInbox(`/?assignee=${FIXTURE_PROJECT_DEFAULT}`, { pane: false });
   try {
     await screen.findByText("Orphan question?");
     expect([...rowIds()].sort()).toEqual(["ask-1", "ask-orphan"]);
@@ -4769,11 +4771,12 @@ test("the answer keys act on the selected decision block, not the first one in t
     ).toBe(false);
 
     // One Enter puts the caret in the selected card's own answer box, which stands in place -
-    // not in the first block's, which stands in place too.
+    // not in the first block's, which stands in place too, in the document this card holds and
+    // before this card's own box in the page (`ownAnswerBox`).
     await user.keyboard("{Enter}");
-    const answerBox = selectedCard.querySelector("[data-ask-answer]");
+    const answerBox = ownAnswerBox(selectedCard);
     expect(answerBox).not.toBeNull();
-    expect(firstCard.querySelector("[data-ask-answer]")).not.toHaveFocus();
+    expect(ownAnswerBox(firstCard)).not.toHaveFocus();
     expect(answerBox).toHaveFocus();
   } finally {
     unmount();
@@ -4787,6 +4790,19 @@ test("the answer keys act on the selected decision block, not the first one in t
     listIssueAsks.mockRestore();
   }
 });
+
+/** A card's own answer box: the one the card itself draws, and not one of a card standing in
+ *  the document it holds. The card of a question written as a decision block draws the whole
+ *  live document under its own options (`AskBody`'s document panel), and every other open block
+ *  of that document hosts a card of its own in there, whose box stands before this card's in
+ *  the page. */
+function ownAnswerBox(card: HTMLElement): HTMLElement | null {
+  return (
+    [...card.querySelectorAll<HTMLElement>("[data-ask-answer]")].find(
+      (box) => box.closest("[data-ask-card]") === card
+    ) ?? null
+  );
+}
 
 /** Draws one decision block in the column's editor, as the real editor draws one for every
  *  `ask` node of the document: the node view stamps its element with the block id, which is
@@ -4966,6 +4982,18 @@ test("opening another question arms a placement of its own", async () => {
 
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    // The column draws the question's own card around the document it holds, so the next
+    // question opens the document again in a connection of its own: the blocks are drawn into
+    // whichever editor stands in the column now, as the row above draws them into the one a
+    // document read again left there.
+    act(() => fake.sync());
+    const reopened = await waitFor(() => {
+      const live = fake.editors.find((candidate) => scroller.contains(candidate.root));
+      if (live === undefined) throw new Error("the column mounted no editor of its own");
+      return live;
+    });
+    drawAskBlock(reopened, "block-a", first.question);
+    drawAskBlock(reopened, "block-b", second.question);
     await waitFor(() => expect(scroller.scrollTop).toBe(0));
   } finally {
     unmount();
@@ -5087,6 +5115,8 @@ test("a refused hand-on from a Reply-thread card leaves the reader's own list as
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const people = mockPeople();
+  // The phone strip and the thread's card read the issue for the status its row does not carry.
+  const getIssue = mockIssueReads();
   const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
     as_of: "2026-10-12T00:00:00Z",
     limit: 200,
@@ -5141,6 +5171,7 @@ test("a refused hand-on from a Reply-thread card leaves the reader's own list as
     listMyReplies.mockRestore();
     people.mockRestore();
     getAsk.mockRestore();
+    getIssue.mockRestore();
     getInbox.mockRestore();
   }
 });
