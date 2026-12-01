@@ -2592,7 +2592,7 @@ done`);
       ['{id:"rs_computer"}', "3 3", "3 3"],
       ['{id:"rs_other"}', "2 3 rs_computer", "2 3"],
       ["{}", "2 3 rs_computer", "2 3"],
-    ]) {
+    ] satisfies [string, string, string][]) {
       const request = `request=$(jq -cn --argjson output "$output" '{
         input: [$output[] | select(.type == "reasoning") |
           if .id == "rs_computer" then del(.id) + ${id} else del(.id) end]
@@ -2768,23 +2768,29 @@ done`);
   // either, since the clause then has a carry to judge, and fails it. Past the list it asks
   // nothing: that is the bound.
   test("a10_next_question asks the next reasoning question while no answer owed a carry", () => {
+    const [first, second, third] = reasoningQuestions;
+    if (typeof first !== "string" || typeof second !== "string" || typeof third !== "string") {
+      throw new Error(
+        "The live questions file must contain at least three A10 reasoning questions"
+      );
+    }
     const recorded = `questions_file=${shq(liveQuestions)}`;
     expect(read(`${recorded}; a10_next_question 0 ${carriedOf(1)} ${carriedOf(2)}`)).toEqual({
       code: 0,
-      text: reasoningQuestions[0],
+      text: first,
     });
     expect(
       read(`${recorded}; a10_next_question 1 ${carriedOf(1)} ${carriedOf(2)} ${carriedOf(3)}`)
     ).toEqual({ code: 0, text: "" });
     const next = (args: string) =>
       read(`questions_file=${shq(liveQuestions)}; a10_next_question ${args}`).text;
-    expect(next("1 '0 0' '0 0' '0 0'")).toBe(reasoningQuestions[1]);
-    expect(next("2 '0 0' '0 0' '0 0' '0 0'")).toBe(reasoningQuestions[2]);
+    expect(next("1 '0 0' '0 0' '0 0'")).toBe(second);
+    expect(next("2 '0 0' '0 0' '0 0' '0 0'")).toBe(third);
     expect(
       next(`${reasoningQuestions.length} ${"'0 0' ".repeat(reasoningQuestions.length + 2)}`)
     ).toBe("");
     expect(next("1 '0 0' '0 0' '0 1'")).toBe("");
-    expect(next("0")).toBe(reasoningQuestions[0]);
+    expect(next("0")).toBe(first);
     // An ASKED that counts no questions asked asks nothing, and so does a questions file with no
     // a10 list, the fixture's.
     expect(next("'' '0 0' '0 0'")).toBe("");
@@ -5708,7 +5714,8 @@ a23_fourth_read() { read_said="no reply to $1; ${handing(2)}"; return 1; }`,
   ];
   for (const [n, control] of inboxControls.entries()) {
     test(`${control.call} counts its read only over an inbox the run recorded and that holds entries, and hands that inbox to the read`, () => {
-      const name = control.call.split(" ")[0];
+      const [name] = control.call.split(" ");
+      if (!name) throw new Error(`No function name in ${control.row}'s control call`);
       const body = (evidenceDir: string) =>
         `${rig(name)}\n${control.body}\nevidence=${shq(evidenceDir)}\n${control.call}`;
       expect(verdict(control.row, body(caseEvidence(`inbox-${n}-missing`, null)))).toMatch(
@@ -5933,7 +5940,7 @@ control_read_a7`
       "the reply to event-placed on the asker's topic: In Reply To: event-placed",
     ],
     ["A18", "nothing_posted_to", "replies on the asker's topic to event-placed: 1"],
-  ]) {
+  ] satisfies [string, string, string][]) {
     test(`control_reply_placed counts ${row}'s ${read} only over an inbox holding the placed reply`, () => {
       const placed = (name: string, inbox: string[] | null, place = placeReply) =>
         verdict(

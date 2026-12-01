@@ -66,7 +66,7 @@ async function installationCall(config: string, repo: string, role: AppRole): Pr
         "x-github-api-version": "2022-11-28",
         "content-type": "application/json",
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? null : JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),
     });
 }

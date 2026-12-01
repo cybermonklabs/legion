@@ -106,12 +106,12 @@ export function takeMessage(
   if (reply !== "") answer(reply, RELAY_DONE);
 }
 
-export interface InboxWatch {
+interface InboxWatch {
   session: string;
   subjects: string[];
 }
 
-export interface InboxOptions {
+interface InboxOptions {
   nats: string;
   record: string;
   watches: InboxWatch[];
@@ -120,7 +120,7 @@ export interface InboxOptions {
 /** Subscribes to every watched subject and records what lands on it until the process ends,
  * answering each relay frame and probe (takeMessage). It answers once every subscription has
  * reached the server, so a caller that waits for the readiness line misses nothing sent after it. */
-export async function startInbox(options: InboxOptions) {
+async function startInbox(options: InboxOptions) {
   const connection = await connect({ servers: options.nats });
   const record = makeRecorder(options.record);
   const answer = (reply: string, word: string) => connection.publish(reply, word);

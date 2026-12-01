@@ -1899,7 +1899,7 @@ The code is in `packages/daemon/internal/answer` (`Engine.Answer` and `process`)
 The engine disables Oh My Pi's built-in tools and checks the resulting tool list before it sends the question.
 It supplies its own `reply` tool and the available tools described below (`hostTools` and `checkTools`).
 
-### Configuration
+### The answer loop's configuration
 
 This example selects one route named `anthropic` in the agents' `models.yml`.
 Replace the endpoint, model ID and prices with the values for your deployment.

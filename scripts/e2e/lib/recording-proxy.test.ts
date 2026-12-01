@@ -66,7 +66,7 @@ function rig(seen: Seen[], options: { apiKeyAsBearer?: boolean } = {}) {
     record: join(dir, "record.jsonl"),
     holdDir: dir,
     standInDir: dir,
-    apiKeyAsBearer: options.apiKeyAsBearer,
+    ...options,
     onRecord: (entry) => entered(entry as Entry),
     onHold: (label) => waiting(label),
   });

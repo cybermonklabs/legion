@@ -101,7 +101,7 @@ export function signature(secret: string, body: string | Uint8Array): string {
 
 /** Posts `body` to `url` as GitHub delivers a `pull_request_review` event, signed under `secret`,
  * and answers with the delivery id it named and the route's answer. */
-export async function deliver(url: string, secret: string, body: string) {
+async function deliver(url: string, secret: string, body: string) {
   const delivery = randomUUID();
   const response = await fetch(url, {
     method: "POST",

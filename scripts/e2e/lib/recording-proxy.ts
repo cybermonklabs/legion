@@ -85,14 +85,14 @@ const droppedResponseHeaders: Record<string, true> = {
 const labelPattern = /^\/tag\/([A-Za-z0-9._-]+)(\/.*)?$/;
 
 /** The label a request names by its `/tag/<label>` prefix, and the path left once it is cut. */
-export function splitLabel(pathname: string): { label: string; path: string } {
+function splitLabel(pathname: string): { label: string; path: string } {
   const match = labelPattern.exec(pathname);
   if (!match) return { label: "-", path: pathname };
   return { label: match[1] ?? "-", path: match[2] ?? "/" };
 }
 
 /** The headers as the record keeps them: lowercased names, each credential `<redacted>`. */
-export function recordedHeaders(headers: Headers): Record<string, string> {
+function recordedHeaders(headers: Headers): Record<string, string> {
   const out: Record<string, string> = {};
   headers.forEach((value, name) => {
     out[name] = redactedHeaders[name.toLowerCase()] ? "<redacted>" : value;
@@ -101,7 +101,7 @@ export function recordedHeaders(headers: Headers): Record<string, string> {
 }
 
 /** A body as the record keeps it: parsed when it is JSON, else the text itself. */
-export function recordedBody(text: string): unknown {
+function recordedBody(text: string): unknown {
   if (text === "") return null;
   try {
     return JSON.parse(text);
@@ -299,7 +299,7 @@ export function startProxy(options: ProxyOptions) {
         response = await fetch(`${upstream}${path}${url.search}`, {
           method: request.method,
           headers,
-          body: requestText === "" ? undefined : requestText,
+          body: requestText === "" ? null : requestText,
           redirect: "manual",
         });
       } catch (error) {
@@ -392,12 +392,13 @@ function parseArgs(argv: string[]): ProxyOptions | string {
   if (!Number.isInteger(port) || port < 0 || port > 65535) return "--port must be a port number";
   if (!values.upstream?.match(/^https?:\/\//)) return "--upstream must be an http or https URL";
   if (!values.record) return "--record is required";
+  const { "hold-dir": holdDir, "stand-in-dir": standInDir } = values;
   return {
     port,
     upstream: values.upstream,
     record: values.record,
-    holdDir: values["hold-dir"],
-    standInDir: values["stand-in-dir"],
+    ...(holdDir === undefined ? {} : { holdDir }),
+    ...(standInDir === undefined ? {} : { standInDir }),
     apiKeyAsBearer: values["api-key-as-bearer"] !== undefined,
   };
 }

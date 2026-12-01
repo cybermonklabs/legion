@@ -218,7 +218,7 @@ async function keyInstallationFor(
     mint,
     `${base}/app/installations/${encodeURIComponent(String(id))}/access_tokens`,
     jwt,
-    { method: "POST", body: readOnly ? JSON.stringify({ permissions }) : undefined },
+    { method: "POST", ...(readOnly ? { body: JSON.stringify({ permissions }) } : {}) },
     "Bearer"
   );
   const token = member(minted, "token");
@@ -265,7 +265,7 @@ export async function installationFor(
   };
 }
 
-export type Installation =
+type Installation =
   | { installed: true; installation: number; account: string }
   | { installed: false; reason: string };
 
@@ -274,7 +274,7 @@ export type Installation =
  * public repository outside the installation is not, and which the token's own
  * `GET /repos/<owner>/<repo>` answers 200 for. Any answer that is not 2xx is a throw naming the
  * read and GitHub's status, never a token. */
-export async function installationOn(
+async function installationOn(
   role: AppRole,
   source: AppCredentialSource,
   repo: string,
