@@ -259,8 +259,7 @@ async function switchBothWays(
 
   // Where the opened item draws its own Thread order control, press it too and check the reorder.
   const itemOrder = item?.getByRole("button", { name: /Thread order/ });
-  // The open item's replies have rendered, so a control it draws is on the page; `main` draws
-  // none today.
+  // The open item's replies have rendered, so a control it draws is on the page.
   if (
     itemOrder !== undefined &&
     (await settledValue("the open item's own Thread order control", () => itemOrder.count())) > 0

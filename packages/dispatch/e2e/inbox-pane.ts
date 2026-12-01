@@ -75,7 +75,7 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
   }
-  const open = readingViewOf(page, askId);
+  const open = readingView(page).and(page.locator(`[data-inbox-reading-row="${askId}"]`));
   const state = await settledState(`the Inbox before ${askId} is opened`, [
     ["open", open],
     ["another open", readingView(page)],
