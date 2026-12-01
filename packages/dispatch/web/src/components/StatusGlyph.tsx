@@ -25,12 +25,11 @@ function reactShapes(shapes: readonly GlyphShape[]): readonly GlyphShape[] {
 }
 
 /** Each mark's shapes as React draws them, read once. */
-const REACT_SHAPES = Object.fromEntries(
-  (Object.keys(GLYPH_SHAPES) as StatusGlyphText[]).map((glyph) => [
-    glyph,
-    reactShapes(GLYPH_SHAPES[glyph]),
-  ])
-) as Readonly<Record<StatusGlyphText, readonly GlyphShape[]>>;
+const REACT_SHAPES: Readonly<Record<StatusGlyphText, readonly GlyphShape[]>> = {
+  "✓": reactShapes(GLYPH_SHAPES["✓"]),
+  "◐": reactShapes(GLYPH_SHAPES["◐"]),
+  "○": reactShapes(GLYPH_SHAPES["○"]),
+};
 
 /** A status's shape (`status-glyph.ts`), one em square. Given a `status`, the mark a reference to
  *  an issue draws: its group's shape in its group's colour, an image named by the status's words,

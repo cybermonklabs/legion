@@ -111,8 +111,8 @@ test("reference: a title written while the reference's read is in flight shows a
     await openLive(page, `/issues/${holder.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
     // An issue reference draws its status mark and its key, its title in its accessible name, so
-    // the title a read brings is read through that name. What this test holds - a title written
-    // while the read is in flight shows once the page is left and returned to - is unchanged.
+    // the title a read brings is read through that name. The test holds that a title written
+    // while the read is in flight shows once the page is left and returned to.
     await expect(
       turns.getByRole("link", { exact: true, name: issueReferenceName(target) })
     ).toBeVisible();

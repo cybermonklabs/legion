@@ -356,7 +356,7 @@ export function rowReferenceWords(
 ): RowReferenceWords {
   const key = issueOfRoute(one.route);
   if (key === undefined) return { key: undefined, words: otherWords(one, names, issue, edited) };
-  const title = (names.get(one.reference) ?? "").replace(/\s+/gu, " ").trim();
+  const title = nameOf(names, one.reference);
   const status = statuses.get(one.reference);
   return title === "" || status === undefined
     ? { key: undefined, words: one.written }
@@ -374,13 +374,19 @@ function otherWords(
   issue: string | undefined,
   edited: ReadonlySet<string>
 ): string {
-  const name = (names.get(one.reference) ?? "").replace(/\s+/gu, " ").trim();
+  const name = nameOf(names, one.reference);
   const word = documentWord(one.route, issue);
   if (word !== undefined) return name === "" ? word : name;
   if (name === "") return one.written;
   return isPartyRoute(one.route)
     ? name
     : editedName(chipName(one.route, name), edited.has(one.reference));
+}
+
+/** The name `names` holds for `reference`, its runs of white space one space each, none at its
+ *  ends. */
+function nameOf(names: ReadonlyMap<string, string>, reference: string): string {
+  return (names.get(reference) ?? "").replace(/\s+/gu, " ").trim();
 }
 
 /**

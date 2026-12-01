@@ -26,9 +26,9 @@ function Publisher({ published }: { published: PublishedReferences }): ReactNode
 
 /** What a page publishes of its batched read: each issue named by `title` and answered with its
  *  status, made anew on every call, as the page's own read makes its parts anew each time it
- *  answers. A page whose read named no issue publishes no status. */
-function publication(statuses: Readonly<Record<string, string>> | undefined): PublishedReferences {
-  const references = Object.keys(statuses ?? {});
+ *  answers. A page whose read named no issue publishes an empty `statuses`. */
+function publication(statuses: Readonly<Record<string, string>>): PublishedReferences {
+  const references = Object.keys(statuses);
   return {
     ambiguous: new Set(),
     asked: new Set(references),
@@ -36,7 +36,7 @@ function publication(statuses: Readonly<Record<string, string>> | undefined): Pu
     edited: new Set(),
     gone: new Set(),
     readings: new Map(references.map((reference) => [reference, { words: "title" }])),
-    statuses: new Map(Object.entries(statuses ?? {})),
+    statuses: new Map(Object.entries(statuses)),
     unnamed: new Set(),
   };
 }
@@ -103,7 +103,7 @@ test("two publishers' statuses merge, the last to publish standing where both an
     ]);
 
     // A page whose read names no issue publishes no statuses, and leaves the others' standing.
-    view.rerender(store([answered, second, publication(undefined)], read));
+    view.rerender(store([answered, second, publication({})], read));
     expect(read.statuses).toEqual([
       ["dispatch://CORE-1", "needs_review"],
       ["dispatch://CORE-2", "todo"],
@@ -111,7 +111,7 @@ test("two publishers' statuses merge, the last to publish standing where both an
     ]);
 
     // A publisher that leaves takes its own statuses with it, and no other's.
-    view.rerender(store([answered, undefined, publication(undefined)], read));
+    view.rerender(store([answered, undefined, publication({})], read));
     expect(read.statuses).toEqual([
       ["dispatch://CORE-1", "needs_review"],
       ["dispatch://CORE-2", "todo"],

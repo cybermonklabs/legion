@@ -1222,7 +1222,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   {
     cannotCarry: {
       forms: ["worded-link"],
-      why: "A body draws a card only when it is one reference and nothing else (`Unfurl.tsx`'s `oneReferenceOnly`), and a worded link's words are words of the body's own, so a body that holds one draws no card. The worded link is held on every other rendered surface.",
+      why: "A body draws a card only when it is one reference and nothing else (`Unfurl.tsx`'s `soleReference`), and a worded link's words are words of the body's own, so a body that holds one draws no card. The worded link is held on every other rendered surface.",
     },
     files: ["packages/dispatch/web/src/features/refs/MarkdownBody.tsx"],
     reach:
