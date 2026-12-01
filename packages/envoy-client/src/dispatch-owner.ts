@@ -1,9 +1,8 @@
 import {
+  canonicalTopic,
   DISPATCH_DASHBOARD_PAGES,
   dispatchDocumentSubject,
-  dispatchIssueSubject,
-  issueProject,
-  NO_PROJECT,
+  legacyDispatchIssueSubject,
   type OpenAskOwner,
   parseBlockFragment,
 } from "@legion/contracts";
@@ -27,10 +26,8 @@ const issueReferencePattern = new RegExp(
 );
 
 /**
- * Where an owner's events go and how a session names it: the label agents read in tool
- * results and the wildcard `envoy_subscribe` takes. No write subscribes a session to it;
- * whole-owner subscription is the agent's explicit choice (D3), so a write says when none of the
- * session's subscriptions covers its owner.
+ * The label and subscription topic for an owner. A write can suggest this topic without
+ * subscribing the session.
  */
 export interface OwnerTopic {
   readonly label: string;
@@ -53,7 +50,7 @@ export function ownerTitle(owner: OpenAskOwner): string {
 }
 
 export function issueTopic(key: string): OwnerTopic {
-  return { label: key, topic: dispatchIssueSubject(issueProject(key) ?? NO_PROJECT, key, ">") };
+  return { label: key, topic: canonicalTopic(legacyDispatchIssueSubject(key, ">")).canonical };
 }
 
 export function documentTopicOf(project: string, slug: string): OwnerTopic {

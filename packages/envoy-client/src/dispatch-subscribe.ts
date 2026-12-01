@@ -1,7 +1,8 @@
 import {
-  canonicalTopic,
   DispatchEventSchema,
+  legacyTwin,
   SubscriptionRemovedEventPayloadSchema,
+  topicForms,
 } from "@legion/contracts";
 import { commandLine } from "./dispatch-command";
 import { documentTopicOf, issueTopic, type OwnerTopic } from "./dispatch-owner";
@@ -58,18 +59,20 @@ export function ownerSubscribeLine(
 }
 
 /**
- * Whether a subscription to `topic` receives every event on `owner`, under the listener's
- * wildcard rule (`routing.Match`): its tokens match the owner's subject token for token (`*`
- * matching any one), then end in `>`. An event type can span tokens (`ask.answered`), so a
- * topic that names a token past the owner's subject, `*` included, receives only some of them.
+ * The listener filters on both forms of a subscription, but Dispatch publishes issue events on
+ * the legacy subject. To cover every event, a filter must end in `>` at or before the event type.
+ * A `*` in the event type matches only one token, so it can miss types such as `ask.answered`.
  */
 export function subscriptionCovers(topic: string, owner: OwnerTopic): boolean {
-  const base = owner.topic.slice(0, -".>".length).split(".");
-  for (const [index, part] of canonicalTopic(topic).canonical.split(".").entries()) {
-    if (part === ">") return true;
-    if (index >= base.length || (part !== "*" && part !== base[index])) return false;
-  }
-  return false;
+  const subject = legacyTwin(owner.topic) ?? owner.topic;
+  const base = subject.slice(0, -".>".length).split(".");
+  return topicForms(topic).some((filter) => {
+    for (const [index, part] of filter.split(".").entries()) {
+      if (part === ">") return true;
+      if (index >= base.length || (part !== "*" && part !== base[index])) return false;
+    }
+    return false;
+  });
 }
 
 /**
