@@ -585,7 +585,7 @@ func (r *pauseDaemonRig) boot() {
 	r.reportListener()
 	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.d = startDaemonLogging(r.t, r.cfg, r.o, logger)
-	testwait.Eventually(r.t, "run to hand the rig its supervisor", func() bool {
+	r.eventually("run to hand the rig its supervisor", func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return r.sup != nil
@@ -778,7 +778,7 @@ func (r *pauseDaemonRig) awaitFullSweep() {
 
 // eventually waits until holds reports true, under the rig's own wait where the test set one
 // (waitFor), and otherwise until the binary's deadline (testwait.Eventually). The rig's waits for
-// its daemon (awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through
+// its daemon (boot, awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through
 // awaitState) wait through it.
 func (r *pauseDaemonRig) eventually(what string, holds func() bool) {
 	r.t.Helper()

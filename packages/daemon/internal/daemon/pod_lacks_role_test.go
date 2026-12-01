@@ -390,7 +390,9 @@ func (r *lacksRoleRig) await(what string, holds func() bool) {
 func (r *lacksRoleRig) standing(token claim.Token) string {
 	r.t.Helper()
 	refused := r.pods.refusalsOf(token)
-	if _, found := r.supervisor().Machine(token); !found {
+	if sup := r.supervisor(); sup == nil {
+		return fmt.Sprintf("%s has no supervisor yet, and the runtime refused its launches naming %v", token, refused)
+	} else if _, found := sup.Machine(token); !found {
 		return fmt.Sprintf("%s has no claim, and the runtime refused its launches naming %v", token, refused)
 	}
 	c := r.claim(token)
@@ -543,7 +545,7 @@ func (r *lacksRoleRig) wantCheckerStarted(why string) supervise.Claim {
 	r.t.Helper()
 	token := r.checker()
 	var c supervise.Claim
-	testwait.WithinPolling(r.t, 2*time.Minute, time.Second, why+": the checker to launch in a pod that runs it", func() bool {
+	testwait.WithinPolling(r.t, lacksRoleBound, time.Second, why+": the checker to launch in a pod that runs it", func() bool {
 		if _, found := r.supervisor().Machine(token); found {
 			if c = r.claim(token); c.Locator != nil {
 				return true
