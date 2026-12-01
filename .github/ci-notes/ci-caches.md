@@ -109,7 +109,10 @@ ubuntu-24.04 both, since each has a reader on each (typecheck, formal-models and
 first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
 envoy-go-claim-model, the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
-envoy-smoke, envoy-go-build and the binaries job run.
+envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
+runner's readers build and no more: go-envoy-test's x86_64 leg leaves agent-secrets' builds to
+the arm64 leg, where the envoy-go jobs that make them run
+(#why-the-go-envoy-test-fill-builds-agent-secrets).
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
 other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
@@ -400,6 +403,37 @@ whole jobs 4.5 and 4.2 min), against 274 s and 214 s for the `-c` fill (jobs 139
 139585275017). On main's entry this fill's jobs took 2.9 and 2.7 min, an 8 s save included (jobs
 139585272770 and 139585272357).
 
+## Why the go-envoy-test fill builds agent-secrets
+
+cmd/cipher's tests build agent-secrets through cmdtest.BuildCommand, which runs `go build
+-buildvcs=false -o <binary> <flags> .` in the package's directory with the test's environment
+(packages/envoy/internal/cmdtest/cmdtest.go, runBuild).
+TestTheAgentSecretsBinaryBuildsWithoutThePrompt builds it for windows/amd64, freebsd/amd64 and
+linux/386. TestABuildWithoutAStoreLinksNoneOfItsSDK builds it for linux with `CGO_ENABLED=0` and
+the runner's own GOARCH, untagged and then once with each store's tag, `cipher_no_<id>`. No test
+binary holds those objects. The first three are other targets. With `CGO_ENABLED=0`, net and
+os/user build other files, so every package above them has other keys than in the cgo build of the
+test binaries. A store's tag leaves that store's file out of the registry,
+internal/cipher/secretstore/backends, so the registry compiles again, and so does the command,
+whose action ID hashes its build info, which records the tags
+(cmd/go/internal/work/exec.go of go1.27.3: `modinfo`). So the fill makes each of those builds,
+in the same form. It reads each store's id off the `//go:build !cipher_no_<id>` line that
+TestEachRegistryFileIsBehindItsStoresTag holds every registry file but backends.go to start with,
+so a store added later gets its build with no edit of the workflow. `-o /dev/null` writes no binary
+(cmd/go/internal/work/build.go drops a null output) and compiles what a named output does, since
+no compile's action ID holds the output's path. Only the arm64 leg builds them: every job of
+ci-job-envoy-go.yaml that restores go-envoy-test runs on ubuntu-24.04-arm, and no reader of the
+x86_64 entry builds agent-secrets (#the-go-families-their-readers-and-their-runners).
+
+Measured at main 3f98b94d7360, linux/amd64, in a 2-CPU pod, from an empty build cache: the
+fill's untagged and three tagged linux builds took 74 s. After them, each of the test's four
+builds, run as cmdtest runs it, compiled no package and linked once, where a tag the fill does not
+build (`-tags=cipher_no_aws,cipher_no_gcp`) compiled two, the registry and main. In CI before the
+fill made those builds, the test took 22.79 s of envoy-go leg 2, and its tagged subtests 1.87 s
+(aws), 1.65 s (gcp) and 2.15 s (memory) (merge-group run 46515898707, job 142201218176): the
+untagged build in the parent test compiled the closure, and each tagged build after it compiled
+the registry and main again.
+
 ## What the go-envoy-darwin-vet fill builds
 
 go-envoy-darwin-vet holds what envoy-go-build's "Vet envoy for darwin, its tagged tests included"
@@ -549,8 +583,9 @@ them.
 ## The go-browser-binaries family
 
 What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
-builds (four binaries) of its "Build the binaries the browser suite runs" step and the `go run` of
-its connections step. The job runs for every caller of that file - ci.yaml's dispatch-browser,
+builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
+"Build the binaries the browser suite runs" step and the `go run` of its connections step. The
+job runs for every caller of that file - ci.yaml's dispatch-browser,
 dispatch-browser-pr and dispatch-references jobs and dispatch-browser-nightly.yaml - and on
 every lane. Each of the fill's two steps runs the text of the job's step whose name it starts
 with, in its directory, so the entry holds each object under the key that job asks for:

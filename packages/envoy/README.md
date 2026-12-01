@@ -153,9 +153,9 @@ Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test r
 Quint traces across replay packages and fault trees. An entry is keyed by the pinned Quint and
 evaluator versions, the contents of both executables, every run option, every `QUINT_` variable
 the Quint child inherits, and the repository-relative names and contents of every source the
-pinned parser resolves for the main model. Both executables are read when the runner is made
-(`modelreplay.Quint`), once in a test binary for a file that no process of the run writes
-again, so a tool replaced after that is not seen until the next runner. The list of sources
+pinned parser resolves for the main model. A cached call reads both executables the first time it
+needs their digests, once in a test binary for a file whose size and modification time stay the
+same, so a tool rewritten with both kept is not seen; a run without the cache reads neither. The list of sources
 the parser resolves is remembered in the cache directory, with the digest of each file in it,
 so a call runs the parser again only once one of those files has changed.
 Identical inputs reuse traces even in different checkout roots; a change to any of them

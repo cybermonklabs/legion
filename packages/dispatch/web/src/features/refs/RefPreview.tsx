@@ -9,14 +9,14 @@ import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { LabelPill, StatusPill } from "../../components/Pill";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { priorityBadge, textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
   linkText,
-  priorityBadge,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
 import { type IssueStatus, statusLabel } from "../project/board-model";
 import { AgentName } from "./AgentName";
@@ -41,7 +41,6 @@ import {
   useReferenceQuery,
 } from "./reference-target";
 import {
-  buildDispatchReference,
   type DispatchReferenceRoute,
   isProjectRoute,
   parseNodeReference,
@@ -153,14 +152,6 @@ function subscribe(notify: () => void): () => void {
   return () => {
     subscribers.delete(notify);
   };
-}
-
-/** The attribute a React-rendered link spreads to become a hover-card trigger; the Markdown and
- * Proof surfaces carry the same attributes on the anchors they render themselves. */
-export function referenceTriggerProps(route: DispatchReferenceRoute): {
-  "data-dispatch-ref": string;
-} {
-  return { "data-dispatch-ref": buildDispatchReference(route) };
 }
 
 function triggerOf(node: EventTarget | null): HTMLElement | null {
@@ -777,7 +768,7 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     // layer, so Escape dismisses it alone and leaves the dialog beneath (the search palette)
     // open. With no open card the key passes through untouched.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (inputMethodKey(event)) return;
       if (event.key === "Escape" && state?.phase === "open") {
         event.stopPropagation();
         closeRefPreview();

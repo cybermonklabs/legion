@@ -44,7 +44,7 @@ func TestCacheKeysExecutableContents(t *testing.T) {
 			} else {
 				writeProgram(t, replaced, "#!/bin/sh\nexit 29\n")
 			}
-			// Construct another runner: each runner snapshots tool identities once.
+			// A replaced file has a new identity, so the next cached call hashes it again.
 			changed := Quint(t)
 			cachedFailure := runFailure(t, changed, opts)
 			t.Setenv(TraceCacheEnv, "")
@@ -73,9 +73,8 @@ func copyExecutable(t *testing.T, from, to string) {
 	}
 }
 
-// Quint(t) hashes 135 MB of Quint and 2.2 MB of its evaluator, and the consumer makes a runner
-// at five places in every tree. A test binary reads an executable it has already read again
-// only once the file has changed, which it is by the size or the moment of its last write.
+// Quint is 135 MB and its evaluator 2.2 MB, so a test binary reads an executable it has already
+// read again only once the file has changed, which it is by the size or the moment of its last write.
 func TestEachExecutableIsHashedOncePerProcess(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "tool")
@@ -104,4 +103,50 @@ func TestEachExecutableIsHashedOncePerProcess(t *testing.T) {
 	if err != nil || changed == taken {
 		t.Fatalf("a replaced tool kept the digest %s (%v)", changed, err)
 	}
+}
+
+// Making a runner reads neither executable; only a cached call's key needs their digests.
+func TestQuintWithoutTheCacheReadsNeitherExecutable(t *testing.T) {
+	// Not parallel: it replaces PATH, QUINT_HOME and the cache setting (t.Setenv below).
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, evaluator, err := readQuintPins(filepath.Join(root, pinsPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	binary := filepath.Join(bin, "quint")
+	writeProgram(t, binary, "#!/bin/sh\nprintf '%s\\n' '"+pinned+"'\n")
+	home := t.TempDir()
+	evaluatorPath := filepath.Join(home, "rust-evaluator-v"+evaluator, "quint_evaluator")
+	writeProgram(t, evaluatorPath, "#!/bin/sh\nexit 0\n")
+	t.Setenv("PATH", bin)
+	t.Setenv("QUINT_HOME", home)
+	t.Setenv(TraceCacheEnv, "")
+	q := Quint(t)
+	for _, path := range []string{binary, evaluatorPath} {
+		if digested(path) {
+			t.Fatalf("making a runner hashed %s, which only the trace cache needs", path)
+		}
+	}
+	// The control: a cached call's digests read both.
+	if _, err := q.withToolDigests(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{binary, evaluatorPath} {
+		if !digested(path) {
+			t.Fatalf("the cache key's digests did not read %s", path)
+		}
+	}
+}
+
+func digested(path string) bool {
+	found := false
+	executableDigests.Range(func(key, _ any) bool {
+		found = key.(executableIdentity).path == path
+		return !found
+	})
+	return found
 }

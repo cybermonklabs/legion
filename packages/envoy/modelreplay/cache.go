@@ -97,9 +97,7 @@ func lockTraceCache(t testing.TB, lock *os.File) error {
 		}
 	}()
 	for {
-		if ctx.Err() != nil {
-			return ended()
-		}
+		// A free lock is taken even past the give-up moment: the bound ends a wait, not a call.
 		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			return nil
@@ -109,6 +107,9 @@ func lockTraceCache(t testing.TB, lock *os.File) error {
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			return err
+		}
+		if ctx.Err() != nil {
+			return ended()
 		}
 		if retry == nil {
 			t.Logf("waiting for trace cache lock %s", lock.Name())
@@ -130,6 +131,11 @@ func hasTraces(dir string) bool {
 // traceKey uses repository-relative paths so identical fault trees share an entry.
 func (q QuintRunner) traceKey(t testing.TB, cache string, opts RunOptions) (string, error) {
 	t.Helper()
+	// Only a key reads the executables, so a run without the cache reads neither.
+	q, err := q.withToolDigests()
+	if err != nil {
+		return "", err
+	}
 	sources, err := q.resolvedSources(t, cache, opts.Main)
 	if err != nil {
 		return "", err
