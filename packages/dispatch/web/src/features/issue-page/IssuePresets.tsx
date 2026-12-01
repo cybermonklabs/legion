@@ -43,9 +43,11 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * the right end.
  *
  * The row is one line at every width (the architect's ruling 5, the 1440 and 390 px pictures).
- * At 760 px and below the row is the one control and Outline,
- * which stay at the top of the screen while the header scrolls away (`identity-block.ts` finds
- * the row by `FILTER_ROW_ATTRIBUTE`), and Keys is not drawn.
+ * Wherever the Contents pane does not stand under a view that draws the Contents list, the
+ * Outline control stands first, at the row's left, in both shapes (`outline`, design part 3.1).
+ * At 760 px and below the row is Outline and the one control, and Keys is not drawn; the row
+ * stays at the top of the screen at every width (`slots/view-row.tsx`, which `identity-block.ts`
+ * finds by `FILTER_ROW_ATTRIBUTE`).
  *
  * One view is on at a time or none. The row is a toolbar of toggle buttons, each carrying
  * `aria-pressed`: pressing a view turns it on and any other off, pressing the view that is on
@@ -66,8 +68,8 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * says the views are one row; below it - R2's 1024 px and every width between, where the row of
  * five, before Dashboard, and the small controls measured up to 47 px wider than the row at
  * 1025 px with a view on - it is one control naming the one on, with its signal if drawn, which
- * opens a menu of the seven, each a `menuitemradio` that says whether it is the one on; below
- * 1024 px the Outline control stands beside it (R2, R14). One query and its negation decide the
+ * opens a menu of the seven, each a `menuitemradio` that says whether it is the one on (R2, R14).
+ * One query and its negation decide the
  * two (`ONE_CONTROL_QUERY`), so no width answers both shapes or neither, and the row is one line
  * at every width. The one control is a WAI-ARIA menu button: Enter, Space, Down and Up open its
  * menu with the focus on the view that is on; Up and Down move in it, wrapping, and Home and End
@@ -78,9 +80,10 @@ export function IssuePresets({
   filter,
   issueKey,
   onFilterChange,
-  sheet,
+  outline,
   signals,
   threads,
+  wordsInOutline = false,
 }: {
   /** What the filter by words holds, which is `?q=`. No words control is drawn without it and
    *  `onFilterChange`. */
@@ -88,11 +91,11 @@ export function IssuePresets({
   active: Preset;
   issueKey: string;
   onFilterChange?: (next: string) => void;
-  /** The Outline sheet below 1024 px, where the Contents pane is not drawn (R14), handed the
-   *  filter by words this row moves into it there (part N's R4), with a view on too. Where it is
-   *  not given no Outline control is drawn, and the filter by words stands at the row's right
-   *  end (`slots/view-row.tsx`). */
-  sheet?: (tools: ReactNode) => ReactNode;
+  /** The Outline control and its sheet (`contents-frame.tsx`'s `OutlineSheet`), drawn first in
+   *  the row wherever the Contents pane does not stand (design part 3.1), handed the filter by
+   *  words this row moves into the sheet below 1024 px (`wordsInOutline`, part N's R4). Where it
+   *  is not given no Outline control is drawn (`slots/view-row.tsx`). */
+  outline?: (tools: ReactNode) => ReactNode;
   /** What each filter control draws after its name (`presets.ts`'s `filterSignals`). Dashboard
    *  draws no signal, since what waits on the reader is counted in the header
    *  (dispatch://INFRA-5702/spec#b-r-header-count), and nor does Conversation.
@@ -104,7 +107,12 @@ export function IssuePresets({
    *  it is drawn whether or not `signals` is, and it is undefined at 0 and while its read has not
    *  answered (`slots/view-row.tsx`): then the control draws its name alone, and holds no room. */
   threads?: PresetSignal;
+  /** Whether the filter by words stands in the Outline sheet rather than at the row's right end:
+   *  below 1024 px, where an Outline control is drawn. */
+  wordsInOutline?: boolean;
 }): ReactNode {
+  // Where the filter by words stands in the Outline sheet, the row draws it nowhere else.
+  const wordsInSheet = outline !== undefined && wordsInOutline;
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
@@ -270,7 +278,7 @@ export function IssuePresets({
   // The small controls, at the row's right end from 761 px up.
   const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
   // Part N's filter by words (its R4). It stands at the row's right end before Keys, and below
-  // 1024 px in the Outline sheet (`sheet`); where no sheet is drawn, at the row's end.
+  // 1024 px in the Outline sheet (`outline`, `wordsInSheet`).
   const tools = (
     <div className="flex shrink-0 items-center gap-2">
       {filter === undefined || onFilterChange === undefined ? null : (
@@ -288,9 +296,10 @@ export function IssuePresets({
 
   if (!row) {
     return (
-      // The prototype's `#viewbar`: the one control and Outline on one line, 8 px above and
+      // The prototype's `#viewbar`: Outline and the one control on one line, 8 px above and
       // below, and from 761 px the small controls at its right end.
       <div className="flex min-w-0 items-center gap-2 py-2" ref={wrapper} {...filterRow}>
+        {outline?.(wordsInSheet ? inTheSheet : null)}
         {/* Named by what it draws - "Spec 21" - since the signal is inside this control and
             nothing holds it to a name of its own (WCAG 2.5.3). */}
         <div
@@ -363,12 +372,10 @@ export function IssuePresets({
             </div>
           ) : null}
         </div>
-        {/* After the one control, as the 390 px picture draws it. */}
-        {sheet === undefined ? null : sheet(inTheSheet)}
         {phone ? null : (
           <>
             <span className="flex-1" />
-            {sheet === undefined ? tools : null}
+            {wordsInSheet ? null : tools}
             {atTheEnd}
           </>
         )}
@@ -378,6 +385,8 @@ export function IssuePresets({
 
   return (
     <div className="flex min-w-0 items-end gap-x-2" ref={wrapper} {...filterRow}>
+      {/* 2 px up, as the small controls are, so its box stands level with a tab's. */}
+      {outline === undefined ? null : <div className="mb-0.5">{outline(null)}</div>}
       <div
         aria-label={CONTROL_LABELS.presets}
         className="flex min-w-0 items-end gap-0.5"

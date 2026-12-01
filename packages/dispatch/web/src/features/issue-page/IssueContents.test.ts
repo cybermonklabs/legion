@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
-import { createElement, Fragment, type ReactElement, type ReactNode, useEffect } from "react";
+import { createElement, Fragment, type ReactElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -14,12 +14,13 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames, ReferenceNamesProvider } from "../refs/reference-names";
 import { producingMessages } from "./contents-entries";
 import {
-  type FocusedNode,
-  FocusedNodeProvider,
-  useFocusedNode,
-  useSetFocusedNode,
-} from "./focused-node";
-import { type ContentsEntry, ContentsList, contentsOf } from "./IssueContents";
+  type ContentsEntry,
+  ContentsList,
+  contentsOf,
+  keptInView,
+  openingScroll,
+  type ScrollerSpan,
+} from "./IssueContents";
 import type { TreeNode } from "./issue-tree";
 import { NoTooltips } from "./NoTooltips";
 import { type LineNames, useIssueNames } from "./one-line";
@@ -217,38 +218,31 @@ test("under a words filter a message the reader wrote that produced a node is an
   expect(shape(contentsOf(view, "alice", producingMessages(root)))).toEqual(["message-mine"]);
 });
 
-/** Puts the page's focus on node `id`, as the outline does when the reader moves to it. */
-function FocusOn({ id }: { id: string }): null {
-  const setFocused = useSetFocusedNode();
-  useEffect(() => setFocused({ id, text: id, type: "ask" }), [id, setFocused]);
-  return null;
+/** The list over `root`, its current mark on `current`, as the slot draws it. */
+function listOf(
+  root: TreeNode,
+  current: string | undefined,
+  onFocusBranch: (current: string | undefined) => void = () => {}
+): ReactElement {
+  return createElement(ContentsList, {
+    current,
+    focusBranch: false,
+    lineNames: NO_NAMES,
+    onFocusBranch,
+    onGo: () => {},
+    producing: producingMessages(root),
+    root,
+  });
 }
 
-// R9 and R14: the list is one tab stop, and that stop is always a drawn row. The reader is in an
-// entry under another, and folds the one above it: the entry they are in is drawn no more, so
-// the tab stop goes to the nearest drawn entry above it rather than to no row at all, which Tab
-// would skip the list for.
+// R9 and R14: the list is one tab stop, and that stop is always a drawn line. The reader's place
+// is an entry under another, and the reader folds the one above it: the entry is drawn no more,
+// so the tab stop goes to the nearest drawn entry above it rather than to no line at all, which
+// Tab would skip the list for.
 test("folding the entry above the one the reader is in leaves the tab stop on the folded entry", () => {
   const root = node("CORE-1", "issue", [node("ask-1", "ask", [node("ask-2", "ask")])]);
-  const client = readerClient();
   const view = render(
-    createElement(
-      QueryClientProvider,
-      { client },
-      createElement(
-        FocusedNodeProvider,
-        null,
-        createElement(FocusOn, { id: "ask-2" }),
-        createElement(ContentsList, {
-          focusBranch: false,
-          lineNames: NO_NAMES,
-          onFocusBranch: () => {},
-          onGo: () => {},
-          producing: producingMessages(root),
-          root,
-        })
-      )
-    )
+    createElement(QueryClientProvider, { client: readerClient() }, listOf(root, "ask-2"))
   );
   const stops = () =>
     [...view.container.querySelectorAll<HTMLElement>('[role="treeitem"][tabindex="0"]')].map(
@@ -266,81 +260,48 @@ test("folding the entry above the one the reader is in leaves the tab stop on th
   }
 });
 
-/** The page's hands on the focus and the outline, held where a case reaches them: what the
- *  outline sets as the reader moves, and what a choice in the list asks of the outline. */
-interface PageHands {
-  ask?: (id: string | undefined, focusBranch: boolean) => void;
-  setFocused?: (node: FocusedNode | undefined) => void;
-}
-
-/** Hands the page's focus setter and the list's ask to `held`, and writes the node the focus is
- *  on now where a case reads it (`[data-focused]`). */
-function Hands({ held }: { held: PageHands }): ReactNode {
-  held.setFocused = useSetFocusedNode();
+/** Hands the list's ask to `held`, as the page holds it for the outline. */
+function Hands({
+  held,
+}: {
+  held: { ask?: (id: string | undefined, focusBranch: boolean) => void };
+}): ReactNode {
   held.ask = useAskOutline();
-  return createElement("output", { "data-focused": useFocusedNode()?.id ?? "" });
+  return null;
 }
 
-// The Outline sheet draws a new list each time it opens.
-// While it was shut, after its last choice (`ask-2`), the reader moved in the outline to a reply
-// in their own thread, which is no entry, then left the outline for the Outline control. The
-// node the focus is on now is none, and the list drawn again marks the reader's thread, which
-// holds the node the focus was last on, rather than the entry the sheet last chose, and Focus
-// branch draws that thread's branch.
-test("a list drawn again after the focus left the outline marks the entry holding the node it was last on, not the last choice", () => {
+// Design part 3.2: the current mark stands on the entry of the reader's place, whatever the list
+// last took the outline to, and Focus branch draws that entry's branch. A place that names no
+// entry the list holds - one the words filter left out - marks none.
+test("the current mark stands on the entry of the reader's place, and Focus branch draws its branch", () => {
   const client = readerClient();
-  const held: PageHands = {};
+  const held: { ask?: (id: string | undefined, focusBranch: boolean) => void } = {};
   const branches: (string | undefined)[] = [];
-  const page = (open: boolean) =>
+  const page = (current: string | undefined) =>
     createElement(
       QueryClientProvider,
       { client },
       createElement(
-        FocusedNodeProvider,
+        OutlineRequestProvider,
         null,
-        createElement(
-          OutlineRequestProvider,
-          null,
-          createElement(Hands, { held }),
-          open
-            ? createElement(ContentsList, {
-                focusBranch: false,
-                lineNames: NO_NAMES,
-                onFocusBranch: (current) => branches.push(current),
-                onGo: () => {},
-                producing: producingMessages(nested),
-                root: nested,
-              })
-            : null
-        )
+        createElement(Hands, { held }),
+        listOf(nested, current, (marked) => branches.push(marked))
       )
     );
-  const view = render(page(false));
+  const marked = (container: HTMLElement) =>
+    [...container.querySelectorAll<HTMLElement>('[aria-selected="true"]')].map(
+      (row) => row.dataset.contentsEntry
+    );
+  const view = render(page("comment-mine"));
   try {
     act(() => held.ask?.("ask-2", false));
-    act(() => held.setFocused?.({ id: "ask-2", text: "ask-2", type: "ask" }));
-    act(() => held.setFocused?.({ id: "reply-mine", text: "reply-mine", type: "comment" }));
-    act(() => held.setFocused?.(undefined));
-    expect(
-      view.container.querySelector("[data-focused]")?.getAttribute("data-focused"),
-      "the focus that left the outline is still on a node"
-    ).toBe("");
-
-    view.rerender(page(true));
-    expect(
-      view.container.querySelector('[data-contents-entry="reply-mine"]'),
-      "the reply the focus was last on is an entry"
-    ).toBeNull();
-    expect(
-      [...view.container.querySelectorAll<HTMLElement>('[aria-selected="true"]')].map(
-        (row) => row.dataset.contentsEntry
-      ),
-      "the list drawn again did not mark the thread holding the node the focus was last on"
-    ).toEqual(["comment-mine"]);
+    expect(marked(view.container), "the mark left the reader's place").toEqual(["comment-mine"]);
     act(() =>
       within(view.container).getByRole("button", { name: CONTROL_LABELS.focus_branch }).click()
     );
-    expect(branches, "Focus branch did not draw the thread's branch").toEqual(["comment-mine"]);
+    expect(branches, "Focus branch did not draw the place's branch").toEqual(["comment-mine"]);
+    view.rerender(page("reply-mine"));
+    expect(marked(view.container), "a place that is no entry marked one").toEqual([]);
   } finally {
     view.unmount();
   }
@@ -368,6 +329,7 @@ test("a list drawn more than 30 s after whoami answered asks for it nothing", ()
       QueryClientProvider,
       { client },
       createElement(ContentsList, {
+        current: undefined,
         focusBranch: false,
         lineNames: NO_NAMES,
         onFocusBranch: () => {},
@@ -455,6 +417,7 @@ function drawList(
   return drawMeasured(
     width,
     createElement(ContentsList, {
+      current: undefined,
       focusBranch: false,
       lineNames,
       onFocusBranch: () => {},
@@ -546,14 +509,14 @@ test("an entry that cites a labelled statement is cut before the name goes in, n
   const opened = node("CORE-1", "issue", [
     node("ask-1", "ask", [], { text: `Should ${cited} stay as it is? Then more.` }),
   ]);
-  // 600 px leaves the whole first sentence room: 45 characters, 360 px. 258 px leaves the line
-  // 200 px beside the row's other parts (24 px of margins, padding and inset, 33 of twisty,
-  // bullet and gaps, the pixel for rounding): "Should R1. Every node is whole…" (248 px) does not
-  // fit, and "Should R1. Every node is…" (200 px), cut at the space between two of the name's
-  // words, does.
+  // 600 px leaves the whole first sentence room: 45 characters, 360 px. 262 px leaves the line
+  // 200 px beside the entry's other parts (24 px of margins, padding and inset, 37 of the 16 px
+  // fold mark, the bullet and the gaps, the pixel for rounding): "Should R1. Every node is
+  // whole…" (248 px) does not fit, and "Should R1. Every node is…" (200 px), cut at the space
+  // between two of the name's words, does.
   for (const [width, drawn] of [
     [600, "Should R1. Every node is whole stay as it is?"],
-    [258, "Should R1. Every node is…"],
+    [262, "Should R1. Every node is…"],
   ] as const) {
     const view = drawList(opened, width, lineNames);
     try {
@@ -593,6 +556,7 @@ test("an entry draws a reference the page published no name for as written, neve
 function PublishedContents({ root }: { root: TreeNode }): ReactNode {
   const lineNames = useIssueNames(KEY);
   return createElement(ContentsList, {
+    current: undefined,
     focusBranch: false,
     lineNames,
     onFocusBranch: () => {},
@@ -695,5 +659,91 @@ test("an entry for a comment of each row of the sentence table draws the row's s
     }
   } finally {
     view.unmount();
+  }
+});
+
+/** `count` entries 44 px tall, the first `from` px down a scroller's content. */
+function entriesFrom(from: number, count: number): ScrollerSpan[] {
+  return Array.from({ length: count }, (_, at) => ({
+    bottom: from + (at + 1) * 44,
+    top: from + at * 44,
+  }));
+}
+
+/** A sheet 800 px tall with a 44 px head and 40 px section headings: In short's section
+ *  (`brief` px), then Contents' heading and 100 entries. */
+function sheetWith(brief: number, current: number | undefined) {
+  const list = 44 + brief;
+  const entries = entriesFrom(list + 40, 100);
+  return {
+    current,
+    entries,
+    head: 44,
+    heading: 40,
+    line: 44,
+    list,
+    room: (entries.at(-1)?.bottom ?? 0) - 800,
+    view: 800,
+  };
+}
+
+// Design part 3.2, point 3: the pane and the sheet open at their top only where the entries a
+// whole screen holds under its head and one heading, less one, stand on it with the current one
+// among them; else at the list, its heading just under the head, where the current entry is in
+// view there; else with the current entry in view, in the middle of what is left under the head
+// and that heading.
+test("the pane and the sheet open at their top only where the entries and the current one fit there", () => {
+  // No In short (the sheet), the current entry on the first screen: the top.
+  expect(openingScroll(sheetWith(0, 3))).toBe(0);
+  // In short of 400 px leaves 7 entries on the first screen, fewer than the 15 the screen holds
+  // less one: the list, its heading under the head.
+  expect(openingScroll(sheetWith(400, undefined))).toBe(400);
+  expect(openingScroll(sheetWith(400, 5))).toBe(400);
+  // The current entry far down the list: in view, in the middle under the head and the heading.
+  const far = sheetWith(400, 60);
+  const scroll = openingScroll(far);
+  const entry = far.entries[60];
+  expect(entry !== undefined && entry.top >= scroll + 84 && entry.bottom <= scroll + 800).toBe(
+    true
+  );
+  // At the list's end, the scroller's end: as far as it scrolls, the entry in view.
+  const last = sheetWith(400, 99);
+  expect(openingScroll(last)).toBe(last.room);
+});
+
+// Design part 3.2: the scroller keeps the marked entry in view, below the head and the heading
+// stuck under it, and moves no further than that; an entry already in view moves nothing.
+test("the scroller keeps the marked entry in view by the least scroll", () => {
+  const view = 800;
+  const cover = 84;
+  expect(keptInView({ cover, entry: { bottom: 544, top: 500 }, scroll: 100, view })).toBe(100);
+  expect(keptInView({ cover, entry: { bottom: 1044, top: 1000 }, scroll: 100, view })).toBe(244);
+  expect(keptInView({ cover, entry: { bottom: 194, top: 150 }, scroll: 100, view })).toBe(66);
+});
+
+// Design part 3.3: a section the reader folds stays folded for the load, in a list drawn again -
+// the sheet opened again, the pane standing again - until they open it.
+test("Contents folded stays folded in a list drawn again, and opens again on a press", () => {
+  const root = node("CORE-1", "issue", [node("ask-1", "ask")]);
+  const client = readerClient();
+  const draw = () =>
+    render(createElement(QueryClientProvider, { client }, listOf(root, undefined)));
+  const heading = (container: HTMLElement) =>
+    within(container).getByRole("button", { name: CONTROL_LABELS.contents });
+  const first = draw();
+  try {
+    act(() => heading(first.container).click());
+    expect(heading(first.container).getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    first.unmount();
+  }
+  const again = draw();
+  try {
+    expect(heading(again.container).getAttribute("aria-expanded")).toBe("false");
+    expect(again.container.querySelector('[role="tree"]')?.hasAttribute("hidden")).toBe(true);
+    act(() => heading(again.container).click());
+    expect(heading(again.container).getAttribute("aria-expanded")).toBe("true");
+  } finally {
+    again.unmount();
   }
 });

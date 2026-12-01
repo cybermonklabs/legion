@@ -4,21 +4,27 @@ import { DETAILS_ATTRIBUTE } from "./margin-slot";
 /**
  * How tall the band that stays at the top of the screen is right now, on the document element,
  * so anything that must not sit under it reads one number rather than guessing: the tree's
- * focused row scrolls clear of it, and a keyboard target is "on screen" only below this line
- * (`e2e/issue-page.ts`'s `onScreen`). From 761 px up the band is the identity block, the issue's
- * key and title; at 760 px and below the header scrolls away and the band is the filter row,
- * which stays (the prototype's `#hdr-sticky` and `#viewbar`). Unset while no identity block is
- * drawn.
+ * focused row scrolls clear of it, the Contents pane stands under it, and a keyboard target is
+ * "on screen" only below this line (`e2e/issue-page.ts`'s `onScreen`). The view row stays at the
+ * top of the screen at every width (`slots/view-row.tsx`, design part 3): from 761 px up the band
+ * is the identity block, the issue's key and title, with the view row under it; at 760 px and
+ * below the header scrolls away and the band is the view row alone (the prototype's
+ * `#hdr-sticky` and `#viewbar`). Unset while no identity block is drawn.
  */
 export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
 
-/** The widths the header scrolls away at and the filter row stays: the prototype's own media
- *  query, which the header's and the filter row's `max-[761px]:` classes repeat, Tailwind's
- *  `max-[761px]:` being a width under 761 px. */
+/** How tall the identity block alone is where it stays at the top of the screen, from 761 px up,
+ *  and `0px` at 760 px and below, where it scrolls away: the view row sticks under it, at this
+ *  height from the top (`slots/view-row.tsx`). Unset while no identity block is drawn. */
+export const IDENTITY_BLOCK_HEIGHT_PROPERTY = "--issue-identity-block-height";
+
+/** The widths the header scrolls away at, where the view row alone stays: the prototype's own
+ *  media query, which the header's `min-[761px]:` classes repeat, Tailwind's `min-[761px]:`
+ *  being a width of 761 px or more. */
 export const HEADER_SCROLLS_QUERY = "(max-width: 760px)";
 
-/** The mark the filter row's own element carries (`IssuePresets.tsx`), by which the band is found
- *  at the widths where the filter row is what stays. */
+/** The mark the view row's own element carries (`IssuePresets.tsx`), by which the part of the
+ *  band it makes is found: the row stays at the top of the screen at every width. */
 export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 
 /** How far the page has to have scrolled before the identity block draws its soft shadow under
@@ -85,9 +91,11 @@ export function bringOnScreen(element: HTMLElement): void {
 
 /**
  * Publishes the height of the band that stays at the top of the screen as
- * `IDENTITY_HEIGHT_PROPERTY` - `ref`, the identity block, from 761 px up, and the filter row at
- * 760 px and below, where the header scrolls away (`HEADER_SCROLLS_QUERY`) - and answers where
- * the page stands under the block, which decides the edge the block draws: `scrolled` once the
+ * `IDENTITY_HEIGHT_PROPERTY` - `ref`, the identity block, from 761 px up, and the view row under
+ * it at every width, the row alone at 760 px and below, where the header scrolls away
+ * (`HEADER_SCROLLS_QUERY`) - and the block's own height as `IDENTITY_BLOCK_HEIGHT_PROPERTY`, which
+ * the row sticks under, and answers where the page stands under the block, which decides the
+ * edge the block draws: `scrolled` once the
  * page has scrolled at all, which draws its lower line, and `condensed` once the block is stuck
  * to the top of the screen, which draws its soft shadow under that line too: the prototype's
  * `#hdr-sticky.stuck`. The block keeps its size stuck or not, the title its 22 px type and the
@@ -111,10 +119,11 @@ export function useIdentityBlock(
   const [stuck, setStuck] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
-  // The height is measured in a layout effect, so the first frame a reader sees already carries
-  // it: a row placed against it on that frame would otherwise be placed against nothing. The
-  // filter row is the page body's, drawn beside the header, so it is looked for at each reading
-  // rather than once, and observed from when it is first found.
+  // The heights are measured in a layout effect, so the first frame a reader sees already carries
+  // them: a row placed against the band on that frame would otherwise be placed against nothing.
+  // The view row is the page body's, drawn beside the header, so it is looked for at each reading
+  // rather than once, and observed from when it is first found. What it adds to the band is the
+  // element of it that stays (`stickyAncestor`), its rule and its inset included.
   useLayoutEffect(() => {
     const block = ref.current;
     if (block === null) return;
@@ -128,11 +137,12 @@ export function useIdentityBlock(
         if (row !== null) sizes.observe(row);
         watched = row;
       }
-      const band = narrow.matches ? stickyAncestor(row) : block;
-      document.documentElement.style.setProperty(
-        IDENTITY_HEIGHT_PROPERTY,
-        `${band === null ? 0 : Math.round(band.getBoundingClientRect().height)}px`
-      );
+      const stays = narrow.matches ? 0 : block.getBoundingClientRect().height;
+      const rowBox = stickyAncestor(row);
+      const rowHeight = rowBox === null ? 0 : rowBox.getBoundingClientRect().height;
+      const style = document.documentElement.style;
+      style.setProperty(IDENTITY_BLOCK_HEIGHT_PROPERTY, `${Math.round(stays)}px`);
+      style.setProperty(IDENTITY_HEIGHT_PROPERTY, `${Math.round(stays + rowHeight)}px`);
     };
     sizes.observe(block);
     narrow.addEventListener("change", publish);
@@ -141,6 +151,7 @@ export function useIdentityBlock(
       sizes.disconnect();
       narrow.removeEventListener("change", publish);
       document.documentElement.style.removeProperty(IDENTITY_HEIGHT_PROPERTY);
+      document.documentElement.style.removeProperty(IDENTITY_BLOCK_HEIGHT_PROPERTY);
     };
   }, [ref]);
 

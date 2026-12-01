@@ -1,9 +1,22 @@
-import { type ReactNode, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
+import { primarySpec } from "../../api/issue-cache";
+import { whoAmIQuery } from "../../api/queries";
 import { ISSUE_LAYER_MARK } from "../../components/AnchoredPanel";
 import {
+  detailsBackdrop25,
   focusVisibleRing,
   pageControlHeight,
   pageControlHitArea,
@@ -15,16 +28,31 @@ import {
   pagePaperBg,
 } from "../../theme/classes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { useDialog, useMediaQuery } from "../shell/useDialog";
+import { userPreferenceStorageKey } from "../shell/userPreference";
+import { useAddressTarget } from "./address-target";
 import { ContentsChosen } from "./contents-chosen";
+import { useWatchReaderPlace } from "./current-point";
+import {
+  CONTENTS_HEAD_ATTRIBUTE,
+  CONTENTS_HEAD_LINE,
+  CONTENTS_SCROLLER_ATTRIBUTE,
+} from "./IssueContents";
+import { briefCounts, IssueThreeThings } from "./IssueThreeThings";
 import { issueAddress } from "./issue-address";
+import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { useIssueNames } from "./one-line";
+import { useOutlineReads } from "./outline-reads";
 import { pageChrome } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
+import { CONTROL_LABELS, type Preset } from "./page-words";
+import { isFilter } from "./presets";
 import type { SlotProps } from "./slot-props";
-import { ContentsSlot } from "./slots/contents";
+import { ContentsSentences, ContentsSlot } from "./slots/contents";
+import { specSummary } from "./spec-summary";
 
-/** The width the Contents pane stands beside the outline from (R8, R14): 1024 px, in `rem` so
- *  it switches with Tailwind's `lg:` at any default font size. */
+/** The width the Contents pane may stand beside the content column from (R8, R14, design part
+ *  3): 1024 px, in `rem` so it switches with Tailwind's `lg:` at any default font size. */
 export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 
 /** The page's inset from the edges of its column, the prototype's: 28 px from the phone's width
@@ -33,45 +61,322 @@ export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 export const PAGE_INSET = "px-3.5 md:px-7";
 
 /**
- * The Contents pane at the left of the issue page (R14, R8, the
- * prototype's `#left`), which draws `slots/contents.tsx`. It is drawn from 1024 px up with no
- * view on, beside the outline; under a view it is not drawn, and the view has the whole of the
- * box below (the architect's ruling 5), and neither is it on Dashboard, which draws no outline
- * (dispatch://INFRA-5702/spec#b-r-new-page). Below 1024 px the same slot is in the sheet the
- * Outline control opens (`OutlineSheet`).
+ * The frame's widths from 1024 px (design part 3), in CSS pixels: the pane is `share` of the
+ * window, at least `least` and at most `most`, and `least` while Details is open; it stands
+ * while the content column beside it keeps at least `column`, reckoned from the window less the
+ * navigation rail (`rail`, `IconRail.tsx`), the page's inset at each side (`inset`, `PAGE_INSET`),
+ * the room between the pane and the column (`gap`) and Details' width. With Details at its
+ * default 384 px that is below 1404 px.
+ */
+export const PANE_WIDTHS = {
+  column: 600,
+  gap: 28,
+  inset: 28,
+  least: 280,
+  most: 420,
+  rail: 56,
+  share: 0.25,
+} as const;
+
+/** How the pane stands at a window `window` px wide with Details `details` px wide, 0 where it
+ *  is closed: its width, and whether the content column beside it keeps its least width
+ *  (`PANE_WIDTHS`). */
+export interface PaneFit {
+  readonly stands: boolean;
+  readonly width: number;
+}
+
+export function paneFit(window: number, details: number): PaneFit {
+  const { column, gap, inset, least, most, rail, share } = PANE_WIDTHS;
+  const width = details > 0 ? least : Math.min(most, Math.max(least, Math.round(window * share)));
+  return { stands: window - rail - 2 * inset - width - gap - details >= column, width };
+}
+
+/** Whether the view `preset` draws the Contents list (part T's R13, design part 3): the pane
+ *  from 1024 px, else the Outline control and its sheet. So Conversation and each filter, the
+ *  views whose page holds the outline's read, and neither Dashboard nor Threads, which draw no
+ *  outline (root R14). */
+export function drawsContents(preset: Preset): boolean {
+  return preset === "conversation" || isFilter(preset);
+}
+
+/** The window's width and Details' width as the frame reads them (`FrameWidths`). */
+interface FrameWidths {
+  readonly details: number;
+  readonly window: number;
+}
+
+/** Details' own box: the drawer, and not the control that opens it, which carries the same
+ *  mark. */
+const DETAILS_BOX = `aside[${DETAILS_ATTRIBUTE}]`;
+
+/** The widths every reader of the frame shares, read once for the page. */
+let frameWidths: FrameWidths | undefined;
+const widthListeners = new Set<() => void>();
+let detailsBox: Element | null = null;
+let detailsSizes: ResizeObserver | undefined;
+
+/** The widths now: the window's, and Details' box's, 0 while it is closed (`hidden`). */
+function measuredWidths(): FrameWidths {
+  const box = document.querySelector(DETAILS_BOX);
+  return {
+    details: box === null ? 0 : Math.round(box.getBoundingClientRect().width),
+    window: window.innerWidth,
+  };
+}
+
+/** Reads the widths again, watches Details' box where it has changed - the margin's code loads
+ *  after the page's first paint - and tells every reader where a width moved. */
+function readFrameWidths(): void {
+  const box = document.querySelector(DETAILS_BOX);
+  if (box !== detailsBox) {
+    detailsSizes?.disconnect();
+    detailsBox = box;
+    detailsSizes = undefined;
+    if (box !== null && typeof ResizeObserver !== "undefined") {
+      detailsSizes = new ResizeObserver(readFrameWidths);
+      detailsSizes.observe(box);
+    }
+  }
+  const next = measuredWidths();
+  if (next.details === frameWidths?.details && next.window === frameWidths.window) return;
+  frameWidths = next;
+  for (const listener of widthListeners) listener();
+}
+
+function subscribeFrameWidths(listener: () => void): () => void {
+  widthListeners.add(listener);
+  if (widthListeners.size === 1) window.addEventListener("resize", readFrameWidths);
+  readFrameWidths();
+  return () => {
+    widthListeners.delete(listener);
+    if (widthListeners.size > 0) return;
+    window.removeEventListener("resize", readFrameWidths);
+    detailsSizes?.disconnect();
+    detailsSizes = undefined;
+    detailsBox = null;
+  };
+}
+
+function currentFrameWidths(): FrameWidths {
+  frameWidths ??= measuredWidths();
+  return frameWidths;
+}
+
+/** Every caller of `usePaneHidden` mounted now, each told when the stored choice may have
+ *  changed, as `choice.ts`'s callers are. */
+const hiddenListeners = new Set<() => void>();
+
+function notifyHidden(): void {
+  for (const listener of hiddenListeners) listener();
+}
+
+/** Adds a caller. While any caller is mounted the window's `storage` event tells them all, which
+ *  is how a choice made in another tab of this browser reaches this one. */
+function subscribeHidden(listener: () => void): () => void {
+  if (hiddenListeners.size === 0) window.addEventListener("storage", notifyHidden);
+  hiddenListeners.add(listener);
+  return () => {
+    hiddenListeners.delete(listener);
+    if (hiddenListeners.size === 0) window.removeEventListener("storage", notifyHidden);
+  };
+}
+
+/** Whether `login` hid the pane: nobody signed in, nothing stored and any other word read as
+ *  shown. */
+function storedHidden(login: string | undefined): boolean {
+  return (
+    login !== undefined &&
+    window.localStorage.getItem(userPreferenceStorageKey(login, "issue.contents-pane")) === "hidden"
+  );
+}
+
+/**
+ * Whether the reader hid the Contents pane, and the one way to change it: the reader's own
+ * preference (`userPreference.ts`'s `issue.contents-pane`), kept in this browser for the
+ * signed-in login as `hidden` or `shown`, written by the pane's Hide and by the Outline control's
+ * press, read by the pane and the view row (design parts 3, 3.3). It is not `useUserPreference`,
+ * whose callers each keep a state of their own until they mount again, for the reason
+ * `choice.ts` gives: here every caller reads one store, a write tells every caller at once, and
+ * another tab's write arrives by the `storage` event. With nobody signed in the pane is shown and
+ * a write stores nothing; a write the browser refuses changes nothing.
+ */
+export function usePaneHidden(): [boolean, (hidden: boolean) => void] {
+  // Read as the tree reads it (`EVENT_FRESH`), so the pane drawn later asks for nothing again.
+  const login = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
+  const hidden = useSyncExternalStore(subscribeHidden, () => storedHidden(login));
+  const setHidden = useCallback(
+    (next: boolean) => {
+      if (login === undefined) return;
+      try {
+        window.localStorage.setItem(
+          userPreferenceStorageKey(login, "issue.contents-pane"),
+          next ? "hidden" : "shown"
+        );
+      } catch {
+        // The browser kept nothing, so every caller keeps the pane as it stands.
+        return;
+      }
+      notifyHidden();
+    },
+    [login]
+  );
+  return [hidden, setHidden];
+}
+
+/** Where the Contents pane stands now (`usePane`). */
+export interface PaneState {
+  /** Whether the pane fits beside the content column: from 1024 px, while the column keeps its
+   *  least width with Details' width taken from it (`paneFit`). */
+  readonly fits: boolean;
+  /** Whether the reader hid it (`usePaneHidden`). */
+  readonly hidden: boolean;
+  readonly setHidden: (hidden: boolean) => void;
+  /** Whether it stands: it fits, and the reader did not hide it. */
+  readonly stands: boolean;
+  /** Its width where it stands (`paneFit`). */
+  readonly width: number;
+}
+
+/**
+ * Where the Contents pane stands on the page now (design part 3): beside the content column from
+ * 1024 px (`CONTENTS_PANE_QUERY`), 25 % of the window within 280 and 420 px, 280 px while Details
+ * is open, giving way while the column would keep less than 600 px (`paneFit`), and gone where
+ * the reader hid it. The window's and Details' widths are read for the whole page once
+ * (`readFrameWidths`), again on every resize of either, and when the shell opens or closes
+ * Details, before the browser paints.
+ */
+export function usePane(): PaneState {
+  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
+  const widths = useSyncExternalStore(subscribeFrameWidths, currentFrameWidths);
+  const detailsOpen = useMarginDrawer()?.open;
+  useLayoutEffect(() => {
+    if (detailsOpen !== undefined) readFrameWidths();
+  }, [detailsOpen]);
+  const [hidden, setHidden] = usePaneHidden();
+  const fit = paneFit(widths.window, widths.details);
+  const fits = paned && fit.stands;
+  return { fits, hidden, setHidden, stands: fits && !hidden, width: fit.width };
+}
+
+/** The marks of the Outline control and of the pane's Hide, each of which takes the focus from
+ *  the other as the pane is hidden and shown again: the control the reader pressed goes, and the
+ *  one that stands in its place takes the focus, so it is handed on inside the view row's and the
+ *  pane's region rather than dropped on the page (decision 645). */
+const OUTLINE_CONTROL_ATTRIBUTE = "data-outline-control";
+const HIDE_ATTRIBUTE = "data-pane-hide";
+
+/** Puts the focus on the element `mark` names once the page has drawn the next frame, where
+ *  the control that takes it stands by then. */
+function focusNextFrame(mark: string): void {
+  requestAnimationFrame(() =>
+    document.querySelector<HTMLElement>(`[${mark}]`)?.focus({ preventScroll: true })
+  );
+}
+
+/** The heading control of the pane's and the sheet's head: Close and Hide, at the page's control
+ *  height with its hit area by touch (design part 4). */
+const HEAD_CONTROL = `inline-flex shrink-0 items-center rounded-[7px] border px-3 text-sm font-medium ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`;
+
+/**
+ * The Contents pane at the left of the content column (R14, R8, part T's R13, design parts 3 and
+ * 3.2, the prototype's `#left`), beside Conversation and each filter (`drawsContents`) from
+ * 1024 px, wherever it stands (`usePane`): as wide as `paneFit` says, under the band that stays at
+ * the top of the screen (`identity-block.ts`'s `--issue-identity-height`, the identity block and
+ * the view row), as tall as the window less that band, 28 px from the column, which ends at the
+ * box's right edge, where every view's content ends (`pageColumn`, which `IssueOutlinePage.tsx`
+ * draws). It is one scroller from its head to its foot (`CONTENTS_SCROLLER_ATTRIBUTE`): its head,
+ * Hide at the right, stays at its top, and under it `slots/contents.tsx`'s sections, In short
+ * first, each under a heading line that sticks under the head.
  *
- * It stands at the left edge of the box every view draws its content in, the whole width inside
- * the page's inset (`pageColumn`, R24, which `IssueOutlinePage.tsx` draws), and
- * keeps 28 px of room at its right before the column of the outline, which ends at the box's
- * right edge, where every view's content ends. It stands under the band that stays at the top of
- * the screen (`identity-block.ts`'s `--issue-identity-height`), as tall as the window less that
- * band, and scrolls what it holds inside itself.
+ * Hide takes it away for the reader (`usePaneHidden`) and hands the focus to the Outline control
+ * that stands in its place; that control shows it again (`OutlineSheet`).
+ *
+ * The page's reader's place is watched here, for the whole page, whether the pane stands or not
+ * (`useWatchReaderPlace`): the node of the row at the top of the content column, or the node the
+ * address names while it is on the screen.
  */
 export function IssueContentsPane(props: SlotProps): ReactNode {
-  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
+  const { issue, route } = props;
   const { hash, search } = useLocation();
-  // Only Conversation draws the outline beside it: every filter draws its own view, and the
-  // issue's own address opens Dashboard unless it names a node or a words filter.
-  const outline = issueAddress(props.route, search, hash, undefined).preset === "conversation";
-  if (!paned || !outline) return null;
+  const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
+  const { root } = useOutlineReads(issue);
+  const { reveal } = useAddressTarget(root, address);
+  useWatchReaderPlace(reveal?.at(-1)?.id);
+  const pane = usePane();
+  if (!drawsContents(address.preset) || !pane.stands) return null;
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] mr-7 flex h-[calc(100dvh-var(--issue-identity-height,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r min-[1241px]:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
+      className={`sticky top-[var(--issue-identity-height,0px)] mr-7 flex h-[calc(100dvh-var(--issue-identity-height,0px))] shrink-0 flex-col overflow-y-auto overscroll-contain border-r ${pageLineBorder} ${pagePaneBg}`}
       data-testid="issue-contents"
+      style={{ width: `${pane.width}px` }}
+      {...{ [CONTENTS_SCROLLER_ATTRIBUTE]: "" }}
     >
+      <div
+        className={`sticky top-0 z-[2] flex shrink-0 items-center justify-end gap-2 px-2 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
+        {...{ [CONTENTS_HEAD_ATTRIBUTE]: "" }}
+      >
+        <button
+          className={HEAD_CONTROL}
+          onClick={() => {
+            pane.setHidden(true);
+            focusNextFrame(OUTLINE_CONTROL_ATTRIBUTE);
+          }}
+          {...{ [HIDE_ATTRIBUTE]: "" }}
+          type="button"
+          {...pageChrome}
+        >
+          {CONTROL_LABELS.hide}
+        </button>
+      </div>
       <ContentsSlot {...props} />
     </aside>
   );
 }
 
+/** The Outline control's list icon, 16 px square, in the control's colour. The word beside it
+ *  names the control, so the shape is hidden from assistive technology. */
+function ListIcon(): ReactNode {
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-4 shrink-0"
+      fill="none"
+      focusable="false"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeWidth="1.5"
+      viewBox="0 0 16 16"
+    >
+      <path d="M5.5 4h8M5.5 8h8M5.5 12h8" />
+      <circle cx="2.5" cy="4" fill="currentColor" r="0.75" stroke="none" />
+      <circle cx="2.5" cy="8" fill="currentColor" r="0.75" stroke="none" />
+      <circle cx="2.5" cy="12" fill="currentColor" r="0.75" stroke="none" />
+    </svg>
+  );
+}
+
 /**
- * What the page keeps behind the Outline control below 1024 px, as the 390 px picture draws it
- * (the prototype's `#viewbar .ob` and `#sheet`): the control beside the one view control, and the
- * sheet it opens over the page, from 56 px under the top to the foot. The sheet holds, from its
- * head down, `tools` - the controls the view row moves here on a phone, which a later part
- * hands it - and `slots/contents.tsx`, whose list closes the sheet once an entry is chosen
- * (`contents-chosen.ts`'s `useContentsChosen`). Escape and its Close close it.
+ * The Outline control and the Outline sheet it opens (R14, design parts 3.1 and 3.2, the
+ * prototype's `#viewbar .ob` and `#sheet`). The view row draws the control first, at its left,
+ * wherever the Contents pane does not stand under a view that draws the Contents list
+ * (`slots/view-row.tsx`): its 16 px list icon and the word "Outline", at the page's control
+ * height with its hit area by touch (part 4).
+ *
+ * Its press shows the pane again where the reader hid it and it fits (`usePane`), which stores
+ * the preference as shown; everywhere else it opens the sheet: the whole screen below 600 px, and
+ * from 600 px a side sheet from the left edge, 400 px wide (the window less 56 px where that is
+ * less), over a shade whose press closes it; both from the top of the screen to its foot, so no
+ * part of the page stands behind its head (K5). The sheet is one scroller, as the pane is: its
+ * head stays at its top, with `tools` - the controls the view row hands it below 1024 px - and
+ * Close at the right, and under it `slots/contents.tsx`'s sections, In short not among them
+ * (`ContentsSentences`): wherever the sheet stands the view draws them above its first row. It
+ * opens as the list says (`IssueContents.tsx`'s `openingScroll`) with the focus on the current
+ * entry, else on the first line it shows, so no words box takes the caret and no phone's
+ * keyboard rises over the list; a chosen entry or index line closes it
+ * (`contents-chosen.ts`'s `useContentsChosen`), and so do Escape, Close and the shade, which give
+ * the focus back to the control (`useDialog`).
  */
 export function OutlineSheet({
   slot,
@@ -81,65 +386,151 @@ export function OutlineSheet({
   slot: SlotProps;
   tools?: ReactNode;
 }): ReactNode {
+  const pane = usePane();
   const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: closeButton,
-    onClose: () => setOpen(false),
-    open,
-  });
+  // Read a frame after the sheet opens, once the list has drawn and placed its entries.
+  const firstFocus = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        const scroller = closeButton.current?.closest<HTMLElement>(
+          `[${CONTENTS_SCROLLER_ATTRIBUTE}]`
+        );
+        return (
+          scroller?.querySelector<HTMLElement>('[data-contents-entry][aria-selected="true"]') ??
+          scroller?.querySelector<HTMLElement>(
+            '[data-index-entry], [role="tree"] [data-contents-entry][tabindex="0"]'
+          ) ??
+          closeButton.current
+        );
+      },
+    }),
+    []
+  );
+  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: firstFocus, onClose: close, open });
+  // Hidden by the reader where it would stand: the press shows it again, and opens no sheet.
+  const shows = pane.hidden && pane.fits;
   return (
     <>
-      {/* The prototype's `#viewbar .ob`, beside the view control, inside the view row: at the
-          page's control height, with its hit area by touch (design part 4). */}
       <button
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        className={`inline-flex shrink-0 items-center rounded-lg border px-3 text-sm leading-5 font-semibold ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-        onClick={() => setOpen(true)}
+        aria-expanded={shows ? undefined : open}
+        aria-haspopup={shows ? undefined : "dialog"}
+        className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 text-sm leading-5 font-semibold ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+        onClick={() => {
+          if (pane.hidden) pane.setHidden(false);
+          if (shows) focusNextFrame(HIDE_ATTRIBUTE);
+          else setOpen(true);
+        }}
         type="button"
+        {...{ [OUTLINE_CONTROL_ATTRIBUTE]: "" }}
         {...pageChrome}
       >
+        <ListIcon />
         {CONTROL_LABELS.outline}
       </button>
-      {/* Drawn in the body, not in the view row, which is sticky on a phone and so a stacking
-          context of its own: there the sheet would stand under the shell's status corner. Out
-          of `<main>`, it carries the frame's mark itself, so its references open no card on
-          hover, and the page's layer mark, so its controls take the page's heights
-          (`styles.css`). */}
+      {/* Drawn in the body, not in the view row, which is sticky and so a stacking context of
+          its own: there the sheet would stand under the shell's status corner. Out of `<main>`,
+          it carries the frame's mark itself, so its references open no card on hover, and the
+          page's layer mark, so its controls take the page's heights (`styles.css`). */}
       {open
         ? createPortal(
-            <div
-              aria-label={CONTROL_LABELS.contents}
-              aria-modal="true"
-              className={`fixed inset-x-0 top-14 bottom-0 z-50 flex flex-col rounded-t-[14px] shadow-[0_-10px_30px_rgba(0,0,0,0.2)] ${pagePaneBg} ${pageInkText}`}
-              data-testid="issue-outline-sheet"
-              ref={dialog.containerRef}
-              role="dialog"
-              {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
-              {...ISSUE_LAYER_MARK}
-            >
-              <div className="flex shrink-0 items-start gap-2 px-3.5 pt-2.5">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{tools}</div>
-                <button
-                  className={`inline-flex items-center rounded-[7px] border px-3 text-sm font-medium ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
-                  onClick={() => setOpen(false)}
-                  ref={closeButton}
-                  type="button"
-                  {...pageChrome}
+            <>
+              <div
+                aria-hidden="true"
+                className={`fixed inset-0 z-50 hidden min-[600px]:block ${detailsBackdrop25}`}
+                data-testid="issue-outline-shade"
+                onClick={close}
+              />
+              <div
+                aria-label={CONTROL_LABELS.contents}
+                aria-modal="true"
+                className={`fixed inset-y-0 left-0 z-50 flex w-full flex-col overflow-y-auto overscroll-contain min-[600px]:w-[min(400px,calc(100vw-56px))] min-[600px]:shadow-[10px_0_30px_rgba(0,0,0,0.2)] ${pagePaneBg} ${pageInkText}`}
+                data-testid="issue-outline-sheet"
+                ref={dialog.containerRef}
+                role="dialog"
+                {...{ [CONTENTS_SCROLLER_ATTRIBUTE]: "", [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
+                {...ISSUE_LAYER_MARK}
+              >
+                <div
+                  className={`sticky top-0 z-[2] flex shrink-0 items-center gap-2 px-3.5 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
+                  {...{ [CONTENTS_HEAD_ATTRIBUTE]: "" }}
                 >
-                  {CONTROL_LABELS.close}
-                </button>
-              </div>
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-                <ContentsChosen.Provider value={() => setOpen(false)}>
-                  <ContentsSlot {...slot} />
+                  {/* The controls the view row hands the sheet below 1024 px; part N's version
+                      control stands here too, once its merge brings it. */}
+                  <div className="flex min-w-0 flex-1 items-center gap-2">{tools}</div>
+                  <button
+                    className={HEAD_CONTROL}
+                    onClick={close}
+                    ref={closeButton}
+                    type="button"
+                    {...pageChrome}
+                  >
+                    {CONTROL_LABELS.close}
+                  </button>
+                </div>
+                <ContentsChosen.Provider value={close}>
+                  <ContentsSentences.Provider value={false}>
+                    <ContentsSlot {...slot} />
+                  </ContentsSentences.Provider>
                 </ContentsChosen.Provider>
               </div>
-            </div>,
+            </>,
             document.body
           )
         : null}
     </>
+  );
+}
+
+/**
+ * The issue's three sentences and the two rows under them above the view's first row, wherever
+ * no Contents pane stands to hold them - below 1024 px, where the reader hid it, where it gave
+ * way to Details - so root R8 draws them once (part T's R13, design part 3.2): `IssueThreeThings`
+ * in the page's column, as the Spec view draws its first group (`look="spec"`), under its own
+ * heading line, which folds them for the load. The stage draws it above the slot it chooses
+ * (`slots/stage.tsx`). The Spec view draws the sentences as its own first group, so this draws
+ * none while the stage draws the Spec view (`view`); where it draws the outline in that view's
+ * place, the sentences stand here. A view that draws no Contents list (`drawsContents`) draws
+ * none.
+ */
+export function ThreeThingsAbove({
+  view,
+  ...props
+}: SlotProps & {
+  /** Whether the stage draws the view's own slot, and not the outline in its place. */
+  readonly view: boolean;
+}): ReactNode {
+  const { hash, search } = useLocation();
+  const { preset } = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
+  const { stands } = usePane();
+  if (stands || !drawsContents(preset) || (preset === "spec" && view)) return null;
+  return <ThreeThingsOf {...props} />;
+}
+
+/** The three sentences and the two rows under them as the Contents slot reads them
+ *  (`slots/contents.tsx`): the spec's summary node of the tree the page holds, each reference it
+ *  cites by the page's name for it, and the rows' counts over that tree and the words filter the
+ *  view row counts its signals over (`briefCounts`). Its reads are the page's own, so it sends
+ *  none. */
+function ThreeThingsOf({ issue, route }: SlotProps): ReactNode {
+  const { hash, search } = useLocation();
+  const specSlug = primarySpec(issue)?.slug ?? "";
+  const { filter } = issueAddress(route, search, hash, specSlug);
+  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  const summary = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
+  const counts = useMemo(
+    () => briefCounts({ namesHeld, readsHeld, root }, filter),
+    [filter, namesHeld, readsHeld, root]
+  );
+  const lineNames = useIssueNames(issue.key);
+  return (
+    <IssueThreeThings
+      counts={counts}
+      issueKey={issue.key}
+      lineNames={lineNames}
+      look="spec"
+      summary={summary}
+    />
   );
 }

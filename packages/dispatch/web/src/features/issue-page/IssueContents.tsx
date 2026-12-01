@@ -1,5 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import {
@@ -17,6 +27,7 @@ import {
   pageListLine,
   pageMarkBg,
   pageMutedText,
+  pagePaneBg,
   pagePaperBg,
   pagePersonBg,
   pageQuestionBg,
@@ -26,12 +37,10 @@ import {
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
-import { useFocusedNode, useLastFocusedNodeId } from "./focused-node";
 import { MenuMark } from "./IssuePresets";
 import { isCheck, isStatement, lineWordsRaw, type TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, oneLineCut, referenceStandIns, useOneLineBox } from "./one-line";
-import { useOutlineRequest } from "./outline-request";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import {
   CONTENTS_MARK_WORDS,
@@ -42,7 +51,6 @@ import {
   sentenceCase,
 } from "./page-words";
 import { pathTo } from "./tree-fold";
-import { CAP } from "./verification-filter/VerificationFilterBody";
 
 /** One entry of the list: a question, or a thread the reader began, with the entries under it,
  *  and what its own branch holds that its marks count (`CONTENTS_MARK_WORDS`). */
@@ -126,11 +134,11 @@ const MARKS: readonly {
   { glyph: GLYPH_TOKENS.states.check.failed, mark: "failing", tone: pageFailedText },
 ];
 
-/** The pixels a row of the list spends beside its words, from the prototype's `.mrow`: its
- *  side margins and right padding, the 6 px it starts at and 16 px a level, the twisty's 12,
- *  the bullet's 7, and the 7 px gaps between them; and after the words the waiting dot's 8 and
- *  each mark's 12 px shape, the 2 px between it and its count, and the 6 px between marks
- *  (`.cnts`). */
+/** The pixels a line of the list spends beside its words: its side margins and right padding,
+ *  the 6 px it starts at and 16 px a level for six levels at most (design part 3.2), the fold
+ *  mark's 16, the kind's dot of 7, and the 7 px gaps between them; and after the words the
+ *  waiting dot's 8 and each mark's 12 px shape, the 2 px between it and its count, and the 6 px
+ *  between marks (the prototype's `.cnts`). */
 const ROW = {
   dot: 7,
   gap: 7,
@@ -141,30 +149,300 @@ const ROW = {
   markGlyph: 12,
   markInner: 2,
   paddingRight: 6,
-  twisty: 12,
+  twisty: 16,
   waiting: 8,
 };
 
-/** The row's words are 14 px: 0.875 rem; a mark's count is 12 px. */
+/** How many levels an entry's indent grows for: from the seventh level down an entry stands at
+ *  the sixth's indent, so a deep thread keeps room for its words (design part 3.2, root R16). */
+const INDENT_LEVELS = 6;
+
+/** The line's words are 14 px: 0.875 rem; a mark's count, and the parts after an index line's
+ *  words, are 12 px. */
 const ROW_TEXT_REM = 0.875;
 const MARK_TEXT_REM = 0.75;
 
+/** The sections of the Contents pane and the Outline sheet, each under a heading line the reader
+ *  folds and opens (design part 3.2): In short, the view's index, and Contents. */
+export type ContentsSection = "contents" | "index" | "in_short";
+
+/** The sections the reader folded, for the load: a move to another view, the pane giving way and
+ *  standing again, and the sheet closing and opening keep each fold, and a reload opens them all
+ *  (design part 3.3). One set for the page, as every heading line of a section reads it, In short
+ *  above the view's first row included. */
+const foldedSections = new Set<ContentsSection>();
+const foldListeners = new Set<() => void>();
+
+function subscribeFolds(listener: () => void): () => void {
+  foldListeners.add(listener);
+  return () => {
+    foldListeners.delete(listener);
+  };
+}
+
+/** Whether `section` stands open, and the press that folds or opens it, for every heading line
+ *  of it at once. */
+export function useSectionFold(section: ContentsSection): readonly [boolean, () => void] {
+  const folded = useSyncExternalStore(
+    subscribeFolds,
+    () => foldedSections.has(section),
+    () => false
+  );
+  const toggle = useCallback(() => {
+    if (!foldedSections.delete(section)) foldedSections.add(section);
+    for (const listener of foldListeners) listener();
+  }, [section]);
+  return [!folded, toggle];
+}
+
+/** The mark the pane's and the sheet's scroller carries (`contents-frame.tsx`), by which the
+ *  list finds the box it opens and keeps its current entry in. */
+export const CONTENTS_SCROLLER_ATTRIBUTE = "data-contents-scroller";
+
+/** The mark of the scroller's head line, which stays at its top. */
+export const CONTENTS_HEAD_ATTRIBUTE = "data-contents-head";
+
+/** The head line of the pane and the sheet: one control's height with 4 px above and below it,
+ *  so the scroller does not cut the control's hit area (design part 4), 36 px with a mouse and
+ *  44 px by touch. */
+export const CONTENTS_HEAD_LINE = "h-9 any-pointer-coarse:h-11";
+
+/** Where a section's heading line sticks while its section is in the scroller's view: right
+ *  under the head (`CONTENTS_HEAD_LINE`). */
+const UNDER_THE_HEAD = "top-9 any-pointer-coarse:top-11";
+
+/** A section's fold mark: the view row's mark, 16 px square, turned a quarter to point right
+ *  while what it opens is folded. It is a shape and not text, since the page's typeface lacks ▸
+ *  and ▾; the control's name says what it opens, so the shape is hidden from assistive
+ *  technology. */
+export function FoldMark({ open }: { open: boolean }): ReactNode {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex size-4 shrink-0 items-center justify-center text-base ${
+        open ? "" : "-rotate-90"
+      }`}
+    >
+      <MenuMark />
+    </span>
+  );
+}
+
 /**
- * The Contents list (R14, the prototype's `#left`): its heading with the Focus branch toggle,
- * and one row per entry, each its node's first line by R1's rule, cut from its first block's
- * words with each bare address as written (`lineWordsRaw`) at a word to the row's width, with
- * each reference in it named once the line is cut (`referenceStandIns`), as the node's row in the
- * outline names it, from the names the page published: an issue by its key and its title, and a
- * reference the page has no name for as its author wrote it; a node with no words is named by its
- * kind's word. `slots/contents.tsx` draws it under the issue's three sentences, in the Contents
- * pane from 1024 px up and in its Outline sheet below that (`contents-frame.tsx`). It is one tab
- * stop, as the outline is: the arrow keys move inside it, the right and left arrows unfold and
- * fold an entry, and Enter or a press goes to that node in the outline. The entry the reader is
- * in - the one holding the node the focus is on, or last was on, else the entry the list last
- * took the outline to - is marked by a rule and a ground of its own, and is the branch Focus
- * branch draws.
+ * A section's heading line (design part 3.2): a button named by the section, with
+ * `aria-expanded`, that folds and opens it for the load (`useSectionFold`), at the page's
+ * control height with its hit area by touch (part 4), and whatever else the line holds at its
+ * right (Contents' Focus branch). In the pane and the sheet it sticks right under the head while
+ * its section is in the scroller's view, over the entries that pass under it, so its section's
+ * element must be its parent; above the view's first row it stands in its place (`sticky`
+ * false).
+ */
+export function SectionLine({
+  children,
+  label,
+  onToggle,
+  open,
+  sticky = true,
+}: {
+  children?: ReactNode;
+  label: string;
+  onToggle: () => void;
+  open: boolean;
+  sticky?: boolean;
+}): ReactNode {
+  return (
+    <div
+      className={`flex min-w-0 shrink-0 items-center justify-between gap-2 ${
+        sticky
+          ? `sticky ${UNDER_THE_HEAD} z-[1] h-8 px-2 any-pointer-coarse:h-10 ${pagePaneBg}`
+          : "py-0.5"
+      }`}
+      data-section-line=""
+    >
+      {/* The disclosure's heading (WAI-ARIA's accordion): the section's name is a heading, and
+          the button inside it folds and opens what follows. */}
+      <h2 className="flex min-w-0">
+        <button
+          aria-expanded={open}
+          className={`inline-flex min-w-0 items-center gap-1 rounded-md pr-1.5 pl-0.5 text-sm leading-5 font-semibold whitespace-nowrap ${pageControlHeight} ${pageControlHitArea} ${pageInkText} ${focusVisibleRing}`}
+          onClick={onToggle}
+          type="button"
+          {...pageChrome}
+        >
+          <FoldMark open={open} />
+          {label}
+        </button>
+      </h2>
+      {children}
+    </div>
+  );
+}
+
+/** A box of the scroller, in pixels down its content from its top. */
+export interface ScrollerSpan {
+  readonly bottom: number;
+  readonly top: number;
+}
+
+/** What the opening reads of the pane or the sheet as it is first drawn with its entries. */
+export interface ScrollerLayout {
+  /** Where the current entry is among `entries`, where it marks one. */
+  readonly current: number | undefined;
+  /** Every entry of the view's index and of Contents, in the order they are drawn. */
+  readonly entries: readonly ScrollerSpan[];
+  /** The head's height, which stays at the scroller's top. */
+  readonly head: number;
+  /** A section heading line's height, which sticks under the head. */
+  readonly heading: number;
+  /** One entry's height. */
+  readonly line: number;
+  /** Where Contents' heading line stands in the scroller's content, where it is drawn. */
+  readonly list: number | undefined;
+  /** How far the scroller scrolls. */
+  readonly room: number;
+  /** The scroller's height on the screen. */
+  readonly view: number;
+}
+
+/**
+ * Where the pane or the sheet opens, in pixels down its content (design part 3.2, point 3). It
+ * opens at its top only where the entries whole on the screen there are at least as many as its
+ * height holds under its head and one section heading, less one (row A3's count at another
+ * size), with the current entry among them; else scrolled so that Contents' heading stands just
+ * under the head, where the current entry is in view there; else with the current entry in the
+ * middle of what is left under the head and that heading, as near as the scroller's ends let it.
+ */
+export function openingScroll(layout: ScrollerLayout): number {
+  const { current, entries, head, heading, line, list, room, view } = layout;
+  const within = (top: number) => Math.min(Math.max(0, Math.round(top)), Math.max(0, room));
+  const whole = (scroll: number, cover: number) => (entry: ScrollerSpan) =>
+    entry.top >= scroll + cover - 0.5 && entry.bottom <= scroll + view + 0.5;
+  const least = line > 0 ? Math.max(1, Math.floor((view - head - heading) / line) - 1) : 1;
+  const mark = current === undefined ? undefined : entries[current];
+  const atTop = whole(0, head);
+  if (entries.filter(atTop).length >= least && (mark === undefined || atTop(mark))) return 0;
+  const cover = head + heading;
+  const atList = list === undefined ? 0 : within(list - head);
+  if (mark === undefined || whole(atList, cover)(mark)) return atList;
+  return within(mark.top - cover - (view - cover - (mark.bottom - mark.top)) / 2);
+}
+
+/** Where the scroller stands once the entry `entry` is in its view under `cover`, the head and
+ *  the heading stuck under it: where it stands now (`scroll`) where it is in view already, else
+ *  the least scroll that brings it in (design part 3.2: the scroller keeps the marked entry in
+ *  view). */
+export function keptInView({
+  cover,
+  entry,
+  scroll,
+  view,
+}: {
+  cover: number;
+  entry: ScrollerSpan;
+  scroll: number;
+  view: number;
+}): number {
+  if (entry.top < scroll + cover) return Math.max(0, entry.top - cover);
+  if (entry.bottom > scroll + view) return entry.bottom - view;
+  return scroll;
+}
+
+/** `element`'s box in `scroller`'s content, from the content's top. */
+function spanIn(scroller: HTMLElement, element: Element): ScrollerSpan {
+  const offset = scroller.getBoundingClientRect().top + scroller.clientTop - scroller.scrollTop;
+  const box = element.getBoundingClientRect();
+  return { bottom: box.bottom - offset, top: box.top - offset };
+}
+
+/**
+ * Opens the scroller around `section`, Contents' section, the first time it draws entries
+ * (`openingScroll`), and from then on keeps the entry the current mark is on in its view
+ * whenever the mark moves (`keptInView`). The scroller is the pane's or the sheet's
+ * (`CONTENTS_SCROLLER_ATTRIBUTE`); a list drawn in none places nothing.
+ */
+function useScrollerPlace(
+  section: RefObject<HTMLElement | null>,
+  drawn: boolean,
+  current: string | undefined
+): void {
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    const element = section.current;
+    const scroller = element?.closest<HTMLElement>(`[${CONTENTS_SCROLLER_ATTRIBUTE}]`);
+    if (element === null || element === undefined || scroller === null || scroller === undefined) {
+      return;
+    }
+    const marked =
+      current === undefined
+        ? null
+        : element.querySelector<HTMLElement>(`[data-contents-entry="${CSS.escape(current)}"]`);
+    // What stays at the scroller's top while the list is in view: the head, and the section's
+    // heading line stuck under it.
+    const head = scroller.querySelector<HTMLElement>(`[${CONTENTS_HEAD_ATTRIBUTE}]`)?.offsetHeight;
+    const heading = element.querySelector<HTMLElement>("[data-section-line]")?.offsetHeight;
+    if (!opened.current) {
+      if (!drawn) return;
+      opened.current = true;
+      const entries = [
+        ...scroller.querySelectorAll<HTMLElement>("[data-index-entry], [data-contents-entry]"),
+      ];
+      const at = marked === null ? -1 : entries.indexOf(marked);
+      scroller.scrollTop = openingScroll({
+        current: at < 0 ? undefined : at,
+        entries: entries.map((entry) => spanIn(scroller, entry)),
+        head: head ?? 0,
+        heading: heading ?? 0,
+        line: entries[0]?.offsetHeight ?? 0,
+        list: spanIn(scroller, element).top,
+        room: scroller.scrollHeight - scroller.clientHeight,
+        view: scroller.clientHeight,
+      });
+      return;
+    }
+    if (marked === null) return;
+    scroller.scrollTop = keptInView({
+      cover: (head ?? 0) + (heading ?? 0),
+      entry: spanIn(scroller, marked),
+      scroll: scroller.scrollTop,
+      view: scroller.clientHeight,
+    });
+  }, [current, drawn, section]);
+}
+
+/** The ids of `entries` and of every entry under them. */
+export function contentsEntryIds(entries: readonly ContentsEntry[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const walk = (list: readonly ContentsEntry[]) => {
+    for (const entry of list) {
+      ids.add(entry.node.id);
+      walk(entry.children);
+    }
+  };
+  walk(entries);
+  return ids;
+}
+
+/**
+ * The Contents list (R14, the prototype's `#left`), the last section of the pane and the sheet
+ * (design part 3.2): its heading line, which folds and opens it for the load and holds the Focus
+ * branch toggle, and one line per entry, each its node's first line by R1's rule, cut from its
+ * first block's words with each bare address as written (`lineWordsRaw`) at a word to the line's
+ * width, with each reference in it named once the line is cut (`referenceStandIns`), as the
+ * node's row in the outline names it, from the names the page published: an issue by its key and
+ * its title, and a reference the page has no name for as its author wrote it; a node with no
+ * words is named by its kind's word. An entry is one line: its 16 px fold mark beside its own
+ * words where it holds entries, its kind's dot, its words, its waiting dot and its marks, 16 px a
+ * level for six levels, 32 px tall with a mouse and 44 px by touch (part 4). The list scrolls in
+ * no box of its own: the pane or the sheet it stands in is the one scroller, which it opens and
+ * keeps its current entry in view in (`useScrollerPlace`).
+ *
+ * It is one tab stop, as the outline is: the arrow keys move inside it, the right and left arrows
+ * unfold and fold an entry, and Enter or a press goes to that node. The entry of the reader's
+ * place (`current`, `slots/contents.tsx`'s `useReaderPlace`) is marked by a rule and a ground of
+ * its own, and is the branch Focus branch draws.
  */
 export function ContentsList({
+  current,
   focusBranch,
   lineNames,
   onFocusBranch,
@@ -172,6 +450,9 @@ export function ContentsList({
   producing,
   root,
 }: {
+  /** The entry of the reader's place: the nearest entry at or before the row at the top of the
+   *  content column, in the outline's order; undefined where none is. */
+  current: string | undefined;
   /** Whether the outline draws one branch at a time, the current one. */
   focusBranch: boolean;
   /** What a reference an entry's words cite is named by (`useIssueNames`). */
@@ -189,44 +470,11 @@ export function ContentsList({
   // observer, so under the app's 30 s `staleTime` the list drawn later would ask for it again.
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const entries = useMemo(() => contentsOf(root, viewer, producing), [producing, root, viewer]);
-  const entryIds = useMemo(() => {
-    const ids = new Set<string>();
-    const walk = (list: readonly ContentsEntry[]) => {
-      for (const entry of list) {
-        ids.add(entry.node.id);
-        walk(entry.children);
-      }
-    };
-    walk(entries);
-    return ids;
-  }, [entries]);
-  // The entry the reader is in: the nearest entry at or above the node the focus is on. The
-  // focus leaving the outline - for this list, say - leaves the entry the reader was last in:
-  // the last this list saw the focus in, else the nearest entry at or above the node the page
-  // last saw the focus on (`useLastFocusedNodeId`). A list drawn again has seen no focus of its
-  // own: the Outline sheet draws a new one each time it opens, after the focus left the outline
-  // for the Outline control, and the reader may have moved on from the entry the sheet last took
-  // the outline to. Where neither is an entry, the reader is in the entry the list last took the
-  // outline to, which the page keeps across the sheet's openings (`useOutlineRequest`). Each of
-  // the three holds only while it is an entry the list draws, so Focus branch draws no branch the
-  // words filter left out, or one that is gone.
-  const focused = useFocusedNode()?.id;
-  const lastFocused = useLastFocusedNodeId();
-  const requested = useOutlineRequest()?.id;
-  const [lastIn, setLastIn] = useState<string | undefined>(undefined);
-  const lastFocusedEntry = useMemo(
-    () => nearestAtOrAbove(root, lastFocused, (id) => entryIds.has(id)),
-    [entryIds, lastFocused, root]
-  );
-  // The provider sets the last focused node with the focused one, so while the focus is on a
-  // node, that node's entry is the last focused one's.
-  const inEntry = focused === undefined ? undefined : lastFocusedEntry;
-  useEffect(() => {
-    if (inEntry !== undefined) setLastIn(inEntry);
-  }, [inEntry]);
-  const current =
-    inEntry ??
-    [lastIn, lastFocusedEntry, requested].find((id) => id !== undefined && entryIds.has(id));
+  const entryIds = useMemo(() => contentsEntryIds(entries), [entries]);
+  // The mark holds only on an entry the list holds, so Focus branch draws no branch the words
+  // filter left out, or one that is gone.
+  const marked = current !== undefined && entryIds.has(current) ? current : undefined;
+  const [open, toggle] = useSectionFold("contents");
 
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const rows = useMemo(() => {
@@ -248,23 +496,25 @@ export function ContentsList({
       return next;
     });
 
+  const section = useRef<HTMLElement | null>(null);
   const list = useRef<HTMLDivElement | null>(null);
   const box = useOneLineBox(list);
-  // What each row draws of its entry - its words, their cut and its marks - read again only
-  // when what they are read from changes: the list is drawn again on every move of the focus in
-  // the outline (`useFocusedNode`), and a cut measures its words on a canvas.
+  useScrollerPlace(section, open && rows.length > 0, marked);
+  // What each line draws of its entry - its words, their cut and its marks - read again only
+  // when what they are read from changes: a cut measures its words on a canvas.
   const drawn = useMemo(
     () =>
       rows.map(({ depth, entry }) => {
         const { node } = entry;
-        const isCurrent = node.id === current;
+        const isCurrent = node.id === marked;
         // The line is cut with each reference it cites unnamed and measured with each named, so
         // no cut falls inside a word of a name (`referenceStandIns`).
         const references = referenceStandIns(lineNames);
         const held = references.standIn(lineWordsRaw(node));
         const unnamed = held.trim() === "";
         const words = unnamed ? NODE_TYPE_NAMES[node.type] : held;
-        const indent = ROW.inset + depth * ROW.indent;
+        const level = Math.min(depth, INDENT_LEVELS - 1);
+        const indent = ROW.inset + level * ROW.indent;
         const marks = MARKS.filter(({ mark }) => entry.marks[mark] > 0);
         // What stands after the words: the waiting dot, then each mark, its shape, its count
         // and the gaps between them, which the words' own line is cut to leave room for.
@@ -281,10 +531,10 @@ export function ContentsList({
                   box.widthOf(String(entry.marks[mark]), MARK_TEXT_REM, 600),
                 0
               );
-        // Every other part of the row counts before the line and none after it: where they
-        // leave the line no word, it stands under all of them on a line of its own (R3), as
-        // wide as the row inside its indent, and `oneLineCut` fits a line under the parts before
-        // it to `room` less the parts after it.
+        // Every other part of the line counts before the words and none after them: where they
+        // leave the words no word, the words stand under all of them on a line of their own
+        // (R3), as wide as the line inside its indent, and `oneLineCut` fits words under the
+        // parts before them to `room` less the parts after them.
         const cut =
           box === undefined
             ? undefined
@@ -300,16 +550,16 @@ export function ContentsList({
         // width, never its whole words (`useOneLineBox`).
         const line = cut ?? { ...firstLineOf(words), under: false, wraps: false };
         const drawnWords = references.named(drawnLine(line));
-        return { drawnWords, indent, isCurrent, line, marks, unnamed };
+        return { drawnWords, indent, isCurrent, level, line, marks, unnamed };
       }),
-    [box, current, lineNames, rows]
+    [box, lineNames, marked, rows]
   );
-  // The list's one tab stop, always on a drawn row, so Tab never skips the list: the row the
-  // reader last moved to, else the nearest drawn entry at or above the entry they are in - a
-  // fold above that entry hides it - else the first.
+  // The list's one tab stop, always on a drawn line, so Tab never skips the list: the line the
+  // reader last moved to, else the nearest drawn entry at or above the marked one - a fold above
+  // it hides it - else the first.
   const [stop, setStop] = useState<string | undefined>(undefined);
   const ids = rows.map((row) => row.entry.node.id);
-  const drawnAtOrAbove = nearestAtOrAbove(root, current, (id) => ids.includes(id));
+  const drawnAtOrAbove = nearestAtOrAbove(root, marked, (id) => ids.includes(id));
   const tabStop = stop !== undefined && ids.includes(stop) ? stop : (drawnAtOrAbove ?? ids[0]);
   const moveTo = (id: string | undefined) => {
     if (id === undefined) return;
@@ -350,17 +600,14 @@ export function ContentsList({
   };
 
   return (
-    <>
-      <div className="flex shrink-0 items-center justify-between gap-2 pt-2.5 pr-2.5 pb-0.5 pl-3.5">
-        <h2 className={CAP} {...pageChrome}>
-          {CONTROL_LABELS.contents}
-        </h2>
+    <section className="flex min-w-0 shrink-0 flex-col pb-2" ref={section}>
+      <SectionLine label={CONTROL_LABELS.contents} onToggle={toggle} open={open}>
         <button
           aria-pressed={focusBranch}
           className={`inline-flex items-center gap-[7px] rounded-full border pr-2.5 pl-1 text-xs leading-5 font-medium whitespace-nowrap ${pageControlHeight} ${pageControlHitArea} ${pagePaperBg} ${
             focusBranch ? `${pageInkBorder} ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
           } ${focusVisibleRing}`}
-          onClick={() => onFocusBranch(current)}
+          onClick={() => onFocusBranch(marked)}
           type="button"
           {...pageChrome}
         >
@@ -376,19 +623,20 @@ export function ContentsList({
           </span>
           {CONTROL_LABELS.focus_branch}
         </button>
-      </div>
+      </SectionLine>
       <div
         aria-label={CONTROL_LABELS.contents}
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2"
+        className="min-w-0 overflow-x-hidden"
+        hidden={!open}
         ref={list}
         role="tree"
       >
         {rows.map(({ depth, entry }, at) => {
           const { node } = entry;
           const holds = entry.children.length > 0;
-          const { drawnWords, indent, isCurrent, line, marks, unnamed } = drawn[at];
-          // A line that has less room beside the row's other parts than its first word stands
-          // under all of them, on a line of its own at the entry's indent, and the row grows to
+          const { drawnWords, indent, isCurrent, level, line, marks, unnamed } = drawn[at];
+          // A line that has less room beside the entry's other parts than its first word stands
+          // under all of them, on a line of its own at the entry's indent, and the entry grows to
           // hold it (R3).
           const under = line.under || line.wraps;
           return (
@@ -398,7 +646,7 @@ export function ContentsList({
               aria-selected={isCurrent}
               className={`relative mx-1.5 flex ${pageListLine} ${
                 under ? "flex-wrap gap-x-[7px]" : "gap-[7px]"
-              } cursor-pointer items-center rounded-md pr-1.5 text-sm leading-8 whitespace-nowrap select-none ${focusVisibleRing} ${
+              } cursor-pointer items-center rounded-md pr-1.5 text-sm leading-5 whitespace-nowrap select-none ${focusVisibleRing} ${
                 isCurrent
                   ? `font-semibold shadow-[inset_2px_0_0_var(--color-page-ink)] ${pageMarkBg} ${pageInkText}`
                   : pageInkText
@@ -414,22 +662,22 @@ export function ContentsList({
               style={{ paddingLeft: `${indent}px` }}
               tabIndex={node.id === tabStop ? 0 : -1}
             >
-              {Array.from({ length: depth }, (_, level) => (
+              {Array.from({ length: level }, (_, guide) => (
                 <i
                   aria-hidden="true"
                   className={`absolute inset-y-0 w-px ${pageGuideBg}`}
                   // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-                  key={level}
-                  style={{ left: `${ROW.inset + 2 + level * ROW.indent + 6}px` }}
+                  key={guide}
+                  style={{ left: `${ROW.inset + guide * ROW.indent + ROW.twisty / 2}px` }}
                 />
               ))}
               {holds ? (
-                // At the page's control height, inside the entry's line, so it takes none of the
-                // 44 px floor below 1280 px (design part 4); the line itself is the target its
-                // hit area would be, so it draws none.
+                // The entry's own fold mark, directly left of its words, 16 px square. The whole
+                // line is the target a hit area would be, so the control draws none and takes
+                // no tab stop: the arrow keys fold and unfold (design part 4).
                 <button
                   aria-label={folded.has(node.id) ? CONTROL_LABELS.unfold : CONTROL_LABELS.fold}
-                  className={`inline-flex w-3 shrink-0 items-center justify-center text-xs ${pageControlHeight} ${pageQuietText}`}
+                  className={`inline-flex size-4 shrink-0 items-center justify-center ${pageQuietText}`}
                   onClick={(event) => {
                     event.stopPropagation();
                     fold(node.id, !folded.has(node.id));
@@ -437,22 +685,10 @@ export function ContentsList({
                   tabIndex={-1}
                   type="button"
                 >
-                  {/* The view row's mark, turned a quarter to point right while the entry is
-                      folded. It is a shape and not text, as `StatusGlyph`'s are, because the
-                      page's typeface lacks ▸ and ▾: as text, they are drawn in a face of the
-                      reader's own machine, at that face's width. The control's own `aria-label`
-                      names the act, so the shape is hidden from assistive technology. */}
-                  <span
-                    aria-hidden="true"
-                    className={`inline-flex shrink-0 align-middle ${
-                      folded.has(node.id) ? "-rotate-90" : ""
-                    }`}
-                  >
-                    <MenuMark />
-                  </span>
+                  <FoldMark open={!folded.has(node.id)} />
                 </button>
               ) : (
-                <span aria-hidden="true" className="h-8 w-3 shrink-0" />
+                <span aria-hidden="true" className="size-4 shrink-0" />
               )}
               <span
                 aria-hidden="true"
@@ -486,7 +722,7 @@ export function ContentsList({
                 <span className="flex shrink-0 gap-1.5">
                   {marks.map(({ glyph, mark, tone }) => (
                     <span
-                      className={`inline-flex items-center gap-0.5 text-xs leading-8 font-semibold ${tone}`}
+                      className={`inline-flex items-center gap-0.5 text-xs leading-5 font-semibold ${tone}`}
                       data-contents-mark={mark}
                       key={mark}
                     >
@@ -505,14 +741,155 @@ export function ContentsList({
           );
         })}
       </div>
-    </>
+    </section>
+  );
+}
+
+/** One part an index line draws after its words: a state's word, or a count with its word. */
+export interface IndexPart {
+  readonly key: string;
+  /** Its colour, which repeats what its words say. */
+  readonly tone?: string;
+  readonly words: string;
+}
+
+/**
+ * One line of the view's index (design part 3.2): one group of the view, in the view's order, as
+ * a link to the group. `lead` is what stands first in bold, a statement's number; `words` the
+ * group's words as a node's first line is cut from (`lineWordsRaw`), cut at a word to the line's
+ * width; `after` what stands at the line's right end, which is never cut.
+ */
+export interface IndexLine {
+  readonly after: readonly IndexPart[];
+  /** The address of the view at the group, which the link carries. */
+  readonly href: string;
+  /** The group's id (`data-index-entry`): a statement's node id, `no-statement`, or a Decisions
+   *  part's token. */
+  readonly id: string;
+  readonly lead?: string;
+  /** The group's element in the page, which the link brings to the top of the column. */
+  readonly target: string;
+  readonly words: string;
+}
+
+/** The pixels an index line spends beside its words: its side margins, its padding, and the
+ *  gaps between its parts. */
+const INDEX_ROW = { gap: 6, margins: 12, padding: 20 };
+
+/**
+ * The view's index (design part 3.2), the section between In short and Contents under Spec,
+ * Verification and Decisions: its heading line, which folds and opens it for the load, and one
+ * line for each group of the view (`lines`), each a link to its group, 32 px with a mouse and
+ * 44 px by touch (part 4), its words cut at a word to the line's width as an entry's are
+ * (`oneLineCut`). A press on a line hands it to `onChosen`, which closes the sheet and brings
+ * the group to the top of the column; a press with a key that opens the address elsewhere is the
+ * browser's.
+ */
+export function IndexSection({
+  heading,
+  lineNames,
+  lines,
+  onChosen,
+}: {
+  heading: string;
+  lineNames: LineNames;
+  lines: readonly IndexLine[];
+  onChosen: (line: IndexLine) => void;
+}): ReactNode {
+  const [open, toggle] = useSectionFold("index");
+  const list = useRef<HTMLDivElement | null>(null);
+  const box = useOneLineBox(list);
+  const drawn = useMemo(
+    () =>
+      lines.map((line) => {
+        const references = referenceStandIns(lineNames);
+        const words = references.standIn(line.words);
+        const measure = (text: string, rem: number, weight?: number) =>
+          box === undefined ? 0 : box.widthOf(text, rem, weight);
+        const before =
+          line.lead === undefined ? 0 : measure(line.lead, ROW_TEXT_REM, 600) + INDEX_ROW.gap;
+        const after = line.after.reduce(
+          (total, part) => total + INDEX_ROW.gap + measure(part.words, MARK_TEXT_REM, 500),
+          0
+        );
+        const cut =
+          box === undefined
+            ? undefined
+            : oneLineCut({
+                after,
+                before,
+                room: box.width - INDEX_ROW.margins - INDEX_ROW.padding,
+                text: words,
+                widthOf: (text) => measure(references.named(text), ROW_TEXT_REM),
+              });
+        const cutLine = cut ?? { ...firstLineOf(words), under: false, wraps: false };
+        return {
+          line,
+          under: cutLine.under || cutLine.wraps,
+          words: references.named(drawnLine(cutLine)),
+        };
+      }),
+    [box, lineNames, lines]
+  );
+  return (
+    <section className="flex min-w-0 shrink-0 flex-col pb-2" data-contents-section="index">
+      <SectionLine label={heading} onToggle={toggle} open={open} />
+      <div className="flex min-w-0 flex-col" hidden={!open} ref={list}>
+        {drawn.map(({ line, under, words }) => (
+          <a
+            className={`mx-1.5 flex min-w-0 items-center ${pageListLine} ${
+              under ? "flex-wrap gap-x-1.5" : "gap-1.5"
+            } rounded-md px-2.5 text-sm leading-5 whitespace-nowrap ${pageInkText} ${focusVisibleRing}`}
+            data-index-entry={line.id}
+            href={line.href}
+            key={line.id}
+            onClick={(event) => {
+              if (
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              ) {
+                return;
+              }
+              event.preventDefault();
+              onChosen(line);
+            }}
+          >
+            {line.lead === undefined ? null : (
+              <span className="shrink-0 font-semibold" {...authorText}>
+                {line.lead}
+              </span>
+            )}
+            <span
+              className={`min-w-0 ${
+                under ? "order-last basis-full whitespace-normal break-words" : "flex-1"
+              }`}
+              data-contents-line=""
+              {...authorText}
+            >
+              {words}
+            </span>
+            {line.after.map((part) => (
+              <span
+                className={`shrink-0 text-xs leading-5 font-medium ${part.tone ?? pageQuietText}`}
+                key={part.key}
+                {...pageChrome}
+              >
+                {part.words}
+              </span>
+            ))}
+          </a>
+        ))}
+      </div>
+    </section>
   );
 }
 
 /** The nearest node at or above node `id` in `root` that `counts`: the last of them on the path
- *  from the root down to it, which is the one rule both the entry the reader is in and the
- *  tab stop's fallback are read by. Undefined where `id` is, or where no node on that path
- *  counts. */
+ *  from the root down to it, which is the rule the tab stop's fallback is read by. Undefined
+ *  where `id` is, or where no node on that path counts. */
 function nearestAtOrAbove(
   root: TreeNode,
   id: string | undefined,

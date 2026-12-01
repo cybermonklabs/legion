@@ -43,6 +43,7 @@ import {
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
+import { usePane } from "../contents-frame";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
 import { useDocumentStage } from "../document-stage";
@@ -331,6 +332,9 @@ export function SpecFilterBody({
   // rule the tree was built with, so a `shaped` tie resolves to the node it names
   // (`tree-drafts.ts`'s `treeContext`).
   const lineNames = useIssueNames(issue.key);
+  // Where the Contents pane stands it holds the three sentences, and root R8 draws them once
+  // (design part 5.2).
+  const paneStands = usePane().stands;
   const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);
   const { groups, others } = useMemo(
     () =>
@@ -749,18 +753,21 @@ export function SpecFilterBody({
         </span>
       </div>
       {/* The issue's three sentences and the two rows under them, the first group, in the
-          statements' column, as the prototype's `renderSpec` puts them after the column heads. */}
-      <div className="mt-[18px] ml-[300px] min-w-0 max-[901px]:ml-0">
-        <IssueThreeThings
-          counts={counts}
-          issueKey={issue.key}
-          lineNames={lineNames}
-          look="spec"
-          // The sentences come with the batched names read, which waits until no read of the
-          // tree is still out (`slots/contents.tsx`).
-          summary={summary}
-        />
-      </div>
+          statements' column, as the prototype's `renderSpec` puts them after the column heads,
+          wherever the Contents pane does not stand to hold them. */}
+      {paneStands ? null : (
+        <div className="mt-[18px] ml-[300px] min-w-0 max-[901px]:ml-0">
+          <IssueThreeThings
+            counts={counts}
+            issueKey={issue.key}
+            lineNames={lineNames}
+            look="spec"
+            // The sentences come with the batched names read, which waits until no read of the
+            // tree is still out (`slots/contents.tsx`).
+            summary={summary}
+          />
+        </div>
+      )}
       {/* The outline the page draws under the Spec filter, which is this body's two columns:
           one tree, named as the tree every other filter draws, so a reader meets one outline
           on every address (R2, `IssueTree.tsx`). Its items are each statement and each

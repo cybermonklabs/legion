@@ -437,8 +437,9 @@ test("a row's press turns its filter on", async () => {
   }
 });
 
-// Each row is one tab stop, so the keyboard reaches both in two presses of Tab and Enter turns the
-// focused row's filter on.
+// Each row is one tab stop, after the heading line's control that folds In short (design part
+// 3.2), so the keyboard reaches both rows in three presses of Tab and Enter turns the focused
+// row's filter on.
 test("each row is one tab stop, and Enter on it turns its filter on", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -448,6 +449,10 @@ test("each row is one tab stop, and Enter on it turns its filter on", async () =
     </MemoryRouter>
   );
   try {
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: CONTROL_LABELS.in_short })
+    );
     await user.tab();
     expect(document.activeElement).toBe(rowFor("plan"));
     await user.tab();

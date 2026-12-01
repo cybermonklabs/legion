@@ -11,6 +11,7 @@ import {
 } from "../../theme/classes";
 import { wordsOf } from "../refs/tree-fragment";
 import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
+import { SectionLine, useSectionFold } from "./IssueContents";
 import { presetPath } from "./issue-address";
 import { isCheck, type TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
@@ -27,7 +28,7 @@ import {
   VERIFICATION_WORDS,
 } from "./page-words";
 import { filterSignals, type PresetSignal, presetView } from "./presets";
-import { CAP, queryTyped } from "./verification-filter/VerificationFilterBody";
+import { queryTyped } from "./verification-filter/VerificationFilterBody";
 
 /** Each sentence's label, in the order the summary holds them (R8). */
 const LABELS = [
@@ -111,10 +112,13 @@ export function briefCounts(
 /**
  * The issue's three sentences under "In short", each after its label - what it is, why it
  * matters, done when (R1) - and under them two rows, each a control that turns a filter on: "How
- * it gets done" the Plan filter, "What you will be shown" the Verification filter. The two rows
- * are drawn under the sentences in the Contents slot, which the page's frame draws at the head of
- * the Contents pane from 1024 px up and in the Outline sheet below that (`look="contents"`,
- * `slots/contents.tsx`), and in the Spec view's first group (`look="spec"`, `spec-filter/`).
+ * it gets done" the Plan filter, "What you will be shown" the Verification filter. Root R8 draws
+ * them once: as the Contents pane's first section where the pane stands (`look="contents"`,
+ * `slots/contents.tsx`), and wherever it does not - below 1024 px, where the reader hid it, where
+ * it gave way to Details - above the view's first row (`look="spec"`: the Spec view's first group,
+ * `spec-filter/`, and `contents-frame.tsx`'s `ThreeThingsAbove` under every other view). The
+ * Outline sheet holds none. Under its heading line, a button that folds and opens them for the
+ * load wherever they are drawn (`useSectionFold`, design part 3.2).
  *
  * The sentences are the spec's summary as its author wrote them, read from the server's reading
  * of the summary node's whole text (`TreeNode.tree`, the batched reference read's `text_tree`)
@@ -155,8 +159,9 @@ export function IssueThreeThings({
   issueKey: string;
   /** What a reference the sentences cite is named by (`useIssueNames`). */
   lineNames: LineNames;
-  /** Where it is drawn: the Contents slot, which the pane and the Outline sheet draw alike, or
-   *  the Spec view's first group. */
+  /** Where it is drawn: the Contents pane's first section, under a heading line that sticks
+   *  under the pane's head (`contents`), or above the view's first row - the Spec view's first
+   *  group among them - under a heading line that stands in its place (`spec`). */
   look: "contents" | "spec";
   /** The spec's summary node, or undefined for a spec that carries none. */
   summary: TreeNode | undefined;
@@ -167,16 +172,37 @@ export function IssueThreeThings({
     [lineNames, tree]
   );
   const spec = look === "spec";
+  // Folded and opened for the load, wherever it is drawn (design parts 3.2, 3.3, 5.2).
+  const [open, toggle] = useSectionFold("in_short");
   return (
     <section
       className={`flex min-w-0 shrink-0 flex-col ${
-        spec ? "mb-4" : `border-b ${pageLineBorder} px-3.5 pt-3 pb-2.5`
+        spec ? "mb-4" : `border-b ${pageLineBorder} pb-2.5`
       }`}
       data-testid="issue-three-things"
     >
-      <h2 className={CAP} {...pageChrome}>
-        {CONTROL_LABELS.in_short}
-      </h2>
+      <SectionLine label={CONTROL_LABELS.in_short} onToggle={toggle} open={open} sticky={!spec} />
+      {open ? (
+        <InShortBody counts={counts} issueKey={issueKey} sentences={sentences} spec={spec} />
+      ) : null}
+    </section>
+  );
+}
+
+/** What In short holds under its heading line: the sentences, and the two rows under them. */
+function InShortBody({
+  counts,
+  issueKey,
+  sentences,
+  spec,
+}: {
+  counts: BriefCounts | undefined;
+  issueKey: string;
+  sentences: readonly string[];
+  spec: boolean;
+}): ReactNode {
+  return (
+    <div className={`flex min-w-0 flex-col ${spec ? "" : "px-3.5"}`}>
       {sentences.length > 0 ? (
         <ul className={`mt-1.5 mb-1 flex min-w-0 flex-col ${spec ? "gap-0.5" : ""}`}>
           {sentences.map((sentence, index) => (
@@ -219,7 +245,7 @@ export function IssueThreeThings({
           label={CONTROL_LABELS.in_short_shown}
         />
       </div>
-    </section>
+    </div>
   );
 }
 

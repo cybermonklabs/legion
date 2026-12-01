@@ -6,8 +6,10 @@ import { createElement, type ReactNode } from "react";
 import type { Actor } from "../../api/types";
 import {
   currentPath,
+  entryAtOrBefore,
   type PointAim,
   type PointMark,
+  placeOnScreen,
   pointMarks,
   useCurrentPoint,
 } from "./current-point";
@@ -433,4 +435,40 @@ test("the page's point follows the writer's targets and nothing else the writer 
   } finally {
     view.unmount();
   }
+});
+
+// Design part 3.2: the current mark stands on the nearest Contents entry at or before the row at
+// the column's top, in the outline's order: an entry marks itself, a node under no entry of its
+// own - a statement, a check, a reply - marks the entry before it, a node before the first entry
+// marks none, and a transcluded copy is read at its own place.
+test("the reader's place marks the nearest entry at or before its row, in the outline's order", () => {
+  const root = issue([
+    node({ id: STATEMENT, statement: true, type: "requirement" }),
+    comment("c1", at(1), [comment("c1-reply", at(2))]),
+    node({ id: "a1", type: "ask" }),
+    node({
+      children: [node({ id: CHECK, state: "passed", type: "check" })],
+      id: "s2",
+      type: "requirement",
+    }),
+    node({ id: "c1", transcluded: true, type: "comment" }),
+  ]);
+  const entries = new Set(["c1", "a1"]);
+  expect(
+    [STATEMENT, "c1", "c1-reply", "a1", CHECK, "unknown", undefined].map((id) =>
+      entryAtOrBefore(root, entries, id)
+    )
+  ).toEqual([undefined, "c1", "c1", "a1", "a1", undefined, undefined]);
+});
+
+// Design part 3.2 and row A17: the reader's place is the row at the column's top; at the page's
+// end, where the last screen's rows can never reach the top, the last row on the screen; and the
+// row the address names while it is on the screen, wherever the landing placed it.
+test("the reader's place is the top row, the last one at the page's end, and the address's while shown", () => {
+  const shown = ["r1", "r2", "r3"];
+  expect(placeOnScreen({ addressed: undefined, atEnd: false, shown })).toBe("r1");
+  expect(placeOnScreen({ addressed: undefined, atEnd: true, shown })).toBe("r3");
+  expect(placeOnScreen({ addressed: "r2", atEnd: false, shown })).toBe("r2");
+  expect(placeOnScreen({ addressed: "r9", atEnd: false, shown })).toBe("r1");
+  expect(placeOnScreen({ addressed: undefined, atEnd: false, shown: [] })).toBeUndefined();
 });

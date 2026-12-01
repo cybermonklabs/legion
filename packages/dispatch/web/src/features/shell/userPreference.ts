@@ -14,6 +14,10 @@ export type UserPreference =
   | "inbox.folded-groups"
   | "inbox.pane-width"
   | "inbox.thread-order"
+  /** Whether this reader hid the new issue page's Contents pane by its Hide, which the page's
+   *  Outline control shows again: `hidden` or `shown` (`issue-page/contents-frame.tsx`'s
+   *  `usePaneHidden`, whose callers share one store as `issue-page/choice.ts`'s do). */
+  | "issue.contents-pane"
   /** Whether this reader keeps today's issue header's Details open. */
   | "issue.details"
   /** Which of the new issue page's Details sections this reader has closed. */

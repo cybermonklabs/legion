@@ -16,7 +16,7 @@ import { chipWords } from "../node-row-chip";
 import { type LineNames, referenceStandIns } from "../one-line";
 import { isReader, type NodeState, type NodeType, type StatementState } from "../page-words";
 import { nodesInOrder } from "../tree-keys";
-import { statementStandings } from "../verification-filter/statement-state";
+import { type StatementStanding, statementStandings } from "../verification-filter/statement-state";
 
 /**
  * What decided each statement of the Spec filter, and the mark each statement carries (R5, R17,
@@ -88,6 +88,15 @@ export type SpecSaid = "agent" | "person" | "you";
  *  server names for it, in the Verification filter's own reading, or that no check serves it
  *  (R10, R17). */
 export type SpecMark = StatementState | "no_check";
+
+/** The mark a statement carries (R10, R17): that no check serves it, where its gaps say so or it
+ *  carries none, else how its checks stand (`standing`, `statementStandings`). The Spec filter's
+ *  rows and its index (`spec-index.ts`) read this one rule. */
+export function statementMark(node: TreeNode, standing: StatementStanding | undefined): SpecMark {
+  return node.gaps.includes("no_check") || standing === undefined || !standing.covered
+    ? "no_check"
+    : standing.state;
+}
 
 /** The decision that shaped a run of statements, as the left column draws it (R5). */
 export interface SpecDecision {
@@ -288,7 +297,6 @@ export function specDecidedBy({
       ...(shaped.get(node.id) ?? []).filter((tie) => tie.key !== under?.id),
     ];
     const head = ties.at(0);
-    const standing = standings.get(node.id);
     const statement: SpecStatement = {
       alsoShapedBy: ties
         .slice(1)
@@ -296,10 +304,7 @@ export function specDecidedBy({
       // Only the tie of the decision the run is headed by, which the line under the statement
       // names; the answered question it hangs under carries no `changed`, having no tie.
       changedSince: head?.decision !== undefined && head.changed === true,
-      mark:
-        node.gaps.includes("no_check") || standing === undefined || !standing.covered
-          ? "no_check"
-          : standing.state,
+      mark: statementMark(node, standings.get(node.id)),
       node,
     };
     const fresh = {

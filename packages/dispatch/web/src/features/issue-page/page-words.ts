@@ -438,6 +438,9 @@ export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
   elsewhere_one: "more check elsewhere",
   /** The heading over each check's latest result. */
   latest_result: "Latest result",
+  /** The last group: the checks that serve no statement of the issue, and its line in the
+   *  Checks index, each with its count (design parts 3.2, 5.3). */
+  serve_no_statement: "Serve no statement",
   /** Between the two numbers of the covered count. */
   of: "of",
   /** How a statement stands at the commit the page names (R17): every check of it passed
@@ -993,8 +996,15 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   in_short_what: "What it is:",
   in_short_why: "Why it matters:",
   in_short_done: "Done when:",
-  /** The heading over the issue's three sentences in the Contents pane (R8). */
+  /** The heading over the issue's three sentences, which folds and opens them for the load: the
+   *  Contents pane's first section from 1024 px, and above the view's first row wherever the pane
+   *  does not stand (R8, design part 3.2). */
   in_short: "In short",
+  /** The heading of the Contents pane's and the Outline sheet's section that lists the view's
+   *  groups, one line each: Spec's statements, and Decisions' parts (design part 3.2).
+   *  Verification's is `VERIFICATION_WORDS.checks`. */
+  index_spec: "Statements",
+  index_decisions: "Parts",
   /** The one control row one keeps the actions behind: close, reopen, the pin and setting the
    *  parent. It names actions, never a property (R11 bans "more"). */
   issue_actions: "Issue actions",
@@ -1070,7 +1080,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** The node menu beside the presets, holding every document and artifact of the issue and
    *  the upload (R3). */
   other_nodes: "Files and documents",
-  /** Opens the Contents pane's list below 1024 px, where the pane is not drawn (R14). */
+  /** Opens the Contents pane's list as the Outline sheet wherever the pane does not stand, and
+   *  shows the pane again where the reader hid it (R14, design part 3.1). */
   outline: "Outline",
   /** The pin, as the issue's actions control holds it (R13, the Design's "Where each thing
    *  goes"): it reads what pressing it does, and carries `aria-pressed` for what is so. */
@@ -1154,6 +1165,9 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  them again (the old conversation's handoff card, R19). */
   show_fields: "Show fields",
   hide_fields: "Hide fields",
+  /** Takes the Contents pane away, from its head; the Outline control shows it again (design
+   *  part 3). */
+  hide: "Hide",
   /** What the claim says of the moment another agent may take an unresponsive holder's issue,
    *  which is its last heartbeat plus the grace the server refuses a take until (R11, row
    *  four). The moment itself follows this word, drawn as a date and a time and never as an

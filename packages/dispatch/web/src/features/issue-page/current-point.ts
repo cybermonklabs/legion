@@ -1,6 +1,7 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
+import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { conversationItem, type OutlineWriter, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
@@ -178,4 +179,184 @@ export function useCurrentPoint(root: TreeNode): readonly string[] | undefined {
   const reply = writer?.reply ?? null;
   const statement = writer?.statement;
   return useMemo(() => currentPath(root, { reply, statement }), [root, reply, statement]);
+}
+
+/**
+ * The reader's place (design part 3.2, K7): the row at the top of the content column, and the
+ * Contents entry the pane's and the sheet's current mark stands on for it - the nearest entry at
+ * or before that row's node in the outline's order (`entryAtOrBefore`), so a statement, a check,
+ * a plan step or a child issue that stands under no entry marks the entry before it, and a row
+ * before the outline's first entry marks none. It is no current point (above): that one is what
+ * the reader's next turn answers, and this one is where the page is.
+ */
+
+/** The nearest Contents entry at or before node `node` in `root`'s reading order (`entries`, by
+ *  id): the outline's order, a parent before its children, each node at its edited placement.
+ *  Undefined where `node` is, where the tree holds no such node, and where no entry stands at or
+ *  before it. */
+export function entryAtOrBefore(
+  root: TreeNode,
+  entries: ReadonlySet<string>,
+  node: string | undefined
+): string | undefined {
+  if (node === undefined) return undefined;
+  let last: string | undefined;
+  for (const { node: placed } of editedPlacements(root)) {
+    if (entries.has(placed.id)) last = placed.id;
+    if (placed.id === node) return last;
+  }
+  return undefined;
+}
+
+/**
+ * Which row on the screen is the reader's place, of `shown`, the node ids of the rows between
+ * what stays at the top of the screen and the box at its foot, in the order the page draws them:
+ * the first, the row at the top of the content column; but at the page's end (`atEnd`), where the
+ * rows of its last screen can never reach the top, the last of them; and the row the address
+ * names (`addressed`) while it is on the screen, which is the row the page landed the reader on,
+ * wherever the landing placed it.
+ */
+export function placeOnScreen({
+  addressed,
+  atEnd,
+  shown,
+}: {
+  addressed: string | undefined;
+  atEnd: boolean;
+  shown: readonly string[];
+}): string | undefined {
+  if (addressed !== undefined && shown.includes(addressed)) return addressed;
+  return atEnd ? shown.at(-1) : shown[0];
+}
+
+/** The node of the reader's place on the page drawn now (`useWatchReaderPlace`), which every
+ *  reader of it shares; undefined while no page watches it. */
+let placeNode: string | undefined;
+const placeListeners = new Set<() => void>();
+
+function subscribePlace(listener: () => void): () => void {
+  placeListeners.add(listener);
+  return () => {
+    placeListeners.delete(listener);
+  };
+}
+
+function publishPlace(next: string | undefined): void {
+  if (next === placeNode) return;
+  placeNode = next;
+  for (const listener of placeListeners) listener();
+}
+
+/** The node id of the row the reader's place is on (`placeOnScreen`), for the pane's and the
+ *  sheet's current mark and for the heading line under the view row; undefined while no row is
+ *  on the screen or no page watches. */
+export function useReaderPlaceNode(): string | undefined {
+  return useSyncExternalStore(
+    subscribePlace,
+    () => placeNode,
+    () => undefined
+  );
+}
+
+/** The rows the reader's place is read from: every row of the outline or of a view. */
+const PLACE_ROWS = "[data-node-row]";
+
+/** What holds rows that are no row of the content column: the Contents pane, and a heading line
+ *  that names a row under the view row. */
+const NOT_THE_COLUMN = '[data-testid="issue-contents"], [data-heading-line]';
+
+/**
+ * Watches the reader's place on the issue page (`[data-issue-page]`) for as long as the caller is
+ * mounted, once a page: one `IntersectionObserver` over the rows, whose root is the screen less
+ * the band that stays at its top and the box at its foot (`IDENTITY_HEIGHT_PROPERTY`,
+ * `FOOT_HEIGHT_PROPERTY`), so the rows it says intersect are the rows on the screen, and the first
+ * of them, in the page's order, is the row at the column's top. The page's rows come and go as it
+ * draws, so they are read again a frame after its elements change, and the observer is made
+ * again where the band or the box changed height; a scroll reads whether the page stands at its
+ * end. `addressed` is the node the address names (`placeOnScreen`). Without
+ * `IntersectionObserver` it watches nothing.
+ */
+export function useWatchReaderPlace(addressed: string | undefined): void {
+  const aimed = useRef(addressed);
+  const read = useRef<(() => void) | undefined>(undefined);
+  // The address's node, held for the observer's callbacks, and the place read again with it as
+  // the address moves. It runs before the watch below in the commit that mounts them, so the
+  // first reading holds it.
+  useEffect(() => {
+    aimed.current = addressed;
+    read.current?.();
+  }, [addressed]);
+  useEffect(() => {
+    const page = document.querySelector("[data-issue-page]");
+    if (page === null || typeof IntersectionObserver === "undefined") return;
+    const shown = new Set<Element>();
+    let rows: readonly HTMLElement[] = [];
+    let observer: IntersectionObserver | undefined;
+    let margin = "";
+    let frame = 0;
+    const publish = () => {
+      const { scrollHeight } = document.documentElement;
+      publishPlace(
+        placeOnScreen({
+          addressed: aimed.current,
+          atEnd: window.scrollY + window.innerHeight >= scrollHeight - 1,
+          shown: rows.flatMap((row) => (shown.has(row) ? [row.dataset.nodeId ?? ""] : [])),
+        })
+      );
+    };
+    const seen: IntersectionObserverCallback = (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) shown.add(entry.target);
+        else shown.delete(entry.target);
+      }
+      publish();
+    };
+    const watch = () => {
+      frame = 0;
+      const published = getComputedStyle(document.documentElement);
+      const height = (property: string) =>
+        Math.round(Number.parseFloat(published.getPropertyValue(property)) || 0);
+      const next = `-${height(IDENTITY_HEIGHT_PROPERTY)}px 0px -${height(FOOT_HEIGHT_PROPERTY)}px 0px`;
+      const found = [...page.querySelectorAll<HTMLElement>(PLACE_ROWS)].filter(
+        (row) => row.closest(NOT_THE_COLUMN) === null
+      );
+      if (observer === undefined || next !== margin) {
+        observer?.disconnect();
+        shown.clear();
+        margin = next;
+        observer = new IntersectionObserver(seen, { rootMargin: next });
+        for (const row of found) observer.observe(row);
+      } else {
+        const now = new Set(found);
+        const before = new Set(rows);
+        for (const row of rows) {
+          if (now.has(row)) continue;
+          observer.unobserve(row);
+          shown.delete(row);
+        }
+        for (const row of found) if (!before.has(row)) observer.observe(row);
+      }
+      rows = found;
+      publish();
+    };
+    const later = () => {
+      if (frame === 0) frame = requestAnimationFrame(watch);
+    };
+    const changes = new MutationObserver(later);
+    changes.observe(page, { childList: true, subtree: true });
+    changes.observe(document.documentElement, { attributeFilter: ["style"] });
+    window.addEventListener("scroll", publish, { passive: true });
+    window.addEventListener("resize", later);
+    read.current = publish;
+    watch();
+    return () => {
+      cancelAnimationFrame(frame);
+      changes.disconnect();
+      observer?.disconnect();
+      window.removeEventListener("scroll", publish);
+      window.removeEventListener("resize", later);
+      read.current = undefined;
+      publishPlace(undefined);
+    };
+  }, []);
 }

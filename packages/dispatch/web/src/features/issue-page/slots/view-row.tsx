@@ -6,12 +6,17 @@ import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pageLineBorder, pagePaperBg } from "../../../theme/classes";
 import { useMediaQuery } from "../../shell/useDialog";
-import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame";
+import {
+  CONTENTS_PANE_QUERY,
+  drawsContents,
+  OutlineSheet,
+  PAGE_INSET,
+  usePane,
+} from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
-import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
-import { filterSignals, isFilter, type PresetSignal } from "../presets";
+import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
@@ -20,8 +25,9 @@ import { useWriteWords } from "../view-row-tools";
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
  * four filter controls with signals from the issue's tree, and Threads with a count of its own -
- * and Keys (`IssuePresets.tsx`). Below 1024 px, with no view on, the Outline control stands
- * beside the one control (`contents-frame.tsx`). The row binds the views' chords
+ * and Keys (`IssuePresets.tsx`). Wherever the Contents pane does not stand under a view that
+ * draws the Contents list (`contents-frame.tsx`'s `usePane`, `drawsContents`), the Outline
+ * control stands first, at its left (design part 3.1). The row binds the views' chords
  * (`useIssueKeymap.ts`).
  *
  * The filter signals wait for the tree's reads (`readsHeld`): a read still out or failed leaves
@@ -38,15 +44,17 @@ import { useWriteWords } from "../view-row-tools";
  * has not answered.
  *
  * The row's rule runs the column's whole width, as the prototype's `#tabs` does, and its
- * controls keep the page's inset. At 760 px and below it stays at the top of the screen as the
- * page scrolls; above, it scrolls away with the header. While it stays it stands over the page
- * and under the navigation's backdrop (`z-20`), so an open navigation dims it as it dims the
- * page, and its height is published (`VIEW_ROW_HEIGHT_PROPERTY`).
+ * controls keep the page's inset. It stays at the top of the screen at every width as the page
+ * scrolls (design part 3): under the identity block from 761 px
+ * (`identity-block.ts`'s `--issue-identity-block-height`), and at the top at 760 px and below,
+ * where the header scrolls away. It stands over the page and under the navigation's backdrop
+ * (`z-20`), so an open navigation dims it as it dims the page, and its height is published
+ * (`VIEW_ROW_HEIGHT_PROPERTY`).
  *
  * Part N adds the row's filter by words before Keys (`IssuePresets.tsx`'s `WordsFilter`, which
  * writes `?q=` by `view-row-tools.tsx`'s `useWriteWords`), and below 1024 px the Outline sheet
- * that holds it, with a view on too, in place of D's Outline control. Dashboard and Threads draw
- * no outline and so no sheet (root R14), and no filter by words.
+ * holds it, with a view on too. Dashboard and Threads draw no outline and so no Outline control
+ * (root R14), and no filter by words.
  */
 export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
@@ -67,18 +75,18 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const waiting = useWaitingCount(issue.key, issue.project);
   const threads = threadsSignal(waiting);
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
+  const pane = usePane();
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
   const onFilterChange = useWriteWords();
-  // Below 1024 px, where root R14 opens the Contents list as the Outline sheet, the sheet holds
-  // the row's filter by words, with a view on too (part N's R4). Dashboard and Threads draw no
-  // outline, so no sheet.
+  // Wherever the pane does not stand, the Outline control stands first in the row, and below
+  // 1024 px its sheet holds the row's filter by words (part N's R4).
   const on = address.preset;
-  const drawsOutline = !paned && (on === "conversation" || isFilter(on));
+  const outline = drawsContents(on) && !pane.stands;
   return (
     <div
-      className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
+      className={`sticky top-[var(--issue-identity-block-height,0px)] z-[19] border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg}`}
       ref={row}
     >
       <IssuePresets
@@ -86,11 +94,10 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
         filter={address.filter}
         issueKey={issue.key}
         {...(on === "dashboard" || on === "threads" ? {} : { onFilterChange })}
-        sheet={
-          drawsOutline ? (inSheet) => <OutlineSheet slot={props} tools={inSheet} /> : undefined
-        }
+        outline={outline ? (inSheet) => <OutlineSheet slot={props} tools={inSheet} /> : undefined}
         signals={signals}
         threads={threads}
+        wordsInOutline={!paned}
       />
     </div>
   );
@@ -103,41 +110,35 @@ function threadsSignal(count: number | undefined): PresetSignal | undefined {
 }
 
 /**
- * How tall the view row is while it stays at the top of the screen, at 760 px and below, and
- * `0px` while it scrolls away with the header: a custom property on the document element beside
- * `--issue-identity-height` (`identity-block.ts`). `styles.css` sets the new page's
- * `scroll-padding-top` from the two, so what a scroll brings into view (`scrollIntoView`) stands
- * below everything that stays, and gives the row's own controls a top scroll margin of minus this
- * height, so a focus that enters the row scrolls no page (decision 113 of the parts). Unset while
- * no view row is drawn.
+ * How tall the view row is, which stays at the top of the screen at every width: a custom
+ * property on the document element beside `--issue-identity-height` (`identity-block.ts`).
+ * `styles.css` sets the new page's `scroll-padding-top` from the two, so what a scroll brings
+ * into view (`scrollIntoView`) stands below everything that stays, and gives the row's own
+ * controls a top scroll margin of minus this height, so a focus that enters the row scrolls no
+ * page (decision 113 of the parts). Unset while no view row is drawn.
  */
 const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";
 
 /**
  * Publishes `VIEW_ROW_HEIGHT_PROPERTY` for `ref`, the view row's own box, as `useIdentityBlock`
  * publishes the band's height: in a layout effect, so the first frame already carries it, then
- * again whenever the row's size changes and whenever the width crosses `HEADER_SCROLLS_QUERY`,
- * where the row starts or stops staying.
+ * again whenever the row's size changes.
  */
 function useViewRowHeight(ref: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const row = ref.current;
     if (row === null) return;
-    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
     const publish = () => {
-      const stays = getComputedStyle(row).position === "sticky";
       document.documentElement.style.setProperty(
         VIEW_ROW_HEIGHT_PROPERTY,
-        `${stays ? Math.round(row.getBoundingClientRect().height) : 0}px`
+        `${Math.round(row.getBoundingClientRect().height)}px`
       );
     };
     const sizes = new ResizeObserver(publish);
     sizes.observe(row);
-    narrow.addEventListener("change", publish);
     publish();
     return () => {
       sizes.disconnect();
-      narrow.removeEventListener("change", publish);
       document.documentElement.style.removeProperty(VIEW_ROW_HEIGHT_PROPERTY);
     };
   }, [ref]);

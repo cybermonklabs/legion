@@ -1233,7 +1233,9 @@ export const backdrop40 = "bg-slate-950/40";
 export const backdrop50 = "bg-slate-950/50";
 /** The darker backdrop a picture opened at full size sits on (`picture-lightbox.ts`). */
 export const backdrop80 = "bg-slate-950/80";
-/** The Details drawer's scrim uses the prototype's translucent ink in both schemes. */
+/** The prototype's translucent ink in both schemes, the shade that dims the page under a sheet
+ *  that covers part of it: the Details drawer's scrim, and the shade under the new issue page's
+ *  Outline sheet from 600 px (`issue-page/contents-frame.tsx`). */
 export const detailsBackdrop25 = "bg-[rgba(28,25,23,0.25)]";
 
 /** A layout-preserving invisible border: reserves the border's width so a hover/focus state

@@ -3399,7 +3399,8 @@ test("a refused read of the spec's blocks says the statements could not be read"
 
 // R1: the first group draws the two rows under the three sentences from the counts the body is
 // given, above the first statement, and each row's press turns its filter on. The body counts
-// nothing itself: what stands under each label is what the slot handed it.
+// nothing itself: what stands under each label is what the slot handed it. It draws them where
+// no Contents pane stands to hold them (root R8, design part 5.2): here at 900 px.
 test("the first group draws the two rows from the counts it is given, and a press turns a filter on", async () => {
   const user = userEvent.setup();
   const counts: BriefCounts = {
@@ -3412,6 +3413,13 @@ test("the first group draws the two rows from the counts it is given, and a pres
     },
     plan: { count: 5, unit: "steps" },
   };
+  // The window as happy-dom draws it, whose width it answers every media query from.
+  const testWindow = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const widthBefore = testWindow.innerWidth;
+  testWindow.happyDOM.setViewport({ width: 900 });
   const { read, view } = drawBody(issueTree([statement("r1")]), [], { counts });
   const rowOfFilter = (filter: "plan" | "verification"): HTMLElement => {
     const row = view.container.querySelector<HTMLElement>(`[data-brief-row="${filter}"]`);
@@ -3437,6 +3445,27 @@ test("the first group draws the two rows from the counts it is given, and a pres
   } finally {
     view.unmount();
     read.mockRestore();
+    testWindow.happyDOM.setViewport({ width: widthBefore });
+  }
+});
+
+// Root R8 draws the three sentences once: where the Contents pane stands, at 1440 px, it holds
+// them, and Spec's first group draws none (design part 5.2).
+test("where the Contents pane stands the view draws no In short of its own", () => {
+  const testWindow = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const widthBefore = testWindow.innerWidth;
+  testWindow.happyDOM.setViewport({ width: 1440 });
+  const { read, view } = drawBody(issueTree([statement("r1")]));
+  try {
+    expect(rowOf(view, "spec#b-r1")).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="issue-three-things"]')).toBeNull();
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    testWindow.happyDOM.setViewport({ width: widthBefore });
   }
 });
 
