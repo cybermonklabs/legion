@@ -3,8 +3,10 @@ package manifest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/version"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -267,7 +269,9 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 // CopyLinks preserves immediate link targets and relative link text. Absolute
 // targets are re-rooted into the copy without flattening replacement chains.
 // It creates each directory a ".." goes up from, which no copied module holds,
-// so the copied links lead where the kernel reads.
+// so the copied links lead where the kernel reads. A file the tree copied
+// through a link, such as the go.mod of a module under a linked directory,
+// moves to where the kernel reads it before the link takes its place.
 func (w GoWorkspace) CopyLinks(tree string) error {
 	for _, name := range slices.Sorted(maps.Keys(w.left)) {
 		if err := os.MkdirAll(filepath.Join(tree, name), 0o755); err != nil {
@@ -280,6 +284,9 @@ func (w GoWorkspace) CopyLinks(tree string) error {
 		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 			return err
 		}
+		if err := w.moveCopiedThrough(tree, name); err != nil {
+			return err
+		}
 		if err := os.RemoveAll(link); err != nil {
 			return err
 		}
@@ -288,6 +295,46 @@ func (w GoWorkspace) CopyLinks(tree string) error {
 		}
 	}
 	return nil
+}
+
+// moveCopiedThrough moves each file under tree/name, a copy made through the
+// link name, to the path the kernel reads it from in the source, unless the
+// tree holds that path already. Such a path has no link in it, so no link the
+// tree writes later replaces it.
+func (w GoWorkspace) moveCopiedThrough(tree, name string) error {
+	copied := filepath.Join(tree, name)
+	info, err := os.Lstat(copied)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(copied, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		local, err := filepath.Rel(tree, path)
+		if err != nil {
+			return err
+		}
+		source, err := filepath.EvalSymlinks(filepath.Join(w.root, local))
+		if err != nil {
+			return err
+		}
+		read, err := filepath.Rel(w.root, source)
+		if err != nil || !Within(w.root, source) {
+			return fmt.Errorf("copied %s is read from %s, outside the repository", local, source)
+		}
+		moved := filepath.Join(tree, read)
+		if _, err := os.Lstat(moved); !errors.Is(err, fs.ErrNotExist) {
+			return err // nil: the tree copied the file where the kernel reads it too.
+		}
+		if err := os.MkdirAll(filepath.Dir(moved), 0o755); err != nil {
+			return err
+		}
+		return os.Rename(path, moved)
+	})
 }
 
 // Write places a workspace at tree, referring only to that tree's module copies.
