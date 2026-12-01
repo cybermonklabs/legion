@@ -127,18 +127,21 @@ func TestTheReplacedAccountsApprovalPageEndsWithTheRevoke(t *testing.T) {
 // rounds fail with the record approved after the revoke.
 //
 // The rounds make a statistical claim: with the code changed as either control says, at least one
-// round fails in one run of the test with probability at least 1 − α, α = 10⁻⁶. The rounds come in
-// blocks of four, one round at each head start of 0 to 3 ms (decisionHeadStart), and a block misses
-// only when each of its four rounds misses, so blocks = ⌈ln α / ln m⌉, with m = ∏ₖ(1 − pₖ) over the
-// four head starts and pₖ the Wilson 95 % lower bound of the control's catch rate at head start k
-// in one run; rounds = 4 × blocks, from the worst run of every measurement. Each run is 1000
+// round fails in one run of the test with probability at least 1 − α, α = 10⁻⁶, on a runner whose
+// catch rate is no worse than the worst run measured. The rounds come in blocks of four, one round
+// at each head start of 0 to 3 ms (decisionHeadStart), and a block misses only when each of its
+// four rounds misses, so blocks = ⌈ln α / ln m⌉, with m = ∏ₖ(1 − pₖ) over the four head starts and
+// pₖ the Wilson 95 % lower bound of the control's catch rate at head start k in one run;
+// rounds = 4 × blocks, from the worst of the 26 runs of eight measurements. Each run is 1000
 // rounds, 250 at each head start, on CI's Postgres image:
 //
-//   - store.HoldBrowserSessionTx taking no lock caught 56 to 161 of 250 at head start 0 ms, and 0
-//     to 9 at 1 to 3 ms. The worst runs of the six measurements read m = 0.655, 0.576, 0.821,
-//     0.805, 0.703 and 0.815: 33, 26, 71, 64, 40 and 68 blocks. The rounds rest on the worst,
-//     m = 0.821 (a run that caught [56 2 0 0]): 71 blocks, 284 rounds, and at that rate a run of
-//     the test misses the defect with probability 0.821⁷¹ ≈ 8.6 × 10⁻⁷.
+//   - store.HoldBrowserSessionTx taking no lock caught 39 to 161 of 250 at head start 0 ms, and 0
+//     to 9 at 1 to 3 ms; the rate moves with the runner and its load. The worst runs of the eight
+//     measurements read m = 0.655, 0.576, 0.815, 0.821, 0.805, 0.703, 0.573 and 0.882: 33, 26, 68,
+//     71, 64, 40, 25 and 110 blocks. The rounds rest on the worst, m = 0.8818 (a run that caught
+//     [39 2 0 0]): 110 blocks, 440 rounds, and at that rate a run of the test misses the defect
+//     with probability m¹¹⁰ ≈ 9.8 × 10⁻⁷. On a runner whose catch rate is worse than every run
+//     measured, the miss probability is higher.
 //   - store.HoldBrowserSessionTx ignoring the session it reads caught 247 to 250 of 250 at head
 //     start 0 ms: m at most 0.035, 5 blocks, 20 rounds.
 //   - The unchanged code caught nothing in any run.
@@ -146,7 +149,7 @@ func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t
 	r := newRig(t)
 	ctx := context.Background()
 	enrollmentID, key := r.benSession(t, "ben-box")
-	const rounds = 284
+	const rounds = 440
 	// lifetime is the grant each round asks for. An approved round leaves a live grant, which an
 	// ask of the same lifetime would be handed back instead of a record (requests.Machine.Create
 	// reuses it), so the round after asks for a second more; a round that decided nothing leaves
