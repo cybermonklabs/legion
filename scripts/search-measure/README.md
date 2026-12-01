@@ -228,18 +228,25 @@ The run counts and names unjudged pairs under the same rules as refused pairs.
 ## The copy run
 
 Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
-Use the Kubernetes context for the cluster where the evaluation account runs.
+Run the command on the worker that holds the evaluation account.
 Use `--estimate` to print the same admission calculation without contacting Kubernetes.
 
 ```bash
 python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" --estimate
 python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" \
+  --manager-kubeconfig "$MANAGER_KUBECONFIG" \
   --session "$PI_SESSION_ID" --title "Search copy comparison"
 python3 scripts/search-measure/copy_run.py check-log --log "$RAW_LOG"
 ```
 
 Without `--session`, the command uses `PI_SESSION_ID`, then `DISPATCH_SESSION_ID`.
-The command submits a server dry run before it creates a Job.
+The command uses `--manager-kubeconfig` for the server dry run and to create, read, and delete the Job on the build manager.
+The `theorem.dev/cluster` annotation on the pod template pins the Job to the worker in the profile's `cluster` field.
+The command waits while the Job is suspended in the build manager's queue.
+Before reading pods or logs, it checks that the manager's assigned worker matches both the profile and this pod's worker name from the metadata server.
+It refuses the run if the names differ or the metadata read fails.
+Pod and live log reads use this pod's in-cluster `kubectl`.
+If the pod is gone, the command reads only that worker's logs from Cloud Logging.
 It prints the Job name and the path of the raw log under `TMPDIR`.
 It deletes the Job after following the log, including on failure or interrupt.
 `check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
@@ -255,6 +262,7 @@ Use `--profile FILE` for a local copy or `--profile-artifact ISSUE/SLUG@vNUMBER`
 The run record includes the local file's path and SHA-256, or the artifact reference and version.
 
 - `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
+- `cluster` names the worker that holds the evaluation account. Use a Kubernetes name of at most 63 characters.
 - `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
 - `labels` and `pod_labels` are string maps for the Job and pod template.
   A value of `{session}` becomes the caller's session ID.

@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from argparse import Namespace
 from contextlib import redirect_stderr
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -34,6 +35,9 @@ QUOTA = "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"
 AZURE = {"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}",
          "DISPATCH_AZURE_EMBED_DEPLOYMENT": "eval-embed-v-4-0", QUOTA: "200000"}
 ENTRY = "test \"$1\" != \"\" && echo $$ $(date)"
+WORKER_KUBECTL = ["kubectl", "-n", "builds"]
+JOB_UID = "12345678-1234-1234-1234-123456789abc"
+WORKLOADS = "workloads.kueue.x-k8s.io"
 
 
 def build(name="local", commit="head", rows=DEV, **settings):
@@ -79,9 +83,10 @@ def reference_set():
 
 
 class Runner:
-    """Stand in for git, the seed binary, and the cluster's stdin and log reads."""
+    """Stand in for git, the seed binary, and both clusters' Kubernetes calls."""
 
-    def __init__(self):
+    def __init__(self, manager_kubeconfig):
+        self.manager = ["kubectl", "--kubeconfig", str(manager_kubeconfig), "-n", "builds"]
         self.kube = []
         self.git = []
         self.missing = set()
@@ -95,6 +100,15 @@ class Runner:
         self.manifests = []
         self.dry_run_status = 0
         self.seed_plan = {"total": 1000}
+        self.empty_pod_lists = 0
+        self.workload_lists = []
+        self.placed_cluster = self.local_cluster = "example-worker"
+        self.metadata_reads = []
+        self.metadata_status = 0
+        self.job_conditions = []
+        self.pod_status = {"phase": "Running", "containerStatuses": [
+            {"name": copy_run.CONTAINER, "state": {"running": {}}},
+        ]}
 
     def completed_job(self):
         manifest = self.manifests[-1]
@@ -136,20 +150,40 @@ class Runner:
         elif argv[0] == "go":
             assert argv == ["go", "run", "./cmd/dispatch-seed", "--plan", "--scale", "0.01"], argv
             output = json.dumps(self.seed_plan)
+        elif argv[0] == "curl":
+            assert argv[-3:] == ["-H", "Metadata-Flavor: Google",
+                                 "http://metadata.google.internal/computeMetadata/v1/instance/attributes/cluster-name"], argv
+            self.metadata_reads.append(argv)
+            status, output = self.metadata_status, self.local_cluster + "\n"
         elif argv[0] == "kubectl":
-            assert argv[1:3] == ["-n", "builds"], argv
-            operation = argv[3:]
+            on_worker = argv[:3] == WORKER_KUBECTL
+            prefix = WORKER_KUBECTL if on_worker else self.manager
+            assert argv[:len(prefix)] == prefix, argv
+            operation = argv[len(prefix):]
+            assert on_worker == (operation[:2] in (["get", "pod"], ["get", "pods"])), argv
             self.kube.append(operation)
             if operation[0] == "create":
                 self.manifests.append(json.loads(options["input"]))
                 if "--dry-run=server" in argv:
                     status = self.dry_run_status
                 else:
-                    output = "example-copy-run-abcde"
+                    assert operation == ["create", "-f", "-", "-o", "jsonpath={.metadata.name} {.metadata.uid}"], argv
+                    output = f"example-copy-run-abcde {JOB_UID}\n"
             elif operation[:2] == ["get", "pods"]:
-                output = json.dumps({"items": [{"metadata": {"name": "example-pod"}, "status": {
-                    "phase": "Running", "containerStatuses": [{"name": copy_run.CONTAINER, "state": {"running": {}}}],
-                }}]})
+                items = []
+                if self.empty_pod_lists:
+                    self.empty_pod_lists -= 1
+                else:
+                    items.append({"metadata": {"name": "example-pod"}, "status": self.pod_status})
+                output = json.dumps({"items": items})
+            elif operation[:2] == ["get", WORKLOADS]:
+                assert operation[2:] == ["-l", f"kueue.x-k8s.io/job-uid={JOB_UID}", "-o", "json"], argv
+                items = (self.workload_lists.pop(0) if self.workload_lists else
+                         [{"status": {"clusterName": self.placed_cluster}}])
+                output = json.dumps({"items": items})
+            elif operation[:2] == ["get", "job"]:
+                assert operation[2:] == ["example-copy-run-abcde", "--ignore-not-found", "-o", "json"], argv
+                output = json.dumps({"status": {"conditions": self.job_conditions}})
             elif operation[:2] == ["delete", "job"]:
                 assert operation[2] == "example-copy-run-abcde", argv
             else:
@@ -170,6 +204,7 @@ class Runner:
         return subprocess.CompletedProcess(argv, status, stdout=output)
 
     def popen(self, argv, **_options):
+        assert argv[:4] == [*WORKER_KUBECTL, "logs"], argv
         self.kube.append(argv[3:])
         assert argv[-1] == "pod/example-pod", argv
         frames = self.frames if self.frames is not None else self.completed_job()
@@ -237,7 +272,9 @@ class CommandTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"TMPDIR": str(self.directory),
                                                   "ANTHROPIC_BASE_URL": "https://example.invalid",
                                                   DEFAULT_KEY_ENV: "stand-in-key"}))
-        self.runner = Runner()
+        self.kubeconfig = self.directory / "manager kubeconfig"
+        self.kubeconfig.touch()
+        self.runner = Runner(self.kubeconfig)
         self.profile = copy_run.load_profile(PROFILE)
         self.profile_path = self.directory / "profile.json"
         self.spec_path = self.directory / "spec.json"
@@ -253,10 +290,12 @@ class CommandTest(unittest.TestCase):
         self.profile_path.write_text(json.dumps(self.profile), encoding="utf-8")
         self.spec_path.write_text(json.dumps(request), encoding="utf-8")
 
-    def invoke(self, request, *flags, client=None, env=None):
+    def invoke(self, request, *flags, client=None, env=None, manager=True):
         self.write_inputs(request)
         self.out = []
         errors = io.StringIO()
+        if manager:
+            flags = ("--manager-kubeconfig", str(self.kubeconfig), *flags)
         with redirect_stderr(errors):
             self.status = copy_run.main(["run", "--profile", str(self.profile_path), "--spec", str(self.spec_path),
                                          *flags], runner=self.runner, client=client or Dispatch(),
@@ -278,7 +317,7 @@ class CommandTest(unittest.TestCase):
     def assert_run_refused(self, request, reason, *, client, estimate=False):
         self.write_inputs(request)
         args = Namespace(profile=self.profile_path, spec=self.spec_path, estimate=estimate,
-                         session="example-session", title=None)
+                         session="example-session", title=None, manager_kubeconfig=str(self.kubeconfig))
         with self.assertRaises(copy_run.Refused) as refusal:
             copy_run.run_command(args, runner=self.runner, client=client, env={}, out=Mock(),
                                  entry_path=self.entry_path, publish=self.publish)
@@ -305,6 +344,23 @@ class ManifestTest(CommandTest):
     def test_a_profile_missing_a_key_the_run_needs_is_refused_naming_it(self):
         del self.profile["classes"]["long_ondemand"]
         self.refused(spec(), "profile.classes.long_ondemand")
+
+    def test_a_profile_without_cluster_is_refused_before_kubectl(self):
+        del self.profile["cluster"]
+        self.refused(spec(), "profile.cluster: required")
+
+    def test_an_invalid_profile_cluster_is_refused_before_kubectl(self):
+        for cluster in ("", None, "Example-worker", "example.worker", "-worker", "worker-", "a" * 64):
+            with self.subTest(cluster=cluster):
+                self.profile["cluster"] = cluster
+                self.refused(spec(), "profile.cluster:")
+
+    def test_the_manifest_pins_the_pod_template_with_an_annotation_not_a_label(self):
+        self.profile["cluster"] = self.runner.placed_cluster = self.runner.local_cluster = "chosen-worker"
+        manifest = self.manifest(spec())
+        metadata = manifest["spec"]["template"]["metadata"]
+        self.assertEqual(metadata["annotations"]["theorem.dev/cluster"], "chosen-worker")
+        self.assertNotIn("theorem.dev/cluster", metadata["labels"])
 
     def test_the_four_run_kinds_use_the_least_privileged_account(self):
         gateway = {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
@@ -465,7 +521,7 @@ class ManifestTest(CommandTest):
                     check(item)
 
         check(manifest)
-        self.assertEqual([cmd[0] for cmd in self.runner.kube], ["create", "create", "get", "logs", "delete"])
+        self.assertEqual([cmd[0] for cmd in self.runner.kube], ["create", "create", "get", "get", "logs", "delete"])
 
     def test_job_and_raw_log_survive_in_output_but_job_is_deleted_on_frame_failure(self):
         self.runner.frames = ["2026-01-01T00:00:00Z not a valid frame\n"]
@@ -503,8 +559,71 @@ class ManifestTest(CommandTest):
         self.assertEqual(self.invoke(spec()), 1)
         self.assertEqual(self.runner.kube, [["create", "--dry-run=server", "-f", "-"]])
 
+    def test_a_workload_on_another_worker_is_refused_and_deleted_on_the_manager(self):
+        self.runner.placed_cluster = "wrong-worker"
+        self.assertEqual(self.invoke(spec()), 1)
+        self.assertIn("was placed on wrong-worker, not the profile's worker example-worker", self.error)
+        self.assertEqual(self.runner.kube[2:], [
+            ["get", WORKLOADS, "-l", f"kueue.x-k8s.io/job-uid={JOB_UID}", "-o", "json"],
+            ["delete", "job", "example-copy-run-abcde", "--ignore-not-found"],
+        ])
+
+    def test_a_workload_on_a_worker_other_than_this_pods_is_refused_and_deleted(self):
+        self.runner.local_cluster = "another-worker"
+        self.assertEqual(self.invoke(spec()), 1)
+        self.assertIn("was placed on example-worker, not this pod's worker another-worker", self.error)
+        self.assertEqual(len(self.runner.metadata_reads), 1)
+        self.assertEqual([entry[:2] for entry in self.runner.kube[2:]], [["get", WORKLOADS], ["delete", "job"]])
+
+    def test_a_failed_or_empty_worker_metadata_read_refuses_the_run(self):
+        for status, reason in ((22, "could not read this pod's worker name"), (0, "returned an empty worker name")):
+            with self.subTest(status=status):
+                self.runner = Runner(self.kubeconfig)
+                self.runner.metadata_status = status
+                self.runner.local_cluster = ""
+                self.assertEqual(self.invoke(spec()), 1)
+                self.assertIn(reason, self.error)
+                self.assertEqual(len(self.runner.metadata_reads), 1)
+                self.assertEqual([entry[:2] for entry in self.runner.kube[2:]],
+                                 [["get", WORKLOADS], ["delete", "job"]])
+
+    def test_waits_for_placement_then_reads_logs_on_the_worker(self):
+        self.runner.empty_pod_lists = 1
+        self.runner.workload_lists = [[], [{"status": {}}]]
+        self.runner.job_conditions = [{"type": "Suspended", "status": "True"}]
+        sleep = Mock()
+        with patch.object(copy_frames, "follow", partial(copy_frames.follow, sleep=sleep)):
+            self.assertEqual(self.invoke(spec()), 0, self.error)
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(len(self.runner.metadata_reads), 1)
+        self.assertEqual([entry[:2] for entry in self.runner.kube[2:-1]], [
+            ["get", WORKLOADS], ["get", "job"],
+            ["get", WORKLOADS], ["get", "job"],
+            ["get", WORKLOADS], ["get", "pods"], ["get", "job"],
+            ["get", WORKLOADS], ["get", "pods"], ["logs", "-f"],
+        ])
+        self.assertEqual(self.runner.kube[-1][:2], ["delete", "job"])
+
+    def test_reads_the_failed_jobs_reason_on_the_manager(self):
+        self.runner.pod_status = {"phase": "Failed", "reason": "Error"}
+        self.runner.job_conditions = [{"type": "Failed", "status": "True", "reason": "DeadlineExceeded"}]
+        self.assertEqual(self.invoke(spec()), 1)
+        self.assertIn("the Job: DeadlineExceeded", self.error)
+        self.assertEqual([entry[:2] for entry in self.runner.kube[-2:]], [["get", "job"], ["delete", "job"]])
+
 
 class RefusalTest(CommandTest):
+    def test_job_creation_requires_manager_kubeconfig_before_kubectl(self):
+        self.refused(spec(), "--manager-kubeconfig is required", manager=False)
+
+    def test_job_creation_requires_a_readable_manager_kubeconfig_file_before_kubectl(self):
+        for path in (self.directory, self.directory / "missing-kubeconfig"):
+            with self.subTest(path=path):
+                self.refused(spec(), "--manager-kubeconfig must name a readable file",
+                             "--manager-kubeconfig", str(path), manager=False)
+        with patch("copy_run.os.access", return_value=False):
+            self.refused(spec(), "--manager-kubeconfig must name a readable file")
+
     def test_every_credential_setting_of_cmd_dispatch_is_refused(self):
         # Credential inventory from packages/envoy/cmd/dispatch/settings.go, including its _FILE forms.
         for name in ("DISPATCH_SIGNIN_CLIENT_SECRET", "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE",
@@ -600,13 +719,18 @@ class RefusalTest(CommandTest):
                 self.assertIn("Answer: refused", self.out[0])
 
     def test_estimate_creates_no_job(self):
-        self.assertEqual(self.invoke(spec(), "--estimate"), 0)
+        self.assertEqual(self.invoke(spec(), "--estimate", manager=False), 0)
         self.assertEqual(self.runner.kube, [])
         self.assertIn("Items: 1000", self.out[0])
         self.assertIn("Answer: admitted", self.out[0])
         estimate = self.out[:]
         self.manifest(spec())
         self.assertEqual(self.out[:1], estimate)
+
+    def test_estimate_does_not_validate_a_supplied_manager_kubeconfig(self):
+        self.assertEqual(self.invoke(spec(), "--estimate", "--manager-kubeconfig",
+                                     str(self.directory / "missing-kubeconfig"), manager=False), 0, self.error)
+        self.assertFalse(self.runner.kube)
 
     def test_missing_record_or_rates_issue_is_refused_before_estimate_and_kubernetes(self):
         for field, issues in (("record_issue", ["ACME-404"]), ("rates_issue", ["ACME-2", "ACME-404"])):
@@ -899,7 +1023,7 @@ class ScoringJoinTest(CommandTest):
         builds = [build("main", "main"), build("change"), build("other")]
         for field in ("score", "gate", "dry_run"):
             with self.subTest(field=field), patch("copy_run.start_check"):
-                self.runner = Runner()
+                self.runner = Runner(self.kubeconfig)
                 self.uploads.clear()
                 options = {} if field == "score" else {field: comparison}
                 request = spec(builds=builds, set={"issue": REFERENCE_SET_ISSUE}, **options)

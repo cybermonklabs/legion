@@ -5,6 +5,7 @@
   "additionalProperties": false,
   "required": [
     "namespace",
+    "cluster",
     "service_account",
     "job_name_prefix",
     "image",
@@ -24,9 +25,20 @@
   ],
   "properties": {
     "namespace": { "type": "string", "minLength": 1 },
+    "cluster": {
+      "type": "string",
+      "description": "a Kubernetes name",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    },
     "service_account": { "type": "string", "minLength": 1 },
     "job_name_prefix": { "type": "string", "minLength": 1 },
-    "image": { "type": "string", "pattern": "^[^@\\s]+@sha256:[a-f0-9]{64}$" },
+    "image": {
+      "type": "string",
+      "description": "an image pinned by sha256 digest",
+      "pattern": "^[^@\\s]+@sha256:[a-f0-9]{64}$"
+    },
     "class_selector_key": { "type": "string", "minLength": 1 },
     "classes": {
       "type": "object",

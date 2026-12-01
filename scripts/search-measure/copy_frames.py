@@ -330,11 +330,13 @@ def _logging_entries(page, project, query, order, page_size):
         request["pageToken"] = token
 
 
-def _cloud_lines(page, project, namespace, job, pod, container, now):
+def _cloud_lines(page, project, namespace, job, pod, container, now, *, cluster):
     oldest = (now() - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
     query = (f'resource.type="k8s_container" resource.labels.namespace_name={json.dumps(namespace)} '
              f'labels."k8s-pod/job-name"={json.dumps(job)} '
              f'resource.labels.container_name={json.dumps(container)} timestamp>="{oldest}"')
+    if cluster is not None:
+        query += f" resource.labels.cluster_name={json.dumps(cluster)}"
     if pod is None:
         entry = next(_logging_entries(page, project, query, "timestamp desc", 1), {})
         pod = entry.get("resource", {}).get("labels", {}).get("pod_name")
@@ -374,7 +376,7 @@ def _open_private(path, flags):
 
 def follow(namespace, job, container, raw_log_path, logging_project, *,
            run=subprocess.run, popen=subprocess.Popen, sleep=time.sleep, now=_utc_now,
-           logging_page=None, job_finished=None, job_failure=None):
+           logging_page=None, job_finished=None, job_failure=None, job_placed=None, worker_cluster=None):
     """Follow one pod, resume at the last timestamp, and validate any Cloud Logging tail."""
     label = _JOB_LABEL + job
     reader = _FrameReader()
@@ -392,16 +394,18 @@ def follow(namespace, job, container, raw_log_path, logging_project, *,
 
         pod_name = None
         while pod_name is None:
-            pods = _run_json(run, cmd + ["get", "pods", "-l", label,
-                                        "--sort-by=.metadata.creationTimestamp", "-o", "json"],
-                             "Job pods")["items"]
-            if pods:
-                pod = pods[-1]
-                pod_name = pod["metadata"]["name"]
-            elif job_finished is not None and job_finished():
+            placed = job_placed is None or job_placed()
+            if placed:
+                pods = _run_json(run, cmd + ["get", "pods", "-l", label,
+                                            "--sort-by=.metadata.creationTimestamp", "-o", "json"],
+                                 "Job pods")["items"]
+                if pods:
+                    pod = pods[-1]
+                    pod_name = pod["metadata"]["name"]
+                    break
+            if job_finished is not None and job_finished():
                 break
-            else:
-                sleep(1)
+            sleep(1)
 
         last_timestamp = None
         followed = False
@@ -446,11 +450,15 @@ def follow(namespace, job, container, raw_log_path, logging_project, *,
             pod = _run_json(run, cmd + ["get", "pod", pod_name, "-o", "json", "--ignore-not-found"],
                             "pod status", allow_empty=True)
 
-        for line in _cloud_lines(page, logging_project, namespace, job, pod_name, container, now):
-            save(line, replay=True)
-            if reader.ended:
-                return reader.records
-        message = "missing END after Cloud Logging read"
+        if placed:
+            for line in _cloud_lines(page, logging_project, namespace, job, pod_name, container, now,
+                                     cluster=worker_cluster):
+                save(line, replay=True)
+                if reader.ended:
+                    return reader.records
+            message = "missing END after Cloud Logging read"
+        else:
+            message = "missing END: Job finished before worker placement"
         # The Job controller deletes the pod of a Job past its deadline, so the pod can be gone
         # before a read of its status: the Job's own reason is then the one left to name.
         if job_failure is not None and (job_reason := job_failure()):

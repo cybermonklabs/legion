@@ -60,6 +60,7 @@ TOKEN_FILES = {
 }
 SUBSTITUTION = re.compile(r"\$\{(profile|env)\.([^{}]+)\}")
 SHA = re.compile(r"[0-9a-fA-F]{40}")
+_CLUSTER_NAME_URL = "http://metadata.google.internal/computeMetadata/v1/instance/attributes/cluster-name"
 
 
 class Refused(ValueError):
@@ -96,8 +97,10 @@ def _check_profile(value, rule, field):
     # Only the types and constraints used by the profile schema are needed here.
     if rule["type"] == "string":
         _string(value, field, empty="minLength" not in rule)
+        if "maxLength" in rule and len(value) > rule["maxLength"]:
+            raise Refused(f"{field}: expected at most {rule['maxLength']} characters")
         if "pattern" in rule and not re.fullmatch(rule["pattern"], value):
-            raise Refused(f"{field}: expected an image pinned by sha256 digest")
+            raise Refused(f"{field}: expected {rule['description']}")
         return
     properties = rule.get("properties", {})
     if "patternProperties" in rule:
@@ -551,7 +554,9 @@ def build_manifest(profile, spec, plan, estimate, *, set_data=None, entry_script
     }, "spec": {
         "activeDeadlineSeconds": deadline, "backoffLimit": 0, "podReplacementPolicy": "Failed",
         "ttlSecondsAfterFinished": 3600,
-        "template": {"metadata": {"labels": pod_labels, "annotations": annotations}, "spec": {
+        "template": {"metadata": {
+            "labels": pod_labels, "annotations": annotations | {"theorem.dev/cluster": profile["cluster"]},
+        }, "spec": {
             "restartPolicy": "Never", "serviceAccountName": account, "automountServiceAccountToken": False,
             "enableServiceLinks": False, "securityContext": {"fsGroup": 1000},
             "activeDeadlineSeconds": deadline, "runtimeClassName": profile["runtime_class"],
@@ -579,9 +584,21 @@ def estimate_run(spec, builds, tree, runner, client):
                                rates=lambda: copy_rates.read_rate_record(artifacts) if artifacts else None)
 
 
-def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
+def _local_cluster(run):
+    try:
+        cluster = run(["curl", "--disable", "--silent", "--fail", "--max-time", "5", "--noproxy", "*",
+                       "-H", "Metadata-Flavor: Google", _CLUSTER_NAME_URL],
+                      capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        raise Refused("could not read this pod's worker name from the metadata server") from None
+    if not cluster:
+        raise Refused("the metadata server returned an empty worker name")
+    return cluster
+
+
+def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started=lambda job: None):
     namespace = profile["namespace"]
-    cmd = ["kubectl", "-n", namespace]
+    manager = ["kubectl", "--kubeconfig", manager_kubeconfig, "-n", namespace]
     payload = json.dumps(manifest)
     tmpdir = os.environ.get("TMPDIR")
     if not tmpdir:
@@ -589,15 +606,16 @@ def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
     with tempfile.NamedTemporaryFile(prefix="copy-run-", suffix=".log", dir=tmpdir, delete=False) as log:
         raw_log = Path(log.name)
     out(f"Raw log: {raw_log}")
-    runner.run(cmd + ["create", "--dry-run=server", "-f", "-"], input=payload, text=True,
+    runner.run(manager + ["create", "--dry-run=server", "-f", "-"], input=payload, text=True,
                stdout=subprocess.DEVNULL, check=True)
-    job = runner.run(cmd + ["create", "-f", "-", "-o", "jsonpath={.metadata.name}"],
-                     input=payload, text=True, stdout=subprocess.PIPE, check=True).stdout.strip()
-    if not job:
+    created = runner.run(manager + ["create", "-f", "-", "-o", "jsonpath={.metadata.name} {.metadata.uid}"],
+                         input=payload, text=True, stdout=subprocess.PIPE, check=True).stdout.split()
+    if not created:
         raise Refused("kubectl create did not return a Job name")
+    job = created[0]
 
     def job_conditions():
-        result = runner.run(cmd + ["get", "job", job, "--ignore-not-found", "-o", "json"],
+        result = runner.run(manager + ["get", "job", job, "--ignore-not-found", "-o", "json"],
                             capture_output=True, text=True, check=True, timeout=65)
         if not result.stdout.strip():
             return None
@@ -614,12 +632,35 @@ def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
                   if condition.get("type") in ("Failed", "FailureTarget") and condition.get("reason")]
         return failed[0] if failed else None
 
+    local_cluster = None
+
+    def job_placed():
+        nonlocal local_cluster
+        result = runner.run(manager + ["get", "workloads.kueue.x-k8s.io", "-l",
+                                       f"kueue.x-k8s.io/job-uid={uid}", "-o", "json"],
+                            capture_output=True, text=True, check=True, timeout=65)
+        for workload in json.loads(result.stdout)["items"]:
+            cluster = (workload.get("status") or {}).get("clusterName")
+            if not cluster:
+                continue
+            if cluster != profile["cluster"]:
+                raise Refused(f"Job {job} was placed on {cluster}, not the profile's worker {profile['cluster']}")
+            if local_cluster is None:
+                local_cluster = _local_cluster(runner.run)
+            if cluster != local_cluster:
+                raise Refused(f"Job {job} was placed on {cluster}, not this pod's worker {local_cluster}")
+        return local_cluster is not None
+
     try:
+        if len(created) != 2:
+            raise Refused(f"kubectl create did not return a UID for Job {job}")
+        uid = created[1]
         out(f"Job: {job}")
         started(job)
         records = copy_frames.follow(namespace, job, CONTAINER,
                                      raw_log, profile["cloud_logging_project"], run=runner.run,
-                                     popen=runner.popen, job_finished=job_finished, job_failure=job_failure)
+                                     popen=runner.popen, job_finished=job_finished, job_failure=job_failure,
+                                     job_placed=job_placed, worker_cluster=profile["cluster"])
         if any(record["kind"] == "error" for record in records):
             details = []
             for record in records:
@@ -633,7 +674,7 @@ def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
     finally:
         failed = sys.exc_info()[0] is not None
         try:
-            runner.run(cmd + ["delete", "job", job, "--ignore-not-found"], check=True, timeout=65)
+            runner.run(manager + ["delete", "job", job, "--ignore-not-found"], check=True, timeout=65)
         except (OSError, subprocess.SubprocessError):
             message = f"could not delete Job {job} in namespace {namespace}"
             if not failed:
@@ -1005,6 +1046,11 @@ def _profile_input(args, read_dispatch):
 def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=print, entry_path=None,
                 publish=write_artifact):
     """Run one Job, then score and publish its verified records from this process."""
+    if not args.estimate:
+        if args.manager_kubeconfig is None:
+            raise Refused("--manager-kubeconfig is required to start a Job")
+        if not Path(args.manager_kubeconfig).is_file() or not os.access(args.manager_kubeconfig, os.R_OK):
+            raise Refused("--manager-kubeconfig must name a readable file")
     runner = Subprocesses() if runner is None else runner
     env = os.environ if env is None else env
 
@@ -1049,7 +1095,8 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     manifest = build_manifest(profile, spec, plan, estimate, set_data=set_data, entry_script=entry,
                               title=args.title or "Dispatch search copy run")
     jobs = []
-    records = run_job(profile, manifest, runner, out=out, started=jobs.append)
+    records = run_job(profile, manifest, runner, manager_kubeconfig=args.manager_kubeconfig,
+                      out=out, started=jobs.append)
     return _finish_run(spec, plan, estimate, profile_source, manifest, jobs[0], records,
                        query_set, runner, publish, out)
 
@@ -1063,6 +1110,7 @@ def main(argv=None, **options):
     profile.add_argument("--profile-artifact", metavar="ISSUE/SLUG@vNUMBER")
     run.add_argument("--spec", required=True)
     run.add_argument("--estimate", action="store_true")
+    run.add_argument("--manager-kubeconfig", metavar="PATH", help="build manager kubeconfig (required to start a Job)")
     run.add_argument("--session")
     run.add_argument("--title")
     check = commands.add_parser("check-log", help="verify a raw log's frames")
