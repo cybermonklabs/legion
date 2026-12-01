@@ -850,11 +850,10 @@ const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, 
 // phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
 // PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
 // The statements that pick that row among many issues' rows order each issue's rows of a role by
-// it (PhaseEntries, HandedOffWithoutOpenOrMergedPullRequest, dueReviewRows). The task is compared
-// in the "C" collation, which is Go's byte order, the order rowAbove compares two tasks in: the
-// database's own collation (en_US.utf8 in CI) passes over a hyphen at its first level, so it would
-// put `a-c` above `ab` where Go puts it below, and the statements and PhaseRowOf would pick
-// different rows.
+// it. The task is compared in the "C" collation, which is Go's byte order, the order rowAbove
+// compares two tasks in: the database's own collation (en_US.utf8 in CI) passes over a hyphen at
+// its first level, so it would put `a-c` above `ab` where Go puts it below, and the statements and
+// PhaseRowOf would pick different rows.
 const phaseRowNowOrder = `entry desc, step_task collate "C" desc, step_place desc`
 
 func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {

@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// dueReviewRows is the from and where of the reads of due technical reviews (DeferredReviewRows,
-// HasDeferredReviewRows), with the project as $1, the reviewer's role as $2 and the latest
-// completion as $3: the reviewer's row now of each reviewing issue of the project whose tree does
-// not linger, picked first (phaseRowNowOrder, as PhaseRowOf picks it), and kept where it completed
-// by $3 and waits on its stuck notice. A wait on another row of the reviewer is not read.
+// dueReviewRows is the from and where of the reads of due technical reviews, with the project as
+// $1, the reviewer's role as $2 and the latest completion as $3.
 const dueReviewRows = ` from (select distinct on (issue) * from phases
 	where issue in (select member.key from issues member
 		where member.project = $1 and member.phase = 'reviewing'

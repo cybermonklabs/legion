@@ -20,10 +20,9 @@ import (
 // written and rows stand level on entry, so neither the table's order nor the entry alone decides.
 // A stuck review's wait on an older row of the reviewer is no due review, and one on the row now is.
 //
-// The phases table keys a row by issue and role, which holds one row of each role, so this test
-// gives its own database the key slice A2 of dispatch://INFRA-4377 brings, (issue, role,
-// step_task, step_place), and writes its rows in plain SQL, since PutPhase writes on the key it
-// has. Once A2 brings that key, this test drops the alter.
+// The record keys phases by issue and role, which holds one row of each role, so this test
+// re-keys its own database by (issue, role, step_task, step_place) to hold several rows of one
+// role, and writes its rows in plain SQL, because PutPhase upserts on (issue, role).
 func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
