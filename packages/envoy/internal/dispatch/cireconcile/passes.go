@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -281,13 +280,14 @@ const recentPasses = `
 	where p.started_at > now() - make_interval(secs => $2)
 	order by p.started_at desc, p.id desc`
 
-// RecentPasses is the CI reconcile passes of the last PassWindow, newest first.
+// RecentPasses is the CI reconcile passes of the last PassWindow, newest first, each process
+// judged live by liveWindow: processes.LiveWindow on every server the deployment builds.
 //
 // A row with no end time is read as still running only while all three of these hold, and as
 // PassStateAbandoned otherwise:
 //
 //   - the process that wrote it is live, which is its server_processes heartbeat within
-//     processes.LiveWindow of the database's now(). A process killed mid-pass leaves both its
+//     liveWindow of the database's now(). A process killed mid-pass leaves both its
 //     registry row and this one behind, and only the heartbeat says which of the two kinds of
 //     silence this is;
 //   - the `ci-reconcile` lease is held by some session. A pass runs under that lease for the
@@ -297,7 +297,7 @@ const recentPasses = `
 //     already over when the row above it began, whatever the lease and the heartbeat say.
 //
 // No one of the three is enough on its own, which is why all three are read. A killed process's
-// registry row stays live for up to processes.LiveWindow after its last heartbeat. A lease is a
+// registry row stays live for up to liveWindow after its last heartbeat. A lease is a
 // session-level advisory lock, and a session the database has not yet reaped still holds it, so
 // a held lease is not proof that a pass is running either. And neither would notice a row the
 // pass after it has already overtaken. The newest row of a live process under a held lease is the
@@ -305,12 +305,12 @@ const recentPasses = `
 //
 // The lease is read once for the whole answer rather than per row: it is one fact about the
 // database at the moment of the read, and the rows are read in one statement beside it.
-func RecentPasses(ctx context.Context, pool *store.Pool) ([]PassRecord, error) {
+func RecentPasses(ctx context.Context, pool *store.Pool, liveWindow time.Duration) ([]PassRecord, error) {
 	held, err := duty.LeaseHeld(ctx, pool, Lease)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, recentPasses, processes.LiveWindow.Seconds(), PassWindow.Seconds())
+	rows, err := pool.Query(ctx, recentPasses, liveWindow.Seconds(), PassWindow.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("read the CI reconcile passes: %w", err)
 	}
@@ -357,16 +357,16 @@ const passesWithin = `
 // nil no end at all. The rows are kept for PassRetention, so a window reaching further back than
 // that holds none of what came before it.
 //
-// A row with no end time is read as RecentPasses reads it, running only while its process is live,
-// the lease is held and it is the newest row, but the newest row is the table's rather than the
-// window's: a window that ends before the newest pass began holds no row that pass has not
-// overtaken, so the first row of such a window is no pass still running.
-func Passes(ctx context.Context, pool *store.Pool, from, to *time.Time) ([]PassRecord, error) {
+// A row with no end time is read as RecentPasses reads it, running only while its process is live
+// by liveWindow, the lease is held and it is the newest row, but the newest row is the table's
+// rather than the window's: a window that ends before the newest pass began holds no row that pass
+// has not overtaken, so the first row of such a window is no pass still running.
+func Passes(ctx context.Context, pool *store.Pool, liveWindow time.Duration, from, to *time.Time) ([]PassRecord, error) {
 	held, err := duty.LeaseHeld(ctx, pool, Lease)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, passesWithin, processes.LiveWindow.Seconds(), from, to, PassWindow.Seconds())
+	rows, err := pool.Query(ctx, passesWithin, liveWindow.Seconds(), from, to, PassWindow.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("read the CI reconcile passes: %w", err)
 	}
