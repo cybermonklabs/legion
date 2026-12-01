@@ -1639,7 +1639,9 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   The service also closes a room in four other cases:
   its issue closes or reopens, its document is deleted (`DELETE /api/v1/artifacts/{id}`), the room fails and its eviction closes it (`failRoom`), or the process shuts down with an editor connected to the room.
   A delete's close comes after the delete's commit: on the deleting process once it has committed, and on every process holding a room of the document when the delete's `dispatch_doc_removed` reaches it, when its next LISTEN stands, or when the room's next append is refused for the delete.
-  Each reads the document's mark under the document owner's lock and holds that lock until the room is closed (`docs.Service.CloseDeletedRoom`), so it closes the room only while the document is still deleted: a restore that committed first leaves the room open, and one that comes meanwhile waits for the close.
+  Each but the last reads the document's mark under the document owner's lock and holds that lock until the room is closed (`docs.Service.CloseDeletedRoom`), so it closes the room only while the document is still deleted: a restore that committed first leaves the room open, and one that comes meanwhile waits for the close.
+  The close for a refused append reads no mark: the room took the edit the store refused, so it closes that room even when the restore has committed first, and leaves alone a room a browser loaded after the restore (`docs.Service.refuseDeletedDocumentAppend`); a refused update the service recorded no room for is closed as the announcement closes it.
+  Until that close, nothing more of that room is stored, whatever the restore or a reopen lifts: the room's later edits can build on the one the store refused, so its persistence drops them as it dropped that one, a write on that process reads the document from the store instead of that room, and a settlement of it ends and settles from the store once the room has closed (`docs.roomCursor.refusalDropped`).
   No other close disconnects a browser.
   After a close, the browser reconnects and syncs a reloaded room.
 

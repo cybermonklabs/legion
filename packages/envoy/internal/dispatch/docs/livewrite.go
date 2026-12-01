@@ -525,6 +525,14 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 // store holds, so this write reads the store and stores nothing of the room. Its update still
 // reaches the resident room at its publish (publishLiveWrite), so the anchor is visible to
 // everyone in it.
+//
+// So is the write to a room whose instance has dropped an update the gate refused
+// (roomCursor.refusalDropped), for the document's delete or its closed issue: the room holds that
+// update and the store never will, and it closes over the refusal. A warm fork would render the
+// write from that update and store the room's later updates ahead of it, which may build on it;
+// the restore's own write of the document's ask blocks meets such a room on the process that held
+// it open across the delete (WriteDocumentAskStates). The write reads the store, stores nothing
+// of the room, and its update reaches the room at its publish as the comment's anchor does.
 func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	tx, _ := txFromContext(ctx)
 	// What the room's Apply checks before it serves an injection: the document is not shutting
@@ -536,7 +544,7 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err != nil {
 		return nil, err
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
+	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.cursorOf(live).droppedRefusal() && !s.roomBehindHead(ctx, write.artifactID, live, head) {
 		return s.warmFork(write, live)
 	}
 	return s.coldFork(ctx, write, head)
@@ -638,18 +646,21 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 	return fork, nil
 }
 
-// coldFork returns the fork of a write to a document no room holds, or whose room stands behind
-// head (readFork): the stored document, which is all of it then. It loads no room, which would hold
+// coldFork returns the fork of a write to a document no room holds, whose room stands behind head,
+// or whose room's instance dropped an update the gate refused (readFork): the stored document,
+// which is all of it the write may build on then. It loads no room, which would hold
 // a second copy of the document for as long as the write runs, and the publish loads none
 // (publishLiveWrite): a room that loads later loads from the store, which by then holds the
 // write. A browser's room load takes no
 // lock the write holds (onLoadDocument), so a room can load while this reads the store: a room
-// found once the read is done, and not behind head, is forked from instead (warmFork), and the copy
-// read from the store is dropped undecoded, so the document is never held both in a room and in a
-// fork read from the store. A room that loads after that meets the write at its publish. A
+// found once the read is done, and neither behind head nor marked, is forked from instead
+// (warmFork), and the copy read from the store is dropped undecoded, so the document is never
+// held both in a room and in a fork read from the store. A room that loads after that meets the
+// write at its publish. A
 // comment's anchor on a closed issue keeps the store's copy whatever room it finds
 // (closedIssueCommentMark), as readFork sent it here for: a warm fork would make it store the
-// room's own updates, which the gate refuses on a closed issue.
+// room's own updates, which the gate refuses on a closed issue. So does a write to a room whose
+// instance dropped a refused update (roomCursor.refusalDropped), which stores nothing of it.
 //
 // What an upload's version takes out (uploadCapture) is what this read held: the stored updates
 // through the head it loaded (forkHold), and no in-flight credit (forkSeq 0), since a credit no
@@ -671,7 +682,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 		}
 		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
+	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.cursorOf(live).droppedRefusal() && !s.roomBehindHead(ctx, write.artifactID, live, head) {
 		loaded.Update = nil
 		return s.warmFork(write, live)
 	}

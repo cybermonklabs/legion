@@ -248,7 +248,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	var updates []BrowserUpdate
 	var taking []*queuedClass
 	if flush != nil {
-		updates, taking = flush.service.flushRun(flush, through)
+		// A batch of an instance that has dropped a refused update takes nothing (dropped), so it
+		// stores nothing; its persistence's own call drops its update before it gets here
+		// (StoreUpdateContext).
+		updates, taking, _ = flush.service.flushRun(flush, through)
 	} else {
 		updates = given
 	}
