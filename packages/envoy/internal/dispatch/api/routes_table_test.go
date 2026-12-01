@@ -857,6 +857,10 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// person's as the default assignee above is: it weakens a check, which no credential the
 		// deployment configured may do.
 		"DELETE /api/v1/projects/{key}/proven-sessions",
+		// Removing a project's spec source is #6380's own row, and the person's as turning the
+		// proven-sessions setting off is: it can take a repository's issues out of the person
+		// gate, which no credential the deployment configured may do.
+		"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 		"GET /api/v1/me/agent-tokens",
 		"POST /api/v1/me/agent-tokens",
 		"DELETE /api/v1/me/agent-tokens/{id}",

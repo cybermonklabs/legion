@@ -1272,8 +1272,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	return withMountedRoute(route, served)
 }
 
-// liveSocketPattern is the path of the live socket, which register mounts beside the table.
-const liveSocketPattern = "/ws/live"
+// liveSocketPattern is the path of the live socket, which register mounts beside the table: the
+// route whose request line reads the page's build off the query (accesslog.LiveSocketRoute).
+const liveSocketPattern = accesslog.LiveSocketRoute
 
 // liveSocketHandler is the chain register mounts GET /ws/live behind, around serve, which is
 // serveLiveSocket there and a stand-in in a test that walks every mount a limited token can
@@ -2298,9 +2299,10 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 
 // actSessionFromBody records on actor's act the session the request body names, for the
 // person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
-// recordDecline), its reword (rewordAsk), the issue state (putUserState) and an issue mark's
-// write (planMarkWrite), and the follower routes (askFollowerActor). A credential that proved no
-// session of its own - a personal token - names its agent nowhere else on a route whose body is
+// recordDecline), its reword (rewordAsk), document reviews (recordArtifactReview,
+// createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite)
+// and the follower routes (askFollowerActor). A credential that proved no session of its own -
+// a personal token - names its agent nowhere else on a route whose body is
 // already read, so the body's actor is taken for it, exactly as `?session=` is taken on every
 // other route (actingPerson). A credential that did prove one - a broker-issued token - decides
 // it, and a body naming another session is the disagreement bearerSessionActor and actingPerson

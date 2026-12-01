@@ -20,6 +20,7 @@ import type {
   ProjectAccessChangedEventPayload,
   ProjectDefaultAssigneeUpdatedEventPayload,
   RepoProjectUpdatedEventPayload,
+  SpecSourceUpdatedEventPayload,
 } from "./dispatch-api-core";
 import type {
   ArtifactCreatedEventPayload,
@@ -131,6 +132,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "settings.architecture_source.updated";
       readonly payload: ArchitectureSourceUpdatedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "settings.spec_source.updated";
+      readonly payload: SpecSourceUpdatedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "architecture.synced";
@@ -464,6 +469,7 @@ const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "settings.architecture_source.updated": true,
   "settings.project_default_assignee.updated": true,
   "settings.repo_project.updated": true,
+  "settings.spec_source.updated": true,
   "subscription.remove_requested": true,
   "subscription.removed": true,
   "suggestion.accepted": true,

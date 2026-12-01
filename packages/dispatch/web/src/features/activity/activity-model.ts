@@ -77,6 +77,8 @@ function describe(
         : `set the default assignee of ${event.payload.project} to ${event.payload.assignee}`;
     case "settings.architecture_source.updated":
       return `${event.payload.deleted ? "removed" : "updated"} architecture source ${event.payload.source.repo}`;
+    case "settings.spec_source.updated":
+      return `${event.payload.deleted ? "removed" : "updated"} spec source ${event.payload.source.repo}`;
     // An event retained from before a project had several sources names no repository and
     // keeps its original wording.
     case "architecture.synced":

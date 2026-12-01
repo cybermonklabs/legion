@@ -127,6 +127,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         : `Default assignee updated: ${event.payload.project} → ${event.payload.assignee}`;
     case "settings.architecture_source.updated":
       return `${event.payload.deleted ? "Architecture source removed" : "Architecture source updated"}: ${event.payload.source.repo}`;
+    case "settings.spec_source.updated":
+      return `${event.payload.deleted ? "Spec source removed" : "Spec source updated"}: ${event.payload.source.repo}`;
     // An event retained from before a project had several sources names no repository and
     // keeps its original wording.
     case "architecture.synced": {

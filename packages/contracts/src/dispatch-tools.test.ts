@@ -170,6 +170,7 @@ const validCalls = {
   dispatch_project_update: { project: "CORE", proven_sessions: "off" },
   dispatch_priorities: { project: ["DSP"] },
   dispatch_architecture_sync: { project: "CORE" },
+  dispatch_spec_source: specFor("dispatch_spec_source").example,
   dispatch_open_asks: {},
   dispatch_answers: {},
   dispatch_whoami: {},
@@ -298,6 +299,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_project_update",
       "dispatch_priorities",
       "dispatch_architecture_sync",
+      "dispatch_spec_source",
       "dispatch_open_asks",
       "dispatch_answers",
       "dispatch_whoami",
@@ -462,6 +464,36 @@ describe("dispatchToolSpecs", () => {
         refused.error?.issues.map((issue) => issue.message),
         JSON.stringify(repo)
       ).toEqual(["repo is not a repository: give it as owner/name, such as acme/infra."]);
+    }
+  });
+
+  // Each mode of the cross-field check takes its own valid call and refuses, by the check's one
+  // message, a field its mode does not take or a repository that is not owner/name.
+  test("dispatch_spec_source takes add, list and remove each with its own fields, refusing anything else by name", () => {
+    const schema = schemaFor("dispatch_spec_source");
+
+    for (const call of [
+      { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
+      { action: "list", project: "CORE" },
+      { action: "remove", project: "CORE", repo: "acme/app" },
+    ]) {
+      expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
+    }
+    for (const call of [
+      { action: "list", project: "CORE", repo: "acme/app" },
+      { action: "remove", project: "CORE", repo: "acme/app", branch: "main" },
+      { action: "add", project: "CORE", repo: "acme/app" },
+      { action: "add", project: "CORE", repo: "acme/app", branch: " " },
+      { action: "add", project: "CORE", repo: "acme", branch: "main" },
+      { action: "remove", project: "CORE", repo: "acme" },
+    ]) {
+      const refused = schema.safeParse(call);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(call)
+      ).toEqual([
+        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
+      ]);
     }
   });
 
