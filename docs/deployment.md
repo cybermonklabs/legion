@@ -690,6 +690,8 @@ So before you start the older daemon, remove `<state_dir>/bin/jj`. Before you ru
 `legion controller start`, remove the `bin/jj` of its state directory too.
 
 No leak guard runs in a pane's `git` or `jj`.
+In a pod, the worker image's pre-push hook clears with no check a push that can only write to a
+local path, and runs the leak guard over every other push.
 Legion's leak-guard wrappers and its pre-push hook are the worker image's, root-owned under
 `/opt/legion` in a filesystem no role can write ([Worker image](kubernetes.md#worker-image)), and
 a shared box has no such boundary: the daemon, its panes and the operator are one Unix user, so a
@@ -1215,6 +1217,7 @@ provider_keys:
   tmux](#moving-a-project-onto-tmux)). `kubernetes` is the only accepted value. Without the key, a
   claim whose recorded process is a pod is refused, naming the claim and the key, and the boot does
   not start: two daemons must never drive one store's claims at once.
+  With or without the key, the store's hold makes a second daemon of the project on the same database wait at least 90 seconds for the first to stop, and then stop ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
 - **`provider_keys`** values of the form `file:/abs/path` are read once at boot, as the daemon,
   into the same daemon-held 0600 files a secretsd key lands in. The file is read by the rules every
   other secret file the daemon reads follows: one that cannot be read, is not a regular file, holds
@@ -1350,10 +1353,10 @@ own clone of it. Whatever that pane never pushed stays in the old workspace dire
 ## Moving a project onto tmux
 
 A tmux daemon can take over the store of a daemon that ran the project under `runtime: kubernetes`,
-when its `legion.yaml` sets `runtime.tmux.take_over: kubernetes`. Without that key it refuses every
-claim whose recorded process is a pod, and does not start. Nothing else stops two daemons from
-driving one store at once — the instance lock is a file on each machine, and claim records are
-written by whichever daemon wrote last — so the order matters:
+when its `legion.yaml` sets `runtime.tmux.take_over: kubernetes`.
+Without that key it refuses every claim whose recorded process is a pod, and does not start.
+The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits at least 90 seconds for the first daemon to let the project go, and then stops ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
+The instance lock of `legion start` is still a file on each machine, claim records are written by whichever daemon wrote last, and an issue pod, which outlives its daemon, is outside the hold and still the operator's to stop (step 1), so the order matters:
 
 1. Stop the Kubernetes daemon. Its issue pods outlive it: push every issue's unpushed work, then
    delete the project's Sandboxes (`kubectl -n <namespace> delete sandbox -l
@@ -1387,7 +1390,7 @@ written by whichever daemon wrote last — so the order matters:
    production check's checking role — the one the project's `production_check` names — waiting
    for the look its own `wake_at` asked for among them) is left to wake. From then on a resume
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
-   Kubernetes daemon still drives refuses to start rather than take its claims.
+   Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
 
 ## Rotating broker-held App keys
 

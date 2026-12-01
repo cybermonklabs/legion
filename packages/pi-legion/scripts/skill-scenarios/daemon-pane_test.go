@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -92,6 +93,13 @@ func TestTheToolJoinsAPromptAsTheDaemonDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	copied := config.PlanGuidanceCopy(guidanceDir)
+	// Any repository and default branch serve, since both sides of the comparison are given the
+	// same ones; the rig's own are rig-world.json's, which daemon-pane.ts passes.
+	repository, err := ghrepo.Parse("the test's repository", "example/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const defaultBranch = "trunk"
 	compared := 0
 	for _, role := range claim.Roles {
 		for _, root := range []bool{true, false} {
@@ -100,7 +108,7 @@ func TestTheToolJoinsAPromptAsTheDaemonDoes(t *testing.T) {
 				t.Fatal(err)
 			}
 			stateDir := t.TempDir()
-			paths, addressing, err := rolePromptInputs(stateDir, rigProject, c)
+			paths, addressing, err := rolePromptInputs(stateDir, rigProject, c, repository, defaultBranch, config.Gates{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,7 +122,7 @@ func TestTheToolJoinsAPromptAsTheDaemonDoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := guidedPrompt(stateDir, c, guidance)
+			got, err := guidedPrompt(stateDir, c, repository, defaultBranch, guidance)
 			if err != nil {
 				t.Fatal(err)
 			}
