@@ -95,6 +95,7 @@ export const FAULTS: Fault[] = [
     rule: "an added part starts only after its sub-owner adds it",
     breaks: "startOrder",
     fixture: "nested-repair",
+    weight: 2,
   },
   {
     name: "agent-free",
@@ -102,6 +103,7 @@ export const FAULTS: Fault[] = [
     rule: "an agent takes a step or a fix only while it does no other",
     breaks: "oneStepPerAgent",
     fixture: "shared",
+    weight: 2,
   },
   {
     name: "fix-step-order",
@@ -125,6 +127,7 @@ export const FAULTS: Fault[] = [
     rule: "an agent that wrote behavior of the judged change cannot pass it",
     breaks: "noOwnPass",
     fixture: "ineligible",
+    weight: 2,
   },
   {
     name: "return-destination",
@@ -147,7 +150,7 @@ export const FAULTS: Fault[] = [
     rule: "the default steps' tester and reviewer pass at one head before the acceptance starts",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "default",
-    weight: 7,
+    weight: 9,
   },
   {
     name: "preserve-done",
@@ -177,6 +180,7 @@ export const FAULTS: Fault[] = [
     cites: "R24",
     rule: "an agent takes a head only when Legion told it one",
     breaks: "measureDecreases",
+    weight: 2,
   },
   {
     name: "last-at-head",
@@ -239,6 +243,7 @@ export const FAULTS: Fault[] = [
     rule: "the last step of a task that merges by itself starts the retro with the merger",
     breaks: "oneRetroPerMergeOnFixtures",
     fixture: "stopped",
+    weight: 2,
   },
   {
     name: "parts-done",
@@ -246,6 +251,7 @@ export const FAULTS: Fault[] = [
     rule: "a sub-owner reports only after each of its parts is Done",
     breaks: "completionOnFixtures",
     fixture: "nested",
+    weight: 2,
   },
   {
     name: "fix-eligible",
@@ -269,7 +275,7 @@ export const FAULTS: Fault[] = [
     rule: "after a fix, its task returns only once no step of the task is active",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "independent",
-    weight: 4,
+    weight: 6,
   },
   {
     name: "ci-notice-once",
@@ -317,7 +323,7 @@ export const FAULTS: Fault[] = [
     rule: "the issue closes only when no defect waits",
     breaks: "closeOnlyWhenDone",
     fixture: "stopped-defect",
-    weight: 3,
+    weight: 4,
   },
   {
     name: "v-confirm-stale",
@@ -338,7 +344,7 @@ export const FAULTS: Fault[] = [
     rule: "a fresh agent takes an attesting step whose agent wrote behavior of the judged change",
     breaks: "completionOnFixtures",
     fixture: "oldinput-variant",
-    weight: 12,
+    weight: 14,
   },
   {
     name: "v-late-defect",
@@ -362,7 +368,7 @@ export const FAULTS: Fault[] = [
     rule: "Legion tells every newly attested head",
     breaks: "completionOnFixtures",
     fixture: "early-variant",
-    weight: 5,
+    weight: 6,
   },
   {
     name: "v-adopt-head",
@@ -378,7 +384,7 @@ export const FAULTS: Fault[] = [
     rule: "an external attester's task finishes only after its targets are Done",
     breaks: "completionOnFixtures",
     fixture: "after-attester-variant",
-    weight: 13,
+    weight: 15,
   },
   {
     name: "v2-return-earlier",
@@ -410,6 +416,7 @@ export const FAULTS: Fault[] = [
     rule: "a plan where a task needs itself through other tasks is refused",
     breaks: "completionOnFixtures",
     fixture: "plain-cycle",
+    weight: 2,
   },
   {
     name: "refuse-needs-part",
@@ -459,6 +466,7 @@ export const FAULTS: Fault[] = [
     rule: "a plan with a cycle of waits among starts, reports, finishes and merges is refused",
     breaks: "completionOnFixtures",
     fixture: "merge-cycle-variant",
+    weight: 2,
   },
   {
     name: "action-subReport",
@@ -466,6 +474,7 @@ export const FAULTS: Fault[] = [
     rule: "a sub-owner reports its parts' work (the control of the witness didSubReport)",
     breaks: "completionOnFixtures",
     fixture: "nested",
+    weight: 2,
   },
 ];
 

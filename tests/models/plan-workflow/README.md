@@ -427,7 +427,13 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   architect), the `simulate` stage makes 44 calls in place of 84. A fast check of seven calls (typecheck of
   `plan_workflow.qnt` and `faults_ci.qnt`, the two test files, the `hold` properties and the witnesses in one simulator
   call each, and every planted fault in one call of `faults_ci`) took 164 s to 171 s at `07021c0f` (`report.md`, "The
-  fast check of 5 minutes or less").
+  fast check of 5 minutes or less"). To reach the two `violate` properties that only TLC found before without raising
+  `ci`'s 30 steps, `examples.qnt` `WITNESSES` adds three reduced setups (`retro-refused` and `retro-refused-variant` for
+  `oneRetroPerMerge`, and `done-target-refused` for `attestedMerge`) and `plan_workflow.qnt`'s `init` weights its setup
+  draw (`WEIGHTS`, storing no weight in state so TLC starts from the same setups). At seed `0x6542`, 2,000 samples and
+  30 steps, the simulator breaks `attestedMerge` in 21 traces (`approved`) and `oneRetroPerMerge` in 289 traces (261 in
+  `approved`, 28 in `variant`), while reaching each of the 23 witnesses in at least 10 traces and keeping all 16 `hold`
+  invariants.
 - **R4's CI bound.** The plans of INFRA-1232 normal's shape (three tasks, five steps, one level) whose steps run
   together only in groups that a test or review step opens and that hold no implementation step, whose needs form no
   cycle, whose keys follow the patterns of `gen/families.ts` and whose attesting steps attest what their task needs are
@@ -485,9 +491,10 @@ the exhaustive check (`report.md` has the traces).
    implementation (`variant2ReturnEarlierTest`).
 2. **Two retros for one merge** (`oneRetroPerMerge`; approved text and variant; variant2 states a candidate rule,
    `v2-retro-once`). The last step starts the merger and the retro together (R13). When GitHub refuses the merge, the
-   task returns, its last step passes again and starts a second retro; one merge has two retros. Variant2's
-   `v2-retro-once` starts a task's retro once, so the second pass of the last step starts the merger alone
-   (`variant2RetroOnceTest`).
+   task returns, its last step passes again and starts a second retro; one merge has two retros (at `ci`, setups
+   `retro-refused` in `approved` and `retro-refused-variant` in `variant`, both reduced on plan `independent` with one
+   refused merge). Variant2's `v2-retro-once` starts a task's retro once, so the second pass of the last step starts
+   the merger alone (`variant2RetroOnceTest`).
 3. **Waits in a circle** (`completion`; variant refuses it, F-D). Two tasks merge by themselves, and each is attested by
    a task that needs both (plan `merge-cycle`): an attester of one waits for the other's merge to start (R7), and each
    merge waits for its own attester (R13).
@@ -503,11 +510,15 @@ the exhaustive check (`report.md` has the traces).
    task stopped and its owner told (`variant2CiStopTest`).
 7. **A done target failed again** (`attestedMerge`; approved text). An attester that fails a task that is already done
    returns nothing (R7: a done task does not return) and loses its pass on it (R24). Alone, its own task stops and its
-   owner is told. Once the owner stops the attesting task and a later version starts it again (R16), it breaks
-   `attestedMerge` (plan `done-target-restart`: two implementation tasks and a tester that needs both): the tester
-   passes both, task 0 becomes done, the restarted tester fails both, task 0 stays done without the tester's pass, task 1
-   returns and passes again, and the tester's task merges task 0's work with no current pass. The variant records the
-   failure as a defect of the issue and keeps the pass (F-C).
+   owner is told. Once a stopped attesting task is started again by a later version (R16), it breaks `attestedMerge`.
+   On `done-target-restart` (two implementation tasks and a tester that needs both), the tester passes both, task 0
+   becomes done, the owner stops and restarts the tester, the restarted tester fails both, task 0 stays done without the
+   tester's pass, task 1 returns and passes again, and the tester's task merges task 0's work with no current pass. At
+   `ci`, `done-target-refused` reaches the same break with fewer choices (one implementation task, one tester, and two
+   empty sub-owners, with no owner stops and one refused merge): a refused merge stops the tester, a later version
+   restarts it while keeping its pass on done task 0, the restarted tester fails task 0 and drops its pass, and the
+   merging sub-owner (needing task 0) merges task 0's work with no current pass. The variant records the failure as a
+   defect of the issue and keeps the pass (F-C).
 
 The variant keeps 1, 2 and 6 and removes 3, 4, 5 and 7. Variant2 states a candidate rule for each of 1, 2 and 6, on
 top of the variant's rules; each rule's test in `workflow_test.qnt` runs its finding's acts in variant2 and the

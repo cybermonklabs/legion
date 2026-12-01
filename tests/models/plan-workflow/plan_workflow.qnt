@@ -16,7 +16,32 @@ module plan_workflow {
     K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0,
     WITNESS_FLAGS = true) as wf from "./workflow"
 
-  action init = wf::init
+  // The weight of each setup of SETUPS that weighs more than 1: init picks a setup in proportion
+  // to its weight, so that the fast check's simulator call reaches attestedMerge and
+  // oneRetroPerMerge often enough while keeping every witness reached, and TLC starts from the
+  // same setups with no weight in state.
+  pure val WEIGHTS: str -> int = Map(
+    "done-target-refused" -> 225,
+    "retro-refused" -> 12,
+    "retro-refused-variant" -> 13,
+    "late-defect-twice-1" -> 43,
+    "default" -> 24,
+    "independent" -> 12,
+    "add-part" -> 10,
+    "substitute" -> 6,
+    "defect" -> 5,
+    "forward-return" -> 4
+  )
+  pure def weight(name: str): int = if (WEIGHTS.keys().contains(name)) WEIGHTS.get(name) else 1
+
+  action init = {
+    val weightedPlans = wf::planSetups.map(r => ("", r.text, 0))
+    val weightedOwn = wf::ownSetups
+      .map(r => 0.to(weight(r.name) - 1).map(copy => (r.name, r.text, copy))).flatten()
+    nondet pick = weightedPlans.union(weightedOwn).oneOf()
+    nondet r = wf::setups.filter(u => u.name == pick._1 and u.text == pick._2).oneOf()
+    wf::initSetup(r)
+  }
   action step = wf::step
 
   // Every property is a plain definition: the runner names the ones it checks (`--invariant=<name>`).

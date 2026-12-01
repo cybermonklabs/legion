@@ -254,6 +254,17 @@ module examples {
   pure val lateReturnTwice = example("late-return-twice", lateReturn.tasks,
     lateReturn.steps.put(3, sd(1, 2, Other, 4)))
 
+  // Finding 7 (README.md, "Findings") with fewer choices for the ci simulator: one implementation
+  // task (0), one tester (1) that attests it, a sub-owner (3) that reports after 0 reaches Last so
+  // the merging sub-owner (2, needing 0 and 3) usually starts after 1 attested 0 (empty `early`),
+  // and no owner stops: a refused merge stops 1 (no implementation step), a later version restarts
+  // it while keeping its pass on Done task 0, the restarted tester fails 0 and drops its pass, and
+  // task 2 merges task 0's commit with no current pass.
+  pure val doneTargetRefused = example("done-target-refused",
+    Map(0 -> td(Set()), 1 -> td(Set(0)),
+        2 -> td(Set(0, 3)).with("sub", true).with("subAgent", 4),
+        3 -> td(Set(0)).with("sub", true).with("subAgent", 3)),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2)))
   // Setups that reach a witness that random runs of the plans above, with every bound 1, seldom
   // reach, and that the ci exhaustive check (plan_workflow.qnt) reaches no other way. They run every
   // interleaving. A setup that appears more than once, under other names, is drawn that much more
@@ -282,6 +293,13 @@ module examples {
     witness("late-defect-twice-7", lateReturnTwice, "variant", noBounds.with("k", 1)),
     witness("late-defect-twice-8", lateReturnTwice, "variant", noBounds.with("k", 1)),
     // didSubstitute
-    witness("substitute", oldinput, "variant", noBounds)
+    witness("substitute", oldinput, "variant", noBounds),
+    // Finding 2 (oneRetroPerMerge) in approved and variant, reduced like independent-variant2:
+    // GitHub refuses the merge once, so the second pass of the last step starts a second retro.
+    fixture("retro-refused", independent, "approved", noBounds.with("mergeRefusals", 1), Set()),
+    fixture("retro-refused-variant", independent, "variant", noBounds.with("mergeRefusals", 1), Set()),
+    // Finding 7 (attestedMerge) in approved, reduced with no owner stops (doneTargetRefused above).
+    fixture("done-target-refused", doneTargetRefused, "approved",
+      noBounds.with("k", 1).with("mergeRefusals", 1).with("versions", 2), Set())
   ]
 }
