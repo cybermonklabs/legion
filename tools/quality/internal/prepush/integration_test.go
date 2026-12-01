@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
@@ -164,7 +165,75 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		}
 		return res
 	}
+	// QUALITY_PARITY_TIME=1 (c-local-time): the warm state is the preceding pushed version of the
+	// same change, QUALITY_PARITY_WARM_RUN's head merged into that run's own target, run first in
+	// this checkout, so in the same execution tree; then this run's head is checked out again and
+	// the command's run is timed. With no warm run the row is a bootstrap. The row goes to
+	// QUALITY_PARITY_OUT/time.json.
+	timing := map[string]any{}
+	if os.Getenv("QUALITY_PARITY_TIME") == "1" {
+		timing["run"], timing["head"], timing["target"] = id, head, target
+		if raw := os.Getenv("QUALITY_PARITY_WARM_RUN"); raw != "" {
+			wid, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				t.Fatalf("QUALITY_PARITY_WARM_RUN: %v", err)
+			}
+			var wmeta struct {
+				CreatedAt string `json:"created_at"`
+			}
+			if err := ghJSON(ctx, gh, "repos/"+repo+"/actions/runs/"+raw, &wmeta); err != nil {
+				t.Fatal(err)
+			}
+			wjobs, err := ReadRunJobs(ctx, gh, repo, wid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wHead, wTarget, err := ReadMergeTarget(ctx, gh, repo, wjobs, strings.Fields(os.Getenv("QUALITY_PARITY_GH_ARGS"))...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wpull := pull
+			if pull != nil {
+				if wpull, err = pullAt(ctx, gh, repo, pull.Number, wmeta.CreatedAt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testgit.Git(t, dir, "fetch", "-q", "origin", wHead)
+			testgit.Git(t, dir, "checkout", "-q", "-B", meta.HeadBranch, wHead)
+			var stdout, stderr bytes.Buffer
+			start := time.Now()
+			wres, err := Run(ctx, Options{Repo: dir, Target: wpullBase(wpull, base), targetCommit: wTarget, GH: gh, load: load, pull: wpull}, &stdout, &stderr)
+			if err != nil {
+				t.Fatalf("the warm run: %v\n%s", err, stderr.String())
+			}
+			timing["warm_run"], timing["warm_head"], timing["warm_merge"] = wid, wHead, wres.Selection.Merge
+			timing["warm_seconds"], timing["warm_verdict"] = time.Since(start).Seconds(), wres.Verdict
+			testgit.Git(t, dir, "checkout", "-q", "-B", meta.HeadBranch, head)
+		} else {
+			timing["bootstrap"] = true
+		}
+	}
+	start := time.Now()
 	res := runAt(false, nil)
+	if len(timing) > 0 {
+		timing["seconds"], timing["merge"], timing["verdict"] = time.Since(start).Seconds(), res.Selection.Merge, res.Verdict
+		counts := map[string]int{}
+		for _, r := range res.Steps {
+			if r.Class == string(run.ClassCheck) || r.Class == string(run.ClassCompletion) {
+				counts[r.Status]++
+			}
+		}
+		timing["counts"] = counts
+		if out := os.Getenv("QUALITY_PARITY_OUT"); out != "" {
+			if err := os.MkdirAll(out, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.MarshalIndent(timing, "", "  ")
+			if err := os.WriteFile(filepath.Join(out, "time.json"), raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	// QUALITY_PARITY_LIVE=1: the run is today's pull request's latest, and only the checks that
 	// read GitHub's state now are held to it (CompareLive).
 	if os.Getenv("QUALITY_PARITY_LIVE") == "1" {
@@ -379,4 +448,12 @@ func writeParityEvidence(t *testing.T, res run.CIResult, id int64, jobs []CIJob,
 	if err := os.CopyFS(filepath.Join(out, "logs"), os.DirFS(res.Logs)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// wpullBase is the base branch of the warm run's pull request, else base.
+func wpullBase(p *PullRequest, base string) string {
+	if p != nil && p.Base != "" {
+		return p.Base
+	}
+	return base
 }
