@@ -63,9 +63,13 @@ body: |-
   of such rows refuses too, is asked with both sentences, the other rule's first. The reply to
   that ask, as any last reply the run has no model call left to ask again for, is held by the
   server itself to the rule of a number no read returned or a chart named beside no block, and,
-  unless the sentence it was asked with held the rule of such rows' own, to that rule. So an
-  answer of no answer in reply to that rule's sentence stands, as to "how many DEMO issues
-  mention the S3 quota?", and one after another rule's ask does not. Where the server refuses
+  unless the sentence it was asked with invites an answer of no answer, to that rule. A sentence
+  invites one where it asks the model, where what it names holds none, to say so, or to say that
+  Dispatch holds no answer, as the rule of such rows' own does, and as most sentences that ask
+  the model to make a read or a search do. So an answer of no answer in reply to such a sentence
+  stands, as to "how many DEMO issues mention the S3 quota?", and one after a sentence that asks
+  for the answer from a read the run made, from rows that name the issue asked about, or without
+  a number no read returned does not. Where the server refuses
   the reply, the reader is given the server's own sentence in its place, "Dispatch could not
   check this answer against what it read. Open in panel for the full answer.", after a `replace`
   frame where some of that reply had streamed, and the answer ends as answered, with no block.
