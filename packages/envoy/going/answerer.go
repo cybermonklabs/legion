@@ -99,7 +99,8 @@ const noAnswerWords = "Dispatch holds no answer"
 // fullAnswerWords are the words an answer says by that the question needs the full answer, as
 // answerRules has it say where the question asks about what no read the model can make returns.
 // To words that ask about the blocks between issues, the check refuses an answer none of whose
-// sentences writes them, in any case (answerRun.linksClaim).
+// sentences writes them, in any case, and one that names a block or writes the no-answer words
+// outside the phrase they open (answerRun.linksClaim, fullAnswerPhrase).
 const fullAnswerWords = "full answer"
 
 // The sentences check asks the model again with (answerRun.check). A sentence that asks for a read
@@ -359,8 +360,8 @@ type Request struct {
 	// Words is the question.
 	Words string
 	// Page is the issue key the page names where the words were typed (the bar's context chip),
-	// or empty: words typed there that name a block between issues but no issue ask about that
-	// issue's blocks (asksOfLinks).
+	// or empty: words typed there that name a block between issues but no issue, no session and
+	// no role ask about that issue's blocks (asksOfLinks).
 	Page string
 	// Search answers one search of the caller's project at the caller's limit and offset: the
 	// server supplies those, so the model cannot widen the search past what the caller may read.
@@ -958,16 +959,18 @@ func (r *answerRun) restart(filter *answerFilter) {
 // and each reads the run as one that can make none (readLeft). It refuses a reply only where:
 //
 //   - whatever block it draws, the words ask about the blocks between issues - a word among
-//     blockWords beside an issue noun or an issue key, or on an issue's page (Request.Page)
-//     beside no session noun (asksOfLinks), such as "how many blocked issues are in DEMO?" -
-//     which no read a run may call returns, and the answer writes no sentence that says the
-//     question needs the full answer (fullAnswerWords, in any case), or writes another sentence
-//     that holds a word among blockWords or the no-answer words (noAnswerWords, in any case),
-//     such as "DEMO has no blocked issues.", "No DEMO issue waits on another." or "Dispatch holds
-//     no answer to the question.". It is asked on any call to say that the question needs the
-//     full answer, which reads the links (noLinkRead, linksClaim). This rule is the first, so to
-//     such words an answer of no answer is asked with this sentence, never with one that asks
-//     for a read;
+//     blockWords, other than a block of a document such as "ask block", beside an issue noun or
+//     an issue key, or on an issue's page (Request.Page), and beside no session noun and no
+//     role noun (asksOfLinks), such as "how many blocked issues are in DEMO?" - which no read a
+//     run may call returns, and the answer writes no sentence that says the question needs the
+//     full answer (fullAnswerWords, in any case), or writes a word among blockWords or the
+//     no-answer words (noAnswerWords, in any case) in a sentence that writes none, or outside
+//     the full-answer phrase of one that does (fullAnswerPhrase), such as "DEMO has no blocked
+//     issues.", "No DEMO issue waits on another.", "Dispatch holds no answer to the question."
+//     or "This needs the full answer, but DEMO-30 blocks no other issue.". It is asked on any
+//     call to say that the question needs the full answer, which reads the links (noLinkRead,
+//     linksClaim). This rule is the first, so to such words an answer of no answer is asked
+//     with this sentence, never with one that asks for a read;
 //   - whatever block it draws, the answer says Dispatch lacks something that no read of the run
 //     covers: it writes a sentence whose subject is Dispatch and whose verb is a denied hold or
 //     have (noTextClaim), other than the no-answer words (deniedThings), and what that sentence
@@ -976,7 +979,8 @@ func (r *answerRun) restart(filter *answerFilter) {
 //     a sentence names, such as "Dispatch holds no further report of what that comment says" or
 //     "Dispatch does not have the planner's update"; read_progress covers issues, such as
 //     "Dispatch holds no DEMO issues in testing"; the roster covers sessions and their claims,
-//     such as "Dispatch has no session that claims DEMO-9"; and no read a run may call covers
+//     a session named by its role among them, such as "Dispatch has no session that claims
+//     DEMO-9" or "Dispatch holds no implementer on DEMO-30"; and no read a run may call covers
 //     what a block between issues decides, such as "Dispatch holds no blocked issues in DEMO".
 //     The sentence asks for the read that covers it where the run can still make it
 //     (noTextBeforeSearch, noIssueBeforeRead, noSessionBeforeRead), and otherwise names no read
@@ -1172,29 +1176,41 @@ var (
 		"how", "and", "or", "but", "nor", "as", "than", "it", "its", "they", "them", "their", "there",
 		"this", "these", "those", "is", "are", "was", "were", "be", "been", "yet", "now",
 		"currently", "anymore"}
-	// blockWords name a block between issues, wherever they stand in a denial, the words or a
-	// sentence of the answer, but for a "block" of the words right after a word among
-	// drawnBlockWords (asksOfLinks).
+	// blockWords name a block between issues wherever they stand in a denial, in the words or in
+	// a sentence of the answer, but for a "block" or "blocks" of the words right after a word
+	// among documentBlockWords (asksOfLinks) and one inside the full-answer phrase of a sentence
+	// of the answer (fullAnswerPhrase, linksClaim).
 	blockWords = []string{"block", "blocks", "blocked", "blocking", "blocker", "blockers", "unblocked", "blocked_by"}
-	// drawnBlockWords are the words that, right before "block", make it the block an answer draws
-	// beside its words, as in "draw a block of DEMO's issues", and not a block between issues.
-	drawnBlockWords = []string{"a", "an", "the", "each", "one"}
+	// documentBlockWords name a kind of block a Dispatch document holds. A "block" or "blocks"
+	// right after one of them, as in "the ask block on DEMO-7's spec", is a block of a document,
+	// not a block between issues (asksOfLinks).
+	documentBlockWords = []string{"ask", "decision", "check", "requirement"}
 	// sessionNouns and issueNouns are the nouns of what the roster and read_progress return. An
 	// issue noun beside a word among blockWords asks about the blocks between issues, and so does
-	// such a word alone on an issue's page, beside no session noun (asksOfLinks).
+	// such a word alone on an issue's page; words that write a session noun do not (asksOfLinks).
 	sessionNouns = []string{"session", "sessions", "agent", "agents", "claim", "claims"}
 	issueNouns   = []string{"issue", "issues"}
+	// roleNouns name a session by its role: "role" and each Legion role. Words that write one ask
+	// about a session, which the roster answers, as words that write a session noun do, and never
+	// about the blocks between issues (asksOfLinks); a denial whose noun is one denies sessions
+	// (denialKind).
+	roleNouns = []string{"role", "roles", "architect", "architects", "planner", "planners", "implementer", "implementers",
+		"tester", "testers", "reviewer", "reviewers", "merger", "mergers", "controller", "controllers"}
+	// clauseBreakWords each begin a clause of their own, so one ends the full-answer phrase of a
+	// sentence (fullAnswerPhrase).
+	clauseBreakWords = []string{"but", "though", "although", "however", "yet", "whereas", "while"}
 )
 
 // denialKind is what denied, the words a claim of noTextClaim's form says Dispatch lacks
 // (deniedThings), names, read narrowly from those words alone: what a block between issues decides
 // where one of them is among blockWords; else, by the noun they begin with - past a leading "of",
 // the last word, an issue key aside, before a comma, a word among denialEnds or a word ending in
-// "ing" after the first - sessions where that noun is among sessionNouns, issues where it is
-// among issueNouns, and text otherwise. So "session that claims DEMO-9" names sessions, "DEMO
-// issues in testing" and "of the DEMO issues" name issues, and "further report of what that
-// comment says" and "copy of what the planner reported on DEMO-7" name text: a word such as
-// "planner" that qualifies the noun names no session.
+// "ing" after the first - sessions where that noun is among sessionNouns or roleNouns, issues
+// where it is among issueNouns, and text otherwise. So "session that claims DEMO-9" and
+// "implementer on DEMO-30" name sessions, "DEMO issues in testing" and "of the DEMO issues" name
+// issues, and "implementer's report on DEMO-30", "further report of what that comment says" and
+// "copy of what the planner reported on DEMO-7" name text: a word such as "planner" that
+// qualifies the noun names no session.
 func denialKind(denied string) denial {
 	if writesAny(denied, blockWords) {
 		return deniedLinks
@@ -1215,7 +1231,7 @@ func denialKind(denied string) denial {
 		}
 	}
 	switch {
-	case slices.Contains(sessionNouns, head):
+	case slices.Contains(sessionNouns, head) || slices.Contains(roleNouns, head):
 		return deniedSessions
 	case slices.Contains(issueNouns, head):
 		return deniedIssues
@@ -1224,11 +1240,23 @@ func denialKind(denied string) denial {
 }
 
 // wordsOf is each word text writes: a run of letters, digits, hyphens, underscores and
-// apostrophes, so an issue key such as DEMO-7 and blocked_by are one word each.
+// apostrophes (wordRune), so an issue key such as DEMO-7 and blocked_by are one word each.
 func wordsOf(text string) []string {
-	return strings.FieldsFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_'’", r)
-	})
+	return strings.FieldsFunc(text, func(r rune) bool { return !wordRune(r) })
+}
+
+// wordRune reports whether r is a rune of a word (wordsOf): a letter, a digit, a hyphen, an
+// underscore or an apostrophe.
+func wordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("-_'’", r)
+}
+
+// leadingWord is the word text opens with (wordsOf), or "" where its first rune is of no word.
+func leadingWord(text string) string {
+	if end := strings.IndexFunc(text, func(r rune) bool { return !wordRune(r) }); end >= 0 {
+		return text[:end]
+	}
+	return text
 }
 
 // writesAny reports whether text writes one of words, which are lower case, as a whole word in any
@@ -1251,9 +1279,9 @@ func writesAny(text string, words []string) bool {
 //
 // Before any such claim, it holds an answer to words that ask about the blocks between issues
 // (asksOfLinks), on any call: one that does not say the question needs the full answer, or that
-// says in another sentence what a block decides or that Dispatch holds no answer, is sent
-// noLinkRead (linksClaim). nil where linksClaim passes the answer and the run covers every such
-// claim.
+// says outside that sentence's full-answer phrase what a block decides or that Dispatch holds no
+// answer, is sent noLinkRead (linksClaim). nil where linksClaim passes the answer and the run
+// covers every such claim.
 func (r *answerRun) uncoveredDenial(answer string, last bool) error {
 	if refusal := r.linksClaim(answer); refusal != nil {
 		return refusal
@@ -1285,23 +1313,28 @@ func (r *answerRun) uncoveredDenial(answer string, last bool) error {
 }
 
 // linksClaim is uncoveredDenial's refusal of an answer to words that ask about the blocks between
-// issues (aboutLinks), which no read a run may call returns: an answer that writes no sentence
-// (sentences) that says the question needs the full answer (fullAnswerWords, in any case), or
-// that writes another sentence that holds a word among blockWords or the no-answer words
-// (noAnswerWords, in any case), is sent noLinkRead. nil where the words ask about no such block,
-// or the answer's sentences pass.
+// issues (aboutLinks), which no read a run may call returns: an answer none of whose sentences
+// (sentences) writes a full-answer phrase (fullAnswerPhrase), or one with a sentence that writes
+// a word among blockWords or the no-answer words (noAnswerWords, in any case) outside its
+// full-answer phrase, is sent noLinkRead. So "This needs the full answer, which reads the issues'
+// blocks and blocked_by links." passes, and "DEMO has no blocked issues, though the full answer
+// reads the links." and "This needs the full answer, but DEMO-30 blocks no other issue." do not.
+// nil where the words ask about no such block, or the answer's sentences pass.
 func (r *answerRun) linksClaim(answer string) error {
 	if !r.aboutLinks {
 		return nil
 	}
+	claims := func(text string) bool { return saysNoAnswer(text) || writesAny(text, blockWords) }
 	full := false
 	for sentence := range sentences(answer) {
-		switch {
-		case containsFold([]byte(sentence), []byte(fullAnswerWords)):
-			full = true
-		case saysNoAnswer(sentence) || writesAny(sentence, blockWords):
+		start, end, ok := fullAnswerPhrase(sentence)
+		if !ok {
+			start, end = len(sentence), len(sentence)
+		}
+		if claims(sentence[:start]) || claims(sentence[end:]) {
 			return errors.New(noLinkRead)
 		}
+		full = full || ok
 	}
 	if !full {
 		return errors.New(noLinkRead)
@@ -1309,29 +1342,65 @@ func (r *answerRun) linksClaim(answer string) error {
 	return nil
 }
 
+// fullAnswerMark finds fullAnswerWords in any case.
+var fullAnswerMark = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(fullAnswerWords))
+
+// fullAnswerPhrase is where the full-answer phrase of sentence starts and ends: from the first
+// fullAnswerWords it writes, in any case, to the first clause break after them, or to the
+// sentence's end. A clause break is a semicolon, a colon, a comma whose next word is not "which",
+// or a word among clauseBreakWords, in any case (wordsOf). So the phrase of "This needs the full
+// answer, which reads the links." runs to the sentence's end, and that of "This needs the full
+// answer, but DEMO-30 blocks no other issue." ends at its comma. ok is false where sentence
+// writes no fullAnswerWords.
+func fullAnswerPhrase(sentence string) (start, end int, ok bool) {
+	found := fullAnswerMark.FindStringIndex(sentence)
+	if found == nil {
+		return 0, 0, false
+	}
+	for at := found[1]; at < len(sentence); {
+		r, size := utf8.DecodeRuneInString(sentence[at:])
+		switch {
+		case r == ';' || r == ':':
+			return found[0], at, true
+		case r == ',':
+			if next := leadingWord(strings.TrimLeftFunc(sentence[at+size:], unicode.IsSpace)); !strings.EqualFold(next, "which") {
+				return found[0], at, true
+			}
+		case wordRune(r):
+			word := leadingWord(sentence[at:])
+			if slices.Contains(clauseBreakWords, strings.ToLower(word)) {
+				return found[0], at, true
+			}
+			size = len(word)
+		}
+		at += size
+	}
+	return found[0], len(sentence), true
+}
+
 // asksOfLinks reports whether words, typed on the page of the issue page names or of none, ask
-// about the blocks between issues: they write a word among blockWords, other than a "block" right
-// after a word among drawnBlockWords, which is the block an answer draws; and an issue noun
-// (issueNouns) or an issue key (issueKeys), or, where page names an issue, no session noun
-// (sessionNouns). Each is a whole word, a word of those lists in any case (wordsOf). So "how many
-// blocked issues are in DEMO?", "what does DEMO-30 block?" and, on DEMO-30's page, "whats blocked
-// by this" ask about them, and "draw a block of DEMO's issues by status" does not, nor does
-// "which agents are blocked on a person?", which the roster answers on any page.
+// about the blocks between issues: they write a word among blockWords, other than a "block" or
+// "blocks" right after a word among documentBlockWords, which is a block of a document; an issue
+// noun (issueNouns) or an issue key (issueKeys), which they need not write where page names an
+// issue; and no session noun (sessionNouns) and no role noun (roleNouns), which ask about a
+// session. Each is a whole word, a word of those lists in any case (wordsOf). So "how many
+// blocked issues are in DEMO?", "what does DEMO-30 block?", "is there a block on DEMO-31?" and,
+// on DEMO-30's page, "whats blocked by this" ask about them, and "what does the ask block on
+// DEMO-7's spec ask?" does not, nor do "which agents are blocked on a person?", "is the agent on
+// DEMO-7 blocked?" and, on DEMO-30's page, "is the implementer blocked?", which the roster
+// answers.
 func asksOfLinks(words, page string) bool {
 	written := wordsOf(words)
 	link := false
 	for at, word := range written {
 		word = strings.ToLower(word)
-		drawn := word == "block" && at > 0 && slices.Contains(drawnBlockWords, strings.ToLower(written[at-1]))
-		if slices.Contains(blockWords, word) && !drawn {
-			link = true
-			break
+		if slices.Contains(sessionNouns, word) || slices.Contains(roleNouns, word) {
+			return false
 		}
+		ofDocument := (word == "block" || word == "blocks") && at > 0 && slices.Contains(documentBlockWords, strings.ToLower(written[at-1]))
+		link = link || slices.Contains(blockWords, word) && !ofDocument
 	}
-	if !link {
-		return false
-	}
-	return writesAny(words, issueNouns) || issueKeys.MatchString(words) || page != "" && !writesAny(words, sessionNouns)
+	return link && (writesAny(words, issueNouns) || issueKeys.MatchString(words) || page != "")
 }
 
 // sentences is each sentence of text: the text between a full stop, a question mark, an
