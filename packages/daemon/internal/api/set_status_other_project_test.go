@@ -25,7 +25,8 @@ func TestSetStatusOnAnIssueOfAnotherProjectIsRefusedByName(t *testing.T) {
 			statuses.issues[foreign] = dispatch.Issue{Key: foreign, Project: other, ResolvedRepo: "acme/widgets", Title: "another project's issue",
 				Status: tc.shown, Rank: "C", Labels: []string{dispatch.LegionLabel}, HandedOver: true, LastSeq: 2}
 			grant := controllerGrant(t, h)
-			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: foreign, Status: tc.status}, nil)
+			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: foreign, Status: tc.status,
+				ExpectedSequence: statuses.issues[foreign].LastSeq}, nil)
 			t.Logf("set_status %s on %s (project %s) = %d %s", tc.status, foreign, other, recorder.Code, strings.TrimSpace(recorder.Body.String()))
 			var failure Failure
 			_ = json.Unmarshal(recorder.Body.Bytes(), &failure)

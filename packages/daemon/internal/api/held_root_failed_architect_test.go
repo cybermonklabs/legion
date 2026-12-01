@@ -23,7 +23,7 @@ import (
 // releases the hold, and it starts the failed architect claim again, so the released tree has an
 // architect.
 func TestTodoOnAHeldRootWithAFailedArchitectRestartsThatClaim(t *testing.T) {
-	h, _, _ := statusHarness(t)
+	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	failed := h.stored(architect.token)
 	failed.State = supervise.StateFailed
@@ -53,7 +53,8 @@ func TestTodoOnAHeldRootWithAFailedArchitectRestartsThatClaim(t *testing.T) {
 	before := architectStarts()
 
 	grant := controllerGrant(t, h)
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusRoot, Status: "todo"}, nil)
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusRoot, Status: "todo",
+		ExpectedSequence: statuses.issues[statusRoot].LastSeq}, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
 	}
