@@ -846,8 +846,9 @@ Each look's report gives `check_opened_at`, the RFC 3339 opening time its task g
 The daemon takes the report's look from that id, never from the turn the agent is in, and it refuses a report with no look id, or with an id that is not the current look's, and records nothing.
 `check_opened_at` alone selects a report on that check: without it, `handoff_complete` completes a step, never a look, whatever phase the issue is in.
 A look's task ends when its look ends, and the daemon sends no task of a look that has ended.
-A child set back to `todo` keeps its open check while it runs again.
-The daemon closes the earlier check as not run when a later merge into the default branch supersedes it or when the child leaves the workflow without such a merge to check.
+An issue that runs again (a re-entered child or a re-admitted root) keeps its open check.
+The daemon closes the earlier check as not run when a later merge into the default branch replaces it or when the issue leaves the workflow without such a merge to check.
+It also closes the check as not run instead of starting the last look if the check's bound comes due while the issue is still running again and no look is open.
 A merge into a stacked base provides no replacement at departure unless a later merge already brought the change into the default branch.
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
@@ -874,7 +875,7 @@ gives the agent its whole budget again. A look that began before a pause of the 
 counts its two hours from the resume, or from its agent's last ready after the resume where that is
 later, and counts nothing while that agent is still starting.
 The whole check is bounded at `production_check_hours` (336, fourteen days, by default), counted
-from its open: the look at that bound is the last.
+from its open: the look at that bound, if it starts, is the last.
 On the last look, a requirement still unobserved is `pending`, which closes the check as not run,
 and the agent writes so on the pull request.
 A requirement observed as not met is a `fail`.

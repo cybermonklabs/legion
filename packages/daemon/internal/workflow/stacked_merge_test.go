@@ -266,7 +266,8 @@ func TestAStackedMergeNoticeWithNoCheckSaysHowTheChangeReachesTheDefaultBranch(t
 				if !strings.Contains(want, issue.DefaultBranch) || !strings.Contains(notice, want) {
 					t.Errorf("notice omits the %s default-branch fact: %s", tc.name, notice)
 				}
-				if strings.Contains(notice, stackedLaterMergeClause(issue.DefaultBranch, waitingBase)) {
+				if strings.Contains(notice, stackedLaterMergeClause(issue.DefaultBranch, tc.path.waitFor)) ||
+					strings.Contains(notice, stackedLaterMergeClause(issue.DefaultBranch, pr.Base)) {
 					t.Errorf("notice gives a wait for %s: %s", tc.name, notice)
 				}
 			}

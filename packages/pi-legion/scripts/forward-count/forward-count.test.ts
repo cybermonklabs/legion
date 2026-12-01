@@ -9,6 +9,7 @@ import path from "node:path";
 import type { StepRecord } from "@legion/contracts";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { processRunning } from "@legion/test-fixtures/process-end";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -2052,21 +2053,19 @@ printf '%s\\n' '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[
     const elapsed = performance.now() - started;
     const pid = Number(readFileSync(path.join(out, "gh.pid"), "utf8"));
     expect(Number.isInteger(pid) && pid > 0).toBe(true);
-    const signal = (signal: NodeJS.Signals | 0) => {
+    const terminateChild = () => {
       try {
-        process.kill(pid, signal);
-        return true;
+        process.kill(pid, "SIGTERM");
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-        throw error;
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
     };
     try {
       expect(collectedReturn(out).sources.timeline).toBe("unread");
       expect(elapsed).toBeLessThan(2_000);
-      expect(signal(0)).toBe(false);
+      expect(processRunning(pid)).toBe(false);
     } finally {
-      signal("SIGTERM");
+      terminateChild();
     }
   });
 
@@ -2079,8 +2078,8 @@ printf '%s\\n' '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[
         record: merge,
         timeline: () => emptyPage,
         timeoutMs: 200,
-        // The stand-in answers nothing. It exits eventually so the no-timeout control fails
-        // on the batch it wrote instead of hanging a synchronous spawn.
+        // It exits after 2 s, so a tq read with no deadline fails this row on the batch it wrote
+        // instead of hanging the synchronous spawn.
         tq: "exec /bin/sleep 2",
       });
       const diagnostics = stderr.mock.calls.map(([chunk]) => String(chunk)).join("");

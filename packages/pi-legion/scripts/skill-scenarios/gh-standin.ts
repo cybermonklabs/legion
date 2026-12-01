@@ -29,8 +29,10 @@
 //   gh-standin.ts gh <args...>
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import { RigDaemonReady } from "./scored-runs-contracts";
+
+/** The longest jq may run on one answer. */
+const JQ_TIMEOUT_MS = 60_000;
 
 /** rig.sh's worker_fixture writes routes with `match`, `stdout?`, `stderr?`, `exit?`
  * and `mergePushedHead?`. Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`,
@@ -252,10 +254,10 @@ const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
 if (filter !== undefined) {
   const jq = Bun.spawnSync(["jq", "-r", filter], {
     stdin: new TextEncoder().encode(text),
-    timeout: REQUEST_TIMEOUT_MS,
+    timeout: JQ_TIMEOUT_MS,
   });
   if (jq.exitedDueToTimeout) {
-    process.stderr.write(`jq: timed out after ${REQUEST_TIMEOUT_MS} ms\n`);
+    process.stderr.write(`jq: timed out after ${JQ_TIMEOUT_MS} ms\n`);
     exit(1);
   }
   text = jq.stdout.toString();

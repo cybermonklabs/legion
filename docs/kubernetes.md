@@ -2428,8 +2428,9 @@ It checks the reset's scope; it does not claim to exercise the previous daemon's
 This release gives each look of a production check a secret look id, which only the task of that look gives the checking role.
 A check report gives that id back as `lookId`, and the route takes the report's look from it ([Rolling back the release whose check report names its check](#rolling-back-the-release-whose-check-report-names-its-check) gives the refusals).
 A look's task ends when its look ends: the start of a look carries the look's id as `lookId`, and a supervise row of the op `retire_look` ends the task where its look ends.
-A check stays open when a child re-enters the workflow.
-It closes `not_run` when a later merge into the default branch supersedes it or when the child leaves the workflow without such a merge to check.
+A check stays open when an issue runs again.
+It closes `not_run` when a later merge into the default branch replaces it or when the issue leaves the workflow without such a merge to check.
+It also closes `not_run` instead of starting the last look if the check's bound comes due while the issue is still running again and no look is open.
 Its migration `20261127171352_production_check_look_id` adds five columns, null on every row it finds: `production_checks.look_id`, `production_checks.look_id_look`, `production_checks.look_id_opened_at`, `production_checks.opened_generation` and `pending_task_deliveries.look_id`.
 
 Each boot of this release gives a look id and a new task of that look, through a start that carries `lookReissue`, to each open look that has no id of its own: a look that an older daemon started, or a look whose check holds an id made for another look or for the check that a later merge replaced (`ProductionCheck.CurrentLookID`).
@@ -2437,7 +2438,7 @@ It does the same for each open look of an issue out of the workflow that has a t
 It gives no new look id where a task of that look gives the current id, since that task reaches the checking role.
 The look of an issue that runs again keeps its id, and its checking role reports with that id.
 The boot also gives each open check that has no `opened_generation` the generation of its issue, less one where the issue is in the workflow.
-When a child runs again and leaves without a merge into the default branch to check, the daemon closes the earlier check as `not_run`, including when the listing's reconcile after boot records the departure.
+When an issue runs again (a re-entered child or a re-admitted root) and leaves without a merge into the default branch to check, the daemon closes the earlier check as `not_run`, including when the listing's reconcile after boot records the departure.
 A merge into a stacked base provides no replacement at departure unless a later merge already brought the change into the default branch.
 No open look of the earlier check then needs a task.
 

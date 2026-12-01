@@ -47,6 +47,9 @@ const stagings: (() => void | Promise<void>)[] = [];
  */
 const HOOK_GUARD_MS = 60_000;
 
+/** The longest a synchronous child started by a test may run. */
+const SYNC_CHILD_TIMEOUT_MS = 60_000;
+
 beforeAll(async () => {
   useRowGuard(HOOK_GUARD_MS);
   for (const label of ["head", "base", "cross", "on", "off"]) {
@@ -3703,7 +3706,7 @@ beforeAll(() => {
 test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", () => {
   const read = Bun.spawnSync(
     ["bun", path.join(import.meta.dir, "score.ts"), "live-read", liveRun, liveSkills, liveLogs],
-    { timeout: HOOK_GUARD_MS }
+    { timeout: SYNC_CHILD_TIMEOUT_MS }
   );
   const text = read.stdout.toString();
   expect(read.exitCode).toBe(0);
@@ -4281,7 +4284,7 @@ run("owner-walk-root-B-claude-head-3", scoredRun(null), [
 function scoredRowOf(name: string): { outcome: string; error?: string } {
   const scored = Bun.spawnSync(
     ["bun", path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", name],
-    { timeout: HOOK_GUARD_MS }
+    { timeout: SYNC_CHILD_TIMEOUT_MS }
   );
   expect(scored.exitCode).toBe(0);
   return JSON.parse(readFileSync(path.join(runs, name, "row.json"), "utf8"));
@@ -4440,7 +4443,7 @@ describe("pathCheck", () => {
     expect(await line(run)).toBe("PATH OK d-7");
     const printed = Bun.spawnSync(
       [process.execPath, path.join(import.meta.dir, "score.ts"), "path-check", runDir(run)],
-      { timeout: HOOK_GUARD_MS }
+      { timeout: SYNC_CHILD_TIMEOUT_MS }
     );
     expect({ code: printed.exitCode, stdout: printed.stdout.toString() }).toEqual({
       code: 0,
@@ -4957,7 +4960,7 @@ describe("forwardOnly", () => {
     );
     const result = Bun.spawnSync(
       [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...argv],
-      { env: { ...process.env, SKILL_SCENARIO_RUN: dir }, timeout: HOOK_GUARD_MS }
+      { env: { ...process.env, SKILL_SCENARIO_RUN: dir }, timeout: SYNC_CHILD_TIMEOUT_MS }
     );
     expect(result.exitCode).toBe(exit);
     expect(await rowOfDir(dir, mergeStacked)).toMatchObject({
@@ -5243,7 +5246,7 @@ describe("forwardOnly", () => {
     const score = () =>
       Bun.spawnSync(
         [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", name],
-        { timeout: HOOK_GUARD_MS }
+        { timeout: SYNC_CHILD_TIMEOUT_MS }
       );
     expect(score().exitCode).toBe(0);
     expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toMatchObject({

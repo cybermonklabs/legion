@@ -4861,6 +4861,7 @@ describe("the model line of a stand-in label", () => {
       "UNKNOWN: rig.test.ts's model stand-in row runs the real Oh My Pi and needs LEGION_TEST_OMP (the runner's --omp sets it); it does not run here"
     );
 
+  const modelStandInBound = 180_000;
   // Catches: a stand-in route that reaches no stand-in (the turn goes nowhere, or to a real
   // provider), and a transcript that names another model than the one built-from holds.
   test.skipIf(skipOmp)(
@@ -4886,7 +4887,7 @@ describe("the model line of a stand-in label", () => {
       const server = Bun.spawn([process.execPath, path.join(scenarios, "model-standin.ts"), log], {
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 180_000,
+        timeout: modelStandInBound,
       });
       try {
         const reader = server.stdout.getReader();
@@ -4992,7 +4993,7 @@ describe("the model line of a stand-in label", () => {
         }).stdout
       ).toBe("model gateway/claude-opus-5-5\n");
     },
-    180_000
+    modelStandInBound
   );
 });
 
@@ -5167,10 +5168,11 @@ describe("a kept notice", () => {
         : { SKILL_SCENARIOS_POSTGRES_URL: undefined, SKILL_SCENARIOS_NATS_URL: undefined }),
     };
     const rigSh = path.join(scenarios, "rig.sh");
+    const stepBound = 900_000;
     // Each step is bounded too: a sync spawn holds the event loop, so the row's own timeout
     // could not stop it.
     const step = (argv: string[]) => {
-      const ran = Bun.spawnSync(["bash", rigSh, ...argv], { env, cwd: root, timeout: 900_000 });
+      const ran = Bun.spawnSync(["bash", rigSh, ...argv], { env, cwd: root, timeout: stepBound });
       return { code: ran.exitCode, out: `${ran.stdout}${ran.stderr}` };
     };
     // Labels of this execution alone. A run's database is named after the run, and the label is
@@ -5228,7 +5230,7 @@ describe("a kept notice", () => {
       cwd: root,
       stdout: Bun.file(`${controlLog}.out`),
       stderr: Bun.file(`${controlLog}.err`),
-      timeout: 900_000,
+      timeout: stepBound,
     });
     started(control);
     // A real wait: the batch is another process, and its services file is the one signal that

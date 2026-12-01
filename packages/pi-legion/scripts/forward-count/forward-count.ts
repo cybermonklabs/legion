@@ -1063,7 +1063,7 @@ class GitHub {
   constructor(
     private readonly api: string,
     private readonly token: string,
-    private readonly timeoutMs = REQUEST_TIMEOUT_MS
+    private readonly timeoutMs: number
   ) {}
 
   /** Whether the reads run `gh api`: the run named no token. */
@@ -1174,13 +1174,17 @@ class GitHub {
   }
 }
 
-/** One `gh api` call, answered as JSON. A refusal is a read that did not answer. */
-function ghApi(args: string[], timeout: number): unknown {
-  const operation = `gh ${args.slice(0, 2).join(" ")}`;
-  // The Legion wrapper forwards the default SIGTERM to the real gh.
-  const run = spawnSync("gh", args, {
+function commandOutput(
+  operation: string,
+  command: string,
+  args: string[],
+  maxBuffer: number,
+  timeout: number
+): string {
+  // Keep the default SIGTERM so the Legion wrapper can forward it to the real gh.
+  const run = spawnSync(command, args, {
     encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
+    maxBuffer,
     timeout,
   });
   if (run.error != null) {
@@ -1192,8 +1196,15 @@ function ghApi(args: string[], timeout: number): unknown {
     throw new ReadFailed(
       `${operation} exited ${run.status}: ${(run.stderr ?? "").trim().slice(0, 300)}`
     );
+  return run.stdout ?? "";
+}
+
+/** One `gh api` call, answered as JSON. A refusal is a read that did not answer. */
+function ghApi(args: string[], timeout: number): unknown {
+  const operation = `gh ${args.slice(0, 2).join(" ")}`;
+  const output = commandOutput(operation, "gh", args, 64 * 1024 * 1024, timeout);
   try {
-    return JSON.parse(run.stdout ?? "");
+    return JSON.parse(output);
   } catch (error) {
     throw new ReadFailed(`${operation} answered no JSON: ${messageOf(error)}`);
   }
@@ -1217,19 +1228,14 @@ const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$before:
 
 /** `tq sql` over the transcript store, as JSON lines. */
 function tqSql(sql: string, timeout: number): Record<string, unknown>[] {
-  const run = spawnSync("tq", ["sql", "--format", "JSONEachRow", sql], {
-    encoding: "utf8",
-    maxBuffer: 512 * 1024 * 1024,
-    timeout,
-  });
-  if (run.error != null) {
-    if ("code" in run.error && run.error.code === "ETIMEDOUT")
-      throw new ReadFailed(`tq sql: timed out after ${timeout} ms`);
-    throw new ReadFailed(`tq sql: ${run.error.message}`);
-  }
-  if (run.status !== 0)
-    throw new ReadFailed(`tq sql exited ${run.status}: ${(run.stderr ?? "").trim().slice(0, 300)}`);
-  return parseJsonLines<Record<string, unknown>>(run.stdout ?? "");
+  const output = commandOutput(
+    "tq sql",
+    "tq",
+    ["sql", "--format", "JSONEachRow", sql],
+    512 * 1024 * 1024,
+    timeout
+  );
+  return parseJsonLines<Record<string, unknown>>(output);
 }
 
 function parseJsonLines<T>(body: string): T[] {
@@ -1455,7 +1461,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     { url: args.dispatchUrl, credential: bearerCredential(args.token) },
     fetch,
     args.sleep ?? Bun.sleep,
-    args.timeoutMs
+    timeout
   );
   const heldReads = new Map<string, Promise<unknown>>();
   const returnDispatch: DispatchReader = {
@@ -1471,7 +1477,7 @@ export async function collect(args: CollectArgs): Promise<void> {
       return read as Promise<T>;
     },
   };
-  const github = new GitHub(args.githubApiUrl, args.githubToken, args.timeoutMs);
+  const github = new GitHub(args.githubApiUrl, args.githubToken, timeout);
   mkdirSync(args.out, { recursive: true });
   const unknown: Unknown[] = [];
   const lastStepsPassed: { project: string; count: number }[] = [];

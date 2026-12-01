@@ -634,28 +634,33 @@ func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stacke
 
 // stackedDefaultBranchClause gives the facts that the check clause does not say.
 func stackedDefaultBranchClause(defaultBranch string, path stackedCheckPath, checksProduction bool) string {
-	var reason string
-	isWait := path.kind == stackedCheckWait
-	switch {
-	case path.kind == stackedCheckUnknown:
+	switch path.kind {
+	case stackedCheckUnknown:
 		return fmt.Sprintf(" Legion cannot confirm that this change reaches the default branch `%s` through the recorded merges.", defaultBranch)
-	case path.kind == stackedCheckOpen && !checksProduction:
+	case stackedCheckOpen:
+		if checksProduction {
+			return ""
+		}
 		return fmt.Sprintf(" The change reached the default branch `%s` through pull request #%d's merge.", defaultBranch, path.merge.Number)
-	case isWait && path.cause == stackedWaitUnmerged && !checksProduction:
-		return stackedLaterMergeClause(defaultBranch, path.waitFor)
-	case isWait && path.cause == stackedWaitOlder:
-		reason = fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change.",
-			defaultBranch, path.waitFor)
-	case isWait && path.cause == stackedWaitUnordered:
-		reason = fmt.Sprintf(" Legion does not count the recorded merge of `%s` as carrying the change to the default branch `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded).",
-			path.waitFor, defaultBranch)
-	default:
-		return ""
+	case stackedCheckWait:
+		var reason string
+		switch path.cause {
+		case stackedWaitUnmerged:
+		case stackedWaitOlder:
+			reason = fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change.",
+				defaultBranch, path.waitFor)
+		case stackedWaitUnordered:
+			reason = fmt.Sprintf(" Legion does not count the recorded merge of `%s` as carrying the change to the default branch `%s`: Legion cannot tell whether its recorded merge came before or after this merge (both merged in the same second or no merge time was recorded).",
+				path.waitFor, defaultBranch)
+		default:
+			return ""
+		}
+		if !checksProduction {
+			reason += stackedLaterMergeClause(defaultBranch, path.waitFor)
+		}
+		return reason
 	}
-	if !checksProduction {
-		reason += stackedLaterMergeClause(defaultBranch, path.waitFor)
-	}
-	return reason
+	return ""
 }
 
 func stackedLaterMergeClause(defaultBranch, base string) string {
