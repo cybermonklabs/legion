@@ -1488,6 +1488,21 @@ names: `TMPDIR`, `MAIL`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK` and every `
 dropped, since each names a resource of the daemon's user that the pane user cannot use.
 `pane_env` may set any of them.
 
+A pane's Oh My Pi sessions stand under that `HOME`, so a claim whose panes ran as the daemon's
+own user before the key was set records a session file the pane user cannot read.
+The next launch of such a claim carries that file into the pane user's own sessions directory,
+resumes the copy there and logs one warning naming both paths.
+It carries one kind of file and no other: a regular file, owned by the daemon's user and reached
+through no symlink at any step of its path, standing one folder below a sessions directory this
+daemon's own panes kept their sessions in — `$HOME/.omp/agent/sessions` of the daemon's account,
+or the directory its panes used before this release, under `<state_dir>/home/.local/share` —
+and named for the session id the claim recorded (`<timestamp>_<session id>.jsonl`).
+The daemon opens nothing else a claim records, whatever the path: the recorded path is the one
+the claim's agent registered, and under a pane user that agent is the pane user, so a claim can
+name any file the daemon reads.
+A recorded path the rule turns down is resumed from nowhere and the claim starts a fresh agent,
+as a claim whose session this host no longer holds does.
+
 Boot proves the rule works before it starts anything.
 It runs `legion worker-shim host self-test` through the switch, and refuses a run that fails
 (quoting sudo's first line of standard error), a uid that is root's, the daemon's own or not the

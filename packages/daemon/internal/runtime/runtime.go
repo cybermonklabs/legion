@@ -776,10 +776,12 @@ func (k Known) Validate() error {
 // names the transcript the same agent continues from. ResumeSessionID is set with it, to the
 // session id the claim recorded beside that file ("" for a claim that recorded none): the id the
 // Sandbox runtime resumes an Oh My Pi role by (`--resume <id>`) where its pod trades an exchange
-// identity (its launch's ompInputs). The tmux runtime, and a Sandbox launch whose pod trades
-// nothing, resume by the file and read no id. ResumeSession is the session id a `Resume`
-// continues when the claim records no file of it: it is set only by supervise's Machine.start, in
-// its branch that resumes a session by its id, and only when ResumeSessionFile (and so
+// identity (its launch's ompInputs). A Sandbox launch whose pod trades nothing resumes by the
+// file and reads no id; the tmux runtime resumes by the file and reads the id to hold a carry
+// under a pane user to the session the claim recorded (tmux's theDaemonsOwnPaneSession).
+// ResumeSession is the session id a `Resume` continues when the claim records no file of it: it
+// is set only by supervise's Machine.start, in its branch that resumes a session by its id, and
+// only when ResumeSessionFile (and so
 // ResumeSessionID) is empty; a Sandbox launch that trades resumes under that id too. ResumeByAgent
 // is read only with ResumeSession: the agent's own command resolves the id
 // (`--resume=<ResumeSession>`), and the runtime names no session and no file to the pod's

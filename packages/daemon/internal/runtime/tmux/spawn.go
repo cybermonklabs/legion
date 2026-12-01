@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -623,11 +624,14 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 // Under a pane user every one of those searches runs as that user, in a helper of its own
 // (searchForSession): the directories a pane's harness keeps its sessions in are that user's to
 // read, and what that user cannot read holds no session its Oh My Pi could resume. A session
-// that user's search did not find and this daemon can read — a file a claim recorded before the
-// deployment named a pane user, and, for a claim that records only an id, one this daemon's own
-// panes left behind (sessionOfTheDaemonsOwnPanes) — is carried into that user's own sessions
-// directory and resumed from the copy, with one warning naming both paths (carry, carrySession,
-// D16 of the plan of dispatch://INFRA-3930).
+// that user's search did not find, which this daemon's own panes left behind in a sessions
+// directory of their own (sessionsOfTheDaemonsOwnPanes) — the file a claim recorded there
+// before the deployment named a pane user, and, for a claim that records only an id, the file
+// a search by that id finds there — is carried into that user's own sessions directory and
+// resumed from the copy, with one warning naming both paths (carry, carrySession, D16 of the
+// plan of dispatch://INFRA-3930). Any other recorded path is no session of this daemon's to
+// hand over: the launch never opens it and answers as it does for a session found nowhere
+// (theDaemonsOwnPaneSession).
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
@@ -703,17 +707,29 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 			"claim", spec.Claim, "backend", backend, "directory", legacy, "session", found)
 		return true
 	}
-	// carry is the carry of a session recorded before the deployment named a pane user: a file
-	// this daemon reads and that user's search did not find is copied into the folder of that
-	// user's own sessions directory it was recorded in and resumed there, with one warning
-	// naming both paths (carrySession, D16). It carries nothing, and answers "", where the
-	// deployment names no pane user — the one user there is has searched already — and where
-	// this daemon cannot read the file either.
-	carry := func(source string) (string, error) {
+	// ownPanes is where this daemon's own panes kept their Oh My Pi sessions while the
+	// deployment named no pane user, resolved once for the two that read it: the search a claim
+	// recording only an id makes there, and the carry, which reads a file from nowhere else
+	// (sessionsOfTheDaemonsOwnPanes, D16). It is empty for a launch that carries nothing.
+	ownPanes := sync.OnceValues(func() ([]paneuser.SearchedDir, error) {
+		return r.sessionsOfTheDaemonsOwnPanes(backend, workDir)
+	})
+	// carry is the carry of a session this daemon's own panes recorded before the deployment
+	// named a pane user: the file of the session id, standing in one of those directories, that
+	// the pane user's search did not find is copied into the folder of that user's own sessions
+	// directory it was recorded in and resumed there, with one warning naming both paths
+	// (carrySession, D16). It carries nothing, and answers "", where the deployment names no
+	// pane user — the one user there is has searched already — and for every path that is no
+	// session of this daemon's own panes, which it never opens (theDaemonsOwnPaneSession).
+	carry := func(source, id string) (string, error) {
 		if r.paneSwitch == nil {
 			return "", nil
 		}
-		carried, err := r.carrySession(ctx, source, own)
+		mine, err := ownPanes()
+		if err != nil {
+			return "", err
+		}
+		carried, err := r.carrySession(ctx, source, id, mine, own)
 		if err != nil || carried == "" {
 			return "", err
 		}
@@ -726,7 +742,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		found, searched, skipped, err := r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: spec.ResumeSessionFile}, launchSessions)
 		carried := ""
 		if err == nil && found == "" {
-			carried, err = carry(spec.ResumeSessionFile)
+			carried, err = carry(spec.ResumeSessionFile, spec.ResumeSessionID)
 			found = carried
 		}
 		warnSkipped(skipped)
@@ -750,13 +766,16 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		if err == nil && found == "" {
 			// Under a pane user the search above was that user's. A session this daemon's own
 			// panes left behind is this daemon's to find and to carry over (D16).
-			var mine string
-			var passed []string
-			if mine, passed, err = r.sessionOfTheDaemonsOwnPanes(spec.ResumeSession, backend, workDir); err == nil && mine != "" {
-				carried, err = carry(mine)
-				found = carried
+			var mine []paneuser.SearchedDir
+			if mine, err = ownPanes(); err == nil {
+				var left string
+				var passed []string
+				if left, passed, err = sessionFileByID(mine, spec.ResumeSession); err == nil && left != "" {
+					carried, err = carry(left, spec.ResumeSession)
+					found = carried
+				}
+				skipped = append(skipped, passed...)
 			}
-			skipped = append(skipped, passed...)
 		}
 		warnSkipped(skipped)
 		switch {

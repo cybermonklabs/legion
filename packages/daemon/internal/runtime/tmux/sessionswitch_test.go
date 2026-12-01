@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -132,6 +133,17 @@ func (p *paneUserRuntime) resume(t *testing.T, file, id string) error {
 	return err
 }
 
+// resumeRecorded starts again the session a claim recorded both the file and the id of, which is
+// the shape supervise's start gives a resume of a recorded file (SpawnSpec.ResumeSessionFile with
+// ResumeSessionID, set together from the claim's own record).
+func (p *paneUserRuntime) resumeRecorded(t *testing.T, file, id string) error {
+	t.Helper()
+	spec := p.spec(t, claim.RoleTester)
+	spec.ResumeSessionFile, spec.ResumeSessionID = file, id
+	_, err := p.Resume(context.Background(), nil, spec)
+	return err
+}
+
 // warningLog is a logger a row reads the launch's warnings from.
 func warningLog(logs *strings.Builder) *slog.Logger {
 	return slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -239,12 +251,19 @@ func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
 	})
 }
 
-// A session the pane user's search did not find and this daemon can read is carried into the
-// folder of that user's own sessions directory it was recorded in, resumed from the copy, and
-// warned of once, naming both paths (D16): the file a claim recorded before the deployment named
-// a pane user, and, for a claim that records only a session id, one this daemon's own panes left
-// behind, which the daemon finds as itself. A recorded path this daemon cannot read either is
-// nothing to carry, and the session is found nowhere.
+// A session the pane user's search did not find, which this daemon's own panes left behind in a
+// sessions directory of their own, is carried into the folder of that user's own sessions
+// directory it was recorded in, resumed from the copy, and warned of once, naming both paths
+// (D16): the file a claim recorded there before the deployment named a pane user, and, for a
+// claim that records only a session id, the file a search by that id finds there, which the
+// daemon makes as itself.
+//
+// Every other recorded path is no session of this daemon's to hand over: the path a claim
+// records is what its agent registered, and under a pane user that agent is the pane user, so a
+// carry that opened what the claim names would hand that user whatever file a pane named
+// (TestAResumeUnderAPaneUserCarriesNoKeyThePaneRegisteredAsItsSession). Such a launch opens the
+// file at no point, sends no carry, and answers as it does for a session found nowhere, which
+// starts a fresh agent.
 func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 	const warning = "tmux runtime: the session stands where the pane user cannot read it; carried into the pane's own sessions directory and resumed there"
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
@@ -259,53 +278,65 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 			return paneuser.ActLine{Kind: paneuser.LineDone, Path: path}
 		}
 	}
-
-	t.Run("a recorded session this daemon reads", func(t *testing.T) {
-		var logs strings.Builder
-		host := &paneUserSessions{find: nothingFound, carry: writesTheCopy(t)}
-		p := newPaneUserRuntime(t, host, warningLog(&logs))
-		recorded := filepath.Join(t.TempDir(), "sessions", resumeFolder, name)
-		writeSession(t, recorded, written)
-
-		if err := p.resume(t, recorded, ""); err != nil {
-			t.Fatalf("Resume of the session recorded at %s = %v; want it carried and resumed", recorded, err)
-		}
-
-		copied := filepath.Join(p.paneSessions(), resumeFolder, name)
-		if !slices.Equal(host.ops, []string{paneuser.OpFindSession, paneuser.OpCarrySession}) {
-			t.Fatalf("the launch sent the ops %q, want the search and then the carry", host.ops)
-		}
-		asked := host.carries[0]
-		if asked.Dir != filepath.Dir(copied) || asked.Name != name || !asked.Modified.Equal(written) {
-			t.Errorf("the carry asked for %+v, want %s, %s and the file's own modification time %s", asked, filepath.Dir(copied), name, written)
+	// carriedAndResumed fails the row unless the launch carried the session at mine into the
+	// folder of the pane user's own sessions directory it stood in, resumed the copy, and
+	// warned once, naming both paths.
+	carriedAndResumed := func(t *testing.T, p *paneUserRuntime, logs *strings.Builder, mine string) {
+		t.Helper()
+		copied := filepath.Join(p.paneSessions(), filepath.Base(filepath.Dir(mine)), filepath.Base(mine))
+		if !slices.Equal(p.host.ops, []string{paneuser.OpFindSession, paneuser.OpCarrySession}) {
+			t.Fatalf("the launch sent the ops %q, want the search and then the carry", p.host.ops)
 		}
 		if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+copied) {
 			t.Errorf("the pane's command = %q, want it to resume the copy %s", command, copied)
 		}
 		lines := logLines(logs.String(), warning)
-		if len(lines) != 1 || !strings.Contains(lines[0], recorded) || !strings.Contains(lines[0], copied) {
-			t.Errorf("the launch warned %q, want one line naming %s and %s; log: %s", lines, recorded, copied, logs.String())
+		if len(lines) != 1 || !strings.Contains(lines[0], mine) || !strings.Contains(lines[0], copied) {
+			t.Errorf("the launch warned %q, want one line naming %s and %s; log: %s", lines, mine, copied, logs.String())
+		}
+	}
+	// refusedWithNoCarry fails the row unless the launch left the recorded file alone: no carry
+	// sent, no pane opened, and the session answered as one found nowhere, which starts a fresh
+	// agent.
+	refusedWithNoCarry := func(t *testing.T, p *paneUserRuntime, err error) {
+		t.Helper()
+		if !errors.Is(err, runtime.ErrSessionFileMissing) {
+			t.Errorf("Resume = %v, want runtime.ErrSessionFileMissing", err)
+		}
+		if !slices.Equal(p.host.ops, []string{paneuser.OpFindSession}) {
+			t.Errorf("the launch sent the ops %q and carried %+v, want the search alone: this is no session of this daemon's own panes", p.host.ops, p.host.carries)
+		}
+		if opened(p.argvs) {
+			t.Error("a resume of what is no session of this daemon's own panes opened a pane")
+		}
+	}
+
+	t.Run("a recorded session this daemon's own panes kept", func(t *testing.T) {
+		var logs strings.Builder
+		host := &paneUserSessions{find: nothingFound, carry: writesTheCopy(t)}
+		p := newPaneUserRuntime(t, host, warningLog(&logs))
+		recorded := filepath.Join(p.daemonSessions(), resumeFolder, name)
+		writeSession(t, recorded, written)
+
+		if err := p.resumeRecorded(t, recorded, resumeSessionID); err != nil {
+			t.Fatalf("Resume of the session recorded at %s = %v; want it carried and resumed", recorded, err)
+		}
+
+		carriedAndResumed(t, p, &logs, recorded)
+		copied := filepath.Join(p.paneSessions(), resumeFolder, name)
+		if asked := host.carries[0]; asked.Dir != filepath.Dir(copied) || asked.Name != name || !asked.Modified.Equal(written) {
+			t.Errorf("the carry asked for %+v, want %s, %s and the file's own modification time %s", asked, filepath.Dir(copied), name, written)
 		}
 	})
 
 	t.Run("a recorded session this daemon cannot read either", func(t *testing.T) {
-		host := &paneUserSessions{find: nothingFound}
+		host := &paneUserSessions{find: nothingFound, carry: writesTheCopy(t)}
 		p := newPaneUserRuntime(t, host, nil)
-		recorded := filepath.Join(t.TempDir(), "sessions", resumeFolder, name)
+		recorded := filepath.Join(p.daemonSessions(), resumeFolder, name)
 		writeSession(t, recorded, written)
 		unreadable(t, recorded)
 
-		err := p.resume(t, recorded, "")
-
-		if !errors.Is(err, runtime.ErrSessionFileMissing) {
-			t.Errorf("Resume of a session neither user reads = %v, want runtime.ErrSessionFileMissing", err)
-		}
-		if !slices.Equal(host.ops, []string{paneuser.OpFindSession}) {
-			t.Errorf("the launch sent the ops %q, want the search alone: there is nothing to carry", host.ops)
-		}
-		if opened(p.argvs) {
-			t.Error("a resume with nothing to carry opened a pane")
-		}
+		refusedWithNoCarry(t, p, p.resumeRecorded(t, recorded, resumeSessionID))
 	})
 
 	t.Run("a claim that records only a session id", func(t *testing.T) {
@@ -329,17 +360,7 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 					t.Fatalf("Resume of session %s left in %s = %v; want it carried and resumed", resumeSessionID, directory(p), err)
 				}
 
-				copied := filepath.Join(p.paneSessions(), resumeFolder, name)
-				if !slices.Equal(host.ops, []string{paneuser.OpFindSession, paneuser.OpCarrySession}) {
-					t.Fatalf("the launch sent the ops %q, want the search and then the carry", host.ops)
-				}
-				if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+copied) {
-					t.Errorf("the pane's command = %q, want it to resume the copy %s", command, copied)
-				}
-				lines := logLines(logs.String(), warning)
-				if len(lines) != 1 || !strings.Contains(lines[0], mine) || !strings.Contains(lines[0], copied) {
-					t.Errorf("the launch warned %q, want one line naming %s and %s; log: %s", lines, mine, copied, logs.String())
-				}
+				carriedAndResumed(t, p, &logs, mine)
 			})
 		}
 	})
@@ -353,14 +374,91 @@ func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
 
 		err := p.resume(t, "", resumeSessionID)
 
-		if !errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), p.paneSessions()) {
-			t.Errorf("Resume of session %s = %v, want runtime.ErrSessionFileMissing naming %s", resumeSessionID, err, p.paneSessions())
+		if err == nil || !strings.Contains(err.Error(), p.paneSessions()) {
+			t.Errorf("Resume of session %s = %v, want it to name %s", resumeSessionID, err, p.paneSessions())
 		}
-		if !slices.Equal(host.ops, []string{paneuser.OpFindSession}) {
-			t.Errorf("the launch sent the ops %q, want the search alone: there is nothing to carry", host.ops)
-		}
-		if opened(p.argvs) {
-			t.Error("a resume of a session found nowhere opened a pane")
-		}
+		refusedWithNoCarry(t, p, err)
 	})
+
+	// What the carry refuses before it opens anything, each of which the carry of this release
+	// before the rule changed carried into the pane user's own sessions directory. A file owned
+	// by another uid is the one check of the rule no row here reaches: this pod runs as one
+	// user, which can give a file to no other, so only the live two-user proof
+	// (scripts/e2e/pane-user-sudo.sh) reaches that one.
+	for _, tc := range []struct {
+		what string
+		// records writes the row's file and answers the path the claim recorded and the session
+		// id it recorded beside it.
+		records func(t *testing.T, p *paneUserRuntime) (recorded, id string)
+	}{
+		{what: "a file under no sessions directory of this daemon's own panes", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			// A file of the daemon's own, named for the recorded session, in a directory no
+			// pane of this daemon ever kept its sessions in.
+			recorded := filepath.Join(t.TempDir(), "sessions", resumeFolder, name)
+			writeSession(t, recorded, written)
+			return recorded, resumeSessionID
+		}},
+		{what: "a file whose name holds another session's id", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			another := filepath.Join(p.daemonSessions(), resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID[:30]+"28aa01.jsonl")
+			writeSession(t, another, written)
+			return another, resumeSessionID
+		}},
+		{what: "a claim that recorded no session id", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			recorded := filepath.Join(p.daemonSessions(), resumeFolder, name)
+			writeSession(t, recorded, written)
+			return recorded, ""
+		}},
+		{what: "a symlink where the session file stands", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			elsewhere := filepath.Join(t.TempDir(), "legion.yaml")
+			writeSession(t, elsewhere, written)
+			recorded := filepath.Join(p.daemonSessions(), resumeFolder, name)
+			if err := os.MkdirAll(filepath.Dir(recorded), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, recorded); err != nil {
+				t.Fatal(err)
+			}
+			return recorded, resumeSessionID
+		}},
+		{what: "a symlink where the folder above the session file stands", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			return symlinkedFolder(t, p, name), resumeSessionID
+		}},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			host := &paneUserSessions{find: nothingFound, carry: writesTheCopy(t)}
+			p := newPaneUserRuntime(t, host, nil)
+			recorded, id := tc.records(t, p)
+
+			refusedWithNoCarry(t, p, p.resumeRecorded(t, recorded, id))
+		})
+	}
+
+	t.Run("a session the search by the id reaches through a symlinked folder", func(t *testing.T) {
+		// The daemon's own search by the id follows a symlinked folder of its own sessions
+		// directory (newestOneFolderDown), so what it answers is held to the carry's own open
+		// as a recorded path is: a folder the search followed is one the carry refuses.
+		host := &paneUserSessions{find: nothingFound, carry: writesTheCopy(t)}
+		p := newPaneUserRuntime(t, host, nil)
+		symlinkedFolder(t, p, name)
+
+		refusedWithNoCarry(t, p, p.resume(t, "", resumeSessionID))
+	})
+}
+
+// symlinkedFolder writes the session file name in a directory of its own and puts a symlink to
+// that directory in this daemon's own sessions directory, where a folder of it would stand, and
+// answers the path of the session through the symlink. The pane user writes neither directory,
+// so no link of its own can stand there; one that did would have every check of the recorded
+// path's folder pass and the file read be whatever the link names.
+func symlinkedFolder(t *testing.T, p *paneUserRuntime, name string) string {
+	t.Helper()
+	elsewhere := t.TempDir()
+	writeSession(t, filepath.Join(elsewhere, name), time.Date(2026, 11, 19, 22, 12, 27, 0, time.UTC))
+	if err := os.MkdirAll(p.daemonSessions(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(p.daemonSessions(), resumeFolder)); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(p.daemonSessions(), resumeFolder, name)
 }

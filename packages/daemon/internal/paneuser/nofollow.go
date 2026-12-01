@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -103,6 +104,26 @@ func applySocketNoFollow(parent int, name, path string, group int, mode fs.FileM
 	return nil
 }
 
+// OpenRegularNoFollow opens path for reading, following no symlink at any step of it and taking
+// nothing that is not a regular file: every directory above path is opened one at a time from
+// the filesystem root (openParentNoFollow), which refuses a symlink naming the element it stands
+// at, and path itself is opened under that directory's descriptor, which refuses a symlink there
+// and anything but a regular file in rolefile.OpenRegular's words and waits on nothing.
+//
+// It is exported for the tmux runtime's carry of a session this daemon's own panes recorded
+// before the deployment named a pane user (D16 of the plan of dispatch://INFRA-3930), which the
+// daemon reads as itself and hands to the pane user: a symlink anywhere in that path — in a
+// directory the pane user writes, or at a name it swapped — would have the daemon read and hand
+// over whatever the link names instead.
+func OpenRegularNoFollow(path string) (*os.File, error) {
+	parent, name, err := openParentNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	defer closeWalked(parent)
+	return rolefile.OpenRegular(parent, name, path, unix.O_RDONLY, 0)
+}
+
 // openParentNoFollow opens the directory above path, one element at a time from the filesystem
 // root — or from where the process stands, for a relative path, which is then its caller's own
 // directory and none of a pane user's — and answers that descriptor with path's last element, the
@@ -114,7 +135,7 @@ func openParentNoFollow(path string) (int, string, error) {
 	cleaned := filepath.Clean(path)
 	dir, name := filepath.Split(cleaned)
 	if name == "" {
-		return -1, "", fmt.Errorf("%s is the filesystem root, which is no path the daemon gives a group and a mode", path)
+		return -1, "", fmt.Errorf("%s is the filesystem root, and no path the daemon acts on", path)
 	}
 	parent, walked := unix.AT_FDCWD, "."
 	if filepath.IsAbs(cleaned) {
@@ -191,10 +212,11 @@ func openDirNoFollow(dirfd int, name, shown string) (int, error) {
 }
 
 // symlinkStands refuses a path a symlink stands at. The daemon makes no symlink anywhere in its
-// state directory's layout, so one where it is about to change an owner or a mode is a pane
-// user's own, pointing at whatever that user chose, and nothing of what it points at is changed.
+// state directory's layout, nor in the sessions directories its own panes kept, so one where it
+// is about to change an owner or a mode, or to read a session it carries, is a pane user's own,
+// pointing at whatever that user chose, and nothing of what it points at is changed or read.
 func symlinkStands(path string) error {
-	return fmt.Errorf("%s is a symlink, which the daemon never makes there: it changes no owner and no mode through one", path)
+	return fmt.Errorf("%s is a symlink, which the daemon never makes there: it changes and reads nothing through one", path)
 }
 
 // closeWalked closes a descriptor the walk opened, and leaves unix.AT_FDCWD, which is no
