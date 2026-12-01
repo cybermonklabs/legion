@@ -845,8 +845,9 @@ func staleSocketAt(t *testing.T, sock string) {
 // silentHelperAt accepts connections at sock and never answers one. Its goroutine reads each
 // connection's request line, reports the request on the channel it answers, which has room for
 // more requests than a row makes, and keeps the connection open. hangUp closes every connection it
-// holds, as a helper that dies does; its cleanup closes the listener, takes the end of its accept
-// loop and closes them too.
+// holds and each it accepts after, as a helper that dies does, and a report no one takes then
+// gives way; its cleanup closes the listener and hangs up before it takes the end of its accept
+// loop.
 func silentHelperAt(t *testing.T, sock string) (requests <-chan helper.Request, hangUp func()) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
@@ -858,12 +859,17 @@ func silentHelperAt(t *testing.T, sock string) (requests <-chan helper.Request, 
 	}
 	var mu sync.Mutex
 	var held []net.Conn
+	var hungUp bool
+	gone := make(chan struct{})
+	closeGone := sync.OnceFunc(func() { close(gone) })
 	hangUp = func() {
 		mu.Lock()
 		defer mu.Unlock()
+		hungUp = true
 		for _, c := range held {
 			c.Close()
 		}
+		closeGone()
 	}
 	reqs := make(chan helper.Request, 8)
 	done := make(chan struct{})
@@ -875,18 +881,26 @@ func silentHelperAt(t *testing.T, sock string) (requests <-chan helper.Request, 
 				return
 			}
 			mu.Lock()
-			held = append(held, conn)
+			if hungUp {
+				conn.Close()
+			} else {
+				held = append(held, conn)
+			}
 			mu.Unlock()
 			line, _ := bufio.NewReader(conn).ReadBytes('\n')
 			var req helper.Request
 			_ = json.Unmarshal(line, &req)
-			reqs <- req
+			select {
+			case reqs <- req:
+			case <-gone:
+				return
+			}
 		}
 	}()
 	t.Cleanup(func() {
 		ln.Close()
-		testwait.Receive(t, "the silent helper's accept loop to end", done)
 		hangUp()
+		testwait.Receive(t, "the silent helper's accept loop to end", done)
 	})
 	return reqs, hangUp
 }
