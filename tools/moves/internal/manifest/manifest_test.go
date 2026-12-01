@@ -22,7 +22,7 @@ func TestManifestSchemaAndOperations(t *testing.T) {
 			"sources": ["docs/guide.md"], "destinations": ["docs/guide"], "splitter": ["go", "run", "./split"],
 			"settle": ["removed", "reason", "appended"], "reads": ["docs/guide.md"], "writes": ["docs/**"]}`,
 		manifest.GoDeclExtract: `{"id": "20261201120002-anchors", "kind": "go_decl_extract",
-			"sources": ["internal/model"], "destinations": ["wire/anchors"],
+			"sources": ["internal/model"], "destinations": ["wire/anchors/anchors.go"],
 			"source_package": "example.com/m/internal/model", "dest_package": "example.com/m/wire/anchors",
 			"types": ["Anchor"], "funcs": ["NewAnchor"], "consts": ["AnchorKind"], "aliases": true,
 			"reads": ["internal/model/**"], "writes": ["internal/model/**", "wire/anchors/**"]}`,

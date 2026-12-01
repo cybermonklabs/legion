@@ -62,10 +62,8 @@ type Checkout interface {
 type Conflict struct {
 	// Tree is merge-tree's tree: each conflicted file holds diff3 marker text.
 	Tree string
-	// Base is T(B), the transformed merge base's tree.
-	Base string
-	// Head is H, the branch head commit, and HeadTree T(H), its transformed tree.
-	Head, HeadTree string
+	// Head is H, the branch head commit.
+	Head string
 	// Upstream is U, the target commit.
 	Upstream string
 	// Stages is every unmerged entry merge-tree reported, in its numbering: 1 the base, 2 U,

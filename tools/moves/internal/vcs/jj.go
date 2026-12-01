@@ -284,12 +284,14 @@ func filesetPath(p string) string {
 }
 
 // WriteConflict makes jj hold each path merge-tree left conflicted as jj's own conflict. Helper
-// commits b (T(B)), h (T(H), parent b) and u (U's tree, parent b) are merged by `jj new h u`,
-// which records each conflicted path as a conflict over T(B). The carry's merge, parents [H, U],
-// is merge-tree's tree with each conflicted path taken from T(H), so no commit holding marker
-// text exists at any point; @ moves onto it, and each conflicted path is restored from jj's
-// merge, which carries the conflict into @. A path merge-tree left conflicted and jj merged clean
-// is refused before @ moves.
+// commits b, h (parent b) and u (parent b) hold merge-tree's tree with each conflicted path at its
+// stage-1, stage-3 and stage-2 version (absent where merge-tree reported none): git's own three
+// versions at the path git put the conflict, which a rename can make a path the base or a side
+// never held. `jj new h u` records each as a jj conflict. The carry's merge, parents [H, U], is
+// merge-tree's tree with each conflicted path at the branch's version, so no commit holding marker
+// text exists at any point; @ moves onto it, and each conflicted path is restored from jj's merge,
+// which carries the conflict into @. A path jj merges clean from git's three versions is refused
+// before @ moves.
 func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) error {
 	if err := j.sameHead(ctx, c.Head); err != nil {
 		return err
@@ -299,45 +301,52 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, c Conflict) error {
 		return err
 	}
 	var paths []string
-	for _, s := range c.Stages {
-		if !slices.Contains(paths, s.Path) {
+	versions := map[string]*[3]*gitx.Stage{}
+	for i := range c.Stages {
+		s := &c.Stages[i]
+		if versions[s.Path] == nil {
+			versions[s.Path] = &[3]*gitx.Stage{}
 			paths = append(paths, s.Path)
 		}
+		versions[s.Path][s.Number-1] = s
 	}
-	headEntries, err := j.repo.LsTree(ctx, c.HeadTree)
-	if err != nil {
-		return err
-	}
-	var edits []gitx.Edit
-	for _, p := range paths {
-		i := slices.IndexFunc(headEntries, func(e gitx.Entry) bool { return e.Path == p })
-		if i < 0 {
-			edits = append(edits, gitx.Edit{Path: p, Delete: true})
-		} else {
-			edits = append(edits, gitx.Edit{Path: p, Mode: headEntries[i].Mode, OID: headEntries[i].OID})
+	// treeAt is merge-tree's tree with each conflicted path at its version of stage n.
+	treeAt := func(n int) (string, error) {
+		var edits []gitx.Edit
+		for _, p := range paths {
+			if s := versions[p][n-1]; s != nil {
+				edits = append(edits, gitx.Edit{Path: p, Mode: s.Mode, OID: s.OID})
+			} else {
+				edits = append(edits, gitx.Edit{Path: p, Delete: true})
+			}
 		}
+		return j.repo.EditTree(ctx, c.Tree, edits)
 	}
-	mergeTree, err := j.repo.EditTree(ctx, c.Tree, edits)
+	baseTree, err := treeAt(1)
 	if err != nil {
 		return err
 	}
-	upstreamTree, err := j.repo.Tree(ctx, c.Upstream)
+	upstreamTree, err := treeAt(2)
 	if err != nil {
 		return err
 	}
-	b, err := j.repo.CommitTree(ctx, env, c.Base, nil, "legion-carry: the transformed merge base\n")
+	branchTree, err := treeAt(3)
 	if err != nil {
 		return err
 	}
-	h, err := j.repo.CommitTree(ctx, env, c.HeadTree, []string{b}, "legion-carry: the transformed branch\n")
+	b, err := j.repo.CommitTree(ctx, env, baseTree, nil, "legion-carry: the conflicts' base versions\n")
 	if err != nil {
 		return err
 	}
-	u, err := j.repo.CommitTree(ctx, env, upstreamTree, []string{b}, "legion-carry: the target\n")
+	h, err := j.repo.CommitTree(ctx, env, branchTree, []string{b}, "legion-carry: the conflicts' branch versions\n")
 	if err != nil {
 		return err
 	}
-	merge, err := j.repo.CommitTree(ctx, env, mergeTree, []string{c.Head, c.Upstream}, j.message(c.Upstream))
+	u, err := j.repo.CommitTree(ctx, env, upstreamTree, []string{b}, "legion-carry: the conflicts' target versions\n")
+	if err != nil {
+		return err
+	}
+	merge, err := j.repo.CommitTree(ctx, env, branchTree, []string{c.Head, c.Upstream}, j.message(c.Upstream))
 	if err != nil {
 		return err
 	}
