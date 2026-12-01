@@ -5016,6 +5016,8 @@ A kind the index does not hold is `400 INVALID_QUERY`: a party and a component a
 
 Search snippets are escaped text with only server-inserted `<mark>` elements around matches.
 A snippet is cut from the stored text, not read from `ts_headline`'s answer alone, so a tag that `ts_headline` writes as a space, or leaves out when it is longer than 2,047 bytes, stands in the snippet as the text wrote it: an HTML tag, or everything from an HTML comment's `<!--` to the next `-->`, inside a code span or outside one.
+The cut's balancing takes no character out of such a tag, and a match inside a block of HTML is marked in `snippet_tree` too.
+The exception is a headline the server's own parser cut differently than Dispatch reads it: where the database's ctype reads a character of a tag otherwise (a letter that a newer Unicode added and the server's glibc does not know), or where the headline holds another token longer than 2,047 bytes, the headline is shown alone and its tags stay spaces.
 Native issue creation rejects a near copy of an open issue of the same project with `409 POSSIBLE_DUPLICATE` and up to five candidates;
 `force` bypasses that refusal, and external references skip the check.
 An issue title is at most 1,000 characters (`contracts.IssueTitleMax`, UTF-16 units after trimming), on creation and on a retitle, and a longer one is `400 CAP_EXCEEDED` before the near-copy check runs.
