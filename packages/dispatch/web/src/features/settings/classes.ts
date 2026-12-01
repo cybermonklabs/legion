@@ -1,10 +1,10 @@
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   inputClasses,
   primaryButtonBg,
   primaryButtonHoverBg,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 
 /** The recipes every Settings section's form shares, so the sections stay in step. The table
  *  each section draws is `components/TableShell.tsx`, which owns its box, head and rows. */
