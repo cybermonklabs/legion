@@ -1279,20 +1279,23 @@ func main() {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
-	// INFRA-1211: a webhook that never arrived leaves a head short of a check, and a head short
-	// of a check never settles, so every interval one process reads each open pull request's head
-	// from GitHub and records the completed checks Envoy's record of that head lacks. It is a
-	// timer that stays, as the webhook redelivery sweep and the delivery reconcile beside it are:
-	// GitHub has no feed of the webhook it never delivered, so there is nothing to wake on.
+	// A webhook that never arrived leaves a head's record behind GitHub. Every interval one
+	// process takes up the open pull request heads an event moved since a pass last looked, and
+	// reads from GitHub those whose record does not carry them (cireconcile.Reconciler.Pass): a
+	// head no webhook reached, a fork's head, a head whose record no webhook has marked (every
+	// record written before this release, until a webhook of the head marks it), and a head whose
+	// record holds no check run. No pass lists a repository's open pull requests, so a run missed
+	// whole on a head other webhooks recorded, and a head whose pull_request event was lost, are
+	// not repaired. It is a timer over rows the `pull_request` events write, so a pass with no
+	// unread head reads nothing of GitHub.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
 	}
-	// The interval is the pass's own bound as well as the loop's period: a pass reads from the
-	// cursor the pass before it left and ends on that bound, so the loop's lease is free when
-	// the next pass is due and the one line each pass logs says how far round the cycle it got.
-	// ciInstance is filled in once this process is registered, below, and each pass records its
-	// counts in ci_reconcile_passes under the id it then holds.
+	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
+	// bound with the heads it did not reach still unread for the next, so the loop's lease is
+	// free when the next pass is due. ciInstance is filled in once this process is registered,
+	// below, and each pass records its counts in ci_reconcile_passes under the id it then holds.
 	ciInstance := &registeredInstance{}
 	// The verify loop's one watch of the CI verify requests, which every writer the reconcile binds
 	// lists them from, kept for the process's life. Its end is deferred after the NATS client's
@@ -1300,7 +1303,7 @@ func main() {
 	// its consumer.
 	ciVerifyWatch := newCIVerifyWatch()
 	defer endCIVerifyWatch(ciVerifyWatch)
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.ReviewerAppID, boot.VerdictAppID, ciReconcileInterval, ciInstance, renames, gitHubCalls, ciVerifyWatch)
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.ReviewerAppID, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
@@ -1319,10 +1322,11 @@ func main() {
 		// pass that runs.
 		go duty.RunLeased(ctx, ciReconcileLeases, cireconcile.Lease, ciReconcileInterval, duty.TickAfterInterval, reconciler.Pass)
 		// A listener with ENVOY_CI_VERIFY on publishes a head's settlement only after this loop has
-		// read the head from GitHub after it asked. It lists the requests every VerifyInterval with
-		// no lease, and answers any it finds under a lease of its own (VerifyLeases), so a pass with
-		// nothing to answer takes no lease connection and logs nothing, and a reconcile pass that
-		// runs for minutes holds none back.
+		// read the head from GitHub after it asked, and every listener asks it to read a head it
+		// holds on a run whose end may be lost (cistore's read requests). It lists both kinds of
+		// request every VerifyInterval with no lease, and answers any it finds under a lease of its
+		// own (VerifyLeases), so a pass with nothing to answer takes no lease connection and logs
+		// nothing, and a reconcile pass that runs for minutes holds none back.
 		reconciler.VerifyLeases = ciVerifyLeases
 		go duty.RunWoken(ctx, duty.WokenLoop{
 			MinGap: cireconcile.VerifyInterval,
