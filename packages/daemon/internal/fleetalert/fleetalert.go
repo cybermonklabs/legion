@@ -90,7 +90,7 @@ var (
 		Sentence: sessionListUnreadableSentence(ListSilentFor),
 	}
 	// NewerProcessRefused is a claim's newer process still refused by the worker stream 5 minutes
-	// after its first hello, because an older connection will not close (R3).
+	// after its first hello, because an older connection will not close.
 	NewerProcessRefused = Case{
 		Word:     "newer_process_refused",
 		Sentence: "a claim's current process is still locked out of its worker stream by an older process that will not stop; a person must end that process on its node",
@@ -152,9 +152,8 @@ type Line struct {
 	Claim string
 }
 
-// Lines is where a Writer keeps which lines are open, so that a daemon's boot, which ends no
-// case, writes no line of a case the daemon before it opened (R6 writes a line once until its
-// case ends, and restarts are what the alert must survive).
+// Lines stores the Writer's open lines across daemon restarts. A new daemon does not write
+// another line for a case the previous daemon opened unless the case ends first.
 type Lines interface {
 	// OpenLines is every line the store holds open.
 	OpenLines(ctx context.Context) ([]Line, error)
@@ -222,8 +221,8 @@ func (w *Writer) Open(c Case, claim string, attrs ...any) bool {
 	return true
 }
 
-// Close ends c for claim, so the next Open of it writes again. Closing a case that is not open
-// changes nothing, but for a close whose delete the store refused, which is made again.
+// Close ends c for claim, so the next Open of it writes again. For an already closed case, Close
+// queues a delete only if the store refused the last delete and no retry is pending.
 func (w *Writer) Close(c Case, claim string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -235,6 +234,7 @@ func (w *Writer) Close(c Case, claim string) {
 	}
 	delete(w.open, key)
 	delete(w.unkept, key)
+	delete(w.undeleted, key)
 	w.record(lineRecord{line: key})
 }
 

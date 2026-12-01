@@ -1,10 +1,8 @@
 package daemon
 
 import (
-	"encoding/json"
 	"log/slog"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
@@ -37,11 +35,11 @@ func TestLoadFleetAlertsReadsTheOpenLinesOfItsOwnProject(t *testing.T) {
 	if alerts.Open(fleetalert.ControllerUnreachable, "claim-1") {
 		t.Error("opening ACME's stored case wrote a second line")
 	}
-	boot, count := fleetAlertLog(t, logged.String())
-	if count != 0 {
+	logs := logged.String()
+	if count := len(loggedMessages(t, logs, fleetalert.Prefix)); count != 0 {
 		t.Errorf("alert lines after opening ACME's stored case = %d, want 0", count)
 	}
-	wantFleetAlertBootLog(t, boot, "ACME")
+	wantFleetAlertBootLog(t, logs, "ACME")
 	if !alerts.Open(fleetalert.NoLiveSession, "") {
 		t.Fatal("opening a case stored only for OTHER wrote no line for ACME")
 	}
@@ -73,8 +71,7 @@ func TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen(t *testing.T) {
 	if !writers[0].Open(fleetalert.ClaimRelaunchRefused, token) {
 		t.Fatal("opening a new case on the first boot wrote no line")
 	}
-	_, count := fleetAlertLog(t, firstLog.String())
-	if count != 1 {
+	if count := len(loggedMessages(t, firstLog.String(), fleetalert.Prefix)); count != 1 {
 		t.Errorf("alert lines on the first boot = %d, want 1", count)
 	}
 	d.stop()
@@ -91,48 +88,18 @@ func TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen(t *testing.T) {
 	if writers[1].Open(fleetalert.ClaimRelaunchRefused, token) {
 		t.Error("opening the same case and claim after a restart wrote a second line")
 	}
-	boot, count := fleetAlertLog(t, secondLog.String())
-	if count != 0 {
+	logs := secondLog.String()
+	if count := len(loggedMessages(t, logs, fleetalert.Prefix)); count != 0 {
 		t.Errorf("alert lines on the second boot = %d, want 0", count)
 	}
-	wantFleetAlertBootLog(t, boot, cfg.Project)
+	wantFleetAlertBootLog(t, logs, cfg.Project)
 }
 
-// fleetAlertBootEntry is the writer's boot entry, `fleet alert: lines open at boot`.
-type fleetAlertBootEntry struct {
-	Project string `json:"project"`
-	Open    int    `json:"open"`
-}
-
-// fleetAlertLog reads the boot summaries and counts the alert lines in the JSON log.
-func fleetAlertLog(t *testing.T, log string) ([]fleetAlertBootEntry, int) {
+// wantFleetAlertBootLog requires one boot entry for project with one open line.
+func wantFleetAlertBootLog(t *testing.T, logs, project string) {
 	t.Helper()
-	var boot []fleetAlertBootEntry
-	count := 0
-	for line := range strings.Lines(log) {
-		var entry struct {
-			Msg string `json:"msg"`
-			fleetAlertBootEntry
-		}
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("decode log line %q: %v", line, err)
-		}
-		switch {
-		case entry.Msg == "fleet alert: lines open at boot":
-			boot = append(boot, entry.fleetAlertBootEntry)
-		case strings.HasPrefix(entry.Msg, fleetalert.Prefix):
-			count++
-		}
-	}
-	return boot, count
-}
-
-// wantFleetAlertBootLog fails the test unless boot is the one boot entry of project with one open
-// line.
-func wantFleetAlertBootLog(t *testing.T, boot []fleetAlertBootEntry, project string) {
-	t.Helper()
-	want := fleetAlertBootEntry{Project: project, Open: 1}
-	if len(boot) != 1 || boot[0] != want {
-		t.Fatalf("fleet alert boot log entries = %+v, want one entry %+v", boot, want)
+	boot := loggedMessages(t, logs, "fleet alert: lines open at boot")
+	if len(boot) != 1 || boot[0]["project"] != project || boot[0]["open"] != float64(1) {
+		t.Fatalf("fleet alert boot log entries = %+v, want one entry with project %q and open 1", boot, project)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -222,25 +223,21 @@ func TestASentenceThatNamesABoundSaysItFromTheBoundsConstant(t *testing.T) {
 }
 
 // heldLines is a store of open lines that outlives the writers it is loaded into, as the
-// daemon's database outlives a daemon. refuseNext refuses its next delete, and refusePut its next
+// daemon's database outlives a daemon. refuseDelete refuses its next delete, and refusePut its next
 // put. readErr refuses a read and puts counts all put requests, including refusals.
 type heldLines struct {
-	open       map[Line]bool
-	refuseNext error
-	refusePut  error
-	readErr    error
-	puts       int
+	open         map[Line]bool
+	refuseDelete error
+	refusePut    error
+	readErr      error
+	puts         int
 }
 
 func (h *heldLines) OpenLines(context.Context) ([]Line, error) {
 	if h.readErr != nil {
 		return nil, h.readErr
 	}
-	var lines []Line
-	for l := range h.open {
-		lines = append(lines, l)
-	}
-	return lines, nil
+	return slices.Collect(maps.Keys(h.open)), nil
 }
 
 func (h *heldLines) PutLine(_ context.Context, l Line) error {
@@ -254,8 +251,8 @@ func (h *heldLines) PutLine(_ context.Context, l Line) error {
 }
 
 func (h *heldLines) DeleteLine(_ context.Context, l Line) error {
-	if err := h.refuseNext; err != nil {
-		h.refuseNext = nil
+	if err := h.refuseDelete; err != nil {
+		h.refuseDelete = nil
 		return err
 	}
 	delete(h.open, l)
@@ -330,7 +327,7 @@ func TestAClosedLineTheStoreKeptIsDeletedAtTheNextClose(t *testing.T) {
 	w, _ := boot(t, held)
 	w.Open(SessionListUnreadable, "")
 	w.Wait()
-	held.refuseNext = errors.New("the database is restarting")
+	held.refuseDelete = errors.New("the database is restarting")
 	w.Close(SessionListUnreadable, "")
 	w.Wait()
 	if !held.open[Line{Word: SessionListUnreadable.Word}] {
@@ -395,7 +392,7 @@ func TestCloseEndedDeletesAgainALineWhoseDeleteTheStoreRefused(t *testing.T) {
 	w, _ := boot(t, held)
 	w.Open(NewerProcessRefused, "claim-1")
 	w.Wait()
-	held.refuseNext = errors.New("the database is restarting")
+	held.refuseDelete = errors.New("the database is restarting")
 	ended := func(string) bool { return false }
 	w.CloseEnded(NewerProcessRefused, ended)
 	w.Wait()

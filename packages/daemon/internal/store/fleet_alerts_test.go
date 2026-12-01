@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -53,34 +52,22 @@ func TestTheFleetAlertLinesMigrationAddsItsTableToADatabaseMainsMigrationsMade(t
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	const suffix = "_fleet_alert_lines.up.sql"
-	var previous, version int
+	var version int
 	for _, migration := range all {
 		if strings.HasSuffix(migration.Name, suffix) {
 			version = migration.Version
 			break
 		}
-		previous = migration.Version
 	}
 	if version == 0 {
 		t.Fatalf("no embedded migration ends with %q", suffix)
 	}
-	if previous == 0 {
-		t.Fatalf("no embedded migration precedes %d", version)
-	}
 
 	ctx := context.Background()
 	st := emptyStore(t)
-	migrateThrough(t, st, previous)
-	exists, err := ReadOnly(ctx, st.pool, "look for fleet_alert_lines", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var exists bool
-		err := tx.QueryRow(ctx, "select to_regclass('public.fleet_alert_lines') is not null").Scan(&exists)
-		return exists, err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if exists {
-		t.Fatalf("fleet_alert_lines already exists at migration %d", previous)
+	migrateThrough(t, st, version-1)
+	if tableExists(t, st, "public.fleet_alert_lines") {
+		t.Fatalf("fleet_alert_lines already exists before migration %d applies", version)
 	}
 
 	if _, err := st.Migrate(ctx); err != nil {
