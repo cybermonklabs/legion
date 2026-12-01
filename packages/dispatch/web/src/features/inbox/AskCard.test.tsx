@@ -80,6 +80,7 @@ test("the answerer can change an answer and sees both answers immediately", asyn
     await user.click(await view.findByRole("button", { name: "Change answer" }));
     const ship = (await view.findByRole("radio", { name: "Ship" })) as HTMLInputElement;
     expect(ship.checked).toBe(true);
+    expect(ship).toHaveFocus();
     expect((view.getByLabelText("Your answer") as HTMLTextAreaElement).value).toBe("First note");
     await user.click(view.getByRole("radio", { name: "Hold" }));
     await user.clear(view.getByLabelText("Your answer"));

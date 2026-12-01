@@ -17,6 +17,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRewriteAnswer, TextRewrite } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { firstFocusableIn } from "../../components/focus-place";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
@@ -375,6 +376,7 @@ export function AskBody({
     startChanging,
     submit,
     submitHint,
+    takeChangeFocus,
     takeFormRefusalFocus,
     toggleOther,
     submitGuard,
@@ -413,6 +415,13 @@ export function AskBody({
     pending: mutation.isPending,
     takeFormRefusalFocus,
   });
+  // The change form takes the press's focus once, after its controls enter the page.
+  useLayoutEffect(() => {
+    const node = formRef.current;
+    if (changing && node !== null && takeChangeFocus()) {
+      firstFocusableIn(node, () => true)?.focus();
+    }
+  }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   const holdsFocus = !tooltips;
   // Ask back instead takes the focus as it is drawn. Outside `NoTooltips` its callback is a new

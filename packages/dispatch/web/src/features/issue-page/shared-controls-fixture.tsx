@@ -25,6 +25,7 @@ import {
   hasFocusVisibleRing,
   PAGE_COLORS,
 } from "../../theme/classes";
+import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { DefinePopover } from "../inbox/DefinePopover";
@@ -95,37 +96,6 @@ export function holdsItsLine(element: Element): string[] {
     ? [...held, "flex-shrink: 0"]
     : held;
 }
-
-/** `theme/no-raw-colors.test.ts`'s `COLOR_FAMILIES` and `RAW_COLOR_PATTERN`, copied as they
- *  stand there: they are constants of that test file, which exports nothing. The pattern is the
- *  palette guard's own reading of a raw Tailwind colour. */
-const COLOR_FAMILIES = [
-  "slate",
-  "sky",
-  "rose",
-  "amber",
-  "emerald",
-  "red",
-  "orange",
-  "yellow",
-  "lime",
-  "green",
-  "teal",
-  "cyan",
-  "blue",
-  "indigo",
-  "violet",
-  "purple",
-  "fuchsia",
-  "pink",
-  "gray",
-  "zinc",
-  "neutral",
-  "stone",
-] as const;
-export const RAW_COLOR_PATTERN = new RegExp(
-  `\\b(?:text|bg|border|ring|placeholder|divide|outline|caret|accent|decoration|from|via|to)-(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black|transparent)\\b`
-);
 
 /** The variants of a focus indicator, kept inside `NoTooltips`: `focusVisibleRing`,
  *  `groupFocusVisibleRing` (the same ring on a mark inside its control, the rewrite badge's pill),
@@ -225,7 +195,7 @@ export function offPageColours(
         offenders.push(`${where} ${token}: a focus indicator that is not main's`);
         continue;
       }
-      if (RAW_COLOR_PATTERN.test(utility)) {
+      if (isRawColorUtility(utility)) {
         offenders.push(`${where} ${token}: a raw colour`);
         continue;
       }
