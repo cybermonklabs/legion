@@ -25,7 +25,7 @@ import {
 import { KEY_REPORTS } from "./page-structure";
 import { trackPress } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
-import { rowWordsAt, wordsPressAt } from "./spec-filter/pressed-words";
+import { holdDrawnWords, rowWordsAt, wordsPressAt } from "./spec-filter/pressed-words";
 import { rowSelectorOf } from "./tree-focus";
 
 /** The editor the page draws for an edited row, as the row takes it: its ProseMirror view, which
@@ -224,6 +224,8 @@ export function useNodeEditing({
       // Enter on the row already edited before the editor's hold is on leaves the first Enter's
       // look for the caret under way.
       if (editing?.row === row && hold.current !== "on") return;
+      // The row's words stay drawn where they stand until its editor has drawn (R10).
+      holdWords.current(row, place.blockId);
       setEditing({ artifactId: place.artifact.id, at, blockId: place.blockId, row });
     },
     [artifacts, editing, onReport]
@@ -260,6 +262,11 @@ export function useNodeEditing({
   const holdChanged = useRef<(() => void) | undefined>(undefined);
   // What takes the hold off the editor the page handed over last.
   const letGo = useRef<(() => void) | undefined>(undefined);
+  // Keeps the words of a row of the rows' box drawn where they stand while its editor draws
+  // (`holdDrawnWords`).
+  const holdWords = useRef((row: string, blockId: string | undefined) =>
+    holdDrawnWords(container.current?.querySelector(rowSelectorOf(row)), blockId)
+  );
   // The view of the editor the page handed over last, while the page holds it.
   const editorView = useRef<EditorView | undefined>(undefined);
   // The row each edit of the editor's own is reported for, and what hears of it (`onOwnEdit`),

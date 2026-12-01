@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 
 import { type CaretAt, placeAt } from "../caret-place";
-import { pressInWords, rowWordsAt } from "./pressed-words";
+import { holdDrawnWords, pressInWords, rowWordsAt } from "./pressed-words";
 
 // A press on a statement's words is read as the count of the characters its editor holds before
 // it, and the word pressed with its neighbours, from the words the view drew: each inline kind the
@@ -724,6 +724,117 @@ test("a press on the words of a code block or a table is a press on the row's wo
     expect(rowWordsAt(row.querySelector("code"), rows)).toBe(words);
     expect(rowWordsAt(row.querySelector("td"), rows)).toBe(words);
     expect(rowWordsAt(row.querySelector("a"), rows)).toBeNull();
+  } finally {
+    row.remove();
+  }
+});
+
+/** A turn of the mutation observers, which the hold reads the row's commits at. */
+const observed = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/** A row of the outline as `NodeRow.tsx` draws it: its card, and in it its words. */
+function outlineRow(): {
+  readonly card: HTMLElement;
+  readonly row: HTMLElement;
+  readonly words: HTMLElement;
+} {
+  const row = document.createElement("div");
+  row.setAttribute("data-node-row", "");
+  row.innerHTML =
+    '<div data-node-card="" style="color: red"><div data-node-words=""><p id="w">The pressed words.</p></div></div>';
+  document.body.append(row);
+  const card = row.querySelector<HTMLElement>("[data-node-card]");
+  const words = row.querySelector<HTMLElement>("[data-node-words]");
+  if (card === null || words === null) throw new Error("the row draws no card or no words");
+  return { card, row, words };
+}
+
+/** The copy the hold draws in `row`: the element after the row's card, which the card stands
+ *  before. */
+function copyIn(row: HTMLElement): Element | undefined {
+  return row.children[1];
+}
+
+// R10: from the press until the editor has drawn the node's block, the row stays drawn as it
+// stood: a copy of its card, which nothing reaches and which holds no id of the card's, stands
+// where the card stood, and the card is drawn unseen over it, as the row's editor box, while the
+// commit draws the host for the editor in the words' place. The copy goes, and the card's own
+// style comes back, once the editor draws the node's block.
+test("a row is drawn as it stood until its editor draws the node's block", async () => {
+  const { card, row, words } = outlineRow();
+  try {
+    holdDrawnWords(row, "r1");
+    const copy = copyIn(row);
+    expect(copy?.textContent).toBe("The pressed words.");
+    expect(copy instanceof HTMLElement && copy.inert).toBe(true);
+    expect(copy?.getAttribute("aria-hidden")).toBe("true");
+    expect(copy?.querySelector("[id]")).toBeNull();
+    expect(row.querySelector("[data-node-words]"), "the row's own words are not found first").toBe(
+      words
+    );
+    expect(card.style.opacity).toBe("0");
+    expect(card.style.position).toBe("absolute");
+    expect(card.hasAttribute("data-editor-box")).toBe(true);
+    // The commit that opens the editing, and an editor that has drawn another block.
+    const host = document.createElement("div");
+    words.replaceChildren(host);
+    await observed();
+    host.innerHTML = '<div contenteditable="true"><p data-block-id="r0">Above.</p></div>';
+    await observed();
+    expect(copyIn(row), "the copy went before the node's block was drawn").toBe(copy);
+    host
+      .querySelector("[contenteditable]")
+      ?.insertAdjacentHTML("beforeend", '<p data-block-id="r1">The pressed words.</p>');
+    await observed();
+    expect(copyIn(row), "the copy stayed after the node's block was drawn").toBeUndefined();
+    expect(card.style.cssText).toBe("color: red;");
+    expect(card.hasAttribute("data-editor-box")).toBe(false);
+  } finally {
+    row.remove();
+  }
+});
+
+// The copy goes too where the editor never draws the node's block: the editing ends - Escape, a
+// press on another row, a room that refuses - and the row takes down the host it drew for the
+// editor and draws its words again.
+test("a row's copy goes as its editing ends before the editor has drawn", async () => {
+  const { card, row, words } = outlineRow();
+  try {
+    holdDrawnWords(row, "r1");
+    const host = document.createElement("div");
+    words.replaceChildren(host);
+    await observed();
+    expect(copyIn(row)).toBeDefined();
+    words.innerHTML = "<p>The pressed words.</p>";
+    await observed();
+    expect(copyIn(row), "the copy stayed after the editing ended").toBeUndefined();
+    expect(row.textContent).toBe("The pressed words.");
+    expect(card.style.cssText).toBe("color: red;");
+  } finally {
+    row.remove();
+  }
+});
+
+// A row of the Spec view that the commit draws the host in place of: the words are held, and then
+// the host in their place, which goes as the editing ends.
+test("a row whose words the commit takes down holds the host drawn in their place", async () => {
+  const row = document.createElement("div");
+  row.innerHTML = '<div><div data-node-words=""><p>Kept words.</p></div><p>Report.</p></div>';
+  document.body.append(row);
+  try {
+    const column = row.firstElementChild;
+    const words = row.querySelector("[data-node-words]");
+    if (column === null || words === null) throw new Error("the row draws no words");
+    holdDrawnWords(row, "r1");
+    const host = document.createElement("div");
+    words.replaceWith(host);
+    await observed();
+    expect(host.style.opacity).toBe("0");
+    expect(host.hasAttribute("data-editor-box")).toBe(true);
+    expect(column.textContent).toBe("Kept words.Report.");
+    host.remove();
+    await observed();
+    expect(column.textContent).toBe("Report.");
   } finally {
     row.remove();
   }

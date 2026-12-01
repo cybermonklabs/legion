@@ -1,4 +1,5 @@
 import type { CaretAt } from "../caret-place";
+import { drawsBlock, EDITOR_BOX_ATTRIBUTE } from "../node-caret";
 import { FOCUSABLE } from "../RowText";
 import { ROW_WRITTEN } from "../row-references";
 
@@ -57,6 +58,110 @@ export function wordsPressAt(
     return pressInWords(words, event.clientX, event.clientY);
   }
   return undefined;
+}
+
+/** How what else the commit draws beside a row's held words is styled while `holdDrawnWords`
+ *  holds them: out of the row's flow, so it takes no room, and drawn nowhere. */
+const HELD_ASIDE = {
+  insetInline: "0",
+  pointerEvents: "none",
+  position: "absolute",
+  top: "0",
+  visibility: "hidden",
+} as const;
+
+/**
+ * Keeps `row` drawn as it stands while the editor that opens in place of its words draws (R10):
+ * until that editor draws `blockId`'s block (`drawsBlock`), or the row takes down the host it
+ * drew for the editor, which ends the editing. The commit that opens a row's editing draws an
+ * empty host for the editor's stage where the words were - in the words' own box, which the
+ * outline's rows and a statement keep, or in its place (`NodeRow.tsx`, `SpecFilterBody.tsx`) -
+ * and the editor draws in it from nothing once its room has answered. Unheld, the row draws its
+ * words nowhere for 3 to 11 frames after a press, the rows under it rise and fall, and the page's
+ * clamp and its scroll anchoring move the page. A press's focus comes with that commit as well -
+ * the row takes it once the press is over - and an outline row draws its body, its acts and a
+ * wider margin with the focus, which can narrow its words onto a second line.
+ *
+ * So what is held is the row's card where it draws one (`data-node-card`: the outline's rows and
+ * the Plan view's steps), which all of that is drawn in, and else its words (the Spec view's
+ * rows). A copy of it as it stands now goes in after it, which no key, press or assistive reader
+ * reaches (`inert`), and the held element takes no room and is drawn unseen over the copy, which
+ * takes its place, clipped to it, as the row's editor box (`EDITOR_BOX_ATTRIBUTE`), first of the
+ * two where the page looks in the row: a press on the words the reader sees, or a Tab, lands in
+ * the row's editor as it lands in an editor box that has drawn nothing yet, and keeps the editing
+ * on (`useNodeEditing.ts`'s press rule). Where the commit takes the held words down and draws the
+ * host in their place, the host is held so in turn; whatever else it draws beside held words - a
+ * statement's chips, moved below them - takes no room and draws nothing. The hold lets go at the
+ * mutation observer's turn that sees the node's block drawn, which comes before the editing's own
+ * (`useNodeEditing.ts`'s `watch`, made after this observer, so told after it): the editing puts
+ * the caret in and holds the editor's box at the press (`holdEditorAtBlock`) before the browser
+ * draws that frame. Words that hold an editor already are no words to hold, and a row that draws
+ * none keeps nothing.
+ */
+export function holdDrawnWords(row: Element | null | undefined, blockId: string | undefined): void {
+  const words = row?.querySelector<HTMLElement>("[data-node-words]");
+  const card = row?.querySelector<HTMLElement>("[data-node-card]") ?? words;
+  const around = card?.parentElement;
+  if (row == null || words == null || card == null || around == null) return;
+  if (words.querySelector("[contenteditable]") !== null) return;
+  // What is held: the card, or the words, or the host the commit draws in their place.
+  let held = card;
+  // What the words draw now, which the commit takes down, and what stands beside them.
+  const drawn = words.firstChild;
+  const beside = new Set(around.children);
+  const copy = held.cloneNode(true) as HTMLElement;
+  // An element's id is the row's own. The copy keeps the marks the page's styles draw the row's
+  // card and words by, so it is drawn as they are, and stands after them, so the page finds them
+  // first.
+  for (const named of [copy, ...copy.querySelectorAll("[id]")]) named.removeAttribute("id");
+  copy.inert = true;
+  copy.setAttribute("aria-hidden", "true");
+  held.after(copy);
+  // Each element held, with the style it had before.
+  const styles: (readonly [HTMLElement, string])[] = [];
+  const hold = (element: HTMLElement, style: Partial<CSSStyleDeclaration>) => {
+    styles.push([element, element.style.cssText]);
+    Object.assign(element.style, style);
+  };
+  // Out of the flow first, so the copy stands where the element stood, and then over the copy.
+  const over = (element: HTMLElement) => {
+    hold(element, { opacity: "0", overflow: "hidden", position: "absolute" });
+    Object.assign(element.style, {
+      height: `${copy.offsetHeight}px`,
+      left: `${copy.offsetLeft}px`,
+      top: `${copy.offsetTop}px`,
+      width: `${copy.offsetWidth}px`,
+    });
+    element.setAttribute(EDITOR_BOX_ATTRIBUTE, "");
+  };
+  over(held);
+  // The host the editor draws in, once the commit has drawn it.
+  let host: Element | null | undefined;
+  const watch = new MutationObserver(() => {
+    if (host === undefined) {
+      if (words.isConnected && drawn !== null && words.contains(drawn)) return;
+      const added = [...around.children].filter(
+        (child): child is HTMLElement =>
+          child instanceof HTMLElement && child !== copy && !beside.has(child)
+      );
+      if (!held.isConnected) {
+        const next = added.shift();
+        if (next === undefined) return;
+        held = next;
+        over(held);
+      }
+      host = words.isConnected ? words.firstElementChild : held;
+      for (const element of added) hold(element, HELD_ASIDE);
+    }
+    if (host instanceof HTMLElement && host.isConnected && !drawsBlock(host, blockId)) return;
+    watch.disconnect();
+    copy.remove();
+    for (const [element, style] of styles) {
+      element.style.cssText = style;
+      element.removeAttribute(EDITOR_BOX_ATTRIBUTE);
+    }
+  });
+  watch.observe(row, { childList: true, subtree: true });
 }
 
 /**
