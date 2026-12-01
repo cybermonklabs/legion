@@ -222,14 +222,13 @@ export interface PaneSelection {
 
 /**
  * The Inbox reading column's selection: which row the column shows, how the keys and the
- * address move it, and what keeps it on a question whose row has gone. And, in every mode, the
- * hand-off after a press of the selection bar that takes rows away (INFRA-2160's R8): the row
- * after the rows the press is on is selected beside the column, and its row takes the keyboard
- * focus beside it and in the short-row list below its width alike, through the bar's own landing;
- * a reading view below that width reads the row and its scroller takes the focus, and the view
- * gives way to the list where no row is left. The bar's presses run their hand-off through it in its order
- * (`dismissFromBar`, `snoozeFromBar`, `settleBarSnooze`): read off the list as the reader
- * pressed, and landed once the press has taken its rows away.
+ * address move it, and what keeps it on a question whose row has gone.
+ * And, in every mode, the hand-off after a press of the selection bar that takes rows away: the
+ * row after the rows the press is on is selected, and takes the keyboard focus through the bar's
+ * own landing; a reading view below the column's width reads that row and its scroller takes the
+ * focus, and the view gives way to the list where no row is left. The bar's presses run their
+ * hand-off through it in order (`dismissFromBar`, `snoozeFromBar`, `settleBarSnooze`): read off
+ * the list as the reader pressed, and landed once the press has taken its rows away.
  *
  * The address holds the selection (`?item=`), so a reload or a link keeps the reader's place.
  * From the column's width a row is always selected; below it a row is selected only while its
@@ -416,13 +415,8 @@ export function usePaneSelection({
   /** The asks of the bar's Snooze whose hand-off is begun (`snoozeFromBar`), from its pick until
    *  its write settles (`settleBarSnooze`), else null. */
   const barSnooze = useRef<readonly string[] | null>(null);
-  /** The row a hand-off has just selected (`landHandOff`, and the settling effect's hand-on to a
-   *  press still in the air), which the selection's keeping on screen (below) leaves to the bar's
-   *  landing: it is selected as the reader acts, while the rows acted on may still stand above it,
-   *  and a scroll to it there would carry the view past their place by their height once they have
-   *  gone - beside the column the bar's Dismiss carried the list's box 162 px, the height of the
-   *  two rows it took away, past the cut of the row marked last (#4304's builds Job
-   *  `infra-2160-r22-l-qs6mx`). */
+  /** Leave scrolling to the bar's landing. The target can be selected while the acted-on
+   *  rows still stand above it. Scrolling then would overshoot once those rows leave. */
   const selectedByHandOff = useRef<string | undefined>(undefined);
   /** Whether the list still draws any row of `acted`. */
   const drawsAny = (acted: ReadonlySet<string>): boolean =>

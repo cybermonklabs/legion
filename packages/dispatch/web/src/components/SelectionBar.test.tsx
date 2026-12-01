@@ -1450,13 +1450,8 @@ function focusedName(): string | null {
   return document.activeElement?.getAttribute("aria-label") ?? null;
 }
 
-// INFRA-2160, round 22 (the architect's condition (1) of 2026-11-26 14:20Z), ported by INFRA-4948's
-// R4: where the page names the row its press hands the reader on to (`land`'s `to`, R8's row in
-// the Inbox) and the list has not drawn it yet, the focus waits on the list's own stop, with no
-// scroll: not on the body, not on the mark of the row marked last, which is still drawn here, and
-// with no scroll to the place. The list draws that row a frame later, and the landing gives it the
-// focus then, shown whole at its nearest edge, which here, 400 to 500 px down a 768 px window,
-// scrolls nothing.
+// Keep the last marked row mounted to verify that it does not take focus while the
+// explicit target is absent. The target is already in view when it appears.
 test("a landing on a row the list draws a frame later holds the focus on the list's own stop with no scroll, and gives that row the focus once it is drawn", async () => {
   const laidOut = layRowsOut("[data-row]", 9);
   const view = render(

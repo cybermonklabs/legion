@@ -4415,12 +4415,8 @@ test("after a refused bulk Dismiss, Clear selection lands on a row that came bac
   }
 });
 
-// INFRA-2160, round 22 (the architect's condition (2) of 2026-11-26 14:20Z), ported by INFRA-4948's
-// R4: one bar press, one landing. The bar's Dismiss of the list's last two threads hands the reader
-// on to the list's empty message (R8), which the list draws only once the threads have gone. The
-// bar's landing holds the focus on the list's own stop while they stand, and gives it to the
-// message once the list draws it (`useLastMarkedPlace`), and the list's own hand-off gives that
-// target up to it (`paneSelection.takeHandOff`).
+// The empty message does not exist until the last rows leave. Only the bar may deliver
+// focus to it, so the list yields its pending target to the bar.
 test("the bar's Dismiss of the list's last threads lands the focus once, on the empty message, and never by the bar's landing and the list's own both", async () => {
   const user = userEvent.setup();
   const reads = listThreads(2);
@@ -9326,9 +9322,7 @@ test("a pending bulk Snooze does not advance the reading view when another devic
 // pick's press through its write. The write lands past the pick's own frame and task, as a server
 // slower than a frame keeps it, and the bar goes with the rows it snoozed: that going is the pick's
 // doing, so the focus goes to the row that moves up into the place of the row marked last, as it
-// does in the narrow list, and never to the body. INFRA-2160's R8, merged over this case: that row
-// is the item after the last of the snoozed rows, which is selected and takes the keyboard focus
-// on the row itself, not on its mark.
+// does in the narrow list. The next row itself takes focus, not its checkbox.
 test("a bulk Snooze that lands after its pick's frame, at the reading column's width, hands the focus to the row now at the place of the row marked last, never the body", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -9421,15 +9415,9 @@ function layRowsInBox(
   return { restore: () => rect.mockRestore(), top: () => top };
 }
 
-// Beside the column, the bar's Dismiss over two threads the reader marked, the upper one last,
-// with its row cut by 30 px at the bottom edge of the list's own box, where the bar stands over the
-// list from `sm` up. The press selects the row after the marked ones in the commit the bar goes in
-// (R8), while the marked rows still stand above it, and the selection's keeping of its row in sight
-// scrolled the box to that row there in #4304: by the height of the two rows past the cut once they
-// had gone, 162 px at 1440x900 (`e2e/table-controls.e2e.ts`, builds Job `infra-2160-r22-l-qs6mx`).
-// The bar's hand-off lands that row instead, once the rows have gone and the foot's pass has given
-// the list back the room the bar took: the row takes the focus where the row marked last stood,
-// and is shown whole by the cut alone (`landNearest`).
+// The test marks the upper row last and clips it at the bottom of the list. Selecting the
+// next row before both marked rows leave must not scroll by their height. Wait for the
+// footer to release its space, then scroll only enough to show the target.
 test("beside the column the bar's Dismiss with the row marked last cut at the list box's foot gives the row after the marked ones the focus and scrolls the box by that cut alone", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();

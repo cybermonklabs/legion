@@ -197,7 +197,7 @@ export interface MarkedList {
 /**
  * The hand-off of the selection bar's focus to a row of the list it stands over. It answers
  * `MarkedPlace`, whose `land` a page's `returnFocus` calls first. The host's own commits move the
- * hand-off between these states (`bar-return-design.md` of dispatch://INFRA-3135):
+ * hand-off between these states:
  *
  * **Idle.** No press of the reader's is out, and the hand-off holds nothing.
  *
@@ -241,10 +241,9 @@ export interface MarkedList {
  * `tabindex="-1"` where it has none. The mark takes the focus with no scroll of the engine's own,
  * which centres a control it scrolls to, and is shown whole at its nearest edge below that head
  * and inside a box's own scroll padding, the least scroll (`landNearest`). Where the page names
- * the target its press hands the reader on to (`land`'s `to`: the Inbox's R8 of
- * dispatch://INFRA-2160, the row of the item after the marked ones, or the list's empty message),
- * that target is the place instead, and the place of the row marked last is not read: it takes the
- * focus and is shown whole at its nearest edge the same way. While the bar stays
+ * a target with `land`'s `to`, use it instead of the last marked row. For example, the Inbox
+ * provides the row after the removed items or the list's empty message. The target takes
+ * focus and uses the same nearest-edge scroll. While the bar stays
  * drawn over the rows at the top, below `sm` or in the phone Inbox, its band covers the rows as
  * the head does, so the mark is shown whole below the bar's bottom edge too;
  * while it stays drawn at the foot from `sm` up, the mark is shown whole above its top edge, in

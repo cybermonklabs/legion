@@ -27,13 +27,11 @@ import { type BrowserContext, expect, type Locator, type Page, type Request, tes
 import { asUser } from "./users";
 
 /**
- * A shift-click on a row's checkbox selects a range: the clicked row, the anchor and every row
- * the list draws between them (R4). The anchor is the row marked or unmarked last without the
- * shift key. `Shift+X`, `Shift+J` and `Shift+K` make the same range from the keyboard. One press
- * of the bar acts on the whole range, and a screen reader hears its count. After a press of the
- * bar that takes rows away, the item after them is selected and its own row takes the focus,
- * shown whole by the least scroll, as R8 of INFRA-2160 says; after any other press, the bar's
- * focus return still reads the row the person marked last.
+ * The range starts at the last row toggled without Shift, even if that toggle unmarked it.
+ * A bulk action that removes rows focuses the next item and scrolls only enough to show it.
+ * Otherwise, the bar returns focus to the last row the reader marked.
+ *
+ * Shift-click and the keyboard must use the same order: the rows as drawn, not the seed order.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -893,9 +891,8 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
 
   const alice = await asUser(browser, "alice");
   try {
-    // The drawer draws each row as a card, whose title is plain text: on a short row - the Inbox
-    // page's, at every width since INFRA-5200 - the title is a link, which a drag carries rather
-    // than selects. The drawer opens over another page, which draws no Inbox list of its own.
+    // Drag a drawer card's title to select text. The Inbox page uses links for row titles,
+    // so dragging there would drag the link instead.
     const page = await inboxPage(alice, "/agents", READING_PANE_WIDTH - 256);
     await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
@@ -1412,9 +1409,8 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
 
   const alice = await asUser(browser, "alice");
   try {
-    // The iPhone 13's window, where the window scrolls the Inbox's list, the Inbox lists short
-    // rows with no selected mark (main's #5223), and the page keeps its foot padding, which
-    // `scrollIntoView` keeps clear of what it shows.
+    // At this width the window scrolls the short-row list. Its bottom padding lets the test
+    // distinguish a scroll to the visible edge from one that also clears the padding.
     const phone = { height: 664, width: 390 };
     const page = await alice.newPage();
     await page.setViewportSize(phone);
@@ -1644,8 +1640,7 @@ test("at 390 px a range action that takes the row the reading view shows hands t
   // Inbox and in no one else's, and his Inbox holds nothing else: a press on it leaves no row.
   const lease = await createIssue({ project: "CORE", title: "Lease handover" });
   await seedBulkReplyThreads({ count: 1, issueKey: lease.key, login: "bob", prefix: "Lease" });
-  // The iPhone 13's window, where a row the person opens is read in a view in place of the list,
-  // which the page keeps mounted under `hidden` (main's #5223).
+  // The phone reading view hides the list without unmounting it.
   const phone = { height: 664, width: 390 };
 
   const alice = await asUser(browser, "alice");
