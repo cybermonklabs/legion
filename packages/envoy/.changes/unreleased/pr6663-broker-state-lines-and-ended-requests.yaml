@@ -15,14 +15,13 @@ body: |-
   `502 MINT_FAILED`, and writes neither `broker: read grant values failed` nor
   `broker: mint failed`. A read of the pending list answers `503 REQUEST_ENDED` and writes no
   `broker: list pending requests failed`, an OAuth request writes no
-  `broker: OAuth request failed`, and a reread, which already wrote no line, is counted
-  `cancelled` in place of `failed`. A mint failure of that kind is classed `cancelled`
-  (`secrets.ErrMintCancelled`). A request that reached the broker's 45-second bound first
-  waited on a store or an upstream too slow to answer: it keeps its failure line and is
-  counted `failed`, a reread that reached the bound now writes `broker: reread secret failed`
-  with a `500`, and a mint call the bound ended is counted `upstream` in
-  `broker_mint_attempts_total`, where it was counted `cancelled`, and its line names class
-  `upstream`.
+  `broker: OAuth request failed` or `broker: OAuth revocation failed`, and a reread, which
+  already wrote no line, is counted `cancelled` in place of `failed`. A request that reached
+  the broker's 45-second bound first waited on a store or an upstream too slow to answer: it
+  keeps its failure line and is counted `failed`, a reread that reached the bound now writes
+  `broker: reread secret failed` with a `500`, and a mint call the bound ended is counted
+  `upstream` in `broker_mint_attempts_total`, where it was counted `cancelled`, and its line
+  names class `upstream`.
 time: 2026-12-01T11:46:53.000000000Z
 custom:
     Issue: pr6663

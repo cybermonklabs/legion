@@ -175,8 +175,7 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 // answers: the upstream did what was asked, and a call that makes something, as a token request
 // does, gives back what that answer made, which the next attempt's answer would otherwise leave
 // behind (GitHubApp.giveBackHook). The error of a failed call is its last attempt's, and carries
-// the number of attempts made (MintAttempts), and it is ErrMintCancelled too where that attempt
-// was one whose caller went away, the attempt classify counts cancelled.
+// the number of attempts made (MintAttempts).
 func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
 	if client == nil {
 		client = ownClient
@@ -196,7 +195,7 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 		var transport *mintTransportError
 		served := errors.As(err, &transport) && transport.sent
 		if !retry || !resendable || served && !resendLost || !mint.again(ctx, attempt, err) {
-			return body, &attemptsError{err: err, attempts: attempt, cancelled: outcome == attemptCancelled}
+			return body, &attemptsError{err: err, attempts: attempt}
 		}
 	}
 }

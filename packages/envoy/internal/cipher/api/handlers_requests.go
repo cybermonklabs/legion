@@ -601,8 +601,9 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 		return
 	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
 		// The caller went away first, so whatever its leaving cut short failed on it, not on the
-		// broker: no mint failure line (requests.MintFailedMessage is not written either) and no
-		// "read grant values failed".
+		// broker: no "read grant values failed", and no mint failure line unless the minter
+		// refused the stored value, which the release logs and refuses whoever waits
+		// (requests.MintFailedMessage).
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
 		return

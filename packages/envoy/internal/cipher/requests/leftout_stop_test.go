@@ -55,11 +55,10 @@ func newLines(t *testing.T, capture *logtest.Recorder, message, level string, se
 // github-app profile's permissions as left out on an account (leftOutLine), a later release that
 // mints for that account and no longer leaves the entry out writes one INFO line naming the
 // profile, the account and the entry (noLongerLeftOutLine), and no left-out line; the entries it
-// still leaves out stay logged. A release that minted nothing for the account, its installations
-// object holding another account's token alone, changes nothing of it. One whose object holds the
-// account's token under the login as GitHub answers it, in capitals, has minted for it. An entry
-// so ended is logged as left out again by the next release that leaves it out. Every release's
-// answer names what its own cut left out.
+// still leaves out stay logged. A release that minted nothing for the account, its
+// secrets.Minted.Accounts naming another account alone, changes nothing of it. An entry so ended
+// is logged as left out again by the next release that leaves it out. Every release's answer
+// names what its own cut left out.
 //
 // The named revert: drop the line of an entry no longer left out, and the second release logs
 // none.
@@ -71,13 +70,14 @@ func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
 	fixtureStore(machine).Put(requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine), askingProfile, fixtureService)
 	var value string
+	var accounts []string
 	var leftOut map[string][]string
 	machine.Minters = map[string]Minter{
 		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub == nil {
 				return secrets.Minted{}, fmt.Errorf("%w: no scope", secrets.ErrMintRefused)
 			}
-			return secrets.Minted{Value: value, LeftOut: leftOut}, nil
+			return secrets.Minted{Value: value, Accounts: accounts, LeftOut: leftOut}, nil
 		},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
@@ -88,18 +88,20 @@ func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
 	for _, step := range []struct {
 		release string
 		value   string
-		leftOut map[string][]string
+		// accounts are the accounts the release minted for, as the minter names them.
+		accounts []string
+		leftOut  map[string][]string
 		// started and stopped are the entries of ada the release logs as left out and as no
 		// longer left out.
 		started, stopped []string
 	}{
-		{"the first release", "token", map[string][]string{"ada": {"contents:write", "members"}}, []string{"contents:write", "members"}, nil},
-		{"a release over an installation that holds contents at write now", "token", map[string][]string{"ada": {"members"}}, nil, []string{"contents:write"}},
-		{"a release that minted for acme alone", installationsOf("acme"), nil, nil, nil},
-		{"a release over an installation on Ada that holds members now", installationsOf("Ada"), nil, nil, []string{"members"}},
-		{"a release that leaves members out again", "token", map[string][]string{"ada": {"members"}}, []string{"members"}, nil},
+		{"the first release", "token", []string{"ada"}, map[string][]string{"ada": {"contents:write", "members"}}, []string{"contents:write", "members"}, nil},
+		{"a release over an installation that holds contents at write now", "token", []string{"ada"}, map[string][]string{"ada": {"members"}}, nil, []string{"contents:write"}},
+		{"a release that minted for acme alone", installationsOf("acme"), []string{"acme"}, nil, nil, nil},
+		{"a release over an installation on Ada that holds members now", installationsOf("Ada"), []string{"ada"}, nil, nil, []string{"members"}},
+		{"a release that leaves members out again", "token", []string{"ada"}, map[string][]string{"ada": {"members"}}, []string{"members"}, nil},
 	} {
-		value, leftOut = step.value, step.leftOut
+		value, accounts, leftOut = step.value, step.accounts, step.leftOut
 		got, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
 		if err != nil || got.Values["APP_KEY"] != step.value {
 			t.Fatalf("%s: Values = %v, %v; want APP_KEY's value", step.release, got.Values, err)
@@ -139,13 +141,13 @@ func TestAReleaseThatAsksForLessThanItsProfileSaysNothingOfWhatItDidNotAsk(t *te
 	machine := &Machine{Policy: policytest.ProfiledCurrent(t, local, askingProfile, fixtureService)}
 	full := &secrets.GitHubScope{Accounts: []string{"ada"}, Permissions: map[string]string{"contents": "write", "members": "read", "metadata": "read"}, Value: githubname.ValueInstallations}
 	readOnly := &secrets.GitHubScope{Accounts: []string{"ada"}, Permissions: map[string]string{"contents": "read", "metadata": "read"}, Value: githubname.ValueInstallations}
-	both := secrets.Minted{Value: installationsOf("ada"), LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}
+	both := secrets.Minted{Value: installationsOf("ada"), Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}
 
 	machine.noteLeftOut("APP_KEY", full, both)
 	if started := newLines(t, capture, leftOutLine, "WARN", 0); !slices.Equal(started, []string{"contents:write", "members"}) {
 		t.Fatalf("the profile's own release logged %v as left out, want contents:write and members", started)
 	}
-	machine.noteLeftOut("APP_KEY", readOnly, secrets.Minted{Value: installationsOf("ada")})
+	machine.noteLeftOut("APP_KEY", readOnly, secrets.Minted{Value: installationsOf("ada"), Accounts: []string{"ada"}})
 	machine.noteLeftOut("APP_KEY", full, both)
 	if started, stopped := newLines(t, capture, leftOutLine, "WARN", 2), newLines(t, capture, noLongerLeftOutLine, "INFO", 0); len(started) != 0 || len(stopped) != 0 {
 		t.Fatalf("a read-only release and the profile's own release after it logged %v as left out and %v as no longer left out, want neither", started, stopped)
@@ -153,7 +155,7 @@ func TestAReleaseThatAsksForLessThanItsProfileSaysNothingOfWhatItDidNotAsk(t *te
 
 	machine.Policy = policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(`{"name": "APP_KEY", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "write", "metadata": "read"}}}`), fixtureService)
 	edited := &secrets.GitHubScope{Accounts: []string{"ada"}, Permissions: map[string]string{"contents": "write", "metadata": "read"}, Value: githubname.ValueInstallations}
-	machine.noteLeftOut("APP_KEY", edited, secrets.Minted{Value: installationsOf("ada"), LeftOut: map[string][]string{"ada": {"contents:write"}}})
+	machine.noteLeftOut("APP_KEY", edited, secrets.Minted{Value: installationsOf("ada"), Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write"}}})
 	if started, stopped := newLines(t, capture, leftOutLine, "WARN", 2), newLines(t, capture, noLongerLeftOutLine, "INFO", 0); len(started) != 0 || !slices.Equal(stopped, []string{"members"}) {
 		t.Fatalf("the release after the profile stopped asking for members logged %v as left out and %v as no longer left out, want members as no longer left out alone", started, stopped)
 	}

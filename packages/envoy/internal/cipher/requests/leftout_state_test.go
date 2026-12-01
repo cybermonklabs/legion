@@ -13,13 +13,12 @@ import (
 )
 
 // TestASecondReleaseOverTheSameInstallationLogsNoLeftOutLineAgain holds the left-out line to a
-// change of state, not a beat (INFRA-1476, R2): a github-app profile whose installation does not
+// change of state, not a beat: a github-app profile whose installation does not
 // hold two of its permissions is released twice, the installation unchanged between the two, and
 // the process writes one ProfilePermissionLeftOutMessage line for each (profile, account,
 // permission), at the first release, and none at the second. Each release's answer still names
 // every entry it left out (Release.GitHubLeftOut), since that answer is the caller's own and no
-// log line. In production the line was written for every release: 1,340 lines in the two quiet
-// hours 2026-12-01T06:53Z-08:53Z, every one for the same profile, account and four permissions.
+// log line.
 func TestASecondReleaseOverTheSameInstallationLogsNoLeftOutLineAgain(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog).
 	logged := policytest.CaptureLog(t)

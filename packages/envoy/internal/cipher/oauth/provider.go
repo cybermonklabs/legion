@@ -624,10 +624,18 @@ func (p *Provider) Revoke(w http.ResponseWriter, r *http.Request) {
 
 // writeRevocationError answers err as RFC 7009's refusal, logging a server error's cause as
 // writeError does: the library's own answer carries no body for a 500, so the log is the only
-// record of what the broker failed at.
+// record of what the broker failed at. A server error of a revocation whose caller went away
+// (context.Canceled) is that leaving and no failure of the broker or its store, as for
+// writeError: it is answered as the library answers it, writes no line and is counted cancelled
+// (answer.Recorder.NoteCallerEnded). One that passed the request bound (context.DeadlineExceeded)
+// waited on a store too slow to answer, which is a failure, and writes its line.
 func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWriter, err error) {
 	if oauth2.ErrorToRFC6749Error(err).CodeField >= http.StatusInternalServerError {
-		slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		if errors.Is(ctx.Err(), context.Canceled) {
+			answer.FromContext(ctx).NoteCallerEnded()
+		} else {
+			slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		}
 	}
 	p.oauth.WriteRevocationResponse(ctx, w, err)
 }

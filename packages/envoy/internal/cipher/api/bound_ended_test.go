@@ -76,7 +76,7 @@ func (ts *testServer) outcomesCounted(t *testing.T, callerClass string) map[stri
 	return got
 }
 
-// TestARequestThatPassesTheBrokersBoundIsAFailure (INFRA-1476, comment dc9c3249): a request whose
+// TestARequestThatPassesTheBrokersBoundIsAFailure: a request whose
 // own bound passed while the store or the upstream had not answered ended with
 // context.DeadlineExceeded, which is a store or an upstream too slow to answer, not a caller that
 // went away. It keeps its failure line at ERROR and is counted failed, never cancelled: a store

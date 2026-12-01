@@ -6,11 +6,9 @@ package requests
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -22,7 +20,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -38,10 +35,11 @@ import (
 // MINT_FAILED; this line is the operator's. A mint whose release's caller went away before it
 // failed (context.Canceled) writes no line: that is the caller's leaving and no failure of the
 // upstream or of the broker, the call it cut short is counted cancelled in
-// broker_mint_attempts_total (secrets.ErrMintCancelled, which MintErrorClass names "cancelled"),
-// and the route answers 503 REQUEST_ENDED. A mint whose release passed its request bound
-// (context.DeadlineExceeded) waited on an upstream too slow to answer: it writes this line, of
-// class upstream.
+// broker_mint_attempts_total, and the route answers 503 REQUEST_ENDED. A minter's refusal of the
+// stored value (secrets.ErrMintStoredValue, class stored-value) writes this line whoever waits,
+// since the minter makes it before any call and it holds for every release of that value. A mint
+// whose release passed its request bound (context.DeadlineExceeded) waited on an upstream too
+// slow to answer: it writes this line, of class upstream.
 const MintFailedMessage = "broker: mint failed"
 
 // TrailingLineEndingRemovedMessage is logged, at INFO, in release, each time the line-ending rule
@@ -813,7 +811,10 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 // policy listed when this release read the value and under the type it was decoded
 // under, so the grants of it pause until a new value is stored; a retag since leaves the secret
 // to the decode of its new type. The failure line and this release's answer are every
-// other mint failure's. A deleted secret stops releasing once the policy drops it:
+// other mint failure's. That refusal is made before any call and holds for every release of the
+// value, so it keeps its line and refuses the value whoever waits: a release whose caller went
+// away meanwhile refuses it all the same, under the release's bound and not its caller's
+// cancellation (withoutCaller). A deleted secret stops releasing once the policy drops it:
 // `agent-secrets secret delete` rereads the name at once.
 func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret) (secrets.Minted, mintedFrom, error) {
 	secretType, source, minted, err := m.readSource(g, served)
@@ -855,17 +856,19 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		return secrets.Minted{}, mintedFrom{}, err
 	}
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
+		if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, secrets.ErrMintStoredValue) {
 			// The release's caller went away first, so this failure is its leaving, not the
-			// upstream's: it writes no line and refuses no stored value, since the minter never
-			// got its answer.
+			// upstream's: it writes no line. A refusal of the stored value is not one: the minter
+			// made it before any call, and the value is as bad whoever waits.
 			return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
 		}
 		// The minter's error names its class and why, never the stored value or a token, so the
 		// line is safe to log; the session sees the same words as MINT_FAILED.
 		slog.Error(MintFailedMessage, "name", g.name, "type", secretType, "class", secrets.MintErrorClass(err), "attempts", secrets.MintAttempts(err), "error", err)
 		if errors.Is(err, secrets.ErrMintStoredValue) {
-			m.Policy.RefuseValue(ctx, g.name, version, secretType, err)
+			refusal, stop := withoutCaller(ctx)
+			m.Policy.RefuseValue(refusal, g.name, version, secretType, err)
+			stop()
 		}
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w", ErrMintFailed, err)
 	}
@@ -875,20 +878,29 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	return token, mintedFromOf(secretType, spend, scope), nil
 }
 
+// withoutCaller is ctx's values and deadline without the cancellation its caller's leaving
+// brings, for what the broker does for itself whoever waits, still held to the request's bound:
+// policy.Current.RefuseValue marks nothing on a context that has ended.
+func withoutCaller(ctx context.Context) (context.Context, context.CancelFunc) {
+	detached := context.WithoutCancel(ctx)
+	if end, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(detached, end)
+	}
+	return detached, func() {}
+}
+
 // noteLeftOut logs what one release of the GitHub profile name, which minted token for scope,
 // changed of the entries this machine has logged as left out (Machine.permissionsLeftOut), and
 // records the change; a release that changes nothing writes nothing. For each account the
-// release minted for, an entry token.LeftOut names that is not logged is logged as
+// release minted for (token.Accounts, and any account token.LeftOut names, since LeftOut names
+// accounts minted for alone), an entry token.LeftOut names that is not logged is logged as
 // ProfilePermissionLeftOutMessage, and a logged entry it no longer names as
 // ProfilePermissionNoLongerLeftOutMessage, unless the release did not ask for what the entry
 // names (asksFor) while the profile, as the live policy serves it, still does: a read-only
 // github_app field asks for less than the profile (narrowedServed), and its release is no news of
 // what it did not ask for, so it and the profile's own releases do not log one entry by turns. An
-// account the release minted nothing for keeps what it has. LeftOut names only accounts the
-// release minted for, and not every one, since an account whose cut left nothing out is not in
-// it, so the accounts a release minted for are those LeftOut names and those its value holds a
-// token of (heldAccounts). The lines are written under the lock, in the order the changes are
-// recorded.
+// account the release minted nothing for keeps what it has. The lines are written under the
+// lock, in the order the changes are recorded.
 func (m *Machine) noteLeftOut(name string, scope *secrets.GitHubScope, token secrets.Minted) {
 	m.permissionsLeftOutMu.Lock()
 	defer m.permissionsLeftOutMu.Unlock()
@@ -896,20 +908,19 @@ func (m *Machine) noteLeftOut(name string, scope *secrets.GitHubScope, token sec
 	if len(token.LeftOut) == 0 && len(logged) == 0 {
 		return
 	}
-	accounts := slices.Collect(maps.Keys(token.LeftOut))
-	for account := range logged {
-		if _, named := token.LeftOut[account]; !named {
+	accounts := slices.Clone(token.Accounts)
+	for account := range token.LeftOut {
+		if !slices.Contains(accounts, account) {
 			accounts = append(accounts, account)
 		}
 	}
 	slices.Sort(accounts)
-	// The accounts the value holds a token of, and the profile's own permissions, are each read
-	// once, and only for a logged entry the release no longer names.
-	var held []string
+	// The profile's own permissions are read once, and only for a logged entry the release no
+	// longer names and did not ask for.
 	var profile map[string]string
-	heldRead, profileRead := false, false
+	profileRead := false
 	for _, account := range accounts {
-		left, named := token.LeftOut[account]
+		left := token.LeftOut[account]
 		was := logged[account]
 		var started, stopped []string
 		for _, entry := range left {
@@ -930,14 +941,6 @@ func (m *Machine) noteLeftOut(name string, scope *secrets.GitHubScope, token sec
 				}
 			}
 			stopped = append(stopped, entry)
-		}
-		if !named && len(stopped) > 0 {
-			if !heldRead {
-				held, heldRead = heldAccounts(scope, token.Value), true
-			}
-			if !slices.Contains(held, account) {
-				continue
-			}
 		}
 		if len(started) == 0 && len(stopped) == 0 {
 			continue
@@ -990,29 +993,6 @@ func profilePermissions(set *policy.Set, name string) map[string]string {
 		return nil
 	}
 	return served.Profile.GitHub.Permissions
-}
-
-// heldAccounts is each account a GitHub profile's release, minted for scope as value, holds a
-// token of, spelled as secrets.Minted.LeftOut spells it. A bare token (githubname.ValueToken) is
-// of the one account gitHubScope holds such a scope to. The installations object holds one under
-// each login it is keyed by, which both minters lowercase into the account they key LeftOut by
-// (secrets.GitHubApp.Mint, secrets.GitHubInstallations.Mint). It keeps the keys alone and no
-// token, and a value that is no such object holds none.
-func heldAccounts(scope *secrets.GitHubScope, value string) []string {
-	if scope.Value == githubname.ValueToken {
-		return scope.Accounts
-	}
-	var held struct {
-		Installations map[string]struct{} `json:"installations"`
-	}
-	if json.Unmarshal([]byte(value), &held) != nil {
-		return nil
-	}
-	accounts := make([]string, 0, len(held.Installations))
-	for login := range held.Installations {
-		accounts = append(accounts, strings.ToLower(login))
-	}
-	return accounts
 }
 
 // mintRequest is the input one granted name's release gives its minter: the name, the stored
