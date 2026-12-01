@@ -57,6 +57,10 @@ var (
 	// a member of POST /api/v2/projects/{key}/architecture-syncs's repos) that the project has no
 	// source from, before the route acts or while it runs.
 	ArchitectureSourceMissing = Condition{"architecture source missing"}
+	// SpecSourceMissing is the {owner}/{repo} of DELETE
+	// /api/v2/projects/{key}/spec-sources/{owner}/{repo}, a repository the project has no spec
+	// source from.
+	SpecSourceMissing = Condition{"spec source missing"}
 	// DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no
 	// run of the deployment's deploy repository Dispatch holds.
 	DeployRunMissing = Condition{"deploy run missing"}
@@ -553,8 +557,8 @@ var (
 	ExcludeIssueInvalid = Condition{"excluded issue invalid"}
 )
 
-// The conditions of what a session group, a project, an architecture source and a priority write
-// refuses.
+// The conditions of what a session group, a project, an architecture source, a spec source and a
+// priority write refuses.
 var (
 	// SessionGroupInvalid is a session group's name or sessions the write refuses, or an edit
 	// that would leave it empty.
@@ -575,11 +579,14 @@ var (
 	// none.
 	ProjectHasNoSource = Condition{"project has no architecture source"}
 	// SourceInputInvalid is a repository that is no owner/name, or a blank branch, an
-	// architecture source's route names.
+	// architecture source's or a spec source's route names.
 	SourceInputInvalid = Condition{"source input invalid"}
 	// SourceUnreadable is a repository, or a branch of it, the GitHub App cannot read: no App
 	// key, no installation, no contents read, or no such branch.
 	SourceUnreadable = Condition{"source unreadable"}
+	// SpecSourceMoveWithoutPersonScope is a save of a spec source on another branch than the one
+	// it is read from, by a credential that does not hold the person scope.
+	SpecSourceMoveWithoutPersonScope = Condition{"spec source moved without the person scope"}
 	// PriorityInputInvalid is a priority's title, id or write that names nothing the write
 	// refuses, and an expected naming an attribute the same write does not write.
 	PriorityInputInvalid = Condition{"priority input invalid"}

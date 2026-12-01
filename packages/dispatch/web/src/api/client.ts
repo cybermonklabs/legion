@@ -5,6 +5,7 @@ import {
   DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   DISPATCH_LOGIN_HEADER,
+  DISPATCH_WEB_BUILD_HEADER,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -21,6 +22,7 @@ import {
   sleep,
 } from "@legion/contracts";
 
+import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -1026,11 +1028,18 @@ export class DispatchApiClient {
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
-    // sends it, and no other client's bytes change.
+    // sends it, and no other client's bytes change. It also names the page's build, which
+    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
+    // none.
+    const build = runningBuild();
     const sent = {
       credentials: "same-origin",
       ...init,
-      headers: [...new Headers(init.headers), ["Dispatch-Trees", "1"]],
+      headers: [
+        ...new Headers(init.headers),
+        ["Dispatch-Trees", "1"],
+        ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
+      ],
     } satisfies RequestInit;
     const progress = (part?: UploadProgress) => {
       arrived?.();

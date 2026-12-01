@@ -187,6 +187,12 @@ func TestV2Retries(t *testing.T) {
 				Path: map[string]string{"key": tour.project(t), "owner": owner, "repo": name}, Body: map[string]any{"branch": "main"}, As: alice,
 			}, bob
 		}},
+		{"a spec source by any caller", "/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T) (tourRequest, tourCaller) {
+			owner, name, _ := strings.Cut(tour.architectureRepo(t), "/")
+			return tourRequest{
+				Path: map[string]string{"key": tour.project(t), "owner": owner, "repo": name}, Body: map[string]any{"branch": "main"}, As: alice,
+			}, bob
+		}},
 		{"a suggestion's accept by the person who accepted it", "/comments/{id}/state", func(t *testing.T) (tourRequest, tourCaller) {
 			return tourRequest{
 				Path: map[string]string{"id": tour.suggestion(t, tour.issue(t), true)}, Body: map[string]any{"state": "accepted"}, As: alice,

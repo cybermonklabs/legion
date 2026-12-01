@@ -311,6 +311,32 @@ test("a quiet write is kept and never raises the leave prompt", () => {
   }
 });
 
+// The page reloads by itself only while it holds no write the reader would lose (a retired build,
+// `DeploymentResilience`), which is exactly while leaving would not ask: a quiet write and a
+// refused one never count, and one still out counts until it is confirmed.
+test("the storage says it holds an unconfirmed write exactly while leaving would ask", () => {
+  const tab = keptTab();
+  const page = new WriteStorage(tab.storage, new EventTarget());
+  try {
+    page.keep(kept("mark", { presentation: "quiet" }));
+    const quiet = page.holdsUnconfirmed();
+    page.keep(kept("status"));
+    const out = page.holdsUnconfirmed();
+    page.keep(kept("status", { state: { status: "refused", refusal: { kind: "stopped" } } }));
+    const refused = page.holdsUnconfirmed();
+    page.keep(kept("title"));
+    page.forget("title");
+    expect({ quiet, out, refused, landed: page.holdsUnconfirmed() }).toEqual({
+      quiet: false,
+      out: true,
+      refused: false,
+      landed: false,
+    });
+  } finally {
+    tab.close();
+  }
+});
+
 // A write the storage refuses - it is full, or the browser refuses the page a quota - must never
 // leave an older state standing for the write: the entry goes instead, so a reload resumes nothing
 // rather than resuming a write the reader has since stopped.

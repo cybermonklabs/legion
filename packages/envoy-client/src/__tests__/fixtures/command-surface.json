@@ -1,5 +1,5 @@
 {
-  "commands": 47,
+  "commands": 48,
   "refusals": 34,
   "runs": [
     {
@@ -2134,6 +2134,16 @@
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
             "state": "approved"
           }
         }
@@ -2237,6 +2247,45 @@
       "text": [
         "spec.md version 1:",
         "Dispatch read the form of 2 statements, 0 claims, 1 purpose and 0 definitions: no text breaks it."
+      ]
+    },
+    {
+      "tool": "dispatch_spec_source",
+      "call": "valid",
+      "args": {
+        "action": "add",
+        "branch": "main",
+        "project": "CORE",
+        "repo": "acme/app"
+      },
+      "requests": [
+        {
+          "method": "PUT",
+          "path": "/api/v1/projects/CORE/spec-sources/acme/app",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "branch": "main"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "CORE names acme/app@main a spec source: a repository whose approved spec it holds."
       ]
     },
     {
