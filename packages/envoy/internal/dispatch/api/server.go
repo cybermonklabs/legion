@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -584,8 +585,9 @@ type server struct {
 	// hashes under the empty key, which only a test's server does.
 	searchLogKey []byte
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
-	// results route reads of GitHub for the life of the process (spec_results.go).
-	specReads specResultReads
+	// results route (spec_results.go) reads of GitHub for the life of the process
+	// (specresults.Reads).
+	specReads specresults.Reads
 	// going is the action catalogue GET /api/v1/going/catalogue serves, and goingV2 the one GET
 	// /api/v2/going-actions serves: the dispatch tools that write, each held to the rows of its
 	// own version of the table this server mounts (going_catalogue.go).

@@ -327,6 +327,8 @@ packages/envoy:
       - internal/dispatch/evals/independent
       - internal/dispatch/evals/independent/cmd
       - internal/dispatch/specform/ste
+      - internal/dispatch/specreport
+      - internal/dispatch/specresults
     # Dispatch's heavier packages.
     4:
       - internal/dispatch/outbox                # 320 s
@@ -391,7 +393,7 @@ packages/envoy:
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
       - internal/legionagents                   # 4 s
-      - internal/legionrole
+      - internal/legionclaim
       - internal/bus/kvrecords                  # 4 s
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
