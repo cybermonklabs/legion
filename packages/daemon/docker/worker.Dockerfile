@@ -301,6 +301,16 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
 ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
+# musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
+# linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
+# musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails
+# and prints both versions. The SHA-256 is of musl-1.2.6.tar.gz from https://musl.libc.org/releases/,
+# taken on 2026-12-01 after musl-1.2.6.tar.gz.asc verified as a good signature from musl's release key
+# 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
+# https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
+# commit.
+ARG MUSL_VERSION=1.2.6
+ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # The CodeGraph CLI is pinned here, and the dev box follows it: the worker image is the source of its
 # version. The Oh My Pi tool that wraps it is pinned to the version the devbox runs
 # (`omp/plugins/package.json`). Each one installs from a committed lockfile
@@ -932,9 +942,10 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # says, and /out, which that user owns. The next RUN writes to /out/licenses the licence texts of
 # the two libraries the binary links statically, each named with the version apk prints, for the
 # notices stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own
-# release of that version, since Alpine's musl ships none. The download reads the three ARGs alone:
-# both files from Launchpad, each checked with `sha256sum --check --strict` against its pin before
-# anything reads it.
+# release of that version, since Alpine's musl ships none. The licences RUN checks the archive
+# against ARG MUSL_SHA256 before extracting COPYRIGHT. The next RUN uses only the three TAR ARGs
+# to download both files from Launchpad and checks each against its pin with
+# `sha256sum --check --strict` before anything reads it.
 # The build RUN binds apply-patches.sh and the patches from the context and nothing else, so the
 # tar checks stay out of its cache key. In /tmp/tar-build, which it removes at its end, because
 # the suite writes about 10 GiB (sparse05 alone more than 8 GiB) and none of it may stay in a
@@ -943,9 +954,14 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # applies it (patch -p1 -F 0), then each patch of packages/daemon/docker/tar/patches in name order,
 # printing each one's header and refusing an added patch whose header names no upstream commit,
 # CVE or upstream report. Then `AUTOPOINT=true autoreconf -f -i`, and configure with debian/rules'
-# own options and its -Wall, the hardening flags of Ubuntu's dpkg-buildflags that Alpine's gcc and
-# musl take (_FORTIFY_SOURCE through fortify-headers), -static-pie, --disable-nls and
-# ac_cv_func_openat2=no; debian/rules' future=+lfs needs nothing on musl, whose off_t is 64-bit.
+# options and flags and the flags of each hardening feature Ubuntu 26.04's dpkg-buildflags enables
+# on amd64, at Ubuntu's fortify level 3 (through fortify-headers). Omit a flag only if the toolchain
+# rejects it, and quote its error in the pull request. debian/rules' future=+lfs adds no flag on
+# amd64, where 64-bit off_t is built in. The build uses -static-pie for PIE and also adds
+# -Wl,-z,now, dpkg's bindnow feature, which Ubuntu does not enable by default. The other
+# dpkg-buildflags defaults (-g, LTO, frame pointers, -ffile-prefix-map, -Wdate-time,
+# -Wl,-Bsymbolic-functions and -Werror=implicit-function-declaration) are not hardening features
+# and are not taken. Configure also takes --disable-nls and ac_cv_func_openat2=no.
 # GNU env's -C and make's -C run each step in the source folder. The RUN prints the flags, and
 # fails unless config.h leaves HAVE_OPENAT2 undefined and `nm src/tar` lists gnulib's openat2
 # (` T openat2`). It runs the whole suite, `make check` with a job for each CPU, printing `df -h /`
@@ -978,17 +994,22 @@ RUN apk add --no-cache acl acl-dev acl-doc acl-static attr autoconf automake bin
       lzip patch xz zstd \
     && adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
+ARG MUSL_VERSION
+ARG MUSL_SHA256
 RUN set -eu; \
     apk info -v > /tmp/apk-info; \
     echo "tar: the builder's packages (apk info -v):"; sed 's/^/    /' /tmp/apk-info; \
     musl="$(sed -n 's/^musl-dev-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
     acl="$(sed -n 's/^acl-static-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
     : "${musl:?apk info -v prints no musl-dev line}"; : "${acl:?apk info -v prints no acl-static line}"; \
+    [ "${musl%-r*}" = "$MUSL_VERSION" ] || { echo "tar: Alpine's musl-dev upstream version is ${musl%-r*}, but ARG MUSL_VERSION pins $MUSL_VERSION" >&2; exit 1; }; \
     scratch="$(mktemp -d)"; \
-    url="https://musl.libc.org/releases/musl-${musl%-r*}.tar.gz"; \
+    url="https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz"; \
     curl -fsSL --max-time 300 -o "$scratch/musl.tar.gz" "$url" || { echo "tar: musl's release did not download from $url (curl exit $?)" >&2; exit 1; }; \
-    tar -xzf "$scratch/musl.tar.gz" -C "$scratch" "musl-${musl%-r*}/COPYRIGHT"; \
-    cp "$scratch/musl-${musl%-r*}/COPYRIGHT" "/out/licenses/musl-${musl}-COPYRIGHT"; \
+    printf '%s  %s\n' "$MUSL_SHA256" "$scratch/musl.tar.gz" > "$scratch/SHA256SUMS"; \
+    sha256sum --check --strict "$scratch/SHA256SUMS"; \
+    tar -xzf "$scratch/musl.tar.gz" -C "$scratch" "musl-${MUSL_VERSION}/COPYRIGHT"; \
+    cp "$scratch/musl-${MUSL_VERSION}/COPYRIGHT" "/out/licenses/musl-${musl}-COPYRIGHT"; \
     cp /usr/share/doc/acl/COPYING.LGPL "/out/licenses/libacl-${acl}-COPYING.LGPL"; \
     rm -rf "$scratch" /tmp/apk-info; \
     for file in /out/licenses/*; do test -s "$file"; echo "tar: $file, $(wc -c < "$file") bytes"; done
@@ -1024,9 +1045,15 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=
     case "$changelog" in "tar ($TAR_VERSION) "*) ;; *) echo "tar: the first line of debian/changelog does not name ARG TAR_VERSION, $TAR_VERSION" >&2; exit 1 ;; esac; \
     sh /tmp/tar/apply-patches.sh "$src" /tmp/tar/patches; \
     env -C "$src" AUTOPOINT=true autoreconf -f -i > "$logs/autoreconf" 2>&1 || failed 'autoreconf -f -i' autoreconf; \
-    cflags='-O2 -Wall -fstack-protector-strong -fstack-clash-protection -fcf-protection'; \
-    cppflags='-D_FORTIFY_SOURCE=2'; ldflags='-static-pie -Wl,-z,relro,-z,now'; \
+    cflags='-O2 -Wall -Wno-analyzer-null-argument -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection'; \
+    cppflags='-D_FORTIFY_SOURCE=3'; ldflags='-static-pie -Wl,-z,relro -Wl,-z,now'; \
     echo "tar: configure with CFLAGS='$cflags' CPPFLAGS='$cppflags' LDFLAGS='$ldflags'"; \
+    echo "tar: the flags of debian/rules: DEB_CFLAGS_MAINT_APPEND -Wall -Wno-analyzer-null-argument;" \
+      "DEB_BUILD_MAINT_OPTIONS future=+lfs, which adds no flag on a 64-bit architecture (dpkg's lfs is built in there)." \
+      "The hardening features Ubuntu 26.04's dpkg-buildflags enables on amd64: stackprotectorstrong -fstack-protector-strong," \
+      "stackclash -fstack-clash-protection, fortify -D_FORTIFY_SOURCE=3 (Ubuntu's level), format -Wformat -Werror=format-security," \
+      "relro -Wl,-z,relro, branch -fcf-protection, pie (built into the compiler; here -static-pie)." \
+      "-Wl,-z,now is dpkg's bindnow feature, which Ubuntu does not enable by default, added beyond them."; \
     env -C "$src" ./configure --prefix=/usr RSH=/usr/bin/rsh --libexecdir=/usr/sbin --enable-backup-scripts \
       --with-lzma=xz --disable-silent-rules --disable-nls ac_cv_func_openat2=no \
       CFLAGS="$cflags" CPPFLAGS="$cppflags" LDFLAGS="$ldflags" > "$logs/configure" 2>&1 || failed configure configure; \
@@ -1442,7 +1469,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
-      "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz" "$musl_license" \
+      "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
       "Go modules compiled into /opt/legion/bin/legion and /opt/legion/bin/agent-secrets" /in/go-notices \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \

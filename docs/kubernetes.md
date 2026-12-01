@@ -181,6 +181,8 @@ It carries:
 - GNU tar at `/usr/bin/tar`, which is not Debian's binary but the Dockerfile's `tar` stage's static build on musl of Ubuntu's tar source package, at the version `ARG TAR_VERSION` pins:
   Debian 13's tar follows a link that an earlier archive left and writes outside the extraction folder (CVE-2025-45582), while Ubuntu's own fixed tar, which calls glibc's `openat2`, fails every extraction of a nested member where `openat2` answers `ENOSYS`.
   This build carries gnulib's `openat2`, whose fallback walks the member's path itself when the call answers `ENOSYS`, so it refuses that write and extracts nested members both where `openat2` answers and where it answers `ENOSYS`.
+  This tar refuses to extract through a link already in the folder that points outside the folder, or through any absolute link, even one that points inside the folder.
+  Debian's tar follows both kinds of link.
   `dpkg-divert` keeps a later install of Debian's `tar` package off `/usr/bin/tar`:
   Debian's binary then lands at `/usr/libexec/tar.debian`, on no `PATH`.
   Against Debian's tar it lacks SELinux context support (`--selinux` says "SELinux support is not available", and no caller in this repository passes it) and message catalogues, and it resolves user and group names through `/etc/passwd` and `/etc/group` alone, the one source the image's `/etc/nsswitch.conf` names for them.
