@@ -545,6 +545,57 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
+// The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation
+// (ReviewLaunchGeneration) are columns of their own: a daemon restarted while the reviewer's
+// process runs reads them back, and with them where the reviewer's own clone stands, so the
+// reviewer's next task goes to the process it found when the head has not moved. A claim written
+// with no reviewer's launch reads back with neither, "" at generation 0.
+func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-reviewer")
+	want.Role = claim.RoleReviewer
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	if got := onlyClaim(t, store); got.ReviewLaunchHead != "" || got.ReviewLaunchGeneration != 0 {
+		t.Fatalf("a claim no launch head was written for reads back %q at %d, want neither", got.ReviewLaunchHead, got.ReviewLaunchGeneration)
+	}
+	want.Generation, want.ReviewLaunchHead, want.ReviewLaunchGeneration = 4, "5e7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f90", 4
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim again: %v", err)
+	}
+	sameClaim(t, onlyClaim(t, store), want)
+}
+
+// The two columns are nullable and have no default (the migration adds only nullable columns), so
+// every row the claims table held before the migration holds null in both. Such a row reads back as
+// no recorded launch, "" at generation 0, which names no process: that reviewer's next task waits for
+// a launch at the record's head (supervise's reviewHeadHolds), as for a row an earlier release wrote.
+func TestAClaimRowFromBeforeTheReviewLaunchColumnsReadsAsNoRecordedLaunch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	const shape = `select column_name::text || ' ' || is_nullable::text || ' ' || coalesce(column_default::text, 'no default')
+		from information_schema.columns where table_name = 'claims' and column_name like 'review_launch_%' order by column_name`
+	if got := rowsAsText(t, store, shape); !reflect.DeepEqual(got, []string{"review_launch_generation YES no default", "review_launch_head YES no default"}) {
+		t.Fatalf("the review launch columns are %q, want both nullable with no default", got)
+	}
+	want := tmuxClaim("legion-LEGION-209-reviewer")
+	want.Role, want.Generation, want.ReviewLaunchHead, want.ReviewLaunchGeneration = claim.RoleReviewer, 4, "5e7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f90", 4
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	if _, err := store.pool.Exec(ctx, `update claims set review_launch_head = null, review_launch_generation = null where token = $1`,
+		string(want.Token)); err != nil {
+		t.Fatalf("leave the row as the migration leaves a row it found: %v", err)
+	}
+	if got := onlyClaim(t, store); got.ReviewLaunchHead != "" || got.ReviewLaunchGeneration != 0 {
+		t.Fatalf("a row from before the migration reads back %q at %d, want no recorded launch", got.ReviewLaunchHead, got.ReviewLaunchGeneration)
+	}
+}
+
 // The turn a claim last started and the one it last ended are nullable columns of their own: a
 // claim that has taken no turn reads back with neither time rather than with a zero one, and a
 // claim that has worked reads both back to the microsecond, which is what a restarted daemon

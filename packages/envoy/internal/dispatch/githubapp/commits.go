@@ -2,10 +2,9 @@ package githubapp
 
 // commits.go holds this package's reads about one repository's commits: whether the repository
 // holds a commit at all, and the reads a recorded check result is placed by — whether a
-// commit sits on a branch, a repository's default branch, and the conditional reads of an open
-// pull request's head a background pass fills Envoy's listener records in from (its check runs,
-// its check suites, its commit statuses, the repository's open pull requests and the repository's
-// own identity).
+// commit sits on a branch, a repository's default branch, and the reads of one pull request's
+// head a background pass fills Envoy's listener records in from (its check runs, its check suites
+// and its commit statuses).
 // Each answers "Dispatch cannot see this repository" through CheckRepositoryResponse, the one
 // rule that says what unreadable means — delivery's own read of the pull requests GitHub names
 // for a commit (github_prs.go, through readGitHubPage's bounded retry) classifies its answer by
@@ -335,84 +334,4 @@ func (c *Client) readObjectPage(ctx context.Context, token, path, repoFull, etag
 		return ObjectPage{}, err
 	}
 	return ObjectPage{Objects: decoded, ETag: answerETag, Full: len(decoded) == objectsPerPage}, nil
-}
-
-// PullRequestHead is one open pull request of a repository: its number and its head commit.
-type PullRequestHead struct {
-	Number  int64
-	HeadSHA string
-}
-
-// PullRequestPage is one page of GET /repos/{owner}/{repo}/pulls?state=open&per_page=100, read
-// conditionally as ObjectPage is.
-type PullRequestPage struct {
-	PullRequests []PullRequestHead
-	ETag         string
-	NotModified  bool
-	Full         bool
-}
-
-// OpenPullRequests reads page page (1-based) of the repository's open pull requests, conditional
-// on etag: the heads a pass reads the check runs and suites of. GitHub's answer is a bare array,
-// each item carrying number and head.sha.
-func (c *Client) OpenPullRequests(ctx context.Context, token, owner, repo string, page int, etag string) (PullRequestPage, error) {
-	if c == nil {
-		return PullRequestPage{}, ErrNoAppKey
-	}
-	path := repoPath(owner, repo) + "/pulls?state=open&per_page=" + strconv.Itoa(objectsPerPage) +
-		"&page=" + strconv.Itoa(pageNumber(page))
-	body, status, answerETag, err := c.readConditionalRepositoryJSON(ctx, token, path, owner+"/"+repo, etag)
-	if err != nil {
-		return PullRequestPage{}, err
-	}
-	if status == http.StatusNotModified {
-		return PullRequestPage{ETag: answerETag, NotModified: true}, nil
-	}
-	var answer []struct {
-		Number int64 `json:"number"`
-		Head   struct {
-			SHA string `json:"sha"`
-		} `json:"head"`
-	}
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return PullRequestPage{}, fmt.Errorf("decode the open pull requests of %s/%s: %w", owner, repo, ShownErr(err))
-	}
-	pulls := make([]PullRequestHead, len(answer))
-	for i, pull := range answer {
-		pulls[i] = PullRequestHead{Number: pull.Number, HeadSHA: pull.Head.SHA}
-	}
-	return PullRequestPage{PullRequests: pulls, ETag: answerETag, Full: len(answer) == objectsPerPage}, nil
-}
-
-// RepositoryAnswer is GET /repos/{owner}/{repo} read conditionally for the two fields a poller
-// keys its records by: the name GitHub itself gives the repository, and its id.
-type RepositoryAnswer struct {
-	FullName    string
-	ID          int64
-	ETag        string
-	NotModified bool
-}
-
-// RepositoryIdentity reads owner/repo itself, conditional on etag, for the name and id a poller
-// keys its records by. A repository the App cannot see is ErrRepositoryUnreadable, as every read
-// here is.
-func (c *Client) RepositoryIdentity(ctx context.Context, token, owner, repo, etag string) (RepositoryAnswer, error) {
-	if c == nil {
-		return RepositoryAnswer{}, ErrNoAppKey
-	}
-	body, status, answerETag, err := c.readConditionalRepositoryJSON(ctx, token, repoPath(owner, repo), owner+"/"+repo, etag)
-	if err != nil {
-		return RepositoryAnswer{}, err
-	}
-	if status == http.StatusNotModified {
-		return RepositoryAnswer{ETag: answerETag, NotModified: true}, nil
-	}
-	var repository struct {
-		FullName string `json:"full_name"`
-		ID       int64  `json:"id"`
-	}
-	if err := json.Unmarshal(body, &repository); err != nil {
-		return RepositoryAnswer{}, fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
-	}
-	return RepositoryAnswer{FullName: repository.FullName, ID: repository.ID, ETag: answerETag}, nil
 }
