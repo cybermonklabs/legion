@@ -3495,6 +3495,23 @@ func (s *Postgres) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish Gat
 	return nil
 }
 
+// EnqueueProjectController queues one publication for project. A change made during an attempt
+// marks its lease rather than clearing it. The attempt finishes first, then finishLease makes
+// the row due again so the next attempt reads the new registration.
+func (s *Postgres) EnqueueProjectController(ctx context.Context, tx pgx.Tx, project string, nextAt time.Time) error {
+	if err := validateOutboxPayload(project, ProjectControllerPublish{}); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ($1, $2, '{}'::jsonb, 0, $3, '')
+		on conflict (issue) where kind = 'project_controller_publish'
+		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL,
+		string(OutboxKindProjectControllerPublish), project, nextAt); err != nil {
+		return fmt.Errorf("enqueue %s for %s: %w", OutboxKindProjectControllerPublish, project, err)
+	}
+	return nil
+}
+
 // EnqueueDesignGates writes the one design_gates_publish row of publish's issue: it replaces the
 // payload of the row the outbox still holds for that issue, and inserts one when it holds none.
 // The unique partial index of 20261110235320_design_gates_publish makes that rule the table's, so

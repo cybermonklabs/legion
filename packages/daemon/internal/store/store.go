@@ -72,6 +72,8 @@ type Store struct {
 	// roleHoldersQueued is PublishRoleHolders' wake, read at each claim write. It is nil until the
 	// daemon turns the publication on, and while it is nil no claim write queues one.
 	roleHoldersQueued atomic.Pointer[func(issue string)]
+	// controllerPublish is nil unless the daemon can publish to Dispatch with its broker credential.
+	controllerPublish atomic.Pointer[controllerPublication]
 	// idleRecords is the record's half of the idle view (IdleRecords), which ReadIdleRecordsWith
 	// sets. It is nil until the daemon wires the idle release, and while it is nil the view reads
 	// none of it.

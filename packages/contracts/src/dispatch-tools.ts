@@ -1563,7 +1563,7 @@ export const dispatchToolSpecs = [
       priority: z
         .number({ int: true, min: 0, max: 3 })
         .describe(
-          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). Setting 0 needs the p0 scope. Left out, the new issue takes the priority its parent reads, so under a parent that reads P0 the create needs the p0 scope unless your session is that parent's own architect; a priority from 1 to 3 needs no scope."
+          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). To set 0, use a credential with the p0 scope or the project's registered controller's own broker credential. An issue with no priority of its own takes its parent's priority. Under a P0 parent the same authorization is required, unless your session qualifies as the parent's architect. A priority from 1 to 3 needs no scope."
         )
         .optional(),
       assignee: z
@@ -1695,7 +1695,7 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. Setting 0 needs the p0 scope, unless the issue's own priority is 0 already. An issue with no priority of its own takes the priority of the nearest issue above it that has one, and passes it on to each issue under it that has none, so a clear needs the p0 scope too where it would turn the issue's own 1 to 3 into a P0 taken from an issue above it; clearing an own 0 needs none."
+          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. A write that changes the issue's own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. The same rule applies to a clear that makes the issue inherit P0. A clear of an own 0 needs neither."
         ),
       assignee: z
         .string()
@@ -1724,7 +1724,7 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Parent issue key, in any project; null clears the parent. A parent in another project passes on no repository, components or legion label. A parent of any project passes on its priority: an issue with no priority of its own takes the priority of the nearest issue above it that has one, so a move under a parent needs the p0 scope where it makes the issue, or an issue under it that takes its priority from it, P0 when it was not. A move that leaves every priority as it was needs no scope, and neither does null, which sets no parent."
+          "Parent issue key, in any project; null clears the parent. A parent in another project passes on no repository, components or legion label. An issue with no priority of its own takes the nearest priority above it in any project. A move that makes work P0 needs the p0 scope or the registered controller's own broker credential for the project of the issue being moved. A move that leaves priorities unchanged or sets no parent needs neither."
         ),
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })

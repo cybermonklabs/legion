@@ -37,8 +37,13 @@
 #     at the half life of the one before, and the proxy trades at most 1 + T / (L - 300) times,
 #     the count its exit line names; without DISPATCH_TOKEN_BROKER it exits 2 and runs nothing.
 #     It takes about nine minutes past the rig's start.
-# Each test writes its tables to TMPDIR and logs the file's path; `go test -v` prints each test's
-# own `--- PASS` or `--- FAIL` line, which is the result, since a skip prints `ok` too.
+#   - TestBrokerDaemonPublishesProjectController: the daemon publishes its registration with
+#     its broker token. Only the current controller's proven token can set P0. Replacements,
+#     revocation and boot use the outbox. A daemon using dispatch_token_file publishes nothing.
+#     LEGION_E2E_CONTROLLER=1 runs only this test, overriding the other selectors.
+# The credential and renewal tests write tables to TMPDIR and log their paths. `go test -v`
+# prints each test's own `--- PASS` or `--- FAIL` line, which is the result, since a skip prints
+# `ok` too.
 #
 # Run it from a checkout on a Linux host with go, bun, psql and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -78,12 +83,15 @@ if [ ! -d "$root/node_modules" ]; then
 fi
 
 export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
-run='^(TestTheDaemonWritesAsItselfOnlyInItsProject|TestARoleWritesEveryKindWithItsOwnToken)$'
+run='^(TestTheDaemonWritesAsItselfOnlyInItsProject|TestARoleWritesEveryKindWithItsOwnToken|TestBrokerDaemonPublishesProjectController)$'
 if [ "${LEGION_E2E_TOKEN_RENEWAL:-}" = 1 ]; then
   run='^TestEveryClientRenewsAndStopsOnARefusal$'
 fi
 if [ "${LEGION_E2E_PROXY:-}" = 1 ]; then
   run='^TestTheProxyServesAToolRunWithOneTradeForEachRenewal$'
+fi
+if [ "${LEGION_E2E_CONTROLLER:-}" = 1 ]; then
+  run='^TestBrokerDaemonPublishesProjectController$'
 fi
 cd "$root/packages/daemon"
 GOCACHE=${GOCACHE:-${TMPDIR:-/tmp}/go-build} GOGC=20 GOMAXPROCS=2 \

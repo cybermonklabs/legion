@@ -95,6 +95,13 @@ It asks `refuseNewChildP0WithoutScope` on the pool before the near-copy gate, an
 For a close that names priority 0, clears the own priority or names a parent, it asks both first on the pool, before the close settles the issue's documents (`refuseP0BeforeSettlement`), so such a close refused there writes no document version and no ask.
 A close whose priorities move between that read and the owner's lock can settle the documents and is then refused under the lock, as a close `judgeSpecWriter` refuses can be.
 A credential without `p0` is refused `403 OAUTH_SCOPE_REQUIRED` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"` (`missingScopeError`), and the refused write's own transaction writes no field of the issue and no event of it.
+The controller of the written issue's project can make work P0 without the `p0` scope.
+Dispatch checks that the broker credential proves the registered controller session, independent of `proven_sessions`.
+The `issue.created` or `issue.updated` event includes `p0_role: "controller"` only when the write used that authority.
+The controller registration is separate from the issue's role holders.
+For `PUT /api/v1/projects/{key}/controller` to store a session, the project's daemon must prove its session and hold `legion-status`.
+A project writer can clear the session without a daemon credential.
+The paired `GET` returns the stored session or `null`.
 A browser sign-in holds `p0` with `person` and `approve` (`model.Scopes`), and a personal token holds it only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone.
 A mint whose body has `"scopes": []` gives a token that holds no scope. A mint whose body names no `scopes` member, or `null`, gives every scope its maker holds but `p0` (`callerScopes`).
 A server of the release before copies its caller's whole set into such a mint, so while the release rolls a token that holds `p0` can mint another holding `p0` without naming it; no credential gets a scope its maker does not hold, and the window ends with the last server of the release before.

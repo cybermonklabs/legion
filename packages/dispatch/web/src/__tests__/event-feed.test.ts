@@ -2113,6 +2113,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { change: "owner", project: "PROJ" },
     { issue_key: null, project: "PROJ" }
   ),
+  "project.controller_changed": event(
+    "project.controller_changed",
+    { previous_session: null, session: "controller-session", written_at: "2026-01-01T00:00:00Z" },
+    { issue_key: null, project: "PROJ" }
+  ),
   "project.created": event("project.created", {}, { issue_key: null }),
   "project.updated": event("project.updated", {}, { issue_key: null }),
   "result.recorded": event("result.recorded", {

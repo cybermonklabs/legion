@@ -102,7 +102,9 @@ type outbox struct {
 	trees      outboxTrees
 	tokens     appauth.Tokens
 	handlers   []intake.Handler
-	project    string
+	// Only a broker-enabled outbox may claim or send controller publications.
+	putProjectController func(context.Context, string, *string) error
+	project              string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
 	// is shared, and another project's rows are another daemon's.
 	dispatchProject string
@@ -1061,16 +1063,10 @@ func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
 	return err
 }
 
-// waitsForTheRoute is whether a write of kind waits for a Dispatch that has no route for it: the
-// records of the record lane (a step's start and end, a retro's rating and a run's plan) and the
-// role holders' publication, whose routes came after the Dispatch a daemon may meet. Every other
-// kind's route stands on every Dispatch it is sent to, so that answer there means a dispatch_url
-// that reaches no such Dispatch, and it is the refusal it says: a status write, a message post and
-// a claim release end on it with their follow-ups (dispatch.PermanentRefusal), and a status write
-// left waiting would hold every later status of its issue behind it; the gated steps' and the
-// design gates' publications retry it as a failure.
+// waitsForTheRoute reports which kinds treat a router's 404 as a wait during rollout.
 func waitsForTheRoute(kind record.OutboxKind) bool {
-	return record.LaneOf(kind) == record.LaneRecord || kind == record.OutboxKindRoleHoldersPublish
+	return record.LaneOf(kind) == record.LaneRecord ||
+		kind == record.OutboxKindRoleHoldersPublish || kind == record.OutboxKindProjectControllerPublish
 }
 
 // run is the executor of row's kind.
@@ -1118,6 +1114,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.roleMessage(ctx, row, value)
 	case record.GatedStepsPublish:
 		return r.publishGatedSteps(ctx, value)
+	case record.ProjectControllerPublish:
+		return r.publishProjectController(ctx, row.Issue)
 	case record.DesignGatesPublish:
 		return r.publishDesignGates(ctx, value)
 	case record.RoleHoldersPublish:
@@ -1641,6 +1639,33 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 	}
 	if err := r.dispatch.PutGatedSteps(ctx, payload.Project, record.StepNames(payload.Steps)); err != nil {
 		return fmt.Errorf("publish the gated steps of %s: %w", payload.Project, err)
+	}
+	return nil
+}
+
+// publishProjectController reads the current session on every attempt, including retries of a
+// publication that was queued before a later registration or mint.
+func (r *outbox) publishProjectController(ctx context.Context, project string) error {
+	if r.putProjectController == nil {
+		return errors.New("project controller publication requires a broker-enabled Dispatch client")
+	}
+	if project != r.dispatchProject {
+		return fmt.Errorf("project controller publication of %s: %w", project, claim.ErrKeyOfAnotherProject)
+	}
+	var session string
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		session, err = r.records.ControllerSession(ctx, tx, project)
+		return err
+	}); err != nil {
+		return err
+	}
+	var controller *string
+	if session != "" {
+		controller = &session
+	}
+	if err := r.putProjectController(ctx, project, controller); err != nil {
+		return fmt.Errorf("publish the controller of %s: %w", project, err)
 	}
 	return nil
 }

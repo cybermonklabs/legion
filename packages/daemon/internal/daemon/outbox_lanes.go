@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -194,6 +195,13 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	// second connection it asks for while holding one (store.ErrNestedAcquire).
 	ctx = store.ForConcurrentWorker(ctx)
 	kinds := record.LaneKinds(lane.key.Lane)
+	if lane.key.Lane == record.LaneBoard && r.putProjectController == nil {
+		// A pending publication may survive a return to dispatch_token_file. Keep it queued
+		// for a broker-enabled boot without letting it keep this board lane awake.
+		kinds = slices.DeleteFunc(kinds, func(kind record.OutboxKind) bool {
+			return kind == record.OutboxKindProjectControllerPublish
+		})
+	}
 	clock := r.timers()
 	var next supervise.Cancel
 	defer func() {
@@ -320,6 +328,10 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // even once ctx has ended: the effect ran, so what it came to is recorded on a bounded context of
 // its own (outboxSettleTimeout) rather than left to run again at the next boot.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
+	// RunOnce lists all kinds, including publications a shared-file runner must not lease.
+	if listed.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil {
+		return nil
+	}
 	now := r.now().UTC()
 	var row record.OutboxRow
 	var claimed bool

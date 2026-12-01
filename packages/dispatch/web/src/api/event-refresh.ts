@@ -1090,6 +1090,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "message.edited": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
+  "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
   "result.recorded": "none",

@@ -14,6 +14,25 @@ import (
 const controllerSelect = `select generation, capability_hash, session, secret_hash, registered_at, plugin_contract
 	from controllers where project = $1`
 
+type controllerPublication struct {
+	project string // The claim project token used by the controllers table.
+	queue   func(context.Context, pgx.Tx) error
+}
+
+// PublishProjectController arranges for controller changes of project to queue a publication in
+// the same transaction. The broker-enabled workflow installs this before supervision or the API
+// can mint or register a controller. Without it, neither write queues anything.
+func (s *Store) PublishProjectController(project string, queue func(context.Context, pgx.Tx) error) {
+	s.controllerPublish.Store(&controllerPublication{project: project, queue: queue})
+}
+
+func (s *Store) queueProjectController(ctx context.Context, tx pgx.Tx, project string) error {
+	if publish := s.controllerPublish.Load(); publish != nil && project == publish.project {
+		return publish.queue(ctx, tx)
+	}
+	return nil
+}
+
 // MintController records a new controller capability for project, by its hash: the generation
 // moves on by one (the first mint is 1), and whatever session registered with the capability it
 // replaces is no longer registered.
@@ -46,7 +65,7 @@ func (s *Store) mintController(ctx context.Context, project string, capabilityHa
 			minted := generation
 			OnCommit(ctx, func() { onCommit(minted) })
 		}
-		return nil
+		return s.queueProjectController(ctx, tx, project)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("record the controller capability for %s: %w", project, err)
@@ -80,8 +99,14 @@ func (s *Store) RegisterController(ctx context.Context, project string, generati
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update controllers set session = $3, secret_hash = $4, registered_at = $5, plugin_contract = $6
 			where project = $1 and generation = $2`, project, generation, session, secretHash, at, pluginContract)
+		if err != nil {
+			return err
+		}
 		registered = tag.RowsAffected() == 1
-		return err
+		if registered {
+			return s.queueProjectController(ctx, tx, project)
+		}
+		return nil
 	})
 	if err != nil {
 		return false, fmt.Errorf("record the controller registration for %s: %w", project, err)

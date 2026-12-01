@@ -246,6 +246,15 @@ func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []
 	}, nil)
 }
 
+// PutProjectController publishes or clears project's controller. Only a workflow with a broker
+// credential calls this method. A nil session is sent as JSON null.
+func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string) error {
+	return c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
+		Session *string `json:"session"`
+		Actor   actor   `json:"actor"`
+	}{Session: session, Actor: c.actor(project)}, nil)
+}
+
 // PutDesignGates publishes the document each of the issue's design-gate steps records onto its
 // row through PUT /api/v1/issues/{key}/design-gates, as the daemon's own session, the actor
 // every write of this client carries. The write replaces the issue's whole set, appends no event

@@ -240,6 +240,8 @@ export const issueEventChangesFields = {
     .strictObject({ past: z.array(z.string()) })
     .readonly()
     .optional(),
+  /** Present when the write used the registered controller's authority to make work P0. */
+  p0_role: z.literal("controller").optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -255,7 +257,7 @@ export const WrittenIssueEventPayloadSchema = z
 export type IssueEventPayload = z.output<typeof WrittenIssueEventPayloadSchema>;
 
 /**
- * What a reader of the bus makes of an `issue.*` payload: the twelve fields Dispatch clients read
+ * What a reader of the bus makes of an `issue.*` payload: the fields Dispatch clients read
  * today, each optional because an event retained from before a field existed carries none, and
  * everything else dropped. A frame is untrusted, so a malformed display field must not discard a
  * valid event header, and `forced` is read loosely for the same reason.
@@ -272,6 +274,7 @@ export const IssueEventPayloadSchema = z.object({
   changed: issueEventChangesFields.changed,
   ancestors: issueEventChangesFields.ancestors,
   thread_logins: issueEventChangesFields.thread_logins,
+  p0_role: issueEventChangesFields.p0_role,
   forced: z.object({ past: z.array(z.string()) }).optional(),
 });
 

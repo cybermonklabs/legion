@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A daemon configured with `dispatch_token_broker` publishes its current controller session to
+  Dispatch after registration, revocation, and boot. A daemon on the shared token does not
+  publish it. Deploy Dispatch first. A publication to a Dispatch without the route stays pending.
+
+  Before you start an earlier daemon release or switch to `dispatch_token_file`, stop every
+  publisher for the affected project.
+  Clear its project controller with `PUT /api/v1/projects/<KEY>/controller` and
+  `{"session":null}` on a credential that can write that project's issues. Confirm that the
+  paired `GET` returns `session: null`. The earlier daemon does not clear the registration.
+  Keep the additive outbox schema. If you restore the earlier outbox constraint, first delete
+  the pending rows of kind `project_controller_publish`.
+time: 2026-12-01T01:57:27Z
+custom:
+    Issue: publish-project-controller

@@ -3891,7 +3891,11 @@ func (s projectRecords) owns(issue record.Issue) bool {
 // defect of the writer, and each is logged at Warn with the kind, the key and the project, so
 // nothing is dropped in silence.
 func (s projectRecords) ownsKey(kind record.OutboxKind, key string) bool {
-	if claim.KeyOfProject(s.project, key) {
+	if kind == record.OutboxKindProjectControllerPublish {
+		if key == s.project {
+			return true
+		}
+	} else if claim.KeyOfProject(s.project, key) {
 		return true
 	}
 	s.logger().Warn("outbox: refused a row keyed by another project's issue; only that project's daemon runs its rows",
