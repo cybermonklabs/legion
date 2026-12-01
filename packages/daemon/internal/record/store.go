@@ -4143,7 +4143,11 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // run with no plan rows, or one the release before wrote, which names no plan task), and a start
 // that names none takes out only one that names none. So the starts of two tasks' steps stand side
 // by side, whatever agents work them, while the start of a task's later step takes the place of
-// its earlier step's, of another agent and another role as well.
+// its earlier step's, of another agent and another role as well. Either start also takes out a
+// pending start of a task the plan of row's generation no longer holds (plan_tasks): a version
+// that removes a task deletes its rows before the start of the task that replaces it (workflow's
+// writeVersion, then afterVersion), so that start takes the removed task's place in the waiting
+// line, and the removed task's step never starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
@@ -4253,7 +4257,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`
 					and coalesce(payload->>'needsSlot', 'false') = coalesce(($2::jsonb)->>'needsSlot', 'false')
-					and coalesce(payload->>'planTask', '') in ('', coalesce(($2::jsonb)->>'planTask', ''))
+					and (coalesce(payload->>'planTask', '') in ('', coalesce(($2::jsonb)->>'planTask', ''))
+						or not exists (select from plan_tasks where plan_tasks.issue = $1
+							and plan_tasks.generation = coalesce((($2::jsonb)->>'generation')::bigint, 0)
+							and plan_tasks.task = outbox.payload->>'planTask'))
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)

@@ -36,12 +36,13 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 }
 
 // retriedBy says whether starts holds a retry of a held step (record.SuperviseRequest.ResendEntry)
-// under agent's claim on key whose task names the pull request number.
+// that stands for agent's claim on key (startClaim: a start of a role's own claim names none),
+// whose task names the pull request number.
 func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent claim.Agent, number string) bool {
 	t.Helper()
 	token := agentClaim(t, key, agent)
 	return slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
-		return start.Claim == token && start.ResendEntry && strings.Contains(start.Task, " Pull request: #"+number+".")
+		return startClaim(t, key, start) == token && start.ResendEntry && strings.Contains(start.Task, " Pull request: #"+number+".")
 	})
 }
 

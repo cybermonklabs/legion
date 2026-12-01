@@ -818,7 +818,7 @@ func entryWork(issue record.Issue, row record.PhaseRow, at Standing) string {
 // (PromotedScope), and the entry it raises, which the start ends, for the tester of a parent, with
 // the sentence that asks it to test the head merged with its base's tip (enter). Both are the
 // promotion's start here: the pass's return is the one the promotion would have made. Its start
-// names the claim of the step's agent (startRequest), as every start of a run with plan rows does.
+// names the plan task of the step (startRequest), as every start of a run with plan rows does.
 //
 // It raises the entry, where the promotion's other role starts raise none: the promotion is
 // handing that role its work again, and the re-admission cleared the task its entry named with

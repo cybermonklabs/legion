@@ -707,7 +707,7 @@ func acceptedEntry(row record.PhaseRow) bool {
 //     wait stays (record.Issue.ChildrenWaitedAt), which leftItsPhase reads after the return.
 //   - A parent of several tasks whose tasks hold starts of their own (waitingStarts) sends the
 //     start of each task that holds one, in task id order, each as above and to its own task's
-//     agent (start names the claim of that task's step), with the task's start and reason and the
+//     agent (start names that task as its plan task), with the task's start and reason and the
 //     moment and the children of the issue's wait, and clears it (record.Store.SetHeldStart). A
 //     task that holds none is started by nothing here, whatever step it stands at: its step runs
 //     on, or its next start was held. The issue is written once, where its tasks put it, with no

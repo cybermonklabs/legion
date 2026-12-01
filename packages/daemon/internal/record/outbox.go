@@ -1378,8 +1378,9 @@ type SuperviseRequest struct {
 	// PlanTask is the id of the plan task whose step a phase worker's start starts
 	// (workflow's startRequest), for a run with plan rows; Task is that start's text. Every other
 	// request names none: a start of a run with no plan rows, every other op, and a row the release
-	// before wrote. EnqueueStart takes out only a pending start of the same plan task, or one that
-	// names none, so the starts of two tasks' steps stand side by side.
+	// before wrote. EnqueueStart takes out only a pending start of the same plan task, one that
+	// names none, or one of a task the plan no longer holds, so the starts of two tasks' steps stand
+	// side by side.
 	PlanTask string `json:"planTask,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's

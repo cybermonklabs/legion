@@ -162,13 +162,26 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 }
 
 // taskStanding is where an issue stands for w's task alone (record.TaskStanding) at the phase its
-// place derives (record.PhaseAt): the phase and the hold a copy of the issue read for that task
+// place derives (placePhase): the phase and the hold a copy of the issue read for that task
 // (record.Issue.ViewTask) starts from, which stands where scopeStanding puts it, keeping the
 // issue's own standing in three cases; and the one reading of each task that issuePhaseOfTasks
 // ranks. A held task is read by its own state (record.TaskHeld) and its own hold reason
 // (Walk.HoldReason), not from the issue's hold.
 func taskStanding(w Walk) (phase.Phase, *record.Hold) {
-	return record.TaskStanding(record.PhaseAt(w.Line, w.Place, w.State), w.State, w.HoldReason)
+	return record.TaskStanding(w.placePhase(), w.State, w.HoldReason)
+}
+
+// placePhase is the phase w's task stands at by its place on w's line (record.PhaseAt), but for a
+// step whose role the line gives no phase, a role Legion's own roles (record.BuiltinDeployment) do
+// not hold, which runs as step (plan.RunsAs), as the issue's running steps read that step
+// (record.RunningOf). So a copy of an issue read for a task at such a step stands at step, the
+// phase its running step runs as, as issuePhaseOfTasks ranks it (orderRank).
+func (w Walk) placePhase() phase.Phase {
+	at := record.PhaseAt(w.Line, w.Place, w.State)
+	if at == "" && w.Place.Kind == record.PlaceStep && w.Place.Position >= 1 && w.Place.Position <= len(w.Steps) {
+		return plan.RunsAs(w.Steps[w.Place.Position-1].Role)
+	}
+	return at
 }
 
 // issuePhaseOfTasks is the one function that derives where an issue whose run has plan rows stands

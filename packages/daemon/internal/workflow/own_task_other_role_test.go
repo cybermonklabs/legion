@@ -3,8 +3,8 @@ package workflow
 // The readers of a pull request for a role's agent, for a conflict notice and for a task's scope
 // read the pull request of the task they act for, never the pull request of the task that merges,
 // on plans whose tasks' steps are of two roles, so each fact of a role reaches the step of one
-// task: a merge forward is asked, held, asked again, named and dropped on the pull request of the
-// task whose step the role's agent holds (mergeForwardOnEntry, holdSentWorker, askAgain,
+// task: a merge forward is withdrawn, held, asked again, named and dropped on the pull request of
+// the task whose step the role's agent holds (mergeForwardOnEntry, holdSentWorker, askAgain,
 // owedAskClause); a conflict notice is told again at a launch, fenced and ended on the pull
 // request of its own task (conflictNoticesAtLaunch, ConflictNoticeAt, ConflictNoticeEnded); and
 // the retry of a held task starts its worker told its own task's pull request (scopePullRequest).
@@ -129,8 +129,9 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 // tester's (otherRoleIssue). Each row acts for b alone, through a fact of one of b's roles, and
 // leaves a's #42 as it was:
 //   - b's step enters testing at its head while the ask of implementing stands
-//     (mergeForwardOnEntry): b's implementer is asked again for b's head and b's tester is held,
-//     each naming #45, and b's record holds the ask made in testing;
+//     (mergeForwardOnEntry): the tester's round withdraws b's implementer's ask, naming #45, and
+//     holds nobody (withdrawUnowed), and b's record keeps that ask, made in implementing,
+//     withdrawn;
 //   - the ready of the tester, b's held worker, holds it again for b's head (holdSentWorker);
 //   - the ready of the implementer's launch 2, which owes the ask made in testing while b stands at
 //     its tester's step, asks it again for b's head at that launch (askAgain);
@@ -146,8 +147,8 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 //
 // The fault it catches is a reader of the issue's pull request, which is the pull request of the
 // task that merges (its controls: each of the eight readers reading the issue's own pull request,
-// record.Store.PullRequestRow, so each row asks, holds, names, drops, tells, fences or ends on a's
-// #42, or on nothing, and a's record changes where a row writes it).
+// record.Store.PullRequestRow, so each row withdraws, holds, asks, names, drops, tells, fences or
+// ends on a's #42, or on nothing, and a's record changes where a row writes it).
 func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	askedInImplementing, askedInTesting := ownTaskAsk(phase.Implementing), ownTaskAsk(phase.Testing)
@@ -159,14 +160,13 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 
 		taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 
-		want := []record.MergeForwardMessage{otherRoleMessage(claim.RoleImplementer, record.MergeForwardAsk),
-			otherRoleMessage(claim.RoleTester, record.MergeForwardHold)}
+		want := []record.MergeForwardMessage{otherRoleMessage(claim.RoleImplementer, record.MergeForwardWithdrawn)}
 		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after b's move into testing the merge-forward messages are %+v, want %+v", got, want)
 		}
 		if mf := ownTaskPullRequest(t, pool, "b").MergeForward; mf == nil || mf.Head != ownTaskHeadB || mf.Asked() != claim.RoleImplementer ||
-			mf.Phase != phase.Testing || mf.Landed != "" {
-			t.Fatalf("b's #45 holds the ask %+v, want the implementer's ask of %s made in testing", mf, ownTaskHeadB)
+			mf.Phase != phase.Implementing || !mf.Withdrawn || mf.Landed != "" {
+			t.Fatalf("b's #45 holds the ask %+v, want the implementer's ask of %s made in implementing, withdrawn", mf, ownTaskHeadB)
 		}
 		assertMergingTaskAsSeeded(t, pool, askedInImplementing)
 	})

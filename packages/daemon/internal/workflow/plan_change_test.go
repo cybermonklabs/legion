@@ -557,10 +557,9 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // planner's process is stopped. The same version given again is taken: the default version stays
 // beside the owner's, the task default and its steps are gone, a alone holds the version's steps
 // and runs at step 1 with every count 0 (a new task, so no pass is raised and no pair or round is
-// counted), the hold is cleared, the implementer is started at a raised entry and told which
-// version started it, and the planner's start the issue still owed stays queued under the claim of
-// default's planner, for a phase the issue has left, which the outbox's step fence never runs. A
-// version that keeps default and adds a is a plan of two tasks, which the route refuses
+// counted), the hold is cleared, the planner's start the issue still owed gives way to the
+// implementer's, and the implementer is started at a raised entry and told which version started
+// it. A version that keeps default and adds a is a plan of two tasks, which the route refuses
 // (api's TestRegisterPlanTakesAPlanAndRefusesWithReasons), so the workflow never takes it. The
 // twin: an issue that started its work before Legion took plans, which stands in planning with no
 // plan rows, takes no plan, and stays where it stands.
@@ -632,23 +631,10 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 		if starts := roleStartsOf(t, pool, key, claim.RoleImplementer); len(starts) != 1 || starts[0].Phase != phase.Implementing || starts[0].Entry != row.Entry {
 			t.Fatalf("the starts of the implementer = %+v, want one, of implementing at entry %d", starts, row.Entry)
 		}
-		// The start of a's step 1 names its plan task, a, so it takes the place of no start of
-		// another task (Store.EnqueueStart): the planner's start the gate's opening wrote for the
-		// removed task default, which names default, stays queued, under the claim of default's
-		// planner and at planning, a phase the issue has left. The issue as written holds
-		// no such start (record.Issue.HoldsStart, the predicate of the outbox's step fence, daemon's
-		// startFenceOf, proven there by TestAStartRowNamesTheFirstFenceItFailsAndReadsThePhasesRowsForTheEntryAlone),
-		// so the outbox finishes it unrun and the step of the removed task never starts.
-		removed, err := claim.AgentToken("legion", key, before.plan.Steps[plan.DefaultTask][0].Agent)
-		if err != nil {
-			t.Fatalf("the claim of the planner of the task default: %v", err)
-		}
-		planners := roleStartsOf(t, pool, key, claim.RolePlanner)
-		if len(planners) != 1 || planners[0].Claim != removed || planners[0].PlanTask != plan.DefaultTask || planners[0].Phase != phase.Planning {
-			t.Fatalf("the planner's starts after version 1 = %+v, want the one the gate's opening wrote, of planning under the claim %s of the removed task's planner", planners, removed)
-		}
-		if after.issue.HoldsStart(planners[0]) {
-			t.Fatalf("%s after version 1 (in %s) holds the planner's start %+v, want it fenced: the step of the removed task must never start", key, after.issue.Phase, planners[0])
+		// The start of a's step 1 takes the place of the planner's start the issue still owed
+		// (Store.EnqueueStart): the step of the removed task never starts.
+		if planners := roleStartsOf(t, pool, key, claim.RolePlanner); len(planners) != 0 {
+			t.Fatalf("the planner's starts after version 1 = %+v, want none: the task default is gone", planners)
 		}
 		if got := len(hookPrompts(t, pool)); got != prompts {
 			t.Fatalf("version 1 fired %d hook prompts, want none: no step failed", got-prompts)

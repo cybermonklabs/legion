@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// startClaims is the claim each start of role in key's outbox names, oldest first.
-func startClaims(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) []claim.Token {
-	t.Helper()
-	var claims []claim.Token
-	for _, start := range roleStartsOf(t, pool, key, role) {
-		claims = append(claims, start.Claim)
-	}
-	return claims
-}
-
 // stopTasks stops each of tasks of the plan of key at generation for its owner, as the store
 // writes a stop (record.Store.StopTask).
 func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...string) {
