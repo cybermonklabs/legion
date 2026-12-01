@@ -729,11 +729,13 @@ func withChangeReasons(reason string, carried []record.Defect) string {
 }
 
 // nextChangeStartAt is where the working copy of a start of issue's next change starts
-// (record.StartAt): the issue's branch, legion/<KEY>, and the base its last pull request merged
-// into, or its recorded default branch where the snapshot names none. It is nil where the issue
-// stands on no next change (record.OnNextChange) or knows no base, since the shim fetches both
-// before it moves the working copy (workspace.StartAtBranch). Every start of a phase worker reads
-// it until the start at the branch has run in the issue's generation (started).
+// (record.StartAt): the issue's branch, legion/<KEY>, the base its last pull request merged into, or
+// its recorded default branch where the snapshot names none, and the final head that merge recorded
+// (issue.Merge.Head), empty where the snapshot names only the pull request, which the start's caller
+// then reads from GitHub (the daemon's supervise). It is nil where the issue stands on no next
+// change (record.OnNextChange) or knows no base, since the shim fetches both before it moves the
+// working copy (workspace.StartAtBranch). Every start of a phase worker reads it until the start at
+// the branch has run in the issue's generation (started).
 func nextChangeStartAt(issue record.Issue) *record.StartAt {
 	if !record.OnNextChange(issue) {
 		return nil
@@ -745,5 +747,5 @@ func nextChangeStartAt(issue record.Issue) *record.StartAt {
 	if base == "" {
 		return nil
 	}
-	return &record.StartAt{Bookmark: claim.IssueBranch(issue.Key), Base: base}
+	return &record.StartAt{Bookmark: claim.IssueBranch(issue.Key), Base: base, MergedHead: issue.Merge.Head}
 }

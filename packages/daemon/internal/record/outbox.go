@@ -1684,11 +1684,16 @@ type SuperviseRequest struct {
 }
 
 // StartAt is where a next change's working copy starts (SuperviseRequest.StartAt): Bookmark, the
-// issue's branch, legion/<KEY>, and Base, the branch it merged into, both fetched before the
-// working copy moves to the bookmark.
+// issue's branch, legion/<KEY>, Base, the branch it merged into, both fetched before the working
+// copy moves to the bookmark, and MergedHead, the final head the issue's last pull request merged,
+// which the start subtracts so that pull request's commits are not read as work the workspace alone
+// holds (runtime.StartAt). MergedHead is optional in the record: a row an earlier release wrote
+// carries none and decodes with it empty, and the start's caller then reads the head from GitHub
+// (the daemon's supervise).
 type StartAt struct {
-	Bookmark string `json:"bookmark"`
-	Base     string `json:"base"`
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead,omitempty"`
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }

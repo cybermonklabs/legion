@@ -3642,9 +3642,24 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News}
 			// A task of a next change written before the generation's start at the branch ran
 			// starts the working copy at the branch its merge moved before it is sent
-			// (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt).
+			// (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt). The start carries the
+			// final head the issue's last pull request merged, which the shim's frame requires
+			// (shimwire.StartAtBranch): the record's merged head where the start was written with one
+			// (record.StartAt.MergedHead), else the merged pull request's head read from GitHub
+			// (mergedHeadFromGitHub), and where neither gives one the daemon sends no start and tells
+			// the owning architect which head is missing (noStartMergedHead).
 			if at := payload.StartAt; at != nil {
-				task.StartAt = runtime.StartAt{Bookmark: at.Bookmark, Base: at.Base}
+				head, err := r.startMergedHead(ctx, issue, *at)
+				if err != nil {
+					return err
+				}
+				if head == "" {
+					if err := r.noStartMergedHead(ctx, issue, payload, at.Bookmark); err != nil {
+						return err
+					}
+				} else {
+					task.StartAt = runtime.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head}
+				}
 			}
 		}
 		// The claim remembers the newest start run against it, so a stop written before this one
@@ -6191,6 +6206,82 @@ func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, is
 	}
 	return fmt.Errorf("move the branch of %s to %s for its next change: the move answered the outcome %q, which the row does not handle",
 		issue.Key, result.Base, result.Outcome)
+}
+
+// startMergedHead is the final head the issue's last pull request merged, for a next change's start
+// (supervise): the record's merged head where the start was written with one (record.StartAt.MergedHead,
+// rule 1), else the merged pull request's head read from GitHub (mergedHeadFromGitHub, rule 2). It is
+// "" where neither gives one, so the caller sends no start and tells the architect (noStartMergedHead,
+// rule 3).
+func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at record.StartAt) (string, error) {
+	if at.MergedHead != "" {
+		return at.MergedHead, nil
+	}
+	return r.mergedHeadFromGitHub(ctx, issue)
+}
+
+// mergedHeadFromGitHub reads the final head the issue's last pull request merged, for a next
+// change's start whose record carries none (supervise, rule 2): the head GitHub answers for the
+// merged pull request the snapshot names (issue.Merge.Number), read as the implement App as the
+// branch move reads (branchClient, github_reads' readPullRequest). It returns "" with no error
+// where the snapshot names no pull request, so the caller sends no start and tells the architect
+// (noStartMergedHead).
+func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (string, error) {
+	if issue.Merge.Number == 0 {
+		return "", nil
+	}
+	reading, cancel := context.WithTimeout(ctx, issueBranchTimeout)
+	defer cancel()
+	github, _, err := r.branchClient(reading, issue)
+	if err != nil {
+		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
+	}
+	var pull githubPullRequest
+	if err := github.Get(reading, fmt.Sprintf("/pulls/%d", issue.Merge.Number), &pull); err != nil {
+		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
+	}
+	return pull.Head.SHA, nil
+}
+
+// noStartMergedHead tells the owning architect that the daemon started no working copy at branch for
+// issue's next change, because it knows no head the last pull request merged, from the record or from
+// GitHub (supervise, rule 3): the start the shim's frame would refuse is not sent, and the change's
+// work waits until that merge is recorded. It tells once per issue generation
+// (noStartMergedHeadSource), so the starts of the change's several roles tell it once. The branch
+// row tells the architect of the same want in its own words (branchLeftNotice); this names the start.
+func (r *outbox) noStartMergedHead(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, branch string) error {
+	row, err := record.NewOutboxRow(issue.Key, noStartMergedHeadNotice(issue, payload, branch), r.now().UTC())
+	if err != nil {
+		return err
+	}
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := r.records.MarkProcessed(ctx, tx, noStartMergedHeadSource, noStartMergedHeadKey(issue, payload))
+		if err != nil || !fresh {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		return fmt.Errorf("queue the notice that %s's next change started no working copy at %s for want of a merged head: %w", issue.Key, branch, err)
+	}
+	return nil
+}
+
+// noStartMergedHeadSource is the processed-events source of an issue generation whose next change's
+// start found no merged head and told the owning architect (noStartMergedHead), keyed by
+// noStartMergedHeadKey.
+const noStartMergedHeadSource = "start-no-merged-head"
+
+// noStartMergedHeadKey names the issue generation a next change's start found no merged head for, so
+// the starts of the change's several roles tell the architect once.
+func noStartMergedHeadKey(issue record.Issue, payload record.SuperviseRequest) string {
+	return fmt.Sprintf("%s:%d", issue.Key, payload.Generation)
+}
+
+// noStartMergedHeadNotice is the owning architect's notice that the daemon started no working copy at
+// branch for issue's next change, for want of the head the last pull request merged.
+func noStartMergedHeadNotice(issue record.Issue, payload record.SuperviseRequest, branch string) record.Notice {
+	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: payload.Phase,
+		Reason: fmt.Sprintf("Legion started no working copy at %s for the next change of %s: it knows no head the last pull request merged, from the record or from GitHub. The change's work waits until that merge is recorded.", branch, issue.Key)}
 }
 
 // branchLeftNotice is the owning architect's notice of a next change's branch left where it
