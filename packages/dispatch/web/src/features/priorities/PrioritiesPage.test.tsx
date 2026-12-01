@@ -1323,10 +1323,11 @@ test("the start of a description shows on a closed row, its lines run together i
 // A description of several paragraphs whose first line is short and names an issue by its
 // Dispatch reference, as production's do: the closed row reads its paragraphs run together, its
 // markdown read rather than shown and the reference as every one-line projection of a stored text
-// reads it, by its target's name (`PlainText`), so a first line that fits leaves the rest after it
-// for the clamp to end in '…' (INFRA-2947, R7). The issue's summary is answered here, and the row
-// waits for the name it gives, so no read is left out when the row ends.
-test("a closed row runs a description's paragraphs together, a reference read as its target's name", async () => {
+// reads it (`PlainText`): an issue by its key alone, with no status mark and no title
+// (INFRA-4009 R6), so a first line that fits leaves the rest after it for the clamp to end in '…'
+// (INFRA-2947, R7). The issue's summary is answered here, and the row waits for the key it writes
+// once the issue is read, so no read is left out when the row ends.
+test("a closed row runs a description's paragraphs together, a reference read as its key", async () => {
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-1",
@@ -1349,7 +1350,7 @@ test("a closed row runs a description's paragraphs together, a reference read as
   restores.push(() => summary.mockRestore());
   const row = await screen.findByRole("row", { name: "#1 Local testing is one command" });
   const excerpt = await within(row).findByText(
-    "Start with CORE-1 Ship the parser. Every reader of this deployment reaches the same corpus."
+    "Start with CORE-1. Every reader of this deployment reaches the same corpus."
   );
   expect(excerpt.className.split(" ")).toContain("line-clamp-2");
 });

@@ -137,6 +137,31 @@ const READ: GraphReferences = {
   node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: REFERENCE }),
 };
 
+/** Expects `list` to draw the excerpt paragraph whose words, its spaces folded, are `words`, each
+ *  issue it cites drawn as its status mark then its key, on one line, its title in the
+ *  reference's accessible name alone (INFRA-4009 R1 and R3): `cited` is each issue's key and
+ *  title, in the order the excerpt cites them. */
+function expectExcerpt(
+  list: HTMLElement,
+  words: string,
+  cited: readonly (readonly [key: string, title: string])[]
+): void {
+  const excerpt = [...list.querySelectorAll("li li p")].find(
+    (drawn) => drawn.textContent?.replace(/\s+/g, " ").trim() === words
+  );
+  expect(excerpt, `no excerpt reads "${words}" (text: ${list.textContent})`).toBeDefined();
+  const references = [...(excerpt?.querySelectorAll("a[data-dispatch-ref]") ?? [])];
+  expect(references.map((reference) => reference.getAttribute("aria-label"))).toEqual(
+    cited.map(([key, title]) => `${key}, In progress, ${title}`)
+  );
+  for (const [index, reference] of references.entries()) {
+    const mark = reference.querySelector("svg[data-status-glyph]");
+    expect(mark).toHaveAttribute("aria-label", "In progress");
+    expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
+    expect(reference.textContent?.trim()).toBe(cited[index]?.[0]);
+  }
+}
+
 test("with page false an issue's own comment that references it is listed, and with page true it, a block of it, an own ask and an own message are left out while another issue's comment is kept", async () => {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(READ);
   const client = clientWithSummaries();
@@ -151,9 +176,8 @@ test("with page false an issue's own comment that references it is listed, and w
 
   try {
     const list = await screen.findByRole("region", { name: "Referenced by" });
-    await waitFor(() =>
-      expect(list.textContent).toContain("CORE-1 The target issue's own comment cites it.")
-    );
+    // The excerpt draws CORE-1 as its status mark and its key (INFRA-4009 R1 and R3).
+    await waitFor(() => expectExcerpt(list, WORDS.ownComment, [["CORE-1", "The target issue"]]));
     expect(within(list).getByRole("link", { name: "Comment · CORE-1" })).toHaveAttribute(
       "href",
       `/issues/CORE-1/comments/${OWN_COMMENT}`
@@ -181,10 +205,12 @@ test("with page false an issue's own comment that references it is listed, and w
       "href",
       `/issues/CORE-2/comments/${OTHER_COMMENT}`
     );
+    // CORE-2 and CORE-1 each as its status mark and its key (INFRA-4009 R1 and R3).
     await waitFor(() =>
-      expect(sources[0]?.textContent).toContain(
-        "CORE-2 The citing issue's comment cites CORE-1 The target issue."
-      )
+      expectExcerpt(sources[0] as HTMLElement, WORDS.otherComment, [
+        ["CORE-2", "The citing issue"],
+        ["CORE-1", "The target issue"],
+      ])
     );
     expect(within(pageList).getByRole("heading")).toHaveTextContent("Referenced by (1)");
     // Every colour the list draws in Details is the page's: its link and its
@@ -244,10 +270,13 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
     await act(async () => {
       again.resolve(READ);
     });
+    // The read drew the list: CORE-2's comment, each issue it cites as its status mark and its
+    // key (INFRA-4009 R1 and R3).
     await waitFor(() =>
-      expect(list.textContent).toContain(
-        "CORE-2 The citing issue's comment cites CORE-1 The target issue."
-      )
+      expectExcerpt(list, WORDS.otherComment, [
+        ["CORE-2", "The citing issue"],
+        ["CORE-1", "The target issue"],
+      ])
     );
     expect(within(list).queryByRole("button", { name: "Retry" })).toBeNull();
   } finally {
