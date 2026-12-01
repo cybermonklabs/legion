@@ -338,6 +338,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 // faultModule checks decision 25's fault module: a Quint module that declares the witness
 // FaultWitness(f) of each planted fault f that this depth checks, so one simulator call decides them.
 // A fault of a Go property keeps its patch, since a Quint module cannot plant a change to Go code.
+// A fault the module decides keeps its patch, which deep runs, so deep must check that fault's property.
 func (v validator) faultModule(value any, facts modelFacts, depth, field string) error {
 	module, err := v.fields(value, field, "main module", "samples steps")
 	if err != nil {
@@ -350,10 +351,13 @@ func (v validator) faultModule(value any, facts modelFacts, depth, field string)
 	}
 	var witnesses []string
 	faultOf := map[string]string{}
-	for _, f := range facts.faults {
+	for j, f := range facts.faults {
 		p := facts.props[slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })].routing()
 		if !p.ChecksAt(depth) || !SimulatesFault(p, Fault{Name: f.name, Violates: f.violates, Stage: f.stage}) {
 			continue
+		}
+		if !p.ChecksAt("deep") {
+			return v.error(fmt.Sprintf("faults[%d]", j), fmt.Sprintf("%s would decide fault %s, so its patch would run at no depth, since deep does not check its property %s", field, f.name, f.violates))
 		}
 		witness := FaultWitness(f.name)
 		if other, ok := faultOf[witness]; ok {
