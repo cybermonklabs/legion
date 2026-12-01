@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1065,4 +1067,171 @@ func TestAReadingsWriteThatDeletesAGoneRangeAndARebuildsFlipNeverDeadlock(t *tes
 		t.Errorf("the flip wrote the staged figures over the upserted range the readings write moved (held %t)", held)
 	}
 	expectTruth(t, "after the readings write and the flip", stored, r.truthFigures(t))
+}
+
+// figuresLockWaits answers, read on r's pool, the backends that hold project's figures lock
+// (lockProjectFigures: the two-key advisory lock whose keys eval_figures_lock_key answers, as
+// requireQueuedOnTheFiguresLock reads it) and how many wait for it, not granted.
+func figuresLockWaits(t *testing.T, r rig, project string) ([]int32, int) {
+	t.Helper()
+	var holders []int32
+	var waiting int
+	if err := r.database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(figures_lock.pid) filter (where figures_lock.granted), '{}'),
+			count(*) filter (where not figures_lock.granted)
+		from eval_figures_lock_key($1) lock_keys
+		join pg_locks figures_lock on figures_lock.locktype = 'advisory'
+			and figures_lock.database = (select oid from pg_database where datname = current_database())
+			and figures_lock.classid = (lock_keys.namespace::bigint & 4294967295)::oid
+			and figures_lock.objid = (lock_keys.project_hash::bigint & 4294967295)::oid
+			and figures_lock.objsubid = 2
+	`, project).Scan(&holders, &waiting); err != nil {
+		t.Fatalf("read the figures lock of %s: %v", project, err)
+	}
+	return holders, waiting
+}
+
+// holdFolds makes every fold of a computed eval whose source is source wait, on the goroutine that
+// folds it, until the test calls the answered letOn or ends, and answers folding, closed at the
+// first such fold. It swaps computedSources, which every fold of a computed eval reads
+// (FoldStatistics), for the rest of the test, as withCatalogue swaps the catalogue, so its test
+// runs alone, never in parallel with another.
+func holdFolds(t *testing.T, source string) (folding <-chan struct{}, letOn func()) {
+	t.Helper()
+	saved := computedSources
+	held, ok := saved[source]
+	if !ok {
+		t.Fatalf("computedSources holds no fold of %s", source)
+	}
+	begun, gate := make(chan struct{}), make(chan struct{})
+	var first, open sync.Once
+	fold := held.fold
+	held.fold = func(parts []measures.DayPart, days Range, series []string) map[string]Statistics {
+		first.Do(func() { close(begun) })
+		<-gate
+		return fold(parts, days, series)
+	}
+	computedSources = maps.Clone(saved)
+	computedSources[source] = held
+	letOn = func() { open.Do(func() { close(gate) }) }
+	t.Cleanup(func() {
+		letOn()
+		computedSources = saved
+	})
+	return begun, letOn
+}
+
+// TestAReadingsWriteWaitsForNoFoldOfAWriteOfSeveralProjectsFigures: over the delivery and Legion
+// histories (seedHistories) and EVAL's logged review-latency (seedLoggedQuantile), settled, with a
+// day row of EVAL's logged deploy-wait and one of LEGION's computed legion-work-time moved as a
+// build with no figures moves them, one transaction folds both projects' stored figures of those
+// days again (foldFiguresInTx), EVAL's first, as the byte order of their keys puts it, and every
+// fold of legion-work-time's source waits until the test lets it on (holdFolds). While those folds
+// wait, the transaction holds the figures lock of neither project, and a readings write of EVAL's
+// review-latency answers, its stored figures folded in its own transaction. Let on, the
+// transaction takes both locks and writes, and once it commits every stored figure is the fold of
+// the rows that stand (expectTruth). Red where a write takes a project's figures lock before its
+// fold, or folds a project after it took the lock of one before it: the transaction then holds
+// EVAL's lock while LEGION's folds wait, and the readings write waits for it behind them. Not
+// parallel: holdFolds swaps computedSources, which every test's folds read.
+func TestAReadingsWriteWaitsForNoFoldOfAWriteOfSeveralProjectsFigures(t *testing.T) {
+	r := newRefresherRig(t)
+	_, legion := r.seedHistories(t)
+	r.seedLoggedQuantile(t)
+	r.write(t, "deploy-wait", alice, row(t, map[string]any{"series": "minutes", "row_kind": "run", "row_key": "a", "value": 1,
+		"measured_at": refresherToday.AddDate(0, 0, -3).Add(9 * time.Hour)}))
+	r.settle(t)
+	if r.project >= legion.Project {
+		t.Fatalf("%s sorts after %s, and the check needs the readings write's project folded first", r.project, legion.Project)
+	}
+	waitEval, workEval := EvalID(r.project, "deploy-wait"), EvalID(legion.Project, SlugLegionWorkTime)
+	// moved moves the updated_at of project's last day rows of evalID before today, as a build
+	// with no figures writes them, and answers their day.
+	moved := func(project, evalID string) time.Time {
+		t.Helper()
+		var day time.Time
+		if err := r.database.Pool.QueryRow(t.Context(), `
+			select max(day) from eval_days where project_key = $1 and eval_id = $2 and repo = '' and listed and day < $3
+		`, project, evalID, refresherToday).Scan(&day); err != nil {
+			t.Fatalf("read the last day row of %s before today: %v", evalID, err)
+		}
+		r.exec(t, "move the day rows of "+evalID, `update eval_days set updated_at = now() where project_key = $1 and eval_id = $2 and repo = '' and day = $3`,
+			project, evalID, day)
+		return day
+	}
+	waitDay, workDay := moved(r.project, waitEval), moved(legion.Project, workEval)
+	reading := row(t, map[string]any{"series": "minutes", "row_kind": "review", "row_key": "beside-the-held-fold", "value": 40,
+		"measured_at": refresherToday.AddDate(0, 0, -2).Add(15 * time.Hour)})
+
+	folding, letOn := holdFolds(t, SourceFoldWorkTime)
+	holder, err := r.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the held fold's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	// The cleanups run in turn: ctx's end, then the folds let on and both writers' end, then the
+	// held transaction's rollback, then computedSources put back.
+	var running sync.WaitGroup
+	t.Cleanup(func() {
+		letOn()
+		running.Wait()
+	})
+	ctx := testwait.Context(t)
+	var pid int32
+	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the held fold's backend: %v", err)
+	}
+	folded := make(chan error, 1)
+	running.Go(func() {
+		folded <- foldFiguresInTx(ctx, holder, r.build, map[string]map[string]daySpan{
+			r.project:      {waitEval: {first: waitDay, last: waitDay}},
+			legion.Project: {workEval: {first: workDay, last: workDay}},
+		})
+	})
+	testwait.Receive(t, "the first fold of legion-work-time's stored figures", folding)
+	for _, project := range []string{r.project, legion.Project} {
+		if holders, _ := figuresLockWaits(t, r.rig, project); slices.Contains(holders, pid) {
+			t.Errorf("the transaction whose folds of legion-work-time wait holds %s's figures lock while they wait", project)
+		}
+	}
+	wrote := make(chan error, 1)
+	running.Go(func() {
+		_, err := r.registry.WriteReadings(ctx, Batch{Project: r.project, Slug: "review-latency", Caller: alice, BuiltBy: r.build,
+			Rows: []json.RawMessage{reading}})
+		wrote <- err
+	})
+	var writeErr error
+	answered := testwait.Until(t, "the readings write to answer, or to wait on "+r.project+"'s figures lock (answered, last read)", func() (bool, bool) {
+		select {
+		case writeErr = <-wrote:
+			return true, true
+		default:
+		}
+		_, waiting := figuresLockWaits(t, r.rig, r.project)
+		return false, waiting > 0
+	})
+	if !answered {
+		t.Errorf("the readings write of %s's review-latency waits on its figures lock behind the waiting folds of %s's legion-work-time", r.project, legion.Project)
+	}
+	letOn()
+	if err := testwait.Receive(t, "the held transaction's fold once it is let on", folded); err != nil {
+		t.Errorf("the fold of %s's and %s's stored figures, let on: %v", r.project, legion.Project, err)
+	} else {
+		for _, project := range []string{r.project, legion.Project} {
+			if holders, _ := figuresLockWaits(t, r.rig, project); !slices.Contains(holders, pid) {
+				t.Errorf("the transaction, let on, did not take %s's figures lock: it wrote none of its moved figures, or wrote them without it", project)
+			}
+		}
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the held transaction: %v", err)
+	}
+	if !answered {
+		writeErr = testwait.Receive(t, "the readings write's answer once the held transaction ends", wrote)
+	}
+	requireNoDeadlock(t, "the readings write", writeErr)
+	if t.Failed() {
+		return
+	}
+	expectTruth(t, "after the readings write and the held transaction", r.storedFigures(t), r.truthFigures(t))
 }

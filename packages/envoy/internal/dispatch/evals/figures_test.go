@@ -2271,10 +2271,11 @@ func TestADaysRowsAreFoldedInOneOrderWhateverOrderTheReadAnswers(t *testing.T) {
 }
 
 // foldMovedDays is the whole fold, on up to workers goroutines at once, of the stored figures of
-// each day moved names (by eval and deploy repository) and of every range whose span
-// holds one, with no write: what refoldFigures reads (readFigurePlan) and folds while it writes
-// (figurePlan.foldAndWrite), answered as writeFigures takes it, in no order. The checks compare its
-// rows on many workers to its rows on one, and a write's statements to its rows on one.
+// each day moved names (by eval and deploy repository) and of every range whose span holds one,
+// with no write: what refoldFigures reads (readFigurePlan) and folds before it writes
+// (figurePlan.foldAll, figurePlan.write), answered as writeFigures takes it, in no order. The
+// checks compare its rows on many workers to its rows on one, and a write's statements to its rows
+// on one.
 func foldMovedDays(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, moved map[figureGroupKey]map[time.Time]bool, workers int) (figureWrites, error) {
 	plan, err := readFigurePlan(ctx, q, scope, entries, moved)
 	if err != nil {
@@ -2992,7 +2993,7 @@ func TestARowPastTheStatementBoundIsWrittenAlone(t *testing.T) {
 // gone, and a range and a day row of a repository and of a deploy repository no row holds
 // stored), a refold of every eval of the project (refoldFigures, its statements recorded on a
 // traced pool) folds the ranges of several evals and of several cuts, the project's own rows and a
-// repository's, the deploy repository's and the rows no deploy repository moves, while it writes
+// repository's, the deploy repository's and the rows no deploy repository moves, and then writes
 // them. Its range upserts take the rows the whole fold on one worker with no
 // write answers (foldMovedDays), each once, in the byte order of their keys, each statement within
 // one of the several chunks of the ranges it reads (readFigurePlan) rangeChunks cuts at rangeChunkLeast;
@@ -3142,8 +3143,8 @@ func TestARefoldSendsTheWholeFoldsRowsInKeyOrderOnceEachInBoundedStatements(t *t
 // readings fold into its project's own rows and into acme/web's, a write of a reading of acme/web
 // on each of the 180 days before today folds the ranges those days moved, of the project's own rows
 // and of the cut of acme/web (of each length, those ending on each of the 182 days from the first
-// of them through the last end day folded), in its own transaction while it writes them, chunk by
-// chunk (figurePlan.foldAndWrite): the first chunk closes once it holds rangeChunkLeast ranges, at
+// of them through the last end day folded), in its own transaction, and then writes them chunk by
+// chunk (figurePlan.write): the first chunk closes once it holds rangeChunkLeast ranges, at
 // the end of one of the project's own lengths before its last, and the upsert of a later chunk
 // fails: a trigger of the test refuses every range row of 85 days, the last length of the
 // project's own rows, once the upserts of the first chunk, one of them holding ranges of several
@@ -3214,7 +3215,7 @@ func TestAFailureInALaterChunkRollsTheWholeWriteBack(t *testing.T) {
 // whose readings fold into its project's own rows and into acme/web's, a reading's write of
 // acme/web folds the ranges its day moved, a few of each length of FigureLengths in the project's
 // own rows and in the cut of acme/web, far fewer than rangeChunkLeast, as one chunk, and upserts
-// them in one statement (figurePlan.foldAndWrite), not in one a (repository, length) prefix.
+// them in one statement (figurePlan.write), not in one a (repository, length) prefix.
 func TestAWriteOfAFewRangesOfEveryLengthSendsOneRangeUpsert(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -3393,8 +3394,9 @@ func timedFoldInput(t testing.TB) ([]*figureGroup, []figureGroupKey, []time.Time
 }
 
 // foldTimedCut folds every range and day of groups (each of the cut and eval its key names) that
-// holds one of days, up to through, on workers goroutines at once, as a write folds them
-// (figurePlan.foldAndWrite, each chunk sent to no statement), and answers how many it folded.
+// holds one of days, up to through, on workers goroutines at once, as a write folds them before it
+// writes them (figurePlan.foldAll, with a send that checks no context), and answers how many it
+// folded.
 func foldTimedCut(t testing.TB, groups []*figureGroup, keys []figureGroupKey, days []time.Time, through time.Time, workers int) int {
 	t.Helper()
 	var plan figurePlan

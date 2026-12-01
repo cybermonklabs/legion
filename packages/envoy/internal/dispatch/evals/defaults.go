@@ -62,12 +62,14 @@ import (
 //     them queued for the rebuild that is building (eval_rebuild_reverify, family `figures`):
 //     first the project's figures lock (lockProjectFigures), held to the commit, and then its
 //     stored rows and queued end days. Every writer of the stored figures takes it before its first
-//     stored row of the project (writeFigures, figurePlan.foldAndWrite), a rebuild's flip takes it
-//     for every project it staged figures of before its first (flipStatements), and the queue's
-//     trigger takes it before each end day it queues, whoever queues it (migration
-//     20261120072042), the rebuild's own queue of the days it builds again (queueFigureEnds)
-//     among them. Only transactions of the refresher take the lock of more than one project, such
-//     as a page's commit, the flip and the rebuild's queue.
+//     stored row of the project, once the rows it writes are folded (writeFigures,
+//     figurePlan.write), and a write that folds several projects' figures again in one transaction
+//     folds every one of them before it takes the first of their locks (foldFiguresInTx); a
+//     rebuild's flip takes it for every project it staged figures of before its first
+//     (flipStatements), and the queue's trigger takes it before each end day it queues, whoever
+//     queues it (migration 20261120072042), the rebuild's own queue of the days it builds again
+//     (queueFigureEnds) among them. Only transactions of the refresher take the lock of more than
+//     one project, such as a page's commit, the flip and the rebuild's queue.
 //  6. eval_days_defaults, in the byte order of its keys, each row a transaction moves locked before
 //     it writes any: publishDefaults locks every published row (readPublishedDefaults), and the
 //     rename pass those of every pair's old name in one statement (store's lockRenamedDefaults).

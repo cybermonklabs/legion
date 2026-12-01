@@ -944,6 +944,9 @@ type figurePlan struct {
 	days       []dayTarget
 	goneRanges []rangeFigureKey
 	goneDays   []dayFigureKey
+	// chunks is where each chunk of the ranges ends (rangeChunks), which foldAll folds them by and
+	// write upserts them by.
+	chunks []int
 }
 
 // rangeTarget is one range of group's rows to fold and, once folded (figurePlan.fold), its row,
@@ -1159,13 +1162,13 @@ func (p *figurePlan) fold(index int) {
 // chunk, and statementBytes still cuts the statements its upsert sends (rangeUpserts). A write of
 // a few ranges, a reading's or the refresher's day, so folds them in one chunk and upserts them in
 // one statement, rather than in a statement a prefix of a few rows each, each its own round trip in
-// the write's transaction with no fold of a later chunk to overlap.
+// the write's transaction.
 const rangeChunkLeast = 1024
 
 // rangeChunks is where each chunk of ranges, in the byte order of their keys, ends that a write
-// folds and then upserts while it folds the chunks after it (figurePlan.foldAndWrite): each chunk
-// closed at the end of a (repository, length) prefix of the keys once it holds at least least
-// ranges, or at limit ranges.
+// folds and then upserts chunk by chunk (figurePlan.foldAll, figurePlan.write): each chunk closed
+// at the end of a (repository, length) prefix of the keys once it holds at least least ranges, or
+// at limit ranges.
 func rangeChunks(ranges []rangeTarget, least, limit int) []int {
 	var ends []int
 	for from, index := 0, 1; index <= len(ranges); index++ {
@@ -1178,35 +1181,52 @@ func rangeChunks(ranges []rangeTarget, least, limit int) []int {
 	return ends
 }
 
-// foldAndWrite folds p's ranges and days in the byte order of their keys on up to workers
-// goroutines at once, and writes them in tx as writeFigures writes a whole fold, while they are
-// folded: it takes the project's figures lock first (lockProjectFigures), then each chunk of the
-// ranges (rangeChunks) is upserted once its folds are done, while the workers fold the chunks after
-// it and then the days (foldInChunks), and once every range is upserted the gone ranges, the days
-// and the gone days follow (writeAfterRanges). So the range upserts take the rows writeFigures
-// would take, in its order, cut at other boundaries. The first error of a statement ends the
-// folds, and is returned.
-func (p *figurePlan) foldAndWrite(ctx context.Context, tx pgx.Tx, scope figureScope, workers int) error {
+// foldAll folds p's ranges and days in the byte order of their keys on up to workers goroutines
+// at once, chunk by chunk of the ranges (rangeChunks, foldInChunks), and writes nothing: its
+// write, which takes the project's figures lock, comes once every fold is done (write), so a
+// writer that waits for that lock, a readings write of another eval among them, waits for no fold.
+// It then lets go of the groups its targets fold, so a plan held until its write holds only the
+// rows it writes. The end of ctx ends the folds at the next chunk, and is returned.
+func (p *figurePlan) foldAll(ctx context.Context, workers int) error {
+	p.chunks = rangeChunks(p.ranges, rangeChunkLeast, statementRows)
+	if err := foldInChunks(len(p.ranges)+len(p.days), workers, p.fold, p.chunks, func(int) error { return ctx.Err() }); err != nil {
+		return err
+	}
+	for index := range p.ranges {
+		p.ranges[index].group = nil
+	}
+	for index := range p.days {
+		p.days[index].group = nil
+	}
+	return nil
+}
+
+// write writes p, once foldAll has folded it, in tx as writeFigures writes a whole fold: it takes
+// the project's figures lock (lockProjectFigures), upserts each chunk of the ranges in turn, its
+// rows gathered into one buffer of at most statementRows rows, and then writes the gone ranges, the
+// days and the gone days (writeAfterRanges). So the range upserts take the rows writeFigures would
+// take, in its order, cut at other boundaries. The first error of a statement ends the writes, and
+// is returned.
+func (p *figurePlan) write(ctx context.Context, tx pgx.Tx, scope figureScope) error {
 	if err := lockProjectFigures(ctx, tx, scope.project); err != nil {
 		return err
 	}
-	ends := rangeChunks(p.ranges, rangeChunkLeast, statementRows)
 	writes := figureWrites{goneRanges: p.goneRanges, goneDays: p.goneDays}
 	held := make([]rangeFigureRow, 0, min(len(p.ranges), statementRows))
 	from := 0
-	if err := foldInChunks(len(p.ranges)+len(p.days), workers, p.fold, ends, func(chunk int) error {
+	for _, end := range p.chunks {
 		held = held[:0]
-		for index := from; index < ends[chunk]; index++ {
+		for index := from; index < end; index++ {
 			if target := &p.ranges[index]; target.held {
 				held = append(held, target.rangeFigureRow)
 			} else {
 				writes.goneRanges = append(writes.goneRanges, target.rangeFigureKey)
 			}
 		}
-		from = ends[chunk]
-		return upsertRangeFigures(ctx, tx, scope, held)
-	}); err != nil {
-		return err
+		from = end
+		if err := upsertRangeFigures(ctx, tx, scope, held); err != nil {
+			return err
+		}
 	}
 	for index := range p.days {
 		if target := &p.days[index]; target.held {
@@ -1223,10 +1243,9 @@ func (p *figurePlan) foldAndWrite(ctx context.Context, tx pgx.Tx, scope figureSc
 // next index as it finishes one, since ranges differ in length and their folds in cost, and calls
 // send of each chunk on the calling goroutine, in order, once every fold of it is done (chunk c is
 // the indexes from ends[c-1], or 0, to ends[c]; ends ascend to at most n), while the workers fold
-// the indexes after it: a transaction's statements run one at a time on its one connection, and
-// the folds of the next chunks run while it sends one. The first error of send stops it: no worker
-// takes another index, and it answers that error once every worker has stopped. Otherwise it
-// returns once every index is folded.
+// the indexes after it. The first error of send stops it: no worker takes another index, and it
+// answers that error once every worker has stopped. Otherwise it returns once every index is
+// folded.
 func foldInChunks(n, workers int, fold func(index int), ends []int, send func(chunk int) error) error {
 	// left[c] is how many folds of chunk c are not done yet, and ready[c] is closed once none is.
 	left := make([]atomic.Int64, len(ends))
@@ -1306,21 +1325,31 @@ func readFigureGroups(ctx context.Context, q delivery.Querier, scope figureScope
 
 // refoldFigures folds again, in tx, the stored figures of every day of spans (each by eval id: the
 // days a write moved, or may have) whose rows moved since their figures were folded
-// (movedFigureDays), and of every range that holds one, and writes them where they moved. It reads
-// every row it folds first (readFigurePlan), since the transaction's one connection runs one
-// statement at a time, and then folds them on up to figureFoldWorkers goroutines and writes them
-// as they are folded (figurePlan.foldAndWrite): the folds of the later ranges run while the
-// earlier ones are written, so the fold's time and the writes' time overlap, where a production
-// rule's rewrite on the farm folded for 280-350 ms and then wrote for 400-480 ms. entries is the
-// project's evals by id, every eval spans names among them.
+// (movedFigureDays), and of every range that holds one (foldMoved), and writes them where they
+// moved (projectFold.write). entries is the project's evals by id, every eval spans names among
+// them.
 func refoldFigures(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, spans ...map[string]daySpan) error {
-	_, err := refoldMoved(ctx, tx, scope, entries, spans...)
-	return err
+	fold, err := foldMoved(ctx, tx, scope, entries, spans...)
+	if err != nil || fold == nil {
+		return err
+	}
+	return fold.write(ctx, tx)
 }
 
-// refoldMoved is refoldFigures, and answers, by eval, the span of the days whose figures it folded
-// again, none where no day's rows had moved.
-func refoldMoved(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, spans ...map[string]daySpan) (map[string]daySpan, error) {
+// projectFold is one project's stored figures folded again and not yet written (foldMoved): the
+// scope they are written under, the plan that folded them, and, by eval, the span of the days whose
+// figures it folded again.
+type projectFold struct {
+	scope  figureScope
+	plan   figurePlan
+	folded map[string]daySpan
+}
+
+// foldMoved reads in tx, and folds, what refoldFigures writes: every row it folds is read first
+// (readFigurePlan), since the transaction's one connection runs one statement at a time, and then
+// folded on up to figureFoldWorkers goroutines (figurePlan.foldAll), with no lock taken and nothing
+// written. It answers nil where no day's rows had moved.
+func foldMoved(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, spans ...map[string]daySpan) (*projectFold, error) {
 	moved, err := movedFigureDays(ctx, tx, scope, entries, spans...)
 	if err != nil || len(moved) == 0 {
 		return nil, err
@@ -1329,8 +1358,8 @@ func refoldMoved(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[
 	if err != nil {
 		return nil, err
 	}
-	if err := plan.foldAndWrite(ctx, tx, scope, min(runtime.GOMAXPROCS(0), figureFoldWorkers)); err != nil {
-		return nil, err
+	if err := plan.foldAll(ctx, min(runtime.GOMAXPROCS(0), figureFoldWorkers)); err != nil {
+		return nil, fmt.Errorf("fold the stored figures of %s: %w", scope.project, err)
 	}
 	folded := map[string]daySpan{}
 	for group, days := range moved {
@@ -1338,7 +1367,13 @@ func refoldMoved(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[
 			folded[group.eval] = folded[group.eval].widen(day)
 		}
 	}
-	return folded, nil
+	return &projectFold{scope: scope, plan: plan, folded: folded}, nil
+}
+
+// write writes f in tx, under its project's figures lock, which it takes first
+// (figurePlan.write).
+func (f *projectFold) write(ctx context.Context, tx pgx.Tx) error {
+	return f.plan.write(ctx, tx, f.scope)
 }
 
 // figureTimes counts the statements that read day rows for a fold of stored figures and the
@@ -1386,14 +1421,18 @@ func foldWorkersIn(ctx context.Context) int {
 // An owner key's rows (owners.go) have no figures of their own: they are folded into the figures of
 // each project whose read folds them (readersOf, one read of every owner key written), each over
 // the same days of its eval of the same slug (asReader). Each project is then folded once,
-// whatever number of the keys it reads the write wrote (refoldProject): where any of its figures
-// are folded, the figures of the days whose rows moved of every span its own write and those keys'
-// name, and of every range that holds one. The spans are kept as they were written (spansOf):
-// their hull would read the stamps and the stored rows of the days between two of them, which no
-// write named, and a write of a months-old day and of today would read every day between in its
-// transaction. Folds of the same rows in one transaction answer alike, so one fold over every span
-// stores what a fold after each write of them would, and the folds after the first found nothing
-// moved.
+// whatever number of the keys it reads the write wrote (foldProject): where any of its figures are
+// folded, the figures of the days whose rows moved of every span its own write and those keys'
+// name, and of every range that holds one. Every project is folded before any is written, and each
+// is then written under its own figures lock, the projects in the byte order of their keys
+// (projectFold.write): so the transaction holds no figures lock while it folds, and a writer of one
+// of those projects' figures, a readings write among them, waits on that lock for the writes
+// alone. Until then it holds every project's folded rows, and none of the rows they were folded
+// from (figurePlan.foldAll). The spans are kept as they were written (spansOf): their hull would
+// read the stamps and the stored rows of the days between two of them, which no write named, and a
+// write of a months-old day and of today would read every day between in its transaction. Folds of
+// the same rows in one transaction answer alike, so one fold over every span stores what a fold
+// after each write of them would, and the folds after the first found nothing moved.
 func foldFiguresInTx(ctx context.Context, tx pgx.Tx, build string, written ...map[string]map[string]daySpan) error {
 	owned := map[string]bool{}
 	for _, set := range written {
@@ -1426,21 +1465,46 @@ func foldFiguresInTx(ctx context.Context, tx pgx.Tx, build string, written ...ma
 			}
 		}
 	}
+	var held []*projectFold
 	for _, project := range slices.Sorted(maps.Keys(folds)) {
-		if _, _, err := refoldProject(ctx, tx, build, project, folds[project]...); err != nil {
+		fold, _, err := foldProject(ctx, tx, build, project, folds[project]...)
+		if err != nil {
+			return err
+		}
+		if fold != nil {
+			held = append(held, fold)
+		}
+	}
+	for _, fold := range held {
+		if err := fold.write(ctx, tx); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// refoldProject folds again, in tx, by build, project's stored figures of the days of spans (each
-// by eval id) whose rows moved, where any of its figures are folded (readFigureScope), over its
-// evals that spans name (readEntries), and of every range that holds one (refoldMoved), in every
-// cut the rows reach, a cut a move marked stale among them: folded is, by eval, the span of the
-// days whose figures it folded again, and ok is false where none of the project's figures are
+// refoldProject folds again, in tx, by build, project's stored figures of the days of spans whose
+// rows moved (foldProject), and writes them (projectFold.write): folded is, by eval, the span of
+// the days whose figures it folded again, and ok is false where none of the project's figures are
 // folded, which it then folds none of.
 func refoldProject(ctx context.Context, tx pgx.Tx, build, project string, spans ...map[string]daySpan) (map[string]daySpan, bool, error) {
+	fold, ok, err := foldProject(ctx, tx, build, project, spans...)
+	if err != nil || fold == nil {
+		return nil, ok, err
+	}
+	if err := fold.write(ctx, tx); err != nil {
+		return nil, true, err
+	}
+	return fold.folded, true, nil
+}
+
+// foldProject folds again, in tx, by build, project's stored figures of the days of spans (each
+// by eval id) whose rows moved, where any of its figures are folded (readFigureScope), over its
+// evals that spans name (readEntries), and of every range that holds one (foldMoved), in every cut
+// the rows reach, a cut a move marked stale among them, and writes none of them: fold is nil where
+// no day's rows moved, and ok is false where none of the project's figures are folded, which it
+// then folds none of.
+func foldProject(ctx context.Context, tx pgx.Tx, build, project string, spans ...map[string]daySpan) (*projectFold, bool, error) {
 	scope, ok, err := readFigureScope(ctx, tx, build, project)
 	if err != nil || !ok {
 		return nil, false, err
@@ -1449,8 +1513,8 @@ func refoldProject(ctx context.Context, tx pgx.Tx, build, project string, spans 
 	if err != nil {
 		return nil, false, err
 	}
-	folded, err := refoldMoved(ctx, tx, scope, entriesByID(entries), spans...)
-	return folded, true, err
+	fold, err := foldMoved(ctx, tx, scope, entriesByID(entries), spans...)
+	return fold, true, err
 }
 
 // entriesByID is entries by eval id.
@@ -1573,22 +1637,23 @@ func writeFigures(ctx context.Context, tx pgx.Tx, scope figureScope, w figureWri
 	return writeAfterRanges(ctx, tx, scope, w)
 }
 
-// lockProjectFigures takes, in tx, project's figures lock, which it holds to its end: the
-// advisory lock every writer of the project's stored figures takes before its first stored row of
-// them (writeFigures, figurePlan.foldAndWrite), the flip of a rebuild takes for every project it
-// writes figures of before its first (flipStatements), and the triggers of the rebuild's queue take
-// before an end day of the project's figures is queued for the rebuild that is building (migration
-// 20261120072042, eval_rebuild_queue_figures_lock). So one open transaction at a time writes a
-// project's stored rows and queues their end days, and every other one waits for it before it
-// takes a row or an end day of them. Without it, two writers of one project's figures could wait
-// for each other: a readings write and the flip both write a logged eval's stored rows, each
-// statement in the byte order of their keys but its upserts and deletes in statements of their
-// own, and the flip its stored rows before its new ones; and the queued end days name no eval, so
-// any two writers of the project queue the same ones, in no order and over several statements.
-// It takes it through eval_figures_lock, as the flip and the queue's trigger do, whose two keys
-// eval_figures_lock_key spells in one place (migration 20261120072042): the two-key form, which no
-// single-key lock (lockEvals) shares, its first key the figures locks' own namespace ("FIGS"), which
-// no other family of the module's two-key locks takes, and its second the project's hashtext.
+// lockProjectFigures takes, in tx, project's figures lock, which it holds to its end: the advisory
+// lock every writer of the project's stored figures takes before its first stored row of them, once
+// the rows it writes are folded (writeFigures, figurePlan.write), the flip of a rebuild takes for
+// every project it writes figures of before its first (flipStatements), and the triggers
+// of the rebuild's queue take before an end day of the project's figures is queued for the rebuild
+// that is building (migration 20261120072042, eval_rebuild_queue_figures_lock). So one open
+// transaction at a time writes a project's stored rows and queues their end days, and every other
+// one waits for it before it takes a row or an end day of them. Without it, two writers of one
+// project's figures could wait for each other: a readings write and the flip both write a logged
+// eval's stored rows, each statement in the byte order of their keys but its upserts and deletes in
+// statements of their own, and the flip its stored rows before its new ones; and the queued end
+// days name no eval, so any two writers of the project queue the same ones, in no order and over
+// several statements. It takes it through eval_figures_lock, as the flip and the queue's trigger
+// do, whose two keys eval_figures_lock_key spells in one place (migration 20261120072042): the
+// two-key form, which no single-key lock (lockEvals) shares, its first key the figures locks' own
+// namespace ("FIGS"), which no other family of the module's two-key locks takes, and its second the
+// project's hashtext.
 func lockProjectFigures(ctx context.Context, tx pgx.Tx, project string) error {
 	if _, err := tx.Exec(ctx, `select eval_figures_lock($1)`, project); err != nil {
 		return fmt.Errorf("take the figures lock of %s: %w", project, err)
@@ -1717,12 +1782,12 @@ func compareDayFigureKeys(a, b dayFigureKey) int {
 // every statement of tx, one at a time: so the rows it upserts and deletes, and the order each
 // statement takes them in, are those a fold on one goroutine gives. On one goroutine the fold is
 // most of a first paint's time: on the farm at INFRA's size, a first paint folded so showed gaps
-// of up to 500 ms in which no statement took over 10 ms. It writes nothing while it folds, as
-// figurePlan.foldAndWrite does: its range upserts take the ranges in the byte order of their keys,
-// in which the cuts of a repository interleave (a key orders by length and end day before eval and
-// deploy repository), so they could begin only once a repository's last cut is folded, and a plan
-// of every cut would hold all their rows at once, where it holds one cut's; and it deletes the
-// stored rows no fold built, which it reads once every cut is folded.
+// of up to 500 ms in which no statement took over 10 ms. It writes nothing while it folds: its
+// range upserts take the ranges in the byte order of their keys, in which the cuts of a repository
+// interleave (a key orders by length and end day before eval and deploy repository), so they could
+// begin only once a repository's last cut is folded, and a plan of every cut would hold all their
+// rows at once, where it holds one cut's; and it deletes the stored rows no fold built, which it
+// reads once every cut is folded.
 func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, repo *string, every bool, ends figureEnds) error {
 	read := ends.rows()
 	cuts, err := readFigureCuts(ctx, tx, scope.project, read, repo)
