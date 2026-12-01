@@ -19,6 +19,7 @@ import reviewing from "./fixtures/legion-issue/reviewing.json";
 import stateNull from "./fixtures/legion-issue/state-null.json";
 import testing from "./fixtures/legion-issue/testing.json";
 import unrecorded from "./fixtures/legion-issue/unrecorded.json";
+import verifying from "./fixtures/legion-issue/verifying.json";
 import { legionRuns, type PhaseTrack, phaseTrack, TRACK_STEPS } from "./phase-track";
 
 /** One row of the plan's phase table: the body the server at this branch's head answered for
@@ -92,6 +93,13 @@ const PHASE_TABLE: readonly PhaseRow[] = [
     phase: "awaiting_merge",
     row: "awaiting_merge",
     track: { marked: "merging" },
+  },
+  {
+    body: verifying,
+    configured: true,
+    phase: "verifying",
+    row: "verifying",
+    track: { marked: "merging", words: PHASE_WORDS.verifying },
   },
   {
     body: another,

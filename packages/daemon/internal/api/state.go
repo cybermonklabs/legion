@@ -1114,10 +1114,10 @@ func PodHoldViewOf(hold store.PodHold) *PodHoldView {
 // the workflow and each open child Dispatch holds, each check of its Verification document with
 // no pass, its production check where it holds the close, each reported defect, the count of the
 // next changes the issue has started, the checks a person must approve and a read of the checks
-// that does not count. Each item says since when it stands. An issue in retro or merging carries
-// only its reported defects, `since` and `nextChanges`: nothing else of the close is read before
-// the merge. No plugin code reads a member of it, so none is enumerated: each word is the daemon's
-// own, as close-wait.md writes it.
+// that does not count. Each item says since when it stands. An issue in retro or merging, or held
+// from either, carries only its reported defects, `nextChanges` and `since` where set: nothing else
+// of the close is read before the merge. No plugin code reads a member of it, so none is
+// enumerated: each word is the daemon's own, as close-wait.md writes it.
 type CloseWaitView struct {
 	Since        *time.Time               `json:"since,omitempty"`
 	Beneath      []CloseWaitIssueView     `json:"beneath,omitempty"`
@@ -1175,7 +1175,7 @@ type CloseWaitDefectView struct {
 // CloseWaitUnapprovedView names each check changed since the approved Verification document,
 // which a person must approve (record.WaitUnapproved).
 type CloseWaitUnapprovedView struct {
-	Checks []string  `json:"checks"`
+	Checks []string  `json:"checks,omitempty"`
 	Since  time.Time `json:"since"`
 }
 

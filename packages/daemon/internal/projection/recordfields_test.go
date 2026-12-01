@@ -311,7 +311,12 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	// wait's keys are read off this one (servedKeys' elsewhere).
 	mergedAt := projectedAt.Add(-3 * time.Hour)
 	nextLook := projectedAt.Add(time.Hour)
-	waited, err := json.Marshal(record.StoredWait{
+	const waiting = "LEGION-502"
+	waitingIssue := withStoredWait(t, record.Issue{
+		Key: waiting, Tree: waiting, Project: "OTHER", Phase: phase.Verifying, Generation: 3, Status: "testing",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		CloseWaitSince: &mergedAt, NextChanges: 2,
+	}, record.StoredWait{
 		Entered:      mergedAt,
 		Checks:       []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: mergedAt}},
 		Production:   &record.WaitProduction{State: "open", Generation: 3, MergeSHA: "c0ffee", NextLookAt: &nextLook, Since: mergedAt},
@@ -321,15 +326,6 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		Unread:       &record.WaitUnread{Cause: "no read of the checks since the merge", Since: mergedAt},
 		Unapproved:   &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
 	})
-	if err != nil {
-		t.Fatalf("encode the stored wait: %v", err)
-	}
-	const waiting = "LEGION-502"
-	waitingIssue := record.Issue{
-		Key: waiting, Tree: waiting, Project: "OTHER", Phase: phase.Verifying, Generation: 3, Status: "testing",
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		CloseWaitSince: &mergedAt, CloseWait: waited, NextChanges: 2,
-	}
 
 	store := projectionStore{
 		issues:      []record.Issue{tree, issue, waitingIssue},

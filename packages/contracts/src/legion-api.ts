@@ -871,7 +871,8 @@ const legionCloseWaitIssue = z.object({
  * reported it, its text, the head it was seen at and the check it is about; how many next changes
  * the issue has started; the checks a person must approve since the approved version; and why the
  * newest read of Dispatch's states does not count. An issue in `retro` or `merging`, or held from
- * either, that holds a reported defect carries its defects and `nextChanges` alone. Each word is a
+ * either, that holds a reported defect carries only its defects, `nextChanges` and `since` where
+ * set. Each word is a
  * string, an empty one included, and not an enum, so a state, an answer, a cause or a kind a later
  * daemon adds, or an empty one the daemon writes as it is, is read rather than refused, and the
  * reader takes every member as optional, since no plugin code reads them (LEGION_ANSWER_READS). */
@@ -1190,7 +1191,7 @@ const legionIssue = z.object({
   podHold: legionPodHold.optional(),
   /** What the close of an issue waits for (the verifying entry, `legionCloseWait`): present on
    * an issue in `verifying`, and on one in `retro` or `merging`, or held from either, that holds a
-   * reported defect, where it carries those defects alone; absent from every other issue and from
+   * reported defect, where it carries those defects, `nextChanges` and `since` where set; absent from every other issue and from
    * every issue of the body the route serves a caller below the entry, which is why a reader takes
    * it as optional. */
   closeWait: legionCloseWait.optional(),

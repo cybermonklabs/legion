@@ -166,6 +166,13 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 		phase.Merging: "retro", phase.Done: "done", phase.Held: "in_progress",
 	}
 	for n, at := range phase.All {
+		// phase.All now holds phase.Verifying, the phase this migration adds to issues_phase_check;
+		// writing it before the migration is what LEGION-399 below proves the check refuses. The
+		// release before this migration has every other phase, so this loop writes each of those and
+		// the test writes verifying itself after the migration.
+		if at == phase.Verifying {
+			continue
+		}
 		key := fmt.Sprintf("LEGION-%d", 301+n)
 		columns, values := "", ""
 		switch at {

@@ -16,8 +16,9 @@ import (
 // closeWaitView is what issue's close waits for (api.CloseWaitView), read from the stored wait its
 // row holds (record.StoredWait), which close-wait.md renders, so the state and the document name
 // the same items with the same since. An issue in verifying carries every item of it. One in retro
-// or merging, or held from either, carries its reported defects alone, and only where it holds
-// one: nothing else of the close is read before the merge, and what an earlier entry into
+// or merging, or held from either, carries its reported defects, its nextChanges and its since
+// where set, and only where it holds a defect: nothing else of the close is read before the
+// merge, and what an earlier entry into
 // verifying left in the row is no wait of the change now running. Every other issue, and one with
 // no stored wait, carries none.
 func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
@@ -29,25 +30,31 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 	if err := json.Unmarshal(issue.CloseWait, &stored); err != nil {
 		return nil, fmt.Errorf("read the stored wait of %s: %w", issue.Key, err)
 	}
+	if !verifying && len(stored.Defects) == 0 {
+		return nil, nil
+	}
 	view := &api.CloseWaitView{NextChanges: issue.NextChanges}
 	if since := issue.CloseWaitSince; since != nil {
 		at := since.UTC()
 		view.Since = &at
 	}
-	for _, defect := range stored.Defects {
-		view.Defects = append(view.Defects, api.CloseWaitDefectView{ID: strconv.FormatInt(defect.ID, 10), Kind: string(defect.Kind),
-			Role: string(defect.Role), Text: defect.Text, Head: defect.Head, Check: defect.Check, Since: defect.Since})
+	if n := len(stored.Defects); n > 0 {
+		view.Defects = make([]api.CloseWaitDefectView, n)
+		for i, defect := range stored.Defects {
+			view.Defects[i] = api.CloseWaitDefectView{ID: strconv.FormatInt(defect.ID, 10), Kind: string(defect.Kind),
+				Role: string(defect.Role), Text: defect.Text, Head: defect.Head, Check: defect.Check, Since: defect.Since}
+		}
 	}
 	if !verifying {
-		if len(view.Defects) == 0 {
-			return nil, nil
-		}
 		return view, nil
 	}
 	view.Beneath = closeWaitIssues(stored.Beneath)
 	view.OpenChildren = closeWaitIssues(stored.OpenChildren)
-	for _, check := range stored.Checks {
-		view.Checks = append(view.Checks, api.CloseWaitCheckView{ID: check.ID, When: check.When, Answer: check.Answer, Reason: check.Reason, Since: check.Since})
+	if n := len(stored.Checks); n > 0 {
+		view.Checks = make([]api.CloseWaitCheckView, n)
+		for i, check := range stored.Checks {
+			view.Checks[i] = api.CloseWaitCheckView{ID: check.ID, When: check.When, Answer: check.Answer, Reason: check.Reason, Since: check.Since}
+		}
 	}
 	if production := stored.Production; production != nil {
 		view.Production = &api.CloseWaitProductionView{State: production.State, Generation: production.Generation, Merge: production.MergeSHA,
@@ -64,9 +71,12 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 
 // closeWaitIssues is the issues of a stored wait as the state shows them.
 func closeWaitIssues(issues []record.WaitIssue) []api.CloseWaitIssueView {
-	var views []api.CloseWaitIssueView
-	for _, waiting := range issues {
-		views = append(views, api.CloseWaitIssueView{Key: waiting.Key, Status: waiting.Status, Since: waiting.Since})
+	if len(issues) == 0 {
+		return nil
+	}
+	views := make([]api.CloseWaitIssueView, len(issues))
+	for i, waiting := range issues {
+		views[i] = api.CloseWaitIssueView{Key: waiting.Key, Status: waiting.Status, Since: waiting.Since}
 	}
 	return views
 }
@@ -85,11 +95,18 @@ func closeWaitReason(wait *api.CloseWaitView) string {
 		return waits + "a person's approval of its Verification document, since these checks changed: " + strings.Join(wait.Unapproved.Checks, ", ") + "."
 	case len(wait.Checks) > 0:
 		check := wait.Checks[0]
-		answer := check.Answer
-		if check.Reason != "" {
-			answer += ", " + check.Reason
+		switch {
+		case check.Answer == "" && check.Reason == "":
+			return fmt.Sprintf(waits+"check %s, which has no answer yet.", check.ID)
+		case check.Answer == "":
+			return fmt.Sprintf(waits+"check %s, which has no answer yet: %s.", check.ID, strings.TrimSuffix(check.Reason, "."))
+		default:
+			answer := check.Answer
+			if check.Reason != "" {
+				answer += ", " + check.Reason
+			}
+			return fmt.Sprintf(waits+"check %s, which Dispatch answers %s.", check.ID, answer)
 		}
-		return fmt.Sprintf(waits+"check %s, which Dispatch answers %s.", check.ID, answer)
 	case wait.Production != nil:
 		return fmt.Sprintf(waits+"its production check of generation %d, which is %s.", wait.Production.Generation, wait.Production.State)
 	case len(wait.Beneath) > 0:
@@ -97,7 +114,11 @@ func closeWaitReason(wait *api.CloseWaitView) string {
 	case len(wait.OpenChildren) > 0:
 		return fmt.Sprintf(waits+"its open child %s, which is %s.", wait.OpenChildren[0].Key, wait.OpenChildren[0].Status)
 	case len(wait.Defects) > 0:
-		return fmt.Sprintf(waits+"defect %s, which the %s reported and its next change carries.", wait.Defects[0].ID, wait.Defects[0].Role)
+		defect := wait.Defects[0]
+		if defect.Role == "" {
+			return fmt.Sprintf(waits+"defect %s, which its next change carries.", defect.ID)
+		}
+		return fmt.Sprintf(waits+"defect %s, which the %s reported and its next change carries.", defect.ID, defect.Role)
 	}
 	return "It waits in verifying for the next read of its checks."
 }

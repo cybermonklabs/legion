@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"maps"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -93,26 +92,6 @@ func closeWaitState() State {
 	}
 }
 
-// servedIssue is what a state body carries of one issue that the verifying entry moves: its
-// phase, and its closeWait as the wire holds it.
-type servedIssue struct {
-	Phase     string          `json:"phase"`
-	CloseWait json.RawMessage `json:"closeWait"`
-}
-
-// verifyingIssues is each issue of a state body, by key. (left_session_claims_test.go's
-// servedIssues is main's reader of the whole route, at a stated contract.)
-func verifyingIssues(t *testing.T, body []byte) map[string]servedIssue {
-	t.Helper()
-	var served struct {
-		Issues map[string]servedIssue `json:"issues"`
-	}
-	if err := json.Unmarshal(body, &served); err != nil {
-		t.Fatalf("decode the state %s: %v", body, err)
-	}
-	return served.Issues
-}
-
 // A caller below the verifying entry knows neither `verifying`, which every plugin before it
 // parses `phase` with a strict enumeration that lacks, nor `closeWait`: the entry's value strip
 // serves it the phase as `merging`, the phase a merged issue waited in before (shaping.go's
@@ -141,35 +120,32 @@ func TestAnOlderContractSeesMergingAndNoCloseWait(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := stateServer(t, state, tc.claims)
-			issues := verifyingIssues(t, stateStating(t, handler, tc.remote, tc.stated))
-			if got := issues["LEGION-208"].Phase; got != string(tc.phase) {
+			issues := issueViews(t, stateStating(t, handler, tc.remote, tc.stated))
+			if got := issues["LEGION-208"]["phase"]; got != string(tc.phase) {
 				t.Errorf("LEGION-208's phase is served as %q, want %q", got, tc.phase)
 			}
-			if got := issues["LEGION-209"].Phase; got != string(phase.Merging) {
+			if got := issues["LEGION-209"]["phase"]; got != string(phase.Merging) {
 				t.Errorf("LEGION-209's phase is served as %q, want merging unchanged", got)
 			}
-			if got := issues["LEGION-210"].Phase; got != string(phase.Implementing) {
+			if got := issues["LEGION-210"]["phase"]; got != string(phase.Implementing) {
 				t.Errorf("LEGION-210's phase is served as %q, want implementing unchanged", got)
 			}
 			for _, key := range []string{"LEGION-208", "LEGION-209"} {
-				if carried := len(issues[key].CloseWait) > 0; carried != tc.wait {
-					t.Errorf("%s carries closeWait = %v, want %v: %s", key, carried, tc.wait, issues[key].CloseWait)
+				if carried := issues[key]["closeWait"] != nil; carried != tc.wait {
+					t.Errorf("%s carries closeWait = %v, want %v: %v", key, carried, tc.wait, issues[key]["closeWait"])
 				}
 			}
-			if len(issues["LEGION-210"].CloseWait) > 0 {
-				t.Errorf("LEGION-210 carries closeWait %s, want none", issues["LEGION-210"].CloseWait)
+			if issues["LEGION-210"]["closeWait"] != nil {
+				t.Errorf("LEGION-210 carries closeWait %v, want none", issues["LEGION-210"]["closeWait"])
 			}
 
-			recorded := asked(t, handler, tc.remote, "/legion/v1/issues/LEGION-208/record", tc.stated)
-			if recorded.Code != http.StatusOK {
-				t.Fatalf("the record of LEGION-208 = %d, want 200; body %s", recorded.Code, recorded.Body)
+			recordBody := recordOf(t, handler, tc.remote, "LEGION-208", tc.stated)
+			var issue map[string]any
+			if err := json.Unmarshal(recordBody, &issue); err != nil {
+				t.Fatalf("decode the record %s: %v", recordBody, err)
 			}
-			var issue servedIssue
-			if err := json.Unmarshal(recorded.Body.Bytes(), &issue); err != nil {
-				t.Fatalf("decode the record %s: %v", recorded.Body, err)
-			}
-			if issue.Phase != string(tc.phase) || (len(issue.CloseWait) > 0) != tc.wait {
-				t.Errorf("the record of LEGION-208 serves phase %q and closeWait %s, want %q and closeWait %v", issue.Phase, issue.CloseWait, tc.phase, tc.wait)
+			if issue["phase"] != string(tc.phase) || (issue["closeWait"] != nil) != tc.wait {
+				t.Errorf("the record of LEGION-208 serves phase %v and closeWait %v, want %q and closeWait %v", issue["phase"], issue["closeWait"], tc.phase, tc.wait)
 			}
 		})
 	}

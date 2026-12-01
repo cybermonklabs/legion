@@ -100,3 +100,65 @@ func TestTheStateNamesWhatTheCloseWaitsFor(t *testing.T) {
 		}
 	}
 }
+
+// A close wait whose unapproved checks are nil marshals no `null` at the keys the contracts' schema
+// reads: `api.CloseWaitUnapprovedView.Checks` carries `omitempty`, so the projection leaves a nil
+// list off the wire rather than writing `"checks":null`, which legion-api.ts reads as a
+// `z.array(z.string())` and refuses, and with it the whole state body.
+func TestACloseWaitWithNilChecksMarshalsNoNull(t *testing.T) {
+	since := projectedAt.Add(-time.Hour)
+	issue := lineIssue("LEGION-820", "LEGION-820", "testing", phase.Verifying, "A")
+	issue.CloseWaitSince = &since
+	issue = withStoredWait(t, issue, record.StoredWait{Entered: since, Unapproved: &record.WaitUnapproved{Since: since}})
+	store := projectionStore{issues: []record.Issue{issue}, lifecycles: []string{"LEGION-820"}}
+
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	wait := got.Issues["LEGION-820"].CloseWait
+	if wait == nil || wait.Unapproved == nil {
+		t.Fatalf("LEGION-820's closeWait = %+v, want an unapproved wait", wait)
+	}
+	encoded, err := json.Marshal(wait)
+	if err != nil {
+		t.Fatalf("marshal the close wait: %v", err)
+	}
+	if strings.Contains(string(encoded), "null") {
+		t.Errorf("the close wait marshals %s, want no null at any key the contracts read", encoded)
+	}
+}
+
+// closeWaitReason reads a whole sentence when a defect carries no role and when a check carries no
+// answer: it leaves out "the <role> reported and" with no role, and says the check has no answer
+// yet with no answer, naming its reason where it holds one.
+func TestCloseWaitReasonReadsWholeWithEmptyFields(t *testing.T) {
+	const prefix = "It waits in verifying, and its close waits for "
+	for _, tc := range []struct {
+		name string
+		wait *api.CloseWaitView
+		want string
+	}{
+		{
+			name: "a defect with no role",
+			wait: &api.CloseWaitView{Defects: []api.CloseWaitDefectView{{ID: "7"}}},
+			want: prefix + "defect 7, which its next change carries.",
+		},
+		{
+			name: "a check with no answer and no reason",
+			wait: &api.CloseWaitView{Checks: []api.CloseWaitCheckView{{ID: "c-after"}}},
+			want: prefix + "check c-after, which has no answer yet.",
+		},
+		{
+			name: "a check with no answer but a reason",
+			wait: &api.CloseWaitView{Checks: []api.CloseWaitCheckView{{ID: "c-after", Reason: "the run did not finish"}}},
+			want: prefix + "check c-after, which has no answer yet: the run did not finish.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := closeWaitReason(tc.wait); got != tc.want {
+				t.Errorf("closeWaitReason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

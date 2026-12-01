@@ -1,0 +1,17 @@
+{
+  "issue": "ACME-15",
+  "project": "ACME",
+  "configured": true,
+  "state": {
+    "phase": "verifying",
+    "phase_since": "2026-11-25T14:04:56.112233Z",
+    "phase_start_seen": false,
+    "roles": [{ "role": "architect", "state": "working" }, { "role": "merger", "state": "idle" }],
+    "slot": null,
+    "waiting_line": null,
+    "blocked_by": [],
+    "waiting_on": null
+  },
+  "read": { "at": "2026-11-25T14:04:56.112233Z", "ok": true, "error": null },
+  "runs_revision": 0
+}
