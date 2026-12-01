@@ -329,7 +329,9 @@ export function returnFromPlaceOf(opener: HTMLElement): () => void {
  */
 export function useFocusPlace(
   containerOf: (element: Element) => Element | null,
-  fallback: (container: Element) => HTMLElement | null
+  fallback: (container: Element) => HTMLElement | null,
+  /** Claims item losses for this hand-off rather than the held control's regional fallback. */
+  ownsLoss?: (container: Element) => boolean
 ): (event: FocusEvent) => void {
   const place = useRef<Place | null>(null);
   useLayoutEffect(() => {
@@ -356,13 +358,21 @@ export function useFocusPlace(
     if (held.portal !== null && !held.element.isConnected && present(held.portal)) return;
     place.current = null;
     if (held.element.isConnected || !focusOnDocument() || outOfSight(held.element)) return;
-    if (!causedByReader(held.element)) return;
+    const press = armed;
+    const owned = ownsLoss?.(held.container);
+    if (
+      press === null ||
+      owned === false ||
+      !(causedByReader(held.element) || (owned && pressMadeIn(held.container)))
+    )
+      return;
     // The selection bar's landing is owed: the loss is held back for it, and read again at the
     // next commit, until the press ends (above).
     if (armed?.yieldsTo?.() === true) {
       place.current = held;
       return;
     }
+    if (owned) press.claimedLoss = held.element;
     let walked: HTMLElement[] = [];
     if (held.container.isConnected) {
       const controls = focusableIn(held.container);
@@ -377,13 +387,18 @@ export function useFocusPlace(
       fallbackControl === null || takesText(fallbackControl)
         ? walked
         : [...walked, fallbackControl];
-    if (candidates.length === 0) {
-      if (held.around !== null) walkBackInRegion(held.element, held.around);
-      return;
+    let target =
+      candidates.length === 0 && held.around !== null
+        ? walkBackInRegion(held.element, held.around)
+        : landFirstInSight(candidates);
+    if (target === null && candidates.length > 0) {
+      const region = handOffRegionOf(held);
+      if (region !== null) {
+        focusOwnStop(region);
+        if (document.activeElement === region) target = region;
+      }
     }
-    if (landFirstInSight(candidates)) return;
-    const region = handOffRegionOf(held);
-    if (region !== null) focusOwnStop(region);
+    if (target !== null && armed === press) press.keepRedraw(target);
   });
   return (event) => {
     const element = event.target;
@@ -423,6 +438,7 @@ function handOffHeldControl(control: Element, place: RegionPlace): void {
   const press = armed;
   if (
     press !== null &&
+    press.claimedLoss !== control &&
     focusOnDocument() &&
     causedByReader(control) &&
     !outOfSight(control) &&
@@ -706,6 +722,12 @@ export function landNearest(
     scrollToNearest(element, head, firstOrigin, over);
     firstOrigin = undefined;
   });
+}
+
+/** Places focus on a replacement drawn after useFocusPlace's temporary fallback. */
+export function finishFocusPlace(target: HTMLElement): void {
+  const press = armed;
+  if (landNearest(target) && armed === press) press?.keepRedraw(target);
 }
 
 /** Scrolls only the axes where the target needs to move. A target that lies whole in `sight` once
@@ -1049,6 +1071,8 @@ interface ArmedPress {
    *  space in the bar's line focuses that box and acts on no control, so it keeps the bar's held
    *  press live rather than ending or replacing it with an unheld one. */
   readonly blankInBar: (pressed: Element) => boolean;
+  /** The lost control whose component placed it without the regional fallback. */
+  claimedLoss: Element | null;
   /** The control the press landed on: the nearest of the element it landed on and the elements
    *  around it that a row holds as a control by markup (`ROW_CONTROL`) - the button a span or an
    *  icon of it is drawn in - else that element. */
@@ -1059,6 +1083,9 @@ interface ArmedPress {
    *  function it answers runs, and running that again does nothing. Once the press has ended it
    *  holds nothing. */
   readonly hold: () => () => void;
+  /** Keeps this landing attributable to the press until its write and redraw settle. */
+  readonly keepRedraw: (target: HTMLElement) => void;
+  readonly redraw: HTMLElement | null;
   /** Whether `pressed` is, or is inside, a control the press holds now by a hold that began after
    *  it (`HELD`): its own control, held where it was not as the press was made, or a control in a
    *  root it was armed at that was not held when the press first read a root around it
@@ -1244,17 +1271,25 @@ export function armHeldControl(control: Element, fromDialog?: HTMLElement): void
  *  composing into the text box and presses nothing (`isPress`). So a keyboard reader arms what a
  *  pointer reader arms. It makes nothing interactive. A selection bar's root hands it the rows its
  *  list names (`rows`, `armHandOff`); every other root arms with none. */
-export function armOnPress(event: SyntheticEvent, rows?: () => readonly Element[]): void {
+export function armOnPress(
+  event: SyntheticEvent,
+  rows?: () => readonly Element[],
+  item?: Element | null
+): void {
   const pressed = event.nativeEvent;
   if (pressed instanceof KeyboardEvent) {
     const { key, target } = pressed;
     if (!(target instanceof Element) || inputMethodKey(pressed)) return;
     if (key === "Enter" || (key === " " && !takesText(target))) {
       armHandOff(target, event.currentTarget, rows);
+      if (item != null) armed?.addRoot(item);
     }
     return;
   }
-  if (isPress(pressed)) armHandOff(pressed.target, event.currentTarget, rows);
+  if (isPress(pressed)) {
+    armHandOff(pressed.target, event.currentTarget, rows);
+    if (item != null) armed?.addRoot(item);
+  }
 }
 
 /** What a component that hands its focus off spreads onto its root, the one that carries its
@@ -1455,6 +1490,14 @@ function armPress(
   let watching = false;
   /** The holds on what answers the press, begun while it is live (`hold`), that are still on. */
   const answers = new Set<object>();
+  // Only the control placed by the hand-off can inherit its press through a redraw.
+  let redraw: HTMLElement | null = null;
+  let settleRedraw: (() => void) | null = null;
+  const forgetRedraw = () => {
+    settleRedraw?.();
+    settleRedraw = null;
+    redraw = null;
+  };
   /** The held control's place while it has the focus. A component's root alone does not ask to
    *  watch the control. */
   let watchControl = false;
@@ -1495,6 +1538,20 @@ function armPress(
     answers.size > 0 || (!late && !answerBegun && !heldBefore && isHeld(control));
   const read = () => {
     if (answers.size > 0) answerBegun = true;
+    // A held replacement still belongs to the unfinished write (for example Snoozing…).
+    // A stable control inherits the press only through the frame and task of its redraw.
+    if (redraw !== null) {
+      if (writeOut() && heldControl(redraw) !== null) {
+        settleRedraw?.();
+        settleRedraw = null;
+      } else {
+        settleRedraw ??= afterComponents(() => {
+          forgetRedraw();
+          if (writeOut()) changed();
+          else end();
+        });
+      }
+    }
     // Keep the watch while the control's hold can keep the press live (`writeOut`), or while
     // the press is watching its own control for a focus loss.
     if (!watchControl && (answerBegun || late || heldBefore)) {
@@ -1508,7 +1565,7 @@ function armPress(
         subtree: true,
       });
     }
-    if (writeOut()) {
+    if (writeOut() || redraw !== null) {
       ending?.();
       ending = null;
       return;
@@ -1605,6 +1662,10 @@ function armPress(
     if (!(target instanceof Element)) return;
     settleTab(target);
     if (armed !== press) return;
+    if (redraw !== null && target !== redraw) {
+      forgetRedraw();
+      changed();
+    }
     noteFocused(target);
     readControlPlace();
     // The focus a pointer's press on a held control moves is that press's own: onto the control,
@@ -1626,6 +1687,7 @@ function armPress(
   const end = () => {
     if (over) return;
     over = true;
+    forgetRedraw();
     changed = () => undefined;
     watcher.disconnect();
     window.clearTimeout(deadline);
@@ -1642,6 +1704,7 @@ function armPress(
   const press: ArmedPress = {
     addRoot,
     blankInBar,
+    claimedLoss: null,
     control,
     end,
     hold: () => {
@@ -1652,6 +1715,15 @@ function armPress(
       return () => {
         if (answers.delete(hold)) changed();
       };
+    },
+    keepRedraw: (target) => {
+      if (late || pastBound) return;
+      forgetRedraw();
+      redraw = target;
+      changed();
+    },
+    get redraw() {
+      return redraw;
     },
     holds,
     note: null,
@@ -1675,6 +1747,7 @@ function armPress(
   };
   const deadline = window.setTimeout(() => {
     late = true;
+    forgetRedraw();
     changed();
   }, SEND_DEADLINE_MS);
   /** The action bound: whatever is still on counts no longer, and the press ends a frame and a
@@ -1754,7 +1827,10 @@ function pressPlaces(element: Element): Element[] {
  * is no move to another row.
  */
 export function causedByReader(element: Element): boolean {
-  return armed !== null && pressPlaces(element).some((place) => pressMadeIn(place));
+  return (
+    armed !== null &&
+    (armed.redraw === element || pressPlaces(element).some((place) => pressMadeIn(place)))
+  );
 }
 
 /** Whether the armed press (`armHandOff`) is live and was made inside `place`: `place` is the

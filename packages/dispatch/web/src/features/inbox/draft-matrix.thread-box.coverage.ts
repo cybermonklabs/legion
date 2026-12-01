@@ -24,8 +24,7 @@ const REASONS = {
   12: "12. The Inbox page draws a thread's box in one place for the row the reader is on: in the reading column beside the list from the column's width (`columns`), and below it in the reading view that stands in the list's place (`readingView`), both the same `ReadingPane`; the drawer draws it in each thread row's card (`renderRow`'s `if (mode !== \"cards\")`), in a drawer that closing takes away (`InboxDrawer`); and the page is drawn on its own route (`app.tsx`'s `/` and `/credentials/*`). A resize across that width, opening a row or going back to the list, closing the drawer, leaving the page, a column with no row selected or an empty list, and the Inbox's loading line or error unmount the box as the move to another row does, and the box drawn on return is the one that row draws, at the same thread's send name. The list stays mounted, hidden, under the reading view (`<div hidden={readingView}>`), and a card of the drawer is never under it.",
   13: "13. Below the reading column's width the Inbox page lists short rows, which draw no box, and the one row the reader opens is read in place of the list in the column's own `ReadingPane` (`readingView`), so its box is the column's and what ends it is (12)'s. On a phone that view is `PhoneReadingView` in place of `ReadingView` (`Inbox`'s `phonePage`), which draws the same `ReadingPane` under its strip, and the page draws the Inbox's own bar in place of its heading (`InboxPage`'s `phone`); a resize across the phone's width draws the pane afresh at the same row, as the move to another row and back does. There the Inbox's header is that one bar (`Inbox`'s `phonePage`), with the filter tokens under it rather than in the bar's options, and the list's first band draws no heading over its first row: the header, the tokens and a band's heading hold no box, and the words the bar's search box holds are the address's (`filter.q`), so a resize across that width keeps them and moves no box. The drawer (`pane={false}`) draws every thread row as a card that draws its thread's own box at every width (`ThreadRowCard`), so no move takes a box from one row to another there, and each box stays at its thread while its row is listed; what ends a card's box is (12)'s: closing the drawer the compact header's Peek opens (`inboxDrawerOpen`), the row leaving the list. The box's own moves are the same `ThreadBody`'s as the rows above. The layout's other branches in `Inbox` (its `mode`), `usePaneSelection` and `useReadingViewLanding` pick, focus and scroll the row, open and close the reading view through the address and its history entry (`inboxOverList`, `inboxDefaultPick`), draw the list beside the column, and end the line that says the open row left (`rowLeft`), and move no box; the app shell's forms are the sign-in file's.",
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
-  15: "15. The reading view sends focus to the Inbox section when Dismiss or Move to Inbox removes the focused button. If the view selects another thread, the next Dismiss or Move to Inbox takes focus while that press is still live and the Inbox still holds focus. On a phone the button hand-off opens More, which holds only the head's controls. The `e` key from either pane layout uses the same hand-off, with the pane's scroller as its destination instead of a button. These focus branches do not change the selection, mount a box, or change a draft.",
-  16: "16. The reading column moves focus after Assign to me removes a focused button. It cancels that move if the column is gone or the press has ended. This branch neither selects a row nor changes a reply box or its draft.",
+  15: "15. The Inbox moves focus after a write removes the open item. Below the column's width it can focus the next item's scroller, or move from Dismiss or Move to Inbox to the next thread's matching button. The phone's More holds only the head's controls. None of these focus branches changes a reply box or its draft.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -405,29 +404,17 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("useReadingViewLanding | - | form | if (!columns)", { reason: REASONS[13] }),
   ...answers('Inbox | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
-  ...answers("Inbox | - | form | if (!columns || pressOfWrite() !== move.press) return …", {
-    reason: REASONS[16],
-  }),
   ...answers('Inbox | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('Inbox | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
-  ...answers('useDismissHandOff | - | form | (mode === "reading") ? …', {
+  ...answers(
+    'useInboxHandOff | - | form | (mode === "reading" && element.matches(dismissSelector)) ? …',
+    {
+      reason: REASONS[15],
+    }
+  ),
+  ...answers('useInboxHandOff | - | form | if (mode === "reading") return …', {
     reason: REASONS[15],
   }),
-  ...answers('useDismissHandOff | - | form | if (mode === "reading") return …', {
-    reason: REASONS[15],
-  }),
-  ...answers(
-    'useDismissHandOff | - | form | if (mode === "reading" && active.dataset.inboxDismiss === named.id)',
-    { reason: REASONS[15] }
-  ),
-  ...answers(
-    'useDismissHandOff | - | form | if (paneSelection.id !== handoff.next || (handoff.target === "dismiss" && mode !== "reading")) return …',
-    { reason: REASONS[15] }
-  ),
-  ...answers(
-    'useDismissHandOff | - | form | if (mode === "reading" && paneRef.current?.contains(element)) return …',
-    { reason: REASONS[15] }
-  ),
   ...answers(
     'Inbox | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
     { reason: REASONS[13] }

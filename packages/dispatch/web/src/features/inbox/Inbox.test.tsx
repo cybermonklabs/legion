@@ -19,7 +19,11 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
+import {
+  answerAskSnoozes,
+  answerInboxDismisses,
+  answerIssuePatches,
+} from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
@@ -42,7 +46,7 @@ import type { InboxRoute } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
 import {
   FIXTURE_PROJECT_DEFAULT,
@@ -5760,5 +5764,68 @@ test("Snooze select hands the focus on once its write lands with Later folded", 
     getAsk.mockRestore();
     getInbox.mockRestore();
     snooze.mockRestore();
+  }
+});
+
+test("a live update that takes the open item away after the press redraw settled leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const rows = [replyRow("c1"), replyRow("c9", { subject: "Second thread" })];
+  let served = rows;
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getReplies = spyOn(api, "listMyReplies").mockImplementation(async () => ({
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows: served,
+    total: served.length,
+  }));
+  const getIssue = mockIssueReads();
+  const getComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const dismiss = answerInboxDismisses().mockImplementation(async () => {
+    served = rows.slice(1);
+    return { dismissed: 1 };
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, unmount } = renderInbox("/?item=reply:c1");
+  try {
+    const first = await screen.findByTestId("inbox-reading-view");
+    const firstStop = within(first).getByTestId("inbox-pane-scroller");
+    act(() => firstStop.focus());
+    const pressedAt = performance.now();
+    await user.keyboard("e");
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+    const next = await waitFor(() => {
+      const view = screen.getByTestId("inbox-reading-view");
+      expect(view).toHaveAttribute("data-inbox-reading-row", "reply:c9");
+      return view;
+    });
+    await afterFrameAndTasks();
+    expect(within(next).getByTestId("inbox-pane-scroller")).toHaveFocus();
+
+    // The viewer dismissed the next thread in another tab, not through this Inbox.
+    served = [];
+    const event = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-10-12T02:01:00Z",
+      id: 1,
+      issue_key: null,
+      notify: false,
+      payload: { login: "alice" },
+      seq: 1,
+      type: "user_thread_state.updated",
+    } as DispatchEvent;
+    await act(async () => refreshQueries(queryClient, eventRefreshTargets(event, "alice")));
+    await waitFor(() => expect(next).not.toBeInTheDocument());
+    expect(performance.now() - pressedAt).toBeLessThan(SEND_DEADLINE_MS);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    unmount();
+    queryClient.clear();
+    stopFixup();
+    dismiss.mockRestore();
+    getReplies.mockRestore();
+    getComments.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
   }
 });

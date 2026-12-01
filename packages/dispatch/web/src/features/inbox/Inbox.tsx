@@ -17,16 +17,6 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import {
-  ARM_ON_PRESS,
-  focusLost,
-  focusOwnStop,
-  holdHandOff,
-  landWhole,
-  outOfSight,
-  pressOfWrite,
-  type WritePress,
-} from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
@@ -120,10 +110,11 @@ import {
 import { isSnoozed } from "./snooze";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
+import { InboxItemFocusContext } from "./useAnswerFormFocus";
 import { useControlName } from "./useControlName";
-import { useDismissHandOff } from "./useDismissHandOff";
 import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
+import { useInboxHandOff } from "./useInboxHandOff";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 
@@ -907,34 +898,10 @@ export function Inbox({
       return next;
     });
   }, []);
-  const paneAssignmentFocus = useRef<{
-    askId: string;
-    origin: HTMLElement;
-    press: WritePress;
-    release: () => void;
-  } | null>(null);
-  useEffect(() => () => paneAssignmentFocus.current?.release(), []);
   const onPaneAssignLive = useCallback(
     (askId: string, live: boolean) => {
       markOwnWrite(askId, live);
       onAssignLive(askId, live);
-      const origin = document.activeElement;
-      const press = pressOfWrite();
-      if (
-        live &&
-        press !== null &&
-        origin instanceof HTMLElement &&
-        origin.matches("[data-inbox-assign]") &&
-        paneRef.current?.contains(origin)
-      ) {
-        paneAssignmentFocus.current?.release();
-        paneAssignmentFocus.current = {
-          askId,
-          origin,
-          press,
-          release: holdHandOff(press),
-        };
-      }
     },
     [markOwnWrite, onAssignLive]
   );
@@ -1159,17 +1126,18 @@ export function Inbox({
     rows: byId,
     showDismissed,
   });
+  const leftByReader = (id: string) =>
+    writtenHere.current.has(id) ||
+    bulkSnoozing > 0 ||
+    dismissedHere(id) ||
+    dismissWrite.pending.has(id) ||
+    answered.current === id;
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
     columns,
     filter,
-    leftByReader: (id) =>
-      writtenHere.current.has(id) ||
-      bulkSnoozing > 0 ||
-      dismissedHere(id) ||
-      dismissWrite.pending.has(id) ||
-      answered.current === id,
+    leftByReader,
     listRef,
     // The status line is for a row gone from the reader's Inbox, not one that only left this
     // list's filter or section - a priority changed elsewhere, say - which is still there.
@@ -1189,36 +1157,6 @@ export function Inbox({
     for (const [askId, ended] of writtenHere.current) {
       if (ended !== null && ended < thisRender) writtenHere.current.delete(askId);
     }
-  });
-  // The selected ask's assignment can remove its pressed control before the next ask renders.
-  // The divider stays mounted across that selection change.
-  useLayoutEffect(() => {
-    const move = paneAssignmentFocus.current;
-    if (move === null) return;
-    if (!columns || pressOfWrite() !== move.press) {
-      move.release();
-      paneAssignmentFocus.current = null;
-      return;
-    }
-    if (move.origin.isConnected) return;
-    const inbox = inboxRef.current;
-    if (inbox === null || byId.has(move.askId) || !focusLost() || outOfSight(move.origin)) {
-      move.release();
-      paneAssignmentFocus.current = null;
-      return;
-    }
-    const divider = columnsRef.current?.querySelector<HTMLElement>(
-      "[data-testid=inbox-pane-divider]"
-    );
-    if (divider) {
-      landWhole(divider);
-    } else {
-      const view = inbox.querySelector<HTMLElement>("[data-inbox-view]");
-      if (view !== null) landWhole(view);
-      else focusOwnStop(inbox);
-    }
-    move.release();
-    paneAssignmentFocus.current = null;
   });
   /**
    * How this Inbox reads its rows, chosen once here for every binding and the layout below:
@@ -1287,10 +1225,12 @@ export function Inbox({
    *  is rendered. */
   const paneScroller = () =>
     paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR) ?? null;
-  const { noteFocus, dismissThread } = useDismissHandOff({
+  const { noteFocus, dismissThread, pressHandlers } = useInboxHandOff({
     byId,
+    columnsRef,
     dismissRows,
     inboxRef,
+    leftByReader,
     listScroller,
     mode,
     paneRef,
@@ -2138,7 +2078,7 @@ export function Inbox({
           viewer={viewer}
         />
       );
-    return (
+    const pageContent = (
       // Every card this list draws - in the column or the reading view, and in a row of the
       // drawer - holds its own hand-on here while the server decides it (`hand-on-live.ts`), the
       // decision block the column draws through the document page included, which no prop of
@@ -2154,7 +2094,7 @@ export function Inbox({
           }}
         >
           <section
-            {...ARM_ON_PRESS}
+            {...pressHandlers}
             aria-label="Inbox"
             className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
               mode === "columns" || readingView
@@ -2243,6 +2183,7 @@ export function Inbox({
         </RowDismissContext>
       </AskHandOnLiveContext>
     );
+    return <InboxItemFocusContext value={true}>{pageContent}</InboxItemFocusContext>;
   };
 
   if (shown.length === 0 && held === undefined) {

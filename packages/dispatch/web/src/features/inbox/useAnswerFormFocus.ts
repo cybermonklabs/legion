@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
+import { pressMadeIn } from "../../components/focus-place";
+
+export const InboxItemFocusContext = createContext(false);
 
 /** Moves focus from inside the form to the nearest focusable ancestor (in the Inbox, the row, so
  *  j/k/Escape still start from the same place) instead of letting it fall to the document body. */
@@ -24,14 +27,19 @@ export type AnswerForm = [
  *  ref's cleanup on every commit, and that cleanup moves focus. */
 function useFormRef(): AnswerForm {
   const formRef = useRef<HTMLFormElement | null>(null);
-  const track = useCallback((form: HTMLFormElement | null) => {
-    formRef.current = form;
-    if (form === null) return undefined;
-    return () => {
-      formRef.current = null;
-      handOffFocus(form);
-    };
-  }, []);
+  const inboxOwnsItemFocus = useContext(InboxItemFocusContext);
+  const track = useCallback(
+    (form: HTMLFormElement | null) => {
+      formRef.current = form;
+      if (form === null) return undefined;
+      return () => {
+        formRef.current = null;
+        // The Inbox places a reader's answer from the item, not from the disappearing form.
+        if (!inboxOwnsItemFocus || !pressMadeIn(form)) handOffFocus(form);
+      };
+    },
+    [inboxOwnsItemFocus]
+  );
   return [formRef, track];
 }
 
