@@ -1031,6 +1031,89 @@ YAML
 run_check "$root"
 check "exits 0: each yields its required name where its condition fails, and so is no such job" "$(is "$status" 0)"
 
+echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
+# merge_group_file <root> <the private-names job's name condition> <its if:>: ci.yaml's shape, a
+# required check posted on a merge group alone beside jobs that run on other events.
+merge_group_file() {
+  cat > "$1/.github/workflows/ci.yaml" <<YAML
+name: CI
+on: [pull_request, merge_group]
+jobs:
+  changes:
+    if: \${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo changes
+  private-names:
+    name: \${{ $2 && 'private-names' || 'private-names (not run)' }}
+    if: $3
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo names
+  notes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo notes
+YAML
+}
+merge_group_if="github.event_name == 'merge_group' && github.run_attempt == '1'"
+root=$(fixture merge-group-check)
+merge_group_file "$root" "$merge_group_if" "$merge_group_if"
+run_check "$root"
+check "exits 0: the jobs beside it write conditions of their own" "$(is "$status" 0)"
+root=$(fixture merge-group-check-control)
+merge_group_file "$root" "github.event_name == 'pull_request'" "github.event_name == 'pull_request'"
+run_check "$root"
+check "the same job named for a pull request's condition: exits 1" "$(is "$status" 1)"
+check "names the job beside it that writes another condition" \
+  "$(contains "$out" "job 'changes' waits for no job and writes .* where job 'private-names', which a required check is named for")"
+root=$(fixture merge-group-check-drift)
+merge_group_file "$root" "$merge_group_if" "github.event_name == 'merge_group'"
+run_check "$root"
+check "a merge-group name whose condition is not the job's if: exits 1" "$(is "$status" 1)"
+check "names the drift" "$(contains "$out" "job 'private-names' is named private-names, a check main's ruleset requires, where")"
+
+echo "case: a job of another workflow that can carry the private-names name"
+# posting_file <root> <file> <job lines>: a pull-request workflow beside an otherwise sound tree.
+posting_file() {
+  printf 'name: Names\non: pull_request\njobs:\n%s    runs-on: ubuntu-latest\n    steps:\n      - run: echo names\n' "$3" \
+    > "$1/.github/workflows/$2"
+}
+root=$(fixture names-plain)
+posting_file "$root" zz-names.yaml $'  names:\n    name: private-names\n'
+run_check "$root"
+check "a plain name, with no if:: exits 1" "$(is "$status" 1)"
+check "names the job and the workflows that may post it" \
+  "$(contains "$out" "job 'names' can carry the name private-names, which only .github/workflows/private-names.yaml's job private-names and .github/workflows/ci.yaml's job private-names may post")"
+root=$(fixture names-job-id)
+posting_file "$root" zz-names.yaml $'  private-names:\n'
+run_check "$root"
+check "a job id of that name and no name: exits 1" "$(is "$status" 1)"
+root=$(fixture names-expression)
+posting_file "$root" zz-names.yaml $'  names:\n    name: ${{ always() && \'private-names\' || \'other\' }}\n    if: ${{ always() }}\n'
+run_check "$root"
+check "a literal of its name expression: exits 1" "$(is "$status:$(contains "$out" "job 'names' can carry the name private-names")" 1:true)"
+root=$(fixture names-allowed)
+cat > "$root/.github/workflows/private-names.yaml" <<'YAML'
+name: Private names
+on: pull_request_target
+jobs:
+  private-names:
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo names
+YAML
+run_check "$root"
+check "private-names.yaml's own job: exits 0" "$(is "$status" 0)"
+root=$(fixture names-called)
+printf 'name: Called\non: workflow_call\njobs:\n  private-names:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo names\n' \
+  > "$root/.github/workflows/called.yaml"
+run_check "$root"
+check "a job of a workflow that runs only when called, whose check carries the caller's prefix: exits 0" "$(is "$status" 0)"
+
 echo "case: a caller of a file that holds no mapping, comments alone or a list"
 root=$(fixture call-non-mapping)
 printf '# nothing here yet\n' > "$root/.github/workflows/comments.yaml"
