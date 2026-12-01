@@ -1,0 +1,35 @@
+-- 20261129210201_pull_request_stall_notices.up.sql — the notices of the stalls other than a conflict
+-- that the daemon owes an issue's phase owner keep their delivery state on the pull request
+-- (dispatch://INFRA-6565 R4).
+--
+-- pull_requests.stall_notices is record.PullRequest.StallNotices: a jsonb array with one entry per
+-- stall the record owes at the recorded head, each naming its cause and detail, the head, the
+-- issue generation and the episode it is of, the text the owner is told, the owner it is assigned
+-- to (the phase the issue stood at and the claim token of that phase's role or of the owning
+-- architect), whether a row of it reached that owner, and the latest launch a delivered row
+-- reached. It is null where no stall is owed, which is every row the table holds now: no release
+-- before this one tells a phase owner of such a stall through a held row. A write that moves the
+-- head or the state clears it (record's PutPullRequest).
+--
+-- This release also queues role_message rows whose payload carries stall, one per notice it sends
+-- (record.RoleMessage.Stall). The release before this one decodes an outbox payload strictly
+-- (record.DecodeOutboxPayload, DisallowUnknownFields), so it refuses such a row on every attempt.
+-- It names each column of pull_requests it reads and writes (record's pullRequestColumns and
+-- PutPullRequest), so it neither reads nor writes this one, and its update of a row keeps it.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The delete of the
+-- queued notices is owed to the release before, which would refuse each of them for ever; each
+-- deleted row costs its owner one notice. The drop and the delete of this migration's row go
+-- together: the delete is what makes the version the store reports, its highest recorded row
+-- (store.SchemaVersionTx), that release's own again, and with the row deleted store.apply runs this
+-- file again at the roll-forward, which adds the column again, null on every row.
+--
+-- begin;
+-- delete from outbox where kind = 'role_message' and payload ? 'stall';
+-- alter table pull_requests drop column if exists stall_notices;
+-- delete from schema_version where version = 20261129210201;
+-- commit;
+alter table pull_requests add column stall_notices jsonb;

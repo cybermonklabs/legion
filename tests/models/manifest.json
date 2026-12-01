@@ -7,12 +7,30 @@
       "protocol": "This fixture models two clients acquiring and releasing a shared lock.",
       "owner": "INFRA-6551",
       "dir": "tests/models/fixture",
-      "code": ["packages/envoy/modelreplay/fixturelock/lock.go"],
-      "quint": { "main": "fixture.qnt", "module": "fixture", "tests": ["fixture.qnt"] },
+      "code": [
+        "packages/envoy/modelreplay/fixturelock/lock.go"
+      ],
+      "quint": {
+        "main": "fixture.qnt",
+        "module": "fixture",
+        "tests": [
+          "fixture.qnt"
+        ]
+      },
       "properties": [
-        { "name": "mutex", "kind": "hold" },
-        { "name": "bothEntered", "kind": "witness" },
-        { "name": "lockAgrees", "kind": "hold", "go_test": "replay" }
+        {
+          "name": "mutex",
+          "kind": "hold"
+        },
+        {
+          "name": "bothEntered",
+          "kind": "witness"
+        },
+        {
+          "name": "lockAgrees",
+          "kind": "hold",
+          "go_test": "replay"
+        }
       ],
       "go_tests": [
         {
@@ -32,12 +50,25 @@
       "depths": {
         "ci": {
           "limit": "1m",
-          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 12 },
-          "exhaustive": { "workers": 1, "heap": "2G" }
+          "simulate": {
+            "seed": "0x51a7",
+            "samples": 10000,
+            "steps": 12
+          },
+          "exhaustive": {
+            "workers": 1,
+            "heap": "2G"
+          }
         },
         "deep": {
-          "simulate": { "samples": 200000, "steps": 30 },
-          "exhaustive": { "workers": 2, "heap": "4G" }
+          "simulate": {
+            "samples": 200000,
+            "steps": 30
+          },
+          "exhaustive": {
+            "workers": 2,
+            "heap": "4G"
+          }
         }
       },
       "inputs": []
@@ -59,26 +90,66 @@
         "exe_env": "AIRLOCK_MODEL"
       },
       "properties": [
-        { "name": "T1", "kind": "hold", "theorem": "Airlock.T1" },
-        { "name": "T1_structure", "kind": "hold", "theorem": "Airlock.T1_structure" },
-        { "name": "T2", "kind": "hold", "theorem": "Airlock.T2" },
-        { "name": "T4", "kind": "hold", "theorem": "Airlock.T4" },
-        { "name": "no_widen", "kind": "hold", "theorem": "Airlock.no_widen" },
+        {
+          "name": "T1",
+          "kind": "hold",
+          "theorem": "Airlock.T1"
+        },
+        {
+          "name": "T1_structure",
+          "kind": "hold",
+          "theorem": "Airlock.T1_structure"
+        },
+        {
+          "name": "T2",
+          "kind": "hold",
+          "theorem": "Airlock.T2"
+        },
+        {
+          "name": "T4",
+          "kind": "hold",
+          "theorem": "Airlock.T4"
+        },
+        {
+          "name": "no_widen",
+          "kind": "hold",
+          "theorem": "Airlock.no_widen"
+        },
         {
           "name": "rewrite_some_iff_allow",
           "kind": "hold",
           "theorem": "Airlock.rewrite_some_iff_allow"
         },
-        { "name": "check_ok", "kind": "hold", "theorem": "Airlock.check_ok" },
-        { "name": "ite_ok_iff", "kind": "hold", "theorem": "Airlock.ite_ok_iff" },
-        { "name": "swapHeader_fst", "kind": "hold", "theorem": "Airlock.swapHeader_fst" },
+        {
+          "name": "check_ok",
+          "kind": "hold",
+          "theorem": "Airlock.check_ok"
+        },
+        {
+          "name": "ite_ok_iff",
+          "kind": "hold",
+          "theorem": "Airlock.ite_ok_iff"
+        },
+        {
+          "name": "swapHeader_fst",
+          "kind": "hold",
+          "theorem": "Airlock.swapHeader_fst"
+        },
         {
           "name": "swapHeader_of_not_allowed",
           "kind": "hold",
           "theorem": "Airlock.swapHeader_of_not_allowed"
         },
-        { "name": "filter_keepHeader", "kind": "hold", "theorem": "Airlock.filter_keepHeader" },
-        { "name": "goAgrees", "kind": "hold", "go_test": "comparison" }
+        {
+          "name": "filter_keepHeader",
+          "kind": "hold",
+          "theorem": "Airlock.filter_keepHeader"
+        },
+        {
+          "name": "goAgrees",
+          "kind": "hold",
+          "go_test": "comparison"
+        }
       ],
       "go_tests": [
         {
@@ -241,7 +312,15 @@
           "violates": "T1_structure"
         }
       ],
-      "depths": { "ci": { "limit": "5m", "fuzz": "120s" }, "deep": { "fuzz": "1800s" } },
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "fuzz": "120s"
+        },
+        "deep": {
+          "fuzz": "1800s"
+        }
+      },
       "inputs": [
         {
           "path": "packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzAirlock",
@@ -273,7 +352,11 @@
         "main": "stall_notice_fast.qnt",
         "module": "stall_notice_fast",
         "test_backend": "typescript",
-        "tests": ["stall_notice_test.qnt", "cases_on_main.qnt", "cases_on_merge.qnt"]
+        "tests": [
+          "stall_notice_test.qnt",
+          "cases_on_main.qnt",
+          "cases_on_merge.qnt"
+        ]
       },
       "properties": [
         {
@@ -350,7 +433,9 @@
           "name": "toldCurrentHead",
           "kind": "hold",
           "temporal": true,
-          "depths": ["ci"],
+          "depths": [
+            "ci"
+          ],
           "timeout": "1m15s"
         },
         {
@@ -820,11 +905,18 @@
           "legs": [
             {
               "name": "quint",
-              "stages": ["typecheck", "simulate", "exhaustive"]
+              "stages": [
+                "typecheck",
+                "simulate",
+                "exhaustive"
+              ]
             },
             {
               "name": "go",
-              "stages": ["test", "go-tests"]
+              "stages": [
+                "test",
+                "go-tests"
+              ]
             }
           ],
           "simulate": {
@@ -889,6 +981,524 @@
       ]
     },
     {
+      "id": "stall-notice-stalls",
+      "kind": "quint",
+      "protocol": "Routes pull-request stall notices by cause, head or episode and owner launch, requiring confirmed forwarding and respecting parent-return holds.",
+      "owner": "INFRA-6565",
+      "dir": "tests/models/stall-notice-stalls",
+      "code": [
+        "packages/daemon/internal/classify/decisions.go",
+        "packages/daemon/internal/workflow/review.go",
+        "packages/daemon/internal/workflow/merge_forward.go",
+        "packages/daemon/internal/workflow/conflict_notice.go",
+        "packages/daemon/internal/workflow/base_push.go",
+        "packages/daemon/internal/daemon/merge_state_reads.go",
+        "packages/daemon/internal/daemon/pull_request_reads.go",
+        "packages/daemon/internal/daemon/issue_reads.go",
+        "packages/daemon/internal/daemon/conflict_notice.go",
+        "packages/daemon/internal/daemon/outbox.go",
+        "packages/daemon/internal/workflow/stall_notice.go",
+        "packages/daemon/internal/workflow/check_progress.go",
+        "packages/daemon/internal/workflow/check_start.go",
+        "packages/daemon/internal/workflow/merge_state_stall.go",
+        "packages/daemon/internal/workflow/pullrequest.go",
+        "packages/daemon/internal/daemon/stall_notice.go",
+        "packages/daemon/internal/daemon/check_start.go",
+        "packages/daemon/internal/daemon/merge_queue_removal.go",
+        "packages/daemon/internal/record/outbox.go",
+        "packages/daemon/internal/daemon/stall_model_r4_test.go",
+        "packages/daemon/internal/daemon/stall_model_r4_terminal_test.go",
+        "packages/daemon/internal/daemon/stall_model_r4_bounds_test.go",
+        "packages/daemon/internal/daemon/stall_model_r4_app_test.go"
+      ],
+      "quint": {
+        "main": "stall_notice_stalls_checks.qnt",
+        "module": "stall_notice_stalls_ci",
+        "tests": []
+      },
+      "properties": [
+        {
+          "name": "r4ChecksFailed",
+          "kind": "hold"
+        },
+        {
+          "name": "r4ChecksMissing",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Null",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Unread",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Incomplete",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Behind",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Draft",
+          "kind": "hold"
+        },
+        {
+          "name": "r4ReviewRequested",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Dequeued",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Closed",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Acquisition",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Owner",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Once",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Evidence",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Delivery",
+          "kind": "hold"
+        },
+        {
+          "name": "r4ParentWait",
+          "kind": "hold"
+        },
+        {
+          "name": "r4PartialNotSettled",
+          "kind": "hold"
+        },
+        {
+          "name": "r4ReceiptNotQueue",
+          "kind": "hold"
+        },
+        {
+          "name": "r4Ready",
+          "kind": "hold"
+        },
+        {
+          "name": "r4WitnessChecksFailed",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessChecksMissing",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessNull",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessUnread",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessIncomplete",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessBehind",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessDraft",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessReviewRequested",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessDequeued",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessClosed",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessAcquisition",
+          "kind": "witness"
+        },
+        {
+          "name": "r4Told",
+          "kind": "hold",
+          "temporal": true
+        },
+        {
+          "name": "r4WithoutPublish",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "r4WithoutEvents",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "r4WithoutReads",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "r4WithoutClock",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "r4WithoutBounds",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "r4WithoutDelivery",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "r4WithoutOwner",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "r4WithoutResume",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "r4WithoutParent",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "r4EngineAgrees",
+          "kind": "hold",
+          "go_test": "engine"
+        },
+        {
+          "name": "r4DeliveryAgrees",
+          "kind": "hold",
+          "go_test": "delivery"
+        },
+        {
+          "name": "r4ReadsAgree",
+          "kind": "hold",
+          "go_test": "reads"
+        },
+        {
+          "name": "r4ReadmeNamesEveryClaim",
+          "kind": "hold",
+          "go_test": "readme"
+        },
+        {
+          "name": "r4AppReadDebt",
+          "kind": "hold"
+        },
+        {
+          "name": "r4WitnessAppRechecked",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WitnessRetriedForward",
+          "kind": "witness"
+        },
+        {
+          "name": "r4WithoutAcceptance",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "r4ModelControls",
+          "kind": "hold",
+          "depths": [
+            "deep"
+          ],
+          "go_test": "controls"
+        }
+      ],
+      "go_tests": [
+        {
+          "name": "engine",
+          "module": "packages/daemon",
+          "package": "./internal/workflow",
+          "run": "^(TestStallR4AgreesWithTheModel|TestReview3FollowupOverlappingSameBasisRows)$",
+          "parallel": 4
+        },
+        {
+          "name": "delivery",
+          "module": "packages/daemon",
+          "package": "./internal/daemon",
+          "run": "^TestStallR4DeliveryAgreesWithTheModel$",
+          "parallel": 4,
+          "postgres": true
+        },
+        {
+          "name": "reads",
+          "module": "packages/daemon",
+          "package": "./internal/daemon",
+          "run": "^TestStallR4ReadsAgreeWithTheModel$",
+          "parallel": 4,
+          "postgres": true
+        },
+        {
+          "name": "readme",
+          "module": "packages/daemon",
+          "package": "./internal/workflow",
+          "run": "^(TestStallR4ReadmeNamesEveryClaim|TestStallR4ProbeCatalogue)$"
+        },
+        {
+          "name": "controls",
+          "module": "packages/daemon",
+          "package": "./internal/workflow",
+          "run": "^TestStallR4ModelControls$"
+        }
+      ],
+      "faults": [
+        {
+          "name": "r4-terminal-drops-closed-unmerged",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-terminal-drops-closed-unmerged.patch",
+          "violates": "r4Closed",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-terminal-drops-acquisition-unavailable",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-terminal-drops-acquisition-unavailable.patch",
+          "violates": "r4Acquisition",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "r4-terminal-forgets-stall",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-terminal-forgets-stall.patch",
+          "violates": "r4Ready",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-progress-settles-running",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-progress-settles-running.patch",
+          "violates": "r4PartialNotSettled",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-queue-is-receipt",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-queue-is-receipt.patch",
+          "violates": "r4ReceiptNotQueue",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-omit-eligible-debt",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-omit-eligible-debt.patch",
+          "violates": "r4Ready",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-omit-launch-replay",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-omit-launch-replay.patch",
+          "violates": "r4Ready",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-repair-keeps-debt",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-repair-keeps-debt.patch",
+          "violates": "r4Evidence",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-no-session",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-no-session.patch",
+          "violates": "r4Delivery",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-ignore-project-pause",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-ignore-project-pause.patch",
+          "violates": "r4Delivery",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-checks-failed",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-checks-failed.patch",
+          "violates": "r4ChecksFailed",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-checks-missing",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-checks-missing.patch",
+          "violates": "r4ChecksMissing",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-mergeable-null",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-mergeable-null.patch",
+          "violates": "r4Null",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-merge-state-unread",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-merge-state-unread.patch",
+          "violates": "r4Unread",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-merge-evidence-incomplete",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-merge-evidence-incomplete.patch",
+          "violates": "r4Incomplete",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-behind",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-behind.patch",
+          "violates": "r4Behind",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-draft",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-draft.patch",
+          "violates": "r4Draft",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-review-requested",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-review-requested.patch",
+          "violates": "r4ReviewRequested",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-dequeued",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-dequeued.patch",
+          "violates": "r4Dequeued",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-closed-unmerged",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-closed-unmerged.patch",
+          "violates": "r4Closed",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-drop-acquisition-unavailable",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-drop-acquisition-unavailable.patch",
+          "violates": "r4Acquisition",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-wrong-owner",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-wrong-owner.patch",
+          "violates": "r4Owner",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-parent-assigned",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-parent-assigned.patch",
+          "violates": "r4ParentWait",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-missing-before-883",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-missing-before-883.patch",
+          "violates": "r4Evidence",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-null-before-90",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-null-before-90.patch",
+          "violates": "r4Null",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "r4-repeat-launch-credit",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-repeat-launch-credit.patch",
+          "violates": "r4Once",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-unconfirmed-is-receipt",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-unconfirmed-is-receipt.patch",
+          "violates": "r4Delivery",
+          "stage": "simulate"
+        },
+        {
+          "name": "r4-consume-app-recheck",
+          "patch": "tests/models/stall-notice-stalls/faults/r4-consume-app-recheck.patch",
+          "violates": "r4AppReadDebt",
+          "stage": "simulate"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x6565",
+            "samples": 300,
+            "steps": 40,
+            "module": "stall_notice_stalls_ci",
+            "trace_module": "stall_notice_stalls_ci"
+          },
+          "exhaustive": {
+            "workers": 1,
+            "temporal_module": "stall_notice_stalls_ci_live",
+            "heap": "1G",
+            "timeout": "60s",
+            "timeouts": {
+              "hold": "30s",
+              "violate": "30s",
+              "temporal": "45s",
+              "witness": "45s",
+              "fault": "30s",
+              "transpile": "2m"
+            },
+            "module": "stall_notice_stalls_ci"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 3000,
+            "steps": 400,
+            "module": "stall_notice_stalls_deep",
+            "trace_module": "stall_notice_stalls_deep"
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "12G",
+            "module": "stall_notice_stalls_deep",
+            "temporal_module": "stall_notice_stalls_deep_live",
+            "timeout": "5m",
+            "timeouts": {
+              "hold": "1m",
+              "violate": "1m",
+              "temporal": "2m",
+              "witness": "2m",
+              "fault": "2m",
+              "transpile": "2m"
+            }
+          }
+        }
+      },
+      "inputs": [
+        {
+          "path": "tests/models/stall-notice/stall_notice.qnt",
+          "depth": "ci",
+          "use": "go-test-data"
+        }
+      ]
+    },
+    {
       "id": "stall-notice-envoy",
       "protocol": "Envoy reads GitHub merge state and delivers confirmed conflicts once per head to each subscribed session.",
       "owner": "INFRA-6565",
@@ -916,47 +1526,170 @@
         ]
       },
       "properties": [
-        { "name": "onceWithinDuplicateWindow", "kind": "hold" },
-        { "name": "toldOnlyConfirmed", "kind": "hold" },
-        { "name": "toldInTime", "kind": "hold" },
-        { "name": "owedOnlySubscribed", "kind": "hold" },
-        { "name": "readsOnEachPush", "kind": "hold" },
-        { "name": "noTriggerLost", "kind": "hold" },
-        { "name": "told", "kind": "hold", "temporal": true },
-        { "name": "toldCurrent", "kind": "hold", "temporal": true },
-        { "name": "toldBeforeTheChange", "kind": "violate", "temporal": true },
-        { "name": "toldDespiteALostEvent", "kind": "violate", "temporal": true },
-        { "name": "toldWithoutEvents", "kind": "violate", "temporal": true },
-        { "name": "toldWithoutGitHub", "kind": "violate", "temporal": true },
-        { "name": "toldWithoutReads", "kind": "violate", "temporal": true },
-        { "name": "toldWithoutTicks", "kind": "violate", "temporal": true },
-        { "name": "toldWithoutPublish", "kind": "violate", "temporal": true },
-        { "name": "toldWithoutSessions", "kind": "violate", "temporal": true },
-        { "name": "toldOnce", "kind": "witness" },
-        { "name": "toldTwoHeads", "kind": "witness" },
-        { "name": "oneEventAcrossBasePushes", "kind": "witness" },
-        { "name": "toldAfterABasePush", "kind": "witness" },
-        { "name": "unknownThenConfirmed", "kind": "witness" },
-        { "name": "foundByScan", "kind": "witness" },
-        { "name": "republishDeduped", "kind": "witness" },
-        { "name": "toldAfterOffline", "kind": "witness" },
-        { "name": "staleAnswerKeptOwed", "kind": "witness" },
-        { "name": "lateSubscriberTold", "kind": "witness" },
-        { "name": "canonicalRepositoryIdentity", "kind": "hold" },
-        { "name": "freshChunkClaims", "kind": "hold" },
-        { "name": "subscriberLeaseLive", "kind": "hold" },
-        { "name": "knownTriggersBlockStaleCopies", "kind": "hold" },
-        { "name": "onceForEachHead", "kind": "violate" },
-        { "name": "toldWithoutScanDeadline", "kind": "violate", "temporal": true },
-        { "name": "toldWithoutLateCopies", "kind": "violate", "temporal": true },
-        { "name": "toldWithoutRetention", "kind": "violate", "temporal": true },
-        { "name": "envoyAgreesWithTheModel", "kind": "hold", "go_test": "replay" },
+        {
+          "name": "onceWithinDuplicateWindow",
+          "kind": "hold"
+        },
+        {
+          "name": "toldOnlyConfirmed",
+          "kind": "hold"
+        },
+        {
+          "name": "toldInTime",
+          "kind": "hold"
+        },
+        {
+          "name": "owedOnlySubscribed",
+          "kind": "hold"
+        },
+        {
+          "name": "readsOnEachPush",
+          "kind": "hold"
+        },
+        {
+          "name": "noTriggerLost",
+          "kind": "hold"
+        },
+        {
+          "name": "told",
+          "kind": "hold",
+          "temporal": true
+        },
+        {
+          "name": "toldCurrent",
+          "kind": "hold",
+          "temporal": true
+        },
+        {
+          "name": "toldBeforeTheChange",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "toldDespiteALostEvent",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "toldWithoutEvents",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "toldWithoutGitHub",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "toldWithoutReads",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "toldWithoutTicks",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "toldWithoutPublish",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "toldWithoutSessions",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "toldOnce",
+          "kind": "witness"
+        },
+        {
+          "name": "toldTwoHeads",
+          "kind": "witness"
+        },
+        {
+          "name": "oneEventAcrossBasePushes",
+          "kind": "witness"
+        },
+        {
+          "name": "toldAfterABasePush",
+          "kind": "witness"
+        },
+        {
+          "name": "unknownThenConfirmed",
+          "kind": "witness"
+        },
+        {
+          "name": "foundByScan",
+          "kind": "witness"
+        },
+        {
+          "name": "republishDeduped",
+          "kind": "witness"
+        },
+        {
+          "name": "toldAfterOffline",
+          "kind": "witness"
+        },
+        {
+          "name": "staleAnswerKeptOwed",
+          "kind": "witness"
+        },
+        {
+          "name": "lateSubscriberTold",
+          "kind": "witness"
+        },
+        {
+          "name": "canonicalRepositoryIdentity",
+          "kind": "hold"
+        },
+        {
+          "name": "freshChunkClaims",
+          "kind": "hold"
+        },
+        {
+          "name": "subscriberLeaseLive",
+          "kind": "hold"
+        },
+        {
+          "name": "knownTriggersBlockStaleCopies",
+          "kind": "hold"
+        },
+        {
+          "name": "onceForEachHead",
+          "kind": "violate"
+        },
+        {
+          "name": "toldWithoutScanDeadline",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "toldWithoutLateCopies",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "toldWithoutRetention",
+          "kind": "violate",
+          "temporal": true
+        },
+        {
+          "name": "envoyAgreesWithTheModel",
+          "kind": "hold",
+          "go_test": "replay"
+        },
         {
           "name": "canonicalDiscoveryAgreesWithTheModel",
           "kind": "hold",
           "go_test": "canonical-replay"
         },
-        { "name": "claimClockAgreesWithTheModel", "kind": "hold", "go_test": "claim-clock-replay" }
+        {
+          "name": "claimClockAgreesWithTheModel",
+          "kind": "hold",
+          "go_test": "claim-clock-replay"
+        }
       ],
       "go_tests": [
         {

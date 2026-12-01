@@ -1418,7 +1418,10 @@ func runListener(credentialWait time.Duration) {
 		} else {
 			logger.Info(ciVerifyEnv + "=off: a CI settlement is published from the webhooks alone, with no GitHub read before it")
 		}
-		ciStore, err = cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(7*24*time.Hour), cistore.WithVerify(verify))
+		// WithProgress publishes each head's checks progress beside its settlement (cistore's
+		// progress.go), so a check that failed beside one still running reaches its owner.
+		ciStore, err = cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(7*24*time.Hour),
+			cistore.WithVerify(verify), cistore.WithProgress(true))
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)
 		}

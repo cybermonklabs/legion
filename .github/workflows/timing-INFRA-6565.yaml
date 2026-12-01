@@ -1,0 +1,59 @@
+name: Timing INFRA-6565 (throwaway)
+
+# Throwaway: times the three stall-notice models' ci depth, stall-notice in its two legs, through
+# #6635's formal-models workflow with #6682's restore and #6700's legs, on the standard runner. This branch is deleted after the timing, with this file.
+on:
+  push:
+    branches: [timing/INFRA-6565-legs]
+
+permissions:
+  contents: read
+
+jobs:
+  # The fill ci-caches.yaml would run on main: the model Go tests' packages, built as the models
+  # command builds them (-trimpath), each test binary started and running no test.
+  go-formal-models:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - id: go-formal-models
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-formal-models-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-formal-models-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+      - name: Mark the restored build cache's entries unused until the builds use them
+        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-formal-models-working-set"
+      # The leg's own build of the models command, then every model's Go test binaries as its
+      # go test builds them.
+      - name: Build what the formal-models legs build
+        run: |
+          go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+          "$RUNNER_TEMP/models" build-go
+      - name: Delete the build cache's entries the builds did not use, and the module zips
+        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-formal-models-working-set"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-formal-models-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+
+  formal-models:
+    needs: go-formal-models
+    uses: ./.github/workflows/ci-job-formal-models.yaml
+    with:
+      depth: ci
+      models: stall-notice stall-notice-envoy stall-notice-stalls

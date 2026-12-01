@@ -238,7 +238,8 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			if gotPhase != string(phase.Testing) {
 				t.Fatalf("issue phase = %q, want testing", gotPhase)
 			}
-			assertOutboxKinds(t, pool, []string{"dispatch_status", "supervise", "notice"})
+			// The opened head arms its check-start read (armCheckStart) before the transition's rows.
+			assertOutboxKinds(t, pool, []string{"stall_read", "dispatch_status", "supervise", "notice"})
 		})
 	}
 }

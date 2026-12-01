@@ -338,6 +338,16 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			return intake.Result{}, err
 		}
 		return e.checks(ctx, tx, fact, woken)
+	case intake.PullRequestChecksProgress:
+		return e.checksProgress(ctx, tx, fact)
+	case intake.CheckStartRead:
+		return e.checkStartRead(ctx, tx, fact)
+	case intake.PullRequestReadUnavailable:
+		return e.pullRequestReadUnavailable(ctx, tx, fact)
+	case intake.MergeStateBound:
+		return e.mergeStateBound(ctx, tx, fact)
+	case intake.MergeQueueRemovalUndelivered:
+		return e.mergeQueueRemovalUndelivered(ctx, tx, fact)
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
@@ -3177,6 +3187,11 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// next. It comes after the start, so the worker of the phase entered is
 	// started before the hold that tells it to wait for the merge.
 	if err := e.mergeForwardOnEntry(ctx, tx, issue, w); err != nil {
+		return err
+	}
+	// A stall nobody received follows the move to the new phase's owner, as the conflict notice
+	// does inside mergeForwardOnEntry.
+	if err := e.stallsOnEntry(ctx, tx, issue); err != nil {
 		return err
 	}
 	if mergedAlready {

@@ -71,9 +71,20 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 
 			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
 			body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
-			want := []record.RoleMessage{{Role: token(tc.owner, claim.RoleArchitect), Body: body}}
+			// The phase's owner holds the red unit as its stall notice (applyCheckObservations), so
+			// its copy leaves it out: the tester in testing, the owning architect in accepting.
+			held := toldBody(heldOut("CI settled at head: \"build\" succeeded", 1))
+			architect := body
+			if tc.at == phase.Accepting {
+				architect = held
+			}
+			want := []record.RoleMessage{{Role: token(tc.owner, claim.RoleArchitect), Body: architect}}
 			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: token(child, role), Body: body})
+				told := body
+				if role == RoleFor(tc.at) {
+					told = held
+				}
+				want = append(want, record.RoleMessage{Role: token(child, role), Body: told})
 			}
 			assertRoleMessages(t, pool, child, want)
 			assertRoleMessages(t, pool, root, nil)

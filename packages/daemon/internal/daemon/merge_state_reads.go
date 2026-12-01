@@ -279,7 +279,7 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 			w.log.Warn("read GitHub's merge state for an issue whose read was asked for; the record stands as it was until the next read",
 				"issue", issue, "read", read, "handedToBase", handed != nil, "error", err)
 			if pr != nil {
-				w.readFailed(ctx, *pr)
+				w.readFailed(ctx, *pr, err)
 			}
 			return handed
 		}

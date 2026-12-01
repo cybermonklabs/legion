@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    A stall other than a conflict that the daemon owes an issue's phase owner is held as a
+    conflict notice is: its row waits for the owner's session and wakes a released role, it
+    moves to the next phase's owner while nobody received it, a later launch of the owner that
+    received it is told once more while the stall stands, and a new head, a close, a merge or the
+    stall resolving ends it. An ordinary role message still finishes undelivered when nobody holds
+    the role.
+    Migration `20261129210201_pull_request_stall_notices` adds `pull_requests.stall_notices`.
+    Before a rollback, stop every daemon of the database and run the way back in that migration's
+    header. It deletes the queued stall notices, drops the column and deletes the version row.
+time: 2026-11-29T21:21:23Z
+custom:
+    Issue: INFRA-6565

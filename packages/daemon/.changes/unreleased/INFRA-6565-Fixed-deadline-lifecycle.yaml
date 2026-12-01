@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A check-start deadline read that observes a closed or merged pull request applies the ordinary
+    lifecycle handler before finishing. Its existing head and lifecycle-time fences reject an old
+    close after a reopen. A closed answer without the head or required clock remains unread.
+time: 2026-11-30T15:02:39Z
+custom:
+    Issue: INFRA-6565

@@ -1075,7 +1075,7 @@ const pullRequestColumns = `issue, repo, number, branch, base, base_moved, head_
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
-	conflicting_head, merge_sha, conflict_read, merge_forward, conflict_notice`
+	conflicting_head, merge_sha, conflict_read, merge_forward, conflict_notice, stall_notices, checks_progress, merge_stall, check_start`
 
 // PullRequest, PullRequestByBranch and PullRequestByNumber each read one pull request whole, with
 // what it remembers of its settled heads (loadSettledHeads), so each record they answer is one a
@@ -1364,6 +1364,11 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			return fmt.Errorf("put pull request for %s: encode the conflict notice: %w", pr.Issue, err)
 		}
 	}
+	// The stall notices, the checks progress, the merge stall and the check start are written only
+	// by PutStallNotices, PutChecksProgress, PutMergeStall and PutCheckStart (PullRequest.StallNotices,
+	// ChecksProgress, MergeStall, CheckStart): this write keeps each column while the head and the
+	// state stay, and clears it when it moves either, so no caller's stale copy writes an entry back
+	// and no entry outlives its head or its open life.
 	// fix_attempts, blocked_attempts and head_counted are stopped columns: nothing counts a fix
 	// attempt since dispatch://INFRA-956 R4, and nothing reads them at all since a CI result
 	// stopped moving an issue (dispatch://INFRA-714/spec R1), so they are kept rather than
@@ -1391,7 +1396,15 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		null_mergeable_since = excluded.null_mergeable_since, evidence_read_at = excluded.evidence_read_at,
 		state_read_at = excluded.state_read_at,
 		conflicting_head = excluded.conflicting_head, merge_sha = excluded.merge_sha,
-		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward, conflict_notice = excluded.conflict_notice`,
+		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward, conflict_notice = excluded.conflict_notice,
+		stall_notices = case when pull_requests.head_sha = excluded.head_sha and pull_requests.state = excluded.state
+			then pull_requests.stall_notices end,
+		checks_progress = case when pull_requests.head_sha = excluded.head_sha and pull_requests.state = excluded.state
+			then pull_requests.checks_progress end,
+		merge_stall = case when pull_requests.head_sha = excluded.head_sha and pull_requests.state = excluded.state
+			then pull_requests.merge_stall end,
+		check_start = case when pull_requests.head_sha = excluded.head_sha and pull_requests.state = excluded.state
+			then pull_requests.check_start end`,
 		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
 		failing, cancelled, checkRuns,
 		pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
@@ -2279,14 +2292,14 @@ func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, descri
 
 func scanPullRequest(row scanner) (*PullRequest, error) {
 	var pr PullRequest
-	var failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, conflictNotice []byte
+	var failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, conflictNotice, stallNotices, checksProgress, mergeStall, checkStart []byte
 	if err := row.Scan(&pr.Issue, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA, &pr.HeadUpdatedAt,
 		&failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward, &conflictNotice); err != nil {
+		&conflictRead, &mergeForward, &conflictNotice, &stallNotices, &checksProgress, &mergeStall, &checkStart); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {
@@ -2325,6 +2338,26 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 	if conflictNotice != nil {
 		if err := json.Unmarshal(conflictNotice, &pr.ConflictNotice); err != nil {
 			return nil, fmt.Errorf("decode the conflict notice: %w", err)
+		}
+	}
+	if stallNotices != nil {
+		if err := json.Unmarshal(stallNotices, &pr.StallNotices); err != nil {
+			return nil, fmt.Errorf("decode the stall notices: %w", err)
+		}
+	}
+	if checksProgress != nil {
+		if err := json.Unmarshal(checksProgress, &pr.ChecksProgress); err != nil {
+			return nil, fmt.Errorf("decode the checks progress: %w", err)
+		}
+	}
+	if mergeStall != nil {
+		if err := json.Unmarshal(mergeStall, &pr.MergeStall); err != nil {
+			return nil, fmt.Errorf("decode the merge stall: %w", err)
+		}
+	}
+	if checkStart != nil {
+		if err := json.Unmarshal(checkStart, &pr.CheckStart); err != nil {
+			return nil, fmt.Errorf("decode the check start: %w", err)
 		}
 	}
 	return &pr, nil
@@ -3745,6 +3778,113 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 		string(OutboxKindRoleMessage), issue, string(owner), strconv.FormatUint(conflict.Generation, 10), string(conflict.Phase),
 		conflict.Repo, strconv.Itoa(conflict.Number), conflict.Head).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued conflict notices of %s: %w", issue, err)
+	}
+	return queued, nil
+}
+
+// QueuedStallRead is Store.QueuedStallRead. A zero since matches a read of any time.
+func (s *Postgres) QueuedStallRead(ctx context.Context, tx pgx.Tx, issue string, what StallReadWhat, head string, since time.Time, basis string, afterRow int64) (bool, error) {
+	at := ""
+	if !since.IsZero() {
+		at = since.UTC().Format(time.RFC3339Nano)
+	}
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
+		and payload->>'what' = $3 and payload->>'head' = $4 and ($5 = '' or payload->>'since' = $5)
+		and ($6 = '' or payload->>'basis' = $6) and ($7 = 0 or id > $7))`,
+		string(OutboxKindStallRead), issue, string(what), head, at, basis, afterRow).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read the queued stall reads of %s: %w", issue, err)
+	}
+	return queued, nil
+}
+
+// PutMergeStall is Store.PutMergeStall: null for the zero state.
+func (s *Postgres) PutMergeStall(ctx context.Context, tx pgx.Tx, issue, head string, stall MergeStall) error {
+	var column []byte
+	if stall != (MergeStall{}) {
+		var err error
+		if column, err = json.Marshal(stall); err != nil {
+			return fmt.Errorf("put the merge stall of %s: encode: %w", issue, err)
+		}
+	}
+	tag, err := tx.Exec(ctx, `update pull_requests set merge_stall = $2 where issue = $1 and head_sha = $3`, issue, column, head)
+	if err != nil {
+		return fmt.Errorf("put the merge stall of %s: %w", issue, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("put the merge stall of %s: head %s is no longer recorded", issue, head)
+	}
+	return nil
+}
+
+// PutCheckStart is Store.PutCheckStart.
+func (s *Postgres) PutCheckStart(ctx context.Context, tx pgx.Tx, issue string, start CheckStart) error {
+	column, err := json.Marshal(start)
+	if err != nil {
+		return fmt.Errorf("put the check start of %s: encode: %w", issue, err)
+	}
+	tag, err := tx.Exec(ctx, `update pull_requests set check_start = $2 where issue = $1 and head_sha = $3`, issue, column, start.Head)
+	if err != nil {
+		return fmt.Errorf("put the check start of %s: %w", issue, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("put the check start of %s: head %s is no longer recorded", issue, start.Head)
+	}
+	return nil
+}
+
+// PutChecksProgress is Store.PutChecksProgress: the whole map at head, null for none.
+func (s *Postgres) PutChecksProgress(ctx context.Context, tx pgx.Tx, issue, head string, progress map[string]CheckProgress) error {
+	var column []byte
+	if len(progress) > 0 {
+		var err error
+		if column, err = json.Marshal(progress); err != nil {
+			return fmt.Errorf("put the checks progress of %s: encode: %w", issue, err)
+		}
+	}
+	tag, err := tx.Exec(ctx, `update pull_requests set checks_progress = $2 where issue = $1 and head_sha = $3`, issue, column, head)
+	if err != nil {
+		return fmt.Errorf("put the checks progress of %s: %w", issue, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("put the checks progress of %s: head %s is no longer recorded", issue, head)
+	}
+	return nil
+}
+
+// PutStallNotices is Store.PutStallNotices: the whole list at head, null for none.
+func (s *Postgres) PutStallNotices(ctx context.Context, tx pgx.Tx, issue, head string, notices []StallNoticeState) error {
+	var column []byte
+	if len(notices) > 0 {
+		var err error
+		if column, err = json.Marshal(notices); err != nil {
+			return fmt.Errorf("put the stall notices of %s: encode: %w", issue, err)
+		}
+	}
+	tag, err := tx.Exec(ctx, `update pull_requests set stall_notices = $2 where issue = $1 and head_sha = $3`, issue, column, head)
+	if err != nil {
+		return fmt.Errorf("put the stall notices of %s: %w", issue, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("put the stall notices of %s: head %s is no longer recorded", issue, head)
+	}
+	return nil
+}
+
+// QueuedStallNotice is Store.QueuedStallNotice. The episode is compared as the text the row's JSON
+// holds (time.RFC3339Nano, the encoding of a time.Time), so two episodes a microsecond apart stay
+// two.
+func (s *Postgres) QueuedStallNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, stall StallDelivery) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload->>'role' = $3
+		and payload->'stall'->>'generation' = $4 and payload->'stall'->>'phase' = $5
+		and payload->'stall'->>'repo' = $6 and payload->'stall'->>'number' = $7 and payload->'stall'->>'head' = $8
+		and payload->'stall'->>'cause' = $9 and coalesce(payload->'stall'->>'detail', '') = $10
+		and payload->'stall'->>'since' = $11)`,
+		string(OutboxKindRoleMessage), issue, string(owner), strconv.FormatUint(stall.Generation, 10), string(stall.Phase),
+		stall.Repo, strconv.Itoa(stall.Number), stall.Head, string(stall.Cause), stall.Detail,
+		stall.Since.Format(time.RFC3339Nano)).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read the queued stall notices of %s: %w", issue, err)
 	}
 	return queued, nil
 }

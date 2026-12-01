@@ -1,0 +1,55 @@
+name: Stall notice verification (throwaway)
+
+on:
+  push:
+    branches: [timing/stall-notice-rebuilt]
+
+permissions:
+  contents: read
+
+jobs:
+  go-formal-models:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-formal-models-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-formal-models-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+      - name: Mark the restored cache entries
+        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-formal-models-working-set"
+      - name: Fill the cache for the named models
+        run: |
+          go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
+          "$RUNNER_TEMP/models" build-go stall-notice stall-notice-envoy stall-notice-stalls
+      - name: Remove unused cache entries
+        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-formal-models-working-set"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-formal-models-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+  verification:
+    needs: go-formal-models
+    strategy:
+      fail-fast: false
+      matrix:
+        depth: [ci, deep]
+    uses: ./.github/workflows/ci-job-formal-models.yaml
+    with:
+      depth: ${{ matrix.depth }}
+      models: stall-notice stall-notice-envoy stall-notice-stalls

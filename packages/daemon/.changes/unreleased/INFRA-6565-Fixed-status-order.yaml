@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Accepted commit-status corrections in the same source second reach the pull request's owner.
+    Progress publication and intake use a durable per-context observation order after the source
+    clock, so a failure, repair and recurring failure have distinct identities. Version 1 keeps
+    the new status field optional for deployed readers; equal-second ordering needs the new daemon.
+time: 2026-11-30T14:57:03Z
+custom:
+    Issue: INFRA-6565

@@ -1579,8 +1579,43 @@ type PullRequest struct {
 	// Reopening the same head keeps only a delivered assignment.
 	// Who reads it: those two; the row's executor, whose fence delivers a row only to the owner it
 	// names (workflow's ConflictNoticeAt); and the ready of a launch of that owner's claim
-	// (workflow's conflictNoticesAtLaunch).
+	// (workflow's heldNoticesAtLaunch).
 	ConflictNotice *ConflictNoticeState
+	// StallNotices is the delivery state of each stall other than a conflict that the workflow
+	// owes the issue's phase owner at the recorded head (workflow's tellStall,
+	// dispatch://INFRA-6565 R4), one entry per cause and detail, empty while none is owed. Each
+	// entry is held as ConflictNotice is: its row waits for the owner's session, follows the
+	// phase while nobody received it, and is sent again to a later launch of the owner that
+	// received it while the stall still stands. An entry leaves when the workflow reads the stall
+	// resolved (workflow's resolveStall), so a stall that comes back is a new episode.
+	//
+	// PutPullRequest never writes it from this field: the store keeps the column while the head
+	// and the state stay, and clears it on a write that moves either, so a new head, a close, a
+	// merge and a reopen each end every entry. Only PutStallNotices writes it, and the workflow's
+	// stall functions read the row again in their transaction rather than trust a caller's copy.
+	// Stored as pull_requests.stall_notices (migration 20261129210201), null for none.
+	StallNotices []StallNoticeState
+	// ChecksProgress is the newest observation of each check run and commit status of the recorded
+	// head that Envoy's progress told the workflow (workflow's checksProgress), keyed by
+	// "check:<name>" and "status:<context>", nil while none was applied. A progress applies an
+	// observation only where it is newer than the one kept (CheckProgress.Newer), so a late or
+	// repeated progress neither tells a failure twice nor brings back one a newer run resolved.
+	// The store keeps and clears it as it does StallNotices, and only PutChecksProgress writes it.
+	// Stored as pull_requests.checks_progress (migration 20261129213820), null for none.
+	ChecksProgress map[string]CheckProgress
+	// MergeStall is when the reads of the recorded head's merge state began to fail or to come
+	// incomplete (workflow's mergeStall, dispatch://INFRA-6565 R4 gaps 4 and 5). The store keeps
+	// and clears it as it does StallNotices, and only PutMergeStall writes it. Stored as
+	// pull_requests.merge_stall (migration 20261130005259), null for none.
+	MergeStall MergeStall
+	// CheckStart is the life of the recorded head the check-start read is armed for (workflow's
+	// armCheckStart, dispatch://INFRA-6565 R4 gap 1): the head, and when the record took it in this
+	// open life, or the boot that first saw it where no release before kept one. A head the branch
+	// returns to, and a pull request reopened at its head, are new lives, each with a read of its
+	// own; a read of an earlier life changes nothing. Zero while no read is armed for the recorded
+	// head. The store keeps and clears it as it does StallNotices, and only PutCheckStart writes it.
+	// Stored as pull_requests.check_start (migration 20261130032014), null for none.
+	CheckStart CheckStart
 	// MergeSHA is the merge commit GitHub reported for the pull request, which the production
 	// check's agent looks for in production: empty until the merge, and for a pull request merged
 	// before the column existed. Nothing fills it later — no compare is left to — so the check's
@@ -1677,6 +1712,157 @@ type ConflictNoticeState struct {
 	Owner      claim.Token `json:"owner"`
 	Delivered  bool        `json:"delivered,omitempty"`
 	SentLaunch uint64      `json:"sentLaunch,omitempty"`
+}
+
+// StallCause is the kind of stall other than a conflict a stall notice tells its phase owner
+// (PullRequest.StallNotices, dispatch://INFRA-6565 R4): the word the record, the row and the log
+// carry for it. It is a string, so the JSON of a record or a row that carries one is the word.
+type StallCause string
+
+const (
+	// StallChecksFailed: a check run of the head failed, in Envoy's progress of the head, whether
+	// or not its other checks have completed (workflow's checksProgress). Detail is the check's name.
+	StallChecksFailed StallCause = "checks-failed"
+	// StallStatusFailed: a commit status of the head failed or errored, in Envoy's progress of the
+	// head. Detail is the status's context, apart from a check run of the same name.
+	StallStatusFailed StallCause = "status-failed"
+	// StallChecksMissing: a check the base requires has no run and no status on the head once the
+	// check-start deadline after the head was seen has passed, in a whole read of the base's rules,
+	// the head's check runs and its commit statuses (workflow's checkStartRead). Detail is the
+	// required context.
+	StallChecksMissing StallCause = "checks-missing"
+	// StallChecksUnread: every attempt of that read failed, so the daemon cannot say which required
+	// check started. Detail is "".
+	StallChecksUnread StallCause = "checks-unread"
+	// StallMergeableNull: GitHub has answered `mergeable` null for the head on reads that outlived
+	// its computation (classify.NullOutlived: two null reads at least NullMergeableFloor apart, or
+	// the first NullMergeableTellAfter old), in any phase (workflow's mergeStall).
+	StallMergeableNull StallCause = "mergeable-null"
+	// StallMergeStateUnread: every read of the head's merge state has failed for
+	// MergeStallBound since the first (PullRequest.MergeStall.UnreadSince): the daemon could not
+	// read it, which is no answer of GitHub's.
+	StallMergeStateUnread StallCause = "merge-state-unread"
+	// StallMergeEvidenceIncomplete: GitHub has computed whether the head merges, but every read for
+	// MergeStallBound since the first left out part of what decides a `blocked` or `unknown` answer
+	// (classify.MergeAnswerIncomplete: no rollup of the head's checks, no count of its review
+	// requests, or `unknown` itself).
+	StallMergeEvidenceIncomplete StallCause = "merge-evidence-incomplete"
+	// StallMergeState: GitHub answers an approved head (the reviewer's approval stands on it) a
+	// merge state it will not merge from for a concrete reason the owner acts on, in any phase
+	// (workflow's approvedHeadBlockers, dispatch://INFRA-6565 R4 gap 6). Detail is the state:
+	// `behind` or `draft`.
+	StallMergeState StallCause = "merge-state"
+	// StallReviewRequested: GitHub answers an approved head `blocked` with a review request open
+	// (a complete answer, its count above zero), in any phase. Detail is "".
+	StallReviewRequested StallCause = "review-requested"
+	// StallDequeued: GitHub took the pull request out of the merge queue and the merger's claim
+	// failed or retired before any launch heard of it (workflow's mergeQueueRemovalUndelivered,
+	// dispatch://INFRA-6565 R4 gap 9). Detail names the removal message's row, so two dequeues of
+	// one head are two stalls. It is the merger's alone: it is sent to the next launch of a merger
+	// while the issue stands at merging, ends once a launch receives it, and ends with no one told
+	// once the issue no longer stands at merging.
+	StallDequeued StallCause = "dequeued"
+)
+
+// MergeStallBound is how long a merge-state read may stay failed, or its answer incomplete, before
+// the phase owner is told (StallMergeStateUnread, StallMergeEvidenceIncomplete): the bound a null
+// `mergeable` keeps (classify.NullMergeableTellAfter), since no measurement supports a shorter one.
+const MergeStallBound = 30 * time.Minute
+
+// MergeStall is when the reads of the recorded head's merge state began to fail (UnreadSince, with
+// the last failure in Unread) and when its answers began to come incomplete (IncompleteSince), zero
+// while neither is so (PullRequest.MergeStall). A read that answers ends the first, and a complete
+// answer the second; a failed read leaves the second, and the null evidence, as they stood.
+type MergeStall struct {
+	UnreadSince     time.Time `json:"unreadSince,omitzero"`
+	Unread          string    `json:"unread,omitempty"`
+	IncompleteSince time.Time `json:"incompleteSince,omitzero"`
+}
+
+// CheckStart is one life of a pull request's head that a check-start read is armed for
+// (PullRequest.CheckStart): the head, and when the record took it in that open life. Its Since is
+// the read's (StallRead.Since) and the read's fact's (intake.CheckStartRead.Since), which is what
+// tells a read of this life from one of an earlier life of the same head.
+type CheckStart struct {
+	Head  string    `json:"head"`
+	Since time.Time `json:"since"`
+	// WrongAppRuns is the authoritative read's known wrong-App run IDs for each missing context.
+	// A repeated run, including its later completion, is not new evidence that the required App started.
+	WrongAppRuns map[string][]int64 `json:"wrongAppRuns,omitempty"`
+}
+
+// Armed says whether c is armed for the life of head that began at since.
+func (c CheckStart) Armed(head string, since time.Time) bool {
+	return c.Head == head && c.Since.Equal(since)
+}
+
+// StallNoticeState is one stall the record owes a phase owner (PullRequest.StallNotices). Cause
+// and Detail name the stall, Detail the part of it the owner acts on (the name of one check, say),
+// "" where the cause has one part. Head and Generation are the head and the issue generation it is
+// of. Since is when the workflow first read this episode of the stall: an entry that leaves when
+// the stall resolves and comes back is a new episode with a later Since, so a row of the old
+// episode never stands for the new one. Body is the whole message the owner is told, kept so a
+// later launch and a later phase owner are told what the first was. App is, for a required check
+// told missing (StallChecksMissing), the GitHub App the base holds it to, 0 for any App: a run of
+// its name from a progress, which names no App, cannot show that App started it, so only a read of
+// GitHub resolves an App's check (workflow's missingStarted).
+//
+// Phase, Owner, Delivered and SentLaunch are ConflictNoticeState's: the owner it is assigned to
+// (the phase the issue stood at and that phase's role token, or the owning architect's), whether
+// a delivery credited a launch, and the latest launch credited. Once a launch is credited no other
+// phase owner is assigned the entry, and a later launch of that owner is sent it once more while
+// it stands (workflow's tellStallAgain).
+type StallNoticeState struct {
+	Cause      StallCause  `json:"cause"`
+	Detail     string      `json:"detail,omitempty"`
+	App        int64       `json:"app,omitempty"`
+	Head       string      `json:"head"`
+	Generation uint64      `json:"generation"`
+	Since      time.Time   `json:"since"`
+	Body       string      `json:"body"`
+	Phase      phase.Phase `json:"phase"`
+	Owner      claim.Token `json:"owner"`
+	Delivered  bool        `json:"delivered,omitempty"`
+	SentLaunch uint64      `json:"sentLaunch,omitempty"`
+}
+
+// CheckProgress is one check run's or commit status's newest observation a progress applied
+// (PullRequest.ChecksProgress): its run id (0 for a status or a legacy run without one),
+// source clock, accepted status order at an equal source clock (0 where absent), and whether
+// it completed and failed. A failed observation is completed even in an older record.
+type CheckProgress struct {
+	ID        int64     `json:"id,omitempty"`
+	At        time.Time `json:"at"`
+	Order     int64     `json:"order,omitempty"`
+	Completed bool      `json:"completed,omitempty"`
+	Failed    bool      `json:"failed,omitempty"`
+}
+
+// finished says whether the observation is of a completed run or a status.
+func (o CheckProgress) finished() bool { return o.Completed || o.Failed }
+
+// Newer says whether o is a newer observation of its check than kept, by the rule Envoy's record
+// orders two observations of one check by (cistore's checkRunIDIsOlder and observationMayReplace):
+// a later run (a higher id) is newer; of the same run, a later time is newer and an earlier one is
+// not, and at an equal time a completed run is newer than a queued or running one. An observation
+// with no time is no newer than one with a time, and one with a time is newer than one with none;
+// with no time on either, a completed run is newer than one that had not completed.
+// At an equal source clock, a status's accepted Order breaks the tie. Equal observations and
+// observations without that order cannot replace one another.
+func (o CheckProgress) Newer(kept CheckProgress) bool {
+	if o.ID != kept.ID {
+		return o.ID > kept.ID
+	}
+	switch {
+	case !o.At.IsZero() && !kept.At.IsZero() && !o.At.Equal(kept.At):
+		return o.At.After(kept.At)
+	case o.At.IsZero() != kept.At.IsZero():
+		return kept.At.IsZero()
+	}
+	if o.Order != kept.Order {
+		return o.Order > kept.Order
+	}
+	return o.finished() && !kept.finished()
 }
 
 // ConflictWhy is one of the reasons R0 acts on a confirmed conflict for (dispatch://INFRA-4374
@@ -2660,6 +2846,33 @@ type Store interface {
 	// PutConflictNotice writes the delivery state at the recorded head under the fact lock,
 	// without reading or replacing the rest of the pull request.
 	PutConflictNotice(ctx context.Context, tx pgx.Tx, issue string, notice ConflictNoticeState) error
+	// QueuedStallNotice says whether a row of the stall notice to owner that stall names is still
+	// in the outbox: a role_message row carrying stall, compared by owner, generation, phase,
+	// repository, number, head, cause, detail and episode, and not by its launch, as
+	// QueuedConflictNotice compares a conflict notice's row.
+	QueuedStallNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, stall StallDelivery) (bool, error)
+	// PutStallNotices writes the stall notices at head under the fact lock, the whole list, nil
+	// for none, without reading or replacing the rest of the pull request. It refuses a head the
+	// record no longer holds.
+	PutStallNotices(ctx context.Context, tx pgx.Tx, issue, head string, notices []StallNoticeState) error
+	// PutChecksProgress writes the observations a progress applied at head under the fact lock,
+	// the whole map (PullRequest.ChecksProgress), without reading or replacing the rest of the
+	// pull request. It refuses a head the record no longer holds.
+	PutChecksProgress(ctx context.Context, tx pgx.Tx, issue, head string, progress map[string]CheckProgress) error
+	// PutMergeStall writes the merge-stall state at head under the fact lock (PullRequest.MergeStall),
+	// null for the zero state, without reading or replacing the rest of the pull request. It refuses
+	// a head the record no longer holds.
+	PutMergeStall(ctx context.Context, tx pgx.Tx, issue, head string, stall MergeStall) error
+	// PutCheckStart writes the life of its head a check-start read is armed for under the fact
+	// lock (PullRequest.CheckStart), without reading or replacing the rest of the pull request. It
+	// refuses a head the record no longer holds.
+	PutCheckStart(ctx context.Context, tx pgx.Tx, issue string, start CheckStart) error
+	// QueuedStallRead says whether a stall read of what at head of issue's pull request is still in
+	// the outbox, so a head seen twice arms one read; a non-zero since matches only a read of that
+	// Since (a merge bound of one episode, workflow's armMergeBound). A non-empty basis matches
+	// that recheck's evidence alone. A non-zero afterRow matches only newer rows: older rows may
+	// still be completing and cannot stand for the read obligation created by this row.
+	QueuedStallRead(ctx context.Context, tx pgx.Tx, issue string, what StallReadWhat, head string, since time.Time, basis string, afterRow int64) (bool, error)
 	// SlottedIssues is the record of each issue of project that holds an admission slot, in slot
 	// order, in one read: another project's slot in the shared table, and every issue holding no
 	// slot, are left out of the read rather than of the caller's loop.

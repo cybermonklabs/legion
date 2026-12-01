@@ -69,7 +69,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact); err != nil {
+	if err := e.heldNoticesAtLaunch(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
 	if fact.Role != claim.RoleArchitect {

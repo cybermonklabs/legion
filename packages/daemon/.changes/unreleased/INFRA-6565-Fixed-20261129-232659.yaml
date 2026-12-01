@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+    Each head a pull request comes to hold arms one read of its required checks, 883 seconds after
+    the daemon saw the head (the p99 of a head's first check start). The read takes the base's
+    rules with the App each required check is held to, and every page of the head's check runs and
+    commit statuses. Each required check with no run of its App and no status is told to the owner
+    of the issue's phase as a held stall notice; a check that starts later resolves it, and a start
+    the record kept before the read's answer was applied wins over that answer. A required check
+    held to an App is resolved only by a read of GitHub: a run of its name in Envoy's progress, which
+    names no App, reads the head again at once, and a commit status never satisfies it. A read that
+    fails every attempt tells the owner the checks could not be read, never that one is missing. The
+    same head seen again, a base push and a restart move the read no later; a new head, a head the
+    branch returns to and a pull request reopened at its head each arm a read of their own, and a
+    read of an earlier life of the head tells nothing. The first boot of this release arms the read
+    of each open head it finds with none armed, due 883 seconds after that boot. The read runs on an
+    outbox lane of its own and keeps no pod up while it waits.
+    Migration `20261129230310_outbox_kinds_with_the_stall_read` adds the outbox kind `stall_read`,
+    and `20261130032014_pull_request_check_start` the column `pull_requests.check_start`, the life
+    of the head each read is armed for. Before a rollback, stop every daemon of the database and run
+    the way back in each migration's header, newest first: they drop the column, delete the queued
+    reads, write the earlier kind list back and delete the version rows.
+time: 2026-11-29T23:26:59Z
+custom:
+    Issue: INFRA-6565
