@@ -272,6 +272,10 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 	t.Logf("run %d (head %s into %s %s): %d checks compared, %d findings", id, head, base, target, countCompared(res), len(findings))
 
+	// A timing row is held to CI as above; the post-selector controls are the parity runs'.
+	if len(timing) > 0 {
+		return
+	}
 	// The post-selector controls, select-only: each must add a finding the unchanged definitions
 	// do not have.
 	baseline := runAt(true, nil)
