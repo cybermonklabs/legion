@@ -152,7 +152,7 @@ type outboxDispatch struct {
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *outboxDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return d.issue, d.getErr
 }
 func (d *outboxDispatch) SetStatus(_ context.Context, _ string, status string) (dispatch.Issue, error) {

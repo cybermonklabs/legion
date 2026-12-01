@@ -352,7 +352,7 @@ type pilotDispatch struct {
 func (d *pilotDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return d.summaries, nil
 }
-func (d *pilotDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *pilotDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
 func (d *pilotDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
@@ -428,7 +428,7 @@ func (d *filteringDispatch) ListIssues(_ context.Context, _ string, statuses []s
 	}
 	return filtered, nil
 }
-func (d *filteringDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *filteringDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
 func (d *filteringDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {

@@ -87,7 +87,7 @@ func (d *gatePublishDispatch) taken() []gatePublished {
 func (d *gatePublishDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *gatePublishDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *gatePublishDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key}, nil
 }
 func (d *gatePublishDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {

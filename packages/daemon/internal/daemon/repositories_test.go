@@ -126,9 +126,9 @@ func (i *installations) asks() []string {
 
 // repositoryDispatch is a Dispatch whose project listing is listed (counted in listings, its next
 // listFailures reads failing, and the next one holdListing names kept unanswered until released),
-// whose issue detail is issues' entry for a key it names, failing's error for a key it names, and
-// the embedded issue for any other, each key it is asked recorded in detailAsked, and whose webhook
-// App check answers not installed for each repository webhookMissing names, by its "<owner>/<name>"
+// whose row of an issue (IssueRow) is issues' entry for a key it names, failing's error for a key
+// it names, and the embedded issue for any other, each key it is asked recorded in detailAsked,
+// and whose webhook App check answers not installed for each repository webhookMissing names, by its "<owner>/<name>"
 // without case, and installed for every other (the embedded Dispatch's answer). webhookAsked is
 // each repository it was asked the check for: the name each preparation read a repository under,
 // in GitHub's spelling (prepareName), and each repository a read of the live records added
@@ -223,7 +223,7 @@ func (d *repositoryDispatch) listingCount() int {
 	return d.listings
 }
 
-func (d *repositoryDispatch) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *repositoryDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	d.detailAsked = append(d.detailAsked, key)
 	issue, named := d.issues[key]
@@ -235,10 +235,10 @@ func (d *repositoryDispatch) GetIssue(ctx context.Context, key string) (dispatch
 	if named {
 		return issue, nil
 	}
-	return d.outboxDispatch.GetIssue(ctx, key)
+	return d.outboxDispatch.IssueRow(ctx, key)
 }
 
-// detailReads is how many times Dispatch was asked the detail of key.
+// detailReads is how many times Dispatch was asked to read key alone (IssueRow).
 func (d *repositoryDispatch) detailReads(key string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()

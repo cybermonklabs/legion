@@ -1030,9 +1030,10 @@ type issueReader func(w http.ResponseWriter, r *http.Request, key string) (dispa
 // ancestors between them and the tree root, and the membership walk read every one of them again
 // for every child.
 //
-// An issue whose detail read fails, other than one Dispatch says does not exist, is read from the
-// project's listing instead, once per request (listedIssues). Dispatch's detail read loads the
-// issue's documents, asks, children and references beside it; in a deployment it failed for some
+// An issue whose read fails (dispatch.Client.IssueRow), other than one Dispatch says does not
+// exist, is read from the project's listing instead, once per request (listedIssues). Dispatch's
+// detail read, which the daemon made here before it read the issue's row alone, loads the issue's
+// documents, asks, children and references beside it; in a deployment it failed for some
 // children again and again while the listing, which the daemon's boot reads in full, still carried
 // them, so every release_children naming one of them answered 502 and the child, already todo,
 // was never recorded. A release needs only what the listing carries: the status, the parent chain,
@@ -1064,7 +1065,7 @@ func (s *server) cachedIssueReader(operation string) issueReader {
 				s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed (%v), and the project listing %s; retry %s", key, err, listing, operation))
 				return dispatch.Issue{}, false
 			}
-			s.log.Warn("api: Dispatch's detail read of an issue failed, so the architect's operation read it from the project listing", "issue", key, "operation", operation, "error", err)
+			s.log.Warn("api: Dispatch's read of an issue failed, so the architect's operation read it from the project listing", "issue", key, "operation", operation, "error", err)
 			issue = summary.Issue()
 		}
 		seen[key] = issue
