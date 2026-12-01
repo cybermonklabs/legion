@@ -30,6 +30,9 @@ type Options struct {
 	// loadTarget, when set, reads the target's pull_request_target workflows in place of
 	// LoadTarget (the parity driver's overlay of a tree recorded before the markers).
 	loadTarget func(context.Context, string) (run.CIPlan, error)
+	// mutateTarget, when set, changes the target's plan before it runs, as mutate does the pull
+	// request's (the parity driver's secret mode).
+	mutateTarget func(*run.CIPlan) error
 	// Out, when set, is where the run's result is written as JSON. It is never read.
 	Out string
 	// Jobs bounds the step processes that run at once; 0 is this machine's CPUs, at most eight.
@@ -309,7 +312,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	}
 	res, err := run.ExecuteCI(ctx, plan, sel, execOpts)
 	if err == nil {
-		err = runTargetWorkflows(ctx, tree.Dir, checked, sel, execOpts, o.loadTarget, &res)
+		err = runTargetWorkflows(ctx, tree.Dir, checked, sel, execOpts, o.loadTarget, o.mutateTarget, &res)
 	}
 	if endErr := tree.EndRun(); endErr != nil {
 		fmt.Fprintf(stderr, "quality prepush: empty the record of this run's process groups: %v\n", endErr)
@@ -647,7 +650,7 @@ func runnerTools(ctx context.Context, cache fetch.Cache, tree string) ([]string,
 // by loadTarget, LoadTarget with none), with github.event_name pull_request_target, github.sha
 // T and github.ref the base branch, in a workspace of its own where actions/checkout makes the
 // checkouts its steps name (T by default). Its steps join res, and its verdict and reasons too.
-func runTargetWorkflows(ctx context.Context, repo string, checked gitx.Checked, sel run.CISelection, opts run.ExecOptions, loadTarget func(context.Context, string) (run.CIPlan, error), res *run.CIResult) error {
+func runTargetWorkflows(ctx context.Context, repo string, checked gitx.Checked, sel run.CISelection, opts run.ExecOptions, loadTarget func(context.Context, string) (run.CIPlan, error), mutate func(*run.CIPlan) error, res *run.CIResult) error {
 	dir := filepath.Join(opts.Out, "target")
 	defs := filepath.Join(dir, "definitions")
 	if err := checkoutInto(ctx, repo, checked.Target, defs); err != nil {
@@ -664,6 +667,11 @@ func runTargetWorkflows(ctx context.Context, repo string, checked gitx.Checked, 
 		}
 		res.Reasons = append(res.Reasons, fmt.Sprintf("UNKNOWN: the target %s's pull_request_target workflows cannot be run: %v", checked.Target, err))
 		return nil
+	}
+	if mutate != nil {
+		if err := mutate(&plan); err != nil {
+			return fmt.Errorf("the control's change of the target's definitions: %w", err)
+		}
 	}
 	tsel := targetSelection(sel, checked, filepath.Join(dir, "workspace"))
 	started, err := run.Started(plan, tsel, opts.Changed)
@@ -682,6 +690,9 @@ func runTargetWorkflows(ctx context.Context, repo string, checked gitx.Checked, 
 	}
 	res.Steps = append(res.Steps, tres.Steps...)
 	res.Reasons = append(res.Reasons, tres.Reasons...)
+	for _, wf := range started {
+		res.TargetWorkflows = append(res.TargetWorkflows, wf.Path)
+	}
 	switch {
 	case res.Verdict == run.StepFailed || tres.Verdict == run.StepFailed:
 		res.Verdict = run.StepFailed

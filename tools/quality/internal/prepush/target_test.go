@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,6 +89,9 @@ func TestTargetWorkflowRunsTheTargetsCopy(t *testing.T) {
 	if res.Verdict != run.StepFailed {
 		t.Fatalf("the run is %s, want failed", res.Verdict)
 	}
+	if !slices.Equal(res.TargetWorkflows, []string{".github/workflows/private-names.yaml"}) {
+		t.Fatalf("the result names the target workflows %v", res.TargetWorkflows)
+	}
 	// The same head without the forbidden file passes.
 	clean := targetCheckout(t, nil)
 	testgit.Commit(t, clean.caller, map[string]string{"b.txt": "b\n"}, nil, "a clean change")
@@ -167,5 +171,26 @@ func TestTargetWorkflowUnmarkedIsIncomplete(t *testing.T) {
 	res := runTarget(t, co)
 	if res.Verdict != run.StepIncomplete || !strings.Contains(strings.Join(res.Reasons, "\n"), "pull_request_target") {
 		t.Fatalf("verdict %s, reasons %v; want incomplete naming the target's workflows", res.Verdict, res.Reasons)
+	}
+}
+
+// A recorded tree's pull_request_target workflow carries no markers: the parity driver's overlay
+// takes each step's class from today's marked target workflows.
+func TestOverlayTargetLoaderClassesARecordedTargetWorkflow(t *testing.T) {
+	markedDir := tree(t, map[string]string{".github/workflows/private-names.yaml": targetWorkflow})
+	marked, err := LoadTarget(context.Background(), markedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := tree(t, map[string]string{".github/workflows/private-names.yaml": strings.ReplaceAll(targetWorkflow, "      # prepush: check\n", "")})
+	var unclassified []string
+	plan, err := overlayTargetLoader(marked, &unclassified)(context.Background(), recorded)
+	if err != nil || len(plan.Roots) != 1 || len(unclassified) != 0 {
+		t.Fatalf("the overlay target load = %d roots, %v unclassified, %v", len(plan.Roots), unclassified, err)
+	}
+	for _, s := range plan.Steps {
+		if s.Name == "Check the head" && s.Marker.Class != run.ClassCheck {
+			t.Fatalf("the recorded check is %+v", s.Marker)
+		}
 	}
 }

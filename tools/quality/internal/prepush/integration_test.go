@@ -108,6 +108,17 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 	// QUALITY_PARITY_PREFETCH=1: only the reads a run makes of GitHub before its steps (these
 	// above, and the repository's variables), through a recording gh, for a pod to replay.
+	// The head's pull_request_target runs, each a second CI record of the push (compareRun).
+	targetRuns, err := TargetRuns(ctx, gh, repo, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetJobs := map[string][]CIJob{}
+	for file, tid := range targetRuns {
+		if targetJobs[file], err = ReadRunJobs(ctx, gh, repo, tid); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if os.Getenv("QUALITY_PARITY_PREFETCH") == "1" {
 		if _, err := ReadVariables(ctx, gh, repo); err != nil {
 			t.Fatal(err)
@@ -137,15 +148,21 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 
 	// A run recorded before the markers tests definitions that carry none: QUALITY_PARITY_OVERLAY=1
-	// takes each step's class from this tree's definitions (overlayLoader).
-	var load func(context.Context, string) (run.CIPlan, error)
-	var unclassified []string
+	// takes each step's class from this tree's definitions (overlayLoader), and each target
+	// pull_request_target workflow's from this tree's (overlayTargetLoader).
+	var load, loadTarget func(context.Context, string) (run.CIPlan, error)
+	var unclassified, unclassifiedTarget []string
 	if os.Getenv("QUALITY_PARITY_OVERLAY") == "1" {
 		marked, err := Load(ctx, repoRoot(t))
 		if err != nil {
 			t.Fatal(err)
 		}
 		load = overlayLoader(marked, &unclassified)
+		markedTarget, err := LoadTarget(ctx, repoRoot(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		loadTarget = overlayTargetLoader(markedTarget, &unclassifiedTarget)
 	}
 	// A blobless clone at the run's head, on its branch.
 	dir := filepath.Join(t.TempDir(), "legion")
@@ -155,28 +172,25 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 	testgit.Git(t, dir, "fetch", "-q", "origin", head)
 	testgit.Git(t, dir, "checkout", "-q", "-B", meta.HeadBranch, head)
-	// A head older than the step that reads the secret has no row of its rule: CI ran none.
-	if name := os.Getenv("QUALITY_PARITY_SECRET"); name != "" {
-		loadPlan := Load
-		if load != nil {
-			loadPlan = load
+	// QUALITY_PARITY_SECRET=<name>: the private-name rule's rows, on a machine whose broker holds
+	// the term list. Only the jobs holding a step that reads the secret run, in the pull request's
+	// workflows and the target's pull_request_target ones, with the jobs they need
+	// (KeepSecretJobs), and only those steps are compared; the family's own controls follow.
+	secretName := os.Getenv("QUALITY_PARITY_SECRET")
+	secretSteps := map[string]bool{}
+	var keepSecret func(*run.CIPlan) error
+	if secretName != "" {
+		keepSecret = func(p *run.CIPlan) error {
+			kept, err := KeepSecretJobs(p, secretName)
+			maps.Copy(secretSteps, kept)
+			return err
 		}
-		p, err := loadPlan(ctx, dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := KeepSecretJobs(&p, name); err != nil {
-			t.Logf("run %d (head %s): %v, so the rule that reads it has no row here", id, head, err)
-			return
-		}
-		// The run's own load names its unclassified steps again.
-		unclassified = nil
 	}
 
 	runAt := func(selectOnly bool, mutate func(*run.CIPlan) error) run.CIResult {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		res, err := Run(ctx, Options{Repo: dir, Target: base, targetCommit: target, GH: gh, selectOnly: selectOnly, mutate: mutate, load: load, pull: pull}, &stdout, &stderr)
+		res, err := Run(ctx, Options{Repo: dir, Target: base, targetCommit: target, GH: gh, selectOnly: selectOnly, mutate: mutate, load: load, loadTarget: loadTarget, mutateTarget: keepSecret, pull: pull}, &stdout, &stderr)
 		if err != nil {
 			t.Fatalf("prepush: %v\n%s", err, stderr.String())
 		}
@@ -184,6 +198,33 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 			t.Fatalf("the local run checked %s into %s, and CI %s into %s: a different input", res.Selection.Head, res.Selection.Target, head, target)
 		}
 		return res
+	}
+	// compareRun holds a local result to CI: the pull request's workflows' steps to this run's
+	// record, and each pull_request_target workflow's to that workflow's own run of the head,
+	// which is UNKNOWN when the head has none. A part with no step is not compared in the secret
+	// mode, where the pull request's workflows can hold none.
+	compareRun := func(res run.CIResult) []string {
+		files := map[string]bool{}
+		for _, f := range res.TargetWorkflows {
+			files[f] = true
+		}
+		targetPart, rest := splitTarget(res, files)
+		var findings []string
+		if secretName == "" || len(rest.Steps) > 0 {
+			findings = append(findings, CompareParity(rest, jobs, full)...)
+		}
+		for _, f := range res.TargetWorkflows {
+			part, _ := splitTarget(targetPart, map[string]bool{f: true})
+			if len(part.Steps) == 0 {
+				continue
+			}
+			if _, ok := targetRuns[f]; !ok {
+				findings = append(findings, fmt.Sprintf("UNKNOWN: %s ran here, and head %s has no completed pull_request_target run of it", f, head))
+				continue
+			}
+			findings = append(findings, CompareParity(part, targetJobs[f], nil)...)
+		}
+		return append(findings, unclassifiedFindings(append(slices.Clone(unclassified), unclassifiedTarget...))...)
 	}
 	// QUALITY_PARITY_TIME=1 (c-local-time): the warm state is the preceding pushed version of the
 	// same change, QUALITY_PARITY_WARM_RUN's head merged into that run's own target, run first in
@@ -248,21 +289,14 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		missesFile = filepath.Join(t.TempDir(), "misses")
 		t.Setenv(recordsMissesEnv, missesFile)
 	}
-	// QUALITY_PARITY_SECRET=<name>: the private-name rule's rows, on a machine whose broker holds
-	// the term list. Only the jobs holding a step that reads the secret run, and the jobs they
-	// need (KeepSecretJobs), and only those steps are compared; the family's own controls follow.
-	secretName := os.Getenv("QUALITY_PARITY_SECRET")
-	var secretSteps map[string]bool
-	var keepSecret func(*run.CIPlan) error
-	if secretName != "" {
-		keepSecret = func(p *run.CIPlan) (err error) {
-			secretSteps, err = KeepSecretJobs(p, secretName)
-			return err
-		}
-	}
 	start := time.Now()
 	res := runAt(false, keepSecret)
 	if secretName != "" {
+		// A head older than the step that reads the secret has no row of its rule: CI ran none.
+		if len(secretSteps) == 0 {
+			t.Logf("run %d (head %s): no step of its workflows reads %s, so the rule that reads it has no row here", id, head, secretName)
+			return
+		}
 		if res = onlySteps(res, secretSteps); len(res.Steps) == 0 {
 			t.Fatalf("UNKNOWN: the run holds no result of the %d steps that read %s", len(secretSteps), secretName)
 		}
@@ -277,7 +311,20 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	// QUALITY_PARITY_LIVE=1: the run is today's pull request's latest, and only the checks that
 	// read GitHub's state now are held to it (CompareLive).
 	if os.Getenv("QUALITY_PARITY_LIVE") == "1" {
-		findings := append(CompareLive(res, jobs), misses...)
+		files := map[string]bool{}
+		for _, f := range res.TargetWorkflows {
+			files[f] = true
+		}
+		targetPart, rest := splitTarget(res, files)
+		findings := append(CompareLive(rest, jobs), misses...)
+		for _, f := range res.TargetWorkflows {
+			part, _ := splitTarget(targetPart, map[string]bool{f: true})
+			if _, ok := targetRuns[f]; !ok {
+				findings = append(findings, fmt.Sprintf("UNKNOWN: %s ran here, and head %s has no completed pull_request_target run of it", f, head))
+				continue
+			}
+			findings = append(findings, CompareLive(part, targetJobs[f])...)
+		}
 		writeParityEvidence(t, res, id, jobs, findings, nil)
 		for _, f := range findings {
 			t.Errorf("parity: %s", f)
@@ -290,8 +337,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		t.Logf("the full run's tree %s is not this run's merge tree %s, so the lane-only checks are not compared", fullTree, res.Selection.TreeID)
 	}
 	full = fullOfTree(res, full, fullTree)
-	findings := append(CompareParity(res, jobs, full), unclassifiedFindings(unclassified)...)
-	findings = append(findings, misses...)
+	findings := append(compareRun(res), misses...)
 	if out := os.Getenv("QUALITY_PARITY_OUT"); out != "" {
 		if err := os.MkdirAll(out, 0o755); err != nil {
 			t.Fatal(err)
@@ -323,7 +369,11 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		}
 		passedOnCI := false
 		for _, r := range res.Steps {
-			if ci, ok := ciStepAt(latest(jobs)[r.Job], r.Index); ok && ci.Conclusion == "success" {
+			record := jobs
+			if tj, ok := targetJobs[r.File]; ok {
+				record = tj
+			}
+			if ci, ok := ciStepAt(latest(record)[r.Job], r.Index); ok && ci.Conclusion == "success" && !isLive(r) {
 				passedOnCI = true
 			}
 		}
@@ -341,7 +391,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		}
 		path := os.Getenv("PATH")
 		t.Setenv("PATH", added+string(os.PathListSeparator)+path)
-		broken := CompareParity(onlySteps(runAt(false, keepSecret), secretSteps), jobs, full)
+		broken := compareRun(onlySteps(runAt(false, keepSecret), secretSteps))
 		switch fresh := verdictFindings(newFindings(findings, broken)); {
 		case !passedOnCI:
 			t.Logf("control: no %s step passed on CI, so the added term has no pass to break", secretName)

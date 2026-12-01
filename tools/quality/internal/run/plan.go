@@ -244,6 +244,9 @@ type CIResult struct {
 	// logs are.
 	Notes []string `json:"notes,omitempty"`
 	Logs  string   `json:"logs,omitempty"`
+	// TargetWorkflows are the pull_request_target workflows the run ran from the target's
+	// definitions, whose steps CI records on runs of their own.
+	TargetWorkflows []string `json:"target_workflows,omitempty"`
 	// HostTools is the version of each host prerequisite the run's steps used.
 	HostTools map[string]string `json:"host_tools,omitempty"`
 }

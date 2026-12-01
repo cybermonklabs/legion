@@ -59,10 +59,13 @@ func latest(jobs []CIJob) map[string]CIJob {
 var liveJobs = map[string]bool{"pr-title": true, "priority-conflicts": true}
 
 // liveSteps are the steps of other jobs that read GitHub's state as it is now, by their names: the
-// daemon API contract check reads main's tip through the API. A replayed record cannot hold that
-// state, so they are held to CI with the live jobs.
+// daemon API contract check reads main's tip through the API, and private-names.yaml's text
+// check the pull request's text. A replayed record cannot hold that state, so they are held to
+// CI with the live jobs.
 var liveSteps = map[string]bool{
 	"Check the daemon API contract: the files that hold its number agree, and a change to it declares a number above the base's": true,
+	// private-names.yaml's check of the pull request's text, as pr-title's is.
+	"Check the title, body, branch name, commits, comments and reviews": true,
 }
 
 // isLive reports whether a local step reads GitHub's state as it is now.
@@ -389,16 +392,25 @@ func FlipCondition(plan *run.CIPlan, identity string) error {
 // marked holds no match for is out of scope, and unclassified names it, for the driver to count
 // as a failed comparison. A step that does carry a marker keeps its own.
 func overlayLoader(marked run.CIPlan, unclassified *[]string) func(context.Context, string) (run.CIPlan, error) {
+	return overlayLoaderOf(marked, unclassified, rootEvents)
+}
+
+func overlayLoaderOf(marked run.CIPlan, unclassified *[]string, events []string) func(context.Context, string) (run.CIPlan, error) {
 	census, err := loadCensus()
 	if err != nil {
 		return func(context.Context, string) (run.CIPlan, error) { return run.CIPlan{}, err }
 	}
-	return overlayLoaderWith(marked, census, unclassified)
+	return overlayLoaderFor(marked, census, unclassified, events)
 }
 
 // overlayLoaderWith is overlayLoader with the census given: the class of each step of a recorded
 // tree no marked step matches, by its censusKey.
 func overlayLoaderWith(marked run.CIPlan, census map[string]run.Marker, unclassified *[]string) func(context.Context, string) (run.CIPlan, error) {
+	return overlayLoaderFor(marked, census, unclassified, rootEvents)
+}
+
+// overlayLoaderFor is overlayLoaderWith of the workflows that run on one of events.
+func overlayLoaderFor(marked run.CIPlan, census map[string]run.Marker, unclassified *[]string, events []string) func(context.Context, string) (run.CIPlan, error) {
 	classes := map[string]run.Marker{}
 	// moved is each marked step by its job and its name (else what it runs) alone, for a step a
 	// later change moved to another file; a key two marked steps of different classes share
@@ -438,7 +450,7 @@ func overlayLoaderWith(marked run.CIPlan, census map[string]run.Marker, unclassi
 			}
 			*unclassified = append(*unclassified, s.Identity)
 			return run.Marker{Class: run.ClassOutOfScope, Reason: "no step of the marked definitions matches it"}
-		}, rootEvents)
+		}, events)
 	}
 }
 
@@ -787,7 +799,8 @@ func baseHeld(ctx context.Context, dir string, id int64, base string) error {
 
 // KeepSecretJobs leaves the jobs of plan holding a step whose environment reads the secret name,
 // the call jobs whose workflow holds one, and every job they need; it skips every other job (its
-// if: becomes false). It returns the place (stepPlace) of each step that reads it.
+// if: becomes false). It returns the place (stepPlace) of each step that reads it: none for a
+// plan that holds no such step, every job of which is skipped.
 func KeepSecretJobs(plan *run.CIPlan, name string) (map[string]bool, error) {
 	secretRead := regexp.MustCompile(`(?i)^\$\{\{\s*secrets\.` + regexp.QuoteMeta(name) + `\s*\}\}$`)
 	steps := map[string]bool{}
@@ -846,9 +859,6 @@ func KeepSecretJobs(plan *run.CIPlan, name string) (map[string]bool, error) {
 				}
 			}
 		}
-	}
-	if len(steps) == 0 {
-		return nil, fmt.Errorf("no step of the definitions reads the secret %s", name)
 	}
 	for _, w := range plan.Workflows {
 		for _, j := range w.Jobs {
@@ -947,4 +957,48 @@ func verdictFindings(findings []string) []string {
 		}
 	}
 	return out
+}
+
+// TargetRuns is the id of the latest completed pull_request_target run of head, by its
+// workflow's path: the second CI record of a push whose target holds such a workflow.
+func TargetRuns(ctx context.Context, gh, repo, head string) (map[string]int64, error) {
+	var page struct {
+		Runs []struct {
+			ID        int64  `json:"id"`
+			Path      string `json:"path"`
+			CreatedAt string `json:"created_at"`
+			Status    string `json:"status"`
+		} `json:"workflow_runs"`
+	}
+	if err := ghRetry(ctx, gh, fmt.Sprintf("repos/%s/actions/runs?head_sha=%s&event=pull_request_target&per_page=100", repo, head), &page); err != nil {
+		return nil, err
+	}
+	runs, at := map[string]int64{}, map[string]string{}
+	for _, r := range page.Runs {
+		if r.Status == "completed" && r.CreatedAt > at[r.Path] {
+			runs[r.Path], at[r.Path] = r.ID, r.CreatedAt
+		}
+	}
+	return runs, nil
+}
+
+// splitTarget parts res into the steps of the files files names (the pull_request_target
+// workflows, held to their own run) and the rest.
+func splitTarget(res run.CIResult, files map[string]bool) (target, rest run.CIResult) {
+	target, rest = res, res
+	target.Steps, rest.Steps = nil, nil
+	for _, r := range res.Steps {
+		if files[r.File] {
+			target.Steps = append(target.Steps, r)
+		} else {
+			rest.Steps = append(rest.Steps, r)
+		}
+	}
+	return target, rest
+}
+
+// overlayTargetLoader is overlayLoader of a recorded tree's pull_request_target workflows, each
+// step's class from marked, today's target plan (LoadTarget).
+func overlayTargetLoader(marked run.CIPlan, unclassified *[]string) func(context.Context, string) (run.CIPlan, error) {
+	return overlayLoaderOf(marked, unclassified, targetEvents)
 }

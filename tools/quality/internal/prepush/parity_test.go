@@ -480,10 +480,18 @@ jobs:
 			t.Errorf("%s is %+v, want skipped", name, r)
 		}
 	}
-	// A tree with no step that reads a secret has nothing to run here.
+	// A plan with no step that reads the secret (the pull request's own after #6367 moved the
+	// list to a pull_request_target workflow) runs nothing here, and names no step.
 	_, bare := fixture(t, map[string]string{".github/workflows/ci.yaml": routerWorkflow})
-	if _, err := KeepSecretJobs(&bare, "PRIVATE_NAME_TERMS"); err == nil {
-		t.Error("a tree with no secret step is accepted")
+	if kept, err := KeepSecretJobs(&bare, "PRIVATE_NAME_TERMS"); err != nil || len(kept) != 0 {
+		t.Errorf("a plan with no secret step gives %v, %v", kept, err)
+	}
+	for _, w := range bare.Workflows {
+		for _, j := range w.Jobs {
+			if j.If != "false" {
+				t.Errorf("the job %s of a plan with no secret step is kept", j.ID)
+			}
+		}
 	}
 }
 
@@ -567,5 +575,35 @@ func TestVerdictFindingsLeaveOutUnknown(t *testing.T) {
 	got := verdictFindings([]string{"a: UNKNOWN: the local run could not complete it (cancelled)", "b: passed here and failure on CI"})
 	if len(got) != 1 || !strings.HasPrefix(got[0], "b:") {
 		t.Fatalf("verdictFindings = %q", got)
+	}
+}
+
+// A pull_request_target workflow's checks are on a run of their own: TargetRuns is the latest
+// completed pull_request_target run of the head, by its workflow's path; a head with none has
+// none.
+func TestTargetRunsOfTheHead(t *testing.T) {
+	gh := fakeGH(t, map[string]string{
+		"repos/acme/repo/actions/runs?head_sha=h1&event=pull_request_target&per_page=100": `{"total_count":3,"workflow_runs":[` +
+			`{"id":7,"path":".github/workflows/private-names.yaml","created_at":"2026-12-01T01:00:00Z","status":"completed"},` +
+			`{"id":9,"path":".github/workflows/private-names.yaml","created_at":"2026-12-01T02:00:00Z","status":"completed"},` +
+			`{"id":11,"path":".github/workflows/private-names.yaml","created_at":"2026-12-01T03:00:00Z","status":"in_progress"}]}`,
+		"repos/acme/repo/actions/runs?head_sha=h2&event=pull_request_target&per_page=100": `{"total_count":0,"workflow_runs":[]}`,
+	})
+	runs, err := TargetRuns(context.Background(), gh, "acme/repo", "h1")
+	if err != nil || len(runs) != 1 || runs[".github/workflows/private-names.yaml"] != 9 {
+		t.Fatalf("TargetRuns = %v, %v; want private-names.yaml's latest completed run, 9", runs, err)
+	}
+	if runs, err := TargetRuns(context.Background(), gh, "acme/repo", "h2"); err != nil || len(runs) != 0 {
+		t.Fatalf("a head with no run gives %v, %v", runs, err)
+	}
+}
+
+// A push's local result holds both runs' steps: splitTarget parts the pull_request_target
+// workflows' steps, held to their own run, from the rest, held to the pull request's.
+func TestSplitTargetPartsTheTargetWorkflowsSteps(t *testing.T) {
+	res := run.CIResult{Verdict: run.StepFailed, Steps: []run.StepResult{{Identity: "a", File: ".github/workflows/ci.yaml"}, {Identity: "b", File: ".github/workflows/private-names.yaml"}}}
+	target, rest := splitTarget(res, map[string]bool{".github/workflows/private-names.yaml": true})
+	if len(target.Steps) != 1 || target.Steps[0].Identity != "b" || len(rest.Steps) != 1 || rest.Steps[0].Identity != "a" {
+		t.Fatalf("splitTarget = %+v, %+v", target.Steps, rest.Steps)
 	}
 }
