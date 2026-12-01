@@ -8199,6 +8199,7 @@ test("a stale approval moves no approval control", async () => {
         approval: {
           at: "2026-09-10T00:00:00Z",
           by: { id: "alice", kind: "user" },
+          carries_version: null,
           latest_version: 3,
           state: "stale",
           version: 2,

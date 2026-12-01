@@ -448,7 +448,7 @@ test("an approval draws the latest version marked against the version it follows
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "awaiting", version: 3 },
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -485,7 +485,7 @@ test("an approval marks the version against a baseline answered with no reading"
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "awaiting", version: 3 },
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 4: latest }
@@ -521,7 +521,7 @@ test("an approval of a document nobody has approved marks nothing and offers no 
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "awaiting" },
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
           versions: [version(4)],
         }),
         { 4: latest }
@@ -555,7 +555,7 @@ test("an approval whose version drew marks offers Next change", async () => {
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "awaiting", version: 3 },
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -582,7 +582,7 @@ test("an approval whose baseline loaded but whose marks never drew offers no Nex
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "awaiting", version: 3 },
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -611,7 +611,7 @@ test("an approved document shows the approval it follows in place of the actions
       seedDocument(
         client,
         document({
-          approval: { latest_version: 4, state: "approved", version: 4 },
+          approval: { carries_version: null, latest_version: 4, state: "approved", version: 4 },
           versions: [version(3), version(4)],
         }),
         { 3: baseline, 4: latest }
@@ -635,7 +635,10 @@ test("an approval draws the request's own question above the document, inside th
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       ),
   });
@@ -690,7 +693,10 @@ test("a second approval request opens the column at its own start, wherever the 
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       ),
   });
@@ -740,7 +746,10 @@ test("a request the reader comes back to opens at the start of the column again"
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       ),
   });
@@ -786,7 +795,10 @@ test("a later version of the document under approval leaves the column where the
     seed: (seeded) =>
       seedDocument(
         seeded,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        })
       ),
   });
 
@@ -805,7 +817,7 @@ test("a later version of the document under approval leaves the column where the
       client.setQueryData(
         ["artifact", "artifact-1"],
         document({
-          approval: { latest_version: 5, state: "awaiting" },
+          approval: { carries_version: null, latest_version: 5, state: "awaiting" },
           versions: [version(4), version(5)],
         })
       );
@@ -852,7 +864,10 @@ test("an approval whose version cannot be read leaves the column where the reade
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        })
       ),
   });
 
@@ -910,7 +925,10 @@ async function openingApproval(landing: Promise<void>) {
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        })
       ),
   });
   return { ...pane, getArtifactVersion };
@@ -965,7 +983,10 @@ test("an approval draws the ask card of a question block in the version it shows
     seed: (client) =>
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
         { 4: latest }
       ),
   });
@@ -995,7 +1016,10 @@ test("an approval draws the ask card of a version answered with no reading", asy
     seed: (client) => {
       seedDocument(
         client,
-        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] })
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        })
       );
       client.setQueryData(
         ["artifact", "artifact-1", "version", 4],

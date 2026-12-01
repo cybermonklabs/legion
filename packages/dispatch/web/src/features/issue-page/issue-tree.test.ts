@@ -2338,7 +2338,7 @@ test("a Change is drawn under its decision, which then waits on its agent", () =
   // the decision as the decisions read stored it, the requirements its tie names as the blocks
   // read and the coverage read hold them, and the Change as the comments read sent it.
   const spec: Artifact = {
-    approval: { latest_version: 2, state: "draft" },
+    approval: { carries_version: null, latest_version: 2, state: "draft" },
     created_at: "2026-11-16T11:11:06.995403Z",
     created_by: { id: "alice", kind: "user" },
     id: "98141a74-a34b-4cc1-b58c-57b6de4ed1f4",
@@ -2370,7 +2370,7 @@ test("a Change is drawn under its decision, which then waits on its agent", () =
     ],
   };
   const made: Artifact = {
-    approval: { latest_version: 1, state: "draft" },
+    approval: { carries_version: null, latest_version: 1, state: "draft" },
     created_at: "2026-11-16T11:11:07.225118Z",
     created_by: { id: "alice", kind: "user" },
     id: "3cdf7bea-53ea-4d9e-8576-68f45d5685a6",
