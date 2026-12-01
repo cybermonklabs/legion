@@ -72,12 +72,15 @@ func databaseOn(t testing.TB, raw string) string {
 
 // containerURL starts Image, waits for Postgres to finish its first initialization and be ready
 // again, and returns its postgres database's loopback connection URL. The container ends with t.
-func containerURL(t testing.TB) string {
+// command, where given, replaces the image's own command, as a CI service's `command:` line does
+// (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way).
+func containerURL(t testing.TB, command ...string) string {
 	t.Helper()
 	ctx := context.Background()
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image:        Image,
+			Cmd:          command,
 			ExposedPorts: []string{"5432/tcp"},
 			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
 			// The data directory's parent on tmpfs leaves no anonymous volume behind (the image

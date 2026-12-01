@@ -87,7 +87,7 @@ trap cleanup EXIT
 # dev-postgres.sh reuses it) or, with DEV_BROKER_TEST_PG_IMAGE_ID set, on that other image (so
 # dev-postgres.sh refuses it), answers every "exec ... pg_isready"/"exec ... psql -c ..." with
 # success, answers dev-postgres.sh's read of the reused server's shared_preload_libraries with
-# pg_stat_statements (the preload it requires to reuse a container), and records the exact
+# pg_stat_statements,pg_textsearch (the libraries it requires to reuse a container), and records the exact
 # command line of every invocation to the caller's own DEV_BROKER_TEST_DOCKER_CALL_FILE (each
 # instance below gets its own, so two concurrent instances' calls never interleave in one file). ---
 cat >"${fake_bin_dir}/docker" <<'EOF'
@@ -109,7 +109,7 @@ case "$1 $2" in
   "image inspect") printf '%s\n' "$pinned_id" ;;
   "exec dispatch-pg")
     case "$*" in
-      *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf 'pg_stat_statements\n' ;;
+      *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf 'pg_stat_statements,pg_textsearch\n' ;;
     esac
     ;;
 esac

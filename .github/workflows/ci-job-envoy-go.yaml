@@ -384,17 +384,17 @@ jobs:
       # it, and INFRA-5791's checks run the four on such a server. A server loads that module only
       # at its start, and the service above starts on the one command line
       # .github/scripts/postgres-service-settings.sh --command prints, which check-workflow-files.sh's
-      # rule 7 holds every Postgres service to and which preloads nothing, so this step starts one
-      # more Postgres, from the service's own image, which the runner already holds, on port 5433,
-      # with the settings those checks name, and holds it to preloading the module before the step
-      # below, "Test what the race build cannot run at all or at full size", runs the four on it.
-      # Its 3 minutes bound the seconds a server takes to start.
+      # rule 7 holds every Postgres service to. That command does not load pg_stat_statements,
+      # so this step starts a second server from the same image on port 5433. The
+      # -c shared_preload_libraries argument replaces the image's own preload of pg_textsearch,
+      # so the argument names both and the guard checks the exact list. Three minutes bounds startup.
+      # The four tests use this server in "Test what the race build cannot run at all or at full size".
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
         run: |
-          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements -c max_connections=200
+          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
-          docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
+          docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements,pg_textsearch
       # The tests the race detector makes impossible that measure no time, which the race job of
       # each of these packages therefore cannot make, so envoy-go keeps a plain run of exactly
       # them: internal/bus counts HoldsSeed's allocations, which the race runtime's own
@@ -407,8 +407,8 @@ jobs:
       # run. The API's line runs the four on the Postgres the step above starts
       # (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
       # pg_stat_statements, which a server loads only at its start, and the service starts on the
-      # one command line every Postgres service is held to, which preloads nothing. The four assert
-      # no time: the bound's test holds the answers of the reads it times, their shape under each
+      # one command line every Postgres service is held to, which does not preload that module.
+      # The four assert no time: the bound's test holds the answers of the reads it times, their shape under each
       # plan (the statements, the round trips and the event probes) and each form's buffers on the
       # generic plan against the plan for its values, and prints their times,
       # which c-both-forms' step, outside CI, holds to the bound, and the other three hold answers,
