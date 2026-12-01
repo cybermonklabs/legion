@@ -217,6 +217,9 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	res := runAt(false, nil)
 	if len(timing) > 0 {
 		timing["seconds"], timing["merge"], timing["verdict"] = time.Since(start).Seconds(), res.Selection.Merge, res.Verdict
+		// The window the command's own reads of GitHub fall in, in the records gh's calls log.
+		timing["started"], timing["ended"] = start.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)
+		timing["branch"] = meta.HeadBranch
 		counts := map[string]int{}
 		for _, r := range res.Steps {
 			if r.Class == string(run.ClassCheck) || r.Class == string(run.ClassCompletion) {
