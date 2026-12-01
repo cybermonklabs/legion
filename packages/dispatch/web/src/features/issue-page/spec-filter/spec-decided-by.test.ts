@@ -851,8 +851,8 @@ test("a question is given by its first sentence whole, past 100 characters", () 
 });
 
 // R5: where a statement's words changed after the tie that names the decision its run is headed
-// by, it carries Changed since: the tie's far end's `changed_at` is later than the tie's
-// `created_at`, read as the instants they name, and a time that cannot be read is no change. A
+// by, it carries Changed since: the time the tie's far end's text last changed
+// (`text_changed_at`) is later than the tie's `created_at`, read as the instants they name, and a time that cannot be read is no change. A
 // decision that names a statement in two of its blocks holds two ties to it, and the statement
 // changed since that decision only where it changed after both. Only the head's tie decides it,
 // never that of a decision that only informed the statement, and the answered question a
@@ -860,7 +860,11 @@ test("a question is given by its first sentence whole, past 100 characters", () 
 test("a statement changed after the tie of the decision heading its run, and only that tie, carries Changed since", () => {
   const tie = (block: string, created: string, changed: string | null) => {
     const made = shaped(statementRef(block));
-    return { ...made, created_at: created, to: { ...made.to, changed_at: changed } };
+    return {
+      ...made,
+      created_at: created,
+      ...(changed === null ? {} : { text_changed_at: changed }),
+    };
   };
   const before = "2026-11-14T09:00:00Z";
   const tied = "2026-11-14T10:00:00Z";

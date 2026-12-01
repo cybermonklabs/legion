@@ -1,7 +1,7 @@
 import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
-import type { DecisionEntry, IssueAskRow, IssueDetails } from "../../api/types";
+import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import {
   pageHairBorder,
   pageInkText,
@@ -9,7 +9,12 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/classes";
-import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
+import {
+  cardPaths,
+  fromEntry,
+  textBelowHeading,
+  withStatementTexts,
+} from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
   type CardPalette,
@@ -151,16 +156,24 @@ function DecisionItem({
     decision: shown,
     heading: {
       node: (
-        <RowText markdown={decisionHeading(decision)} source={source} tabStops tree={headingTree} />
+        <RowText
+          markdown={decisionHeading(decision)}
+          source={source}
+          tabStops
+          tree={headingWords(headingTree)}
+        />
       ),
       words: name,
     },
     marks: textMarks,
     palette,
     paths: cardPaths(issue.key, primarySpec(issue)),
-    renderText: (text) => (
-      <RowText markdown={text.markdown} source={source} tabStops tree={text.tree} />
-    ),
+    renderText: (text) => {
+      // The card draws the decision's heading above the text, so the text's own heading is left
+      // out of it, as the margin leaves it out (`textBelowHeading`).
+      const body = textBelowHeading(text);
+      return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
+    },
   };
   return (
     <>
@@ -177,6 +190,22 @@ function DecisionItem({
       )}
     </>
   );
+}
+
+/** The reading of a decision's heading as the card's own heading element draws it: the card's
+ *  heading is the one heading the reader's tools name, so a heading block of the reading is drawn
+ *  as a paragraph of its words, as the heading parsed from its words is (`decisionHeading`). */
+function headingWords(tree: DisplayTree | undefined): DisplayTree | undefined {
+  const content = tree?.content;
+  if (tree === undefined || !Array.isArray(content)) return tree;
+  return {
+    ...tree,
+    content: (content as DisplayTree[]).map((node) => {
+      if (node.type !== "heading") return node;
+      const { attrs: _level, ...words } = node;
+      return { ...words, type: "paragraph" };
+    }),
+  };
 }
 
 function ItemBody({

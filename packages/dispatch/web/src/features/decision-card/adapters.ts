@@ -1,4 +1,4 @@
-import type { Actor, Artifact, DecisionEntry } from "../../api/types";
+import type { Actor, Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { isPersonDecision } from "../issue/decision-entries";
 import { decisionHeading } from "../issue/decision-heading";
 import { holdsUnsureParagraph } from "../issue/decision-text";
@@ -10,7 +10,7 @@ import {
   referenceHref,
 } from "../refs/routes";
 import { decisionContent } from "./change-anchor";
-import type { CardDecision, CardLink, CardPaths } from "./DecisionCard";
+import type { CardDecision, CardLink, CardPaths, DecisionText } from "./DecisionCard";
 
 /** A statement's words, as the caller's batched read of the statements' names gives them: the
  *  words and the server's reading of them, or no words until the read answers for it. */
@@ -37,7 +37,9 @@ function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
  * answered ask, or a `decision` block whose `decided_by` names a person. Its author, its level and
  * its reason are its node's (`decided_by`, `uncertainty`, `uncertainty_reason`), and the reason is
  * left to the text where the text still holds its `Unsure:` paragraph, so a doubt is never drawn
- * twice. A Keep names its person by login. Only a tie to a block is a statement it shaped.
+ * twice. A Keep names its person by login. Only a tie to a block is a statement it shaped, and
+ * its statement last changed when its text did (`text_changed_at`, whose being later than the tie
+ * is the read's `changed_since_tie`): a block node's own `changed_at` is no time its text changed.
  */
 export function fromEntry(entry: DecisionEntry): CardDecision {
   const ask = entry.node.kind === "ask";
@@ -58,7 +60,7 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
         : [
             {
               block_id: link.to.block_id,
-              changed_at: link.to.changed_at,
+              changed_at: link.text_changed_at ?? null,
               created_at: link.created_at,
               ref: link.to.ref,
               stale: link.stale,
@@ -107,6 +109,21 @@ export function markdownBodyBlocks(text: string): string[] {
     .split(/\n\s*\n/)
     .map((block) => block.trim())
     .filter((block) => block !== "" && !block.startsWith("#"));
+}
+
+/** A decision's text as a card's host draws it below the heading the card draws (R21): its
+ *  reading without its headings, or, where the answer carried no reading of it, its markdown
+ *  below its heading (`markdownBodyBlocks`). The margin and the Dashboard read it, so a decision
+ *  named by a heading of its text draws that heading once, in the card's own heading. */
+export function textBelowHeading({ markdown, tree }: DecisionText): DecisionText {
+  if (tree === undefined) return { markdown: markdownBodyBlocks(markdown).join("\n\n") };
+  const content = tree.content;
+  return {
+    markdown,
+    tree: !Array.isArray(content)
+      ? tree
+      : { ...tree, content: (content as DisplayTree[]).filter((node) => node.type !== "heading") },
+  };
 }
 
 /** The path that opens the issue's spec at `blockId`: through the spec's own document route when

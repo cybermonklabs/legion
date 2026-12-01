@@ -67,8 +67,9 @@ import { statementStandings } from "../verification-filter/statement-state";
  *
  * Whether a statement's words changed after the tie that names the decision heading its run is
  * read from today's decisions read, as R5 says until the model holds a tie's own word for it:
- * the tie's far end's `changed_at` is later than the tie's `created_at`, each read as a time
- * (`changedSinceTie`), and a time that cannot be read is no change. A decision that names the
+ * the time the tie's far end's text last changed (`text_changed_at`) is later than the tie's
+ * `created_at`, each read as a time (`changedSinceTie`), and a time that cannot be read is no
+ * change. A decision that names the
  * statement in more than one of its blocks holds as many ties to it, and the statement changed
  * since that decision only where it changed after each of them. Only the decision the run is
  * headed by decides it, since it is the one the line under the statement names. The answered
@@ -412,14 +413,15 @@ function shapedBy({
   return shaped;
 }
 
-/** Whether the statement `link` names changed after the link was made (R5): its far end's
- *  `changed_at` is later than the link's own `created_at`, both from today's decisions read and
+/** Whether the statement `link` names changed after the link was made (R5): the time its far
+ *  end's text last changed (`text_changed_at`) is later than the link's own `created_at`, both
+ *  from today's decisions read and
  *  compared as the instants they name (`compareTimestamps`), never as text. A time that cannot
  *  be read, or none, is no change, since an order built on it would be a guess. */
 function changedSinceTie(link: DecisionLink): boolean {
-  const changed = link.to.changed_at;
+  const changed = link.text_changed_at;
   return (
-    changed !== null &&
+    changed !== undefined &&
     isTimestamp(changed) &&
     isTimestamp(link.created_at) &&
     compareTimestamps(changed, link.created_at) > 0

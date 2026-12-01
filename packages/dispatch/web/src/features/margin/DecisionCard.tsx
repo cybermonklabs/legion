@@ -1,6 +1,5 @@
 import { type ReactNode, useCallback, useMemo } from "react";
 
-import type { DisplayTree } from "../../api/types";
 import {
   card,
   decisionUnsureBorder,
@@ -10,8 +9,8 @@ import {
 import {
   cardPaths,
   fromEntry,
-  markdownBodyBlocks,
   type StatementWords,
+  textBelowHeading,
   withStatementTexts,
 } from "../decision-card/adapters";
 import {
@@ -31,29 +30,18 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so a heading of the text is left out of it: out of the reading,
- *  and out of the markdown where the answer carried no reading of it (`markdownBodyBlocks`, as
- *  the Decisions tab's renderer splits it). The passage is a record of the document the
+ *  and out of the markdown where the answer carried no reading of it (`textBelowHeading`, as
+ *  the Dashboard's renderer reads it). The passage is a record of the document the
  *  decision is written in (`source`). */
 function MarginDecisionText({
   markdown,
   source,
   tree,
 }: DecisionText & { source: TextSource | undefined }): ReactNode {
-  const body = useMemo(() => {
-    if (tree === undefined) {
-      return { markdown: markdownBodyBlocks(markdown).join("\n\n"), tree };
-    }
-    const content = tree.content;
-    return {
-      markdown,
-      tree: !Array.isArray(content)
-        ? tree
-        : {
-            ...tree,
-            content: (content as DisplayTree[]).filter((node) => node.type !== "heading"),
-          },
-    };
-  }, [markdown, tree]);
+  const body = useMemo(
+    () => textBelowHeading(tree === undefined ? { markdown } : { markdown, tree }),
+    [markdown, tree]
+  );
   return (
     <MarkdownBody
       markdown={body.markdown}
