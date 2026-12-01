@@ -26,7 +26,8 @@ func TestNoSharedTypeOfRequestsHoldsAFieldOfOneWay(t *testing.T) {
 		{reflect.TypeFor[AirlockSecret](), []waytest.Field{
 			{Name: "Slots", Type: "map[string]string"},
 			{Name: "Expires", Type: "time.Time"},
-			// The policy type, which the call line and the mint line log for every way.
+			// The policy type of every name, which the mint line of a token the proxy gets
+			// logs, whatever the way.
 			{Name: "Type", Type: "string"},
 			// The limit the release sets, which the proxy's shared code refuses for every row
 			// that does not hold a Limited secret to it (way.Row.Limits).

@@ -1118,9 +1118,9 @@ func (s *Server) refuseRow(w http.ResponseWriter, r *http.Request, c call, refus
 }
 
 // logMinted writes the one line (requests.MintMessage) of a token a row got for a grant - the
-// exchange row's access token - with the grant, the name, the row's way, the slot the token fills
-// and its SHA-256, and never the token, so a scan that finds a token on a pod can be compared with
-// what the broker got.
+// exchange row's access token - with the grant, the name, the binding's way, the type, the slot the
+// token fills and its SHA-256, and never the token, so a scan that finds a token on a pod can be
+// compared with what the broker got.
 func (s *Server) logMinted(info connInfo, name, wayName, slot, secretType, token string) {
 	sum := sha256.Sum256([]byte(token))
 	s.log.Info(requests.MintMessage, "enrollment", info.grant.EnrollmentID, "grant", info.grant.GrantID, "secret", name,

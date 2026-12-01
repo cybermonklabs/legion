@@ -344,9 +344,10 @@ func fieldsSplit(doc map[string]json.RawMessage, required, optional map[string]s
 // taken as objectSplit takes it, and beside it the tenant and the application the document
 // names, read in the same walk so the ids the proxy holds are the ones of the document whose
 // token it holds. A document that names either one as no string, or as an empty one, releases
-// nothing: the proxy holds every exchange of the token to the two (AirlockSecret.Azure), and
-// could hold an exchange to nothing. The minter refuses such a document before it ever mints
-// (secrets.AzureLogin), so this refuses what no release made by it can hold.
+// nothing: the proxy holds every exchange of the token to the two (AirlockSecret.Facts:
+// slot.FactTenantID and slot.FactClientID), and could hold an exchange to nothing. The minter
+// refuses such a document before it ever mints (secrets.AzureLogin), so this refuses what no
+// release made by it can hold.
 func azureLoginSplit(value string) (airlockSplit, error) {
 	doc, err := jsonObject(value)
 	if err != nil {
