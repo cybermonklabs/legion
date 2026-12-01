@@ -583,10 +583,10 @@ merge_when_clean_read() {
 # head it read, with the subject and the empty body it passes itself, or an enqueue on a
 # merge-queue base — so a hand merge here would perform the product's own step and hide its
 # failure. It polls merge_when_clean_read every MERGE_WHEN_CLEAN_POLL seconds within
-# MERGE_WHEN_CLEAN_BOUND, fails at once on a pull request closed without a merge, and on a timeout
-# names the state, what is armed and every unsettled check. merge_when_clean_by is "the merger's
-# own merge", and --delete-branch deletes the head branch once it has merged
-# (merge_when_clean_record).
+# MERGE_WHEN_CLEAN_BOUND, and at least once, fails at once on a pull request closed without a
+# merge, and on a timeout names the state, what is armed and every unsettled check.
+# merge_when_clean_by is "the merger's own merge", and --delete-branch deletes the head branch
+# once it has merged (merge_when_clean_record).
 await_merger_merge() {
   local repo_name=$1 pr=$2 delete_branch=
   [ "${3:-}" != --delete-branch ] || delete_branch=1
@@ -594,11 +594,12 @@ await_merger_merge() {
   local started=$SECONDS beat=$SECONDS polls=0
   merge_when_clean_by='' merge_when_clean_commit=''
   note "waiting up to ${bound}s for the merger of $repo_name#$pr to merge it; nothing merges it by hand"
-  while ((SECONDS - started < bound)); do
+  while :; do
     polls=$((polls + 1))
     merge_when_clean_read "$repo_name" "$pr"
     [ "$pull_request_state" != MERGED ] || break
     [ "$pull_request_state" != CLOSED ] || fail "$repo_name#$pr was closed without a merge"
+    ((SECONDS - started < bound)) || break
     if ((SECONDS - beat >= 60)); then
       beat=$SECONDS
       note "still waiting for the merger to merge $repo_name#$pr: poll $polls, $((SECONDS - started))s of ${bound}s, now ${pull_request_state:-unread}${pull_request_merge_state:+ $pull_request_merge_state}${pull_request_armed:+, $pull_request_armed}"

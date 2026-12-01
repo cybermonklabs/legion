@@ -248,4 +248,16 @@ describe("await_merger_merge", () => {
     expect(r.merges).toHaveLength(0);
     expect(r.deletes).toHaveLength(0);
   });
+
+  test("a bound of 0 still reads the pull request once, and the timeout names what it read", () => {
+    const r = run([blocked], "--delete-branch", { bound: 0 });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(
+      /^FAIL daemon-merge: timed out after \d+s \(1 polls\) waiting for sjawhar\/legion-smoke#7 to merge: it reads OPEN, mergeStateStatus BLOCKED, nothing armed; unsettled checks: \[\{"name":"gate","workflow":"fail-on-demand","status":"QUEUED","conclusion":null\}\]/
+    );
+    expect(r.stderr).not.toContain("unbound variable");
+    expect(r.reads).toHaveLength(1);
+    expect(r.merges).toHaveLength(0);
+    expect(r.deletes).toHaveLength(0);
+  });
 });
