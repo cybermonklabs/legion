@@ -69,12 +69,15 @@ func TestCaptureCountsTheCPUOfTheChildrenWaitedFor(t *testing.T) {
 
 // A wait that fails leaves no process state, so Capture reads no CPU and keeps the wait's error as
 // the problem. With SIGCHLD ignored the kernel reaps the child itself, and the wait finds none; the
-// test runs in a process of its own so that no other test loses its children's exit status.
+// test runs in a process of its own so that no other test loses its children's exit status. It pins
+// no errno, only that the problem is the wait's own syscall error ("wait: ..." or "waitid: ..."):
+// Linux gives ECHILD, and gVisor at times ESRCH.
 func TestCaptureKeepsAFailedWaitAsTheProblem(t *testing.T) {
 	if os.Getenv("CHECKER_TEST_FAILED_WAIT") == "1" {
 		signal.Ignore(syscall.SIGCHLD)
 		out := Capture(t.Context(), Command{Args: []string{"true"}})
-		if out.CPU != nil || out.Code != -1 || !strings.Contains(out.Problem, "no child processes") || out.Elapsed == nil {
+		call, errno, _ := strings.Cut(out.Problem, ": ")
+		if out.CPU != nil || out.Code != -1 || !strings.HasPrefix(call, "wait") || errno == "" || out.Elapsed == nil {
 			t.Fatalf("failed wait: %+v", out)
 		}
 		return
