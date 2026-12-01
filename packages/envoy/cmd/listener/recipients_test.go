@@ -241,11 +241,11 @@ func TestAPublishCountsEverySessionTheTopicIsForOtherThanItsSender(t *testing.T)
 
 	// A session that registered through a listener of a release older than the known-session
 	// records: an interest row and a live entry, and no record, as that listener left it.
-	rig.storeSessionEntryOf(t, "ses_row_only", topic, time.Now(), session.Live)
+	rig.storeSessionEntryOf(t, "ses_row_only", topic, rig.harness.sessionClock.Now(), session.Live)
 
 	// A session that stopped answering: its entry is past the live window and inside the gone
 	// horizon, so it is counted and not running.
-	rig.storeSessionEntryOf(t, "ses_unresponsive", topic, time.Now().Add(-(session.LiveWindow + time.Minute)), session.Unresponsive)
+	rig.storeSessionEntryOf(t, "ses_unresponsive", topic, rig.harness.sessionClock.Now().Add(-(session.LiveWindow + time.Minute)), session.Unresponsive)
 
 	// A session that stopped cleanly more than 20 minutes ago: its entry is gone and the reaper has
 	// taken its interest row, leaving its record alone to say it follows the topic.
@@ -409,7 +409,7 @@ func TestAHundredPublishesSendNoJetStreamAPIRequest(t *testing.T) {
 	rig.register(t, "ses_stopped", []string{topic})
 	rig.stop(t, "ses_stopped")
 	rig.reapInterest(t, "ses_stopped")
-	rig.storeSessionEntryOf(t, "ses_row_only", topic, time.Now(), session.Live)
+	rig.storeSessionEntryOf(t, "ses_row_only", topic, rig.harness.sessionClock.Now(), session.Live)
 	// One publish before the probe starts, so anything a first publish would set up is already
 	// set up and the window below holds the steady state.
 	assertCounts(t, rig.publish(t, topic, "api-free-warm"), 2, 1)
