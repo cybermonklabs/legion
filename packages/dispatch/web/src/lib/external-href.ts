@@ -1,3 +1,7 @@
+/** A GitHub issue or pull request URL. Captures the owner, repository, kind, and number. */
+export const GITHUB_REFERENCE =
+  /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(issues|pull)\/(\d+)\/?$/;
+
 /** `value` as an address a link or a redirect may follow: an absolute `http:` or `https:` URL, in
  *  the form `URL` parses it into. Anything else - a `javascript:` URL, a relative path, a string
  *  that is no URL at all - answers null, since following it would run or open whatever the string

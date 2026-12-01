@@ -5,16 +5,11 @@ import { projectIssuesQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import {
   pageLabelChip,
-  pageLineBorder,
-  pageMutedText,
-  pagePaperBg,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
+  secondaryButtonCompact,
   surfaceMutedStrongBg,
   textSecondaryOnSurface,
 } from "../../theme/classes";
@@ -293,14 +288,9 @@ export function IssueLabels({
           searchLabel="Search or create label"
           selected={draft}
           triggerAriaLabel={triggerName}
-          // Inside `NoTooltips` each colour is one of the new issue page's: a label above is
-          // its label chip (the prototype's `.lchip`), and this trigger its secondary control, the
-          // header control's rule and muted words on the paper, with quiet words while it is busy.
-          triggerClassName={`min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
-            page === null
-              ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
-              : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`
-          }`}
+          triggerClassName={
+            page === null ? secondaryButtonCompact : PAGE_LOOKS["secondary-compact"]
+          }
         >
           {page === null ? (
             saving ? (

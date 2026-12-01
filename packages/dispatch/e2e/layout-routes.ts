@@ -21,6 +21,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { GITHUB_REFERENCE } from "../web/src/lib/external-href";
 import { expectTimeout } from "./expect-timeout";
 import { showPhoneOptions } from "./inbox-filter";
 import { openIssueDetails } from "./issue-details";
@@ -432,20 +433,19 @@ export async function openNewIssueDetails(page: Page): Promise<void> {
     .poll(
       () =>
         details.evaluate(
-          (box, words) =>
-            [...box.querySelectorAll("a[href]")]
-              .filter((link) =>
-                /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(
-                  link.getAttribute("href") ?? ""
-                )
-              )
+          (box, { checks, source, unreadable }) => {
+            const reference = new RegExp(source);
+            return [...box.querySelectorAll("a[href]")]
+              .filter((link) => reference.exec(link.getAttribute("href") ?? "")?.[3] === "pull")
               .filter((link) => {
                 const text = link.textContent ?? "";
-                return !text.includes(words.checks) && !text.includes(words.unreadable);
+                return !text.includes(checks) && !text.includes(unreadable);
               })
-              .map((link) => link.getAttribute("href")),
+              .map((link) => link.getAttribute("href"));
+          },
           {
             checks: `${CONTROL_LABELS.github_checks}:`,
+            source: GITHUB_REFERENCE.source,
             unreadable: STATE_LINES.github_unreadable,
           }
         ),

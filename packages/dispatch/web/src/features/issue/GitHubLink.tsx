@@ -6,7 +6,7 @@ import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { safeExternalHref } from "../../lib/external-href";
+import { GITHUB_REFERENCE, safeExternalHref } from "../../lib/external-href";
 import {
   badgeLow,
   linkHoverText,
@@ -97,8 +97,6 @@ function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): Ch
   }
   return [...newest.values()];
 }
-
-const GITHUB_REFERENCE = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(issues|pull)\/(\d+)\/?$/;
 
 /** Whether `link` is a GitHub pull request, read from its address as `GitHubLink` draws it: the
  *  server stores a link the CLI or an agent sends with no kind as `url`, so a pull request
