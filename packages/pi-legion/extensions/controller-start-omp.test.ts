@@ -1291,9 +1291,11 @@ await connection.close();`,
 
 /**
  * Whether the NATS server LEGION_TEST_NATS_URL names runs JetStream, which the two cases below need
- * to make a stream. CI's pi-legion job runs nats:2.10 with no JetStream, where no stream can capture
- * a relay subject and `deleteRelayCapturingStreams` deletes nothing (the relay case above runs that
- * path there); a pod's `nats-server -js` runs them.
+ * to make a stream. CI's pi-legion job starts its NATS with JetStream (`-js`, the step "Start the
+ * NATS server with JetStream" of .github/workflows/ci-job-pi-legion.yaml), as a pod's
+ * `nats-server -js` does. Off GitHub Actions the two cases skip without it; on Actions a server
+ * without it fails them, naming JetStream (`needJetStream`), since a skip there would hide their
+ * only run.
  */
 const natsJetStream =
   natsUrl === undefined
@@ -1311,6 +1313,19 @@ const natsJetStream =
           await probe.close();
         }
       })();
+
+/**
+ * Fails one of the two cases below at once when the server runs no JetStream, naming what is
+ * missing: their guard skips them without it only off GitHub Actions.
+ */
+function needJetStream(): void {
+  if (natsJetStream) return;
+  throw new Error(
+    natsUrl === undefined
+      ? "LEGION_TEST_NATS_URL is unset on GitHub Actions, and this case needs a NATS server with JetStream"
+      : "the NATS server LEGION_TEST_NATS_URL names runs no JetStream, which this case needs to make a stream: start it with -js"
+  );
+}
 
 /**
  * A stream of the case's own on one relay subject of its own, which `deleteRelayCapturingStreams`
@@ -1348,9 +1363,10 @@ const OWN_STREAM_TRIES = 5;
 // only once both calls have theirs. It holds that both calls go on, and that the stream is gone,
 // once the two deletes of it were answered one taken and one "stream not found", which is the
 // interleaving made.
-test.skipIf(!natsJetStream)(
+test.skipIf(!natsJetStream && !onActions)(
   "two cases that delete the same stream on the relay subjects at once both go on, and none is left",
   async () => {
+    needJetStream();
     const connection = await connect({ servers: natsUrl ?? "" });
     cleanup.push(() => connection.close());
     const manager = await connection.jetstreamManager();
@@ -1417,9 +1433,10 @@ test.skipIf(!natsJetStream)(
 // The control of the case above: a stream that captures a relay subject and is there after the
 // deletes fails the call, by name, however its delete was answered. The stream is made again as
 // soon as its delete is answered, before the call lists the streams again.
-test.skipIf(!natsJetStream)(
+test.skipIf(!natsJetStream && !onActions)(
   "a stream on the relay subjects made again after its delete fails the call, naming it",
   async () => {
+    needJetStream();
     const connection = await connect({ servers: natsUrl ?? "" });
     cleanup.push(() => connection.close());
     const manager = await connection.jetstreamManager();

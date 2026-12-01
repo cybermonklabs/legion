@@ -53,8 +53,9 @@ jobs:
     runs-on: ubuntu-24.04
     # The budget, added up part by part from the slowest run this job can have rather than
     # copied from another job, when it also ran the typecheck and the pack that pi-legion-build
-    # runs now: the job's set-up with the NATS service started and the checkout (15 s), setup-bun
-    # (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26), the
+    # runs now: the job's set-up and the checkout with the NATS server's start (15 s, measured
+    # when the set-up started it as a service; a step starts it now), setup-bun (2), install-jj
+    # (3), install-omp (6), setup-go and the go-daemon cache restore (26), the
     # workspace install and contracts' build (14), the lint and the typecheck (16), the test step
     # (500), the pack, the upload and the ci-ok report (4), the post steps with the containers
     # stopped (5), and the seconds the job's own clock holds over the sum of its steps (5). That
@@ -86,17 +87,36 @@ jobs:
     timeout-minutes: 28
     env:
       JOB_TIMEOUT_MINUTES: 28 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # The NATS server the Envoy role claim of extensions/controller-start-omp.test.ts's controller
-    # needs (LEGION_TEST_NATS_URL on the test step), on the image the envoy-client job pulls.
-    services:
-      nats:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
-        ports: ["4222:4222"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The NATS server the Envoy role claim of extensions/controller-start-omp.test.ts's controller
+      # needs (LEGION_TEST_NATS_URL on the test step), on the image the envoy-client job pulls. It
+      # runs JetStream (`-js`; the image's entrypoint is nats-server), which two cases of that file
+      # need to make a stream over the relay subjects, and on GitHub Actions those two fail, naming
+      # JetStream, on a server without it. A step starts it, not a `services:` entry: a service runs
+      # its image's own command, which for nats:2.10 starts no JetStream, and takes no other. The
+      # step waits until the server greets a client on 127.0.0.1:4222 with its INFO line (a connect
+      # alone proves nothing: docker's proxy takes a connection on a published port before the
+      # server listens), for at most 60 s, and fails with the server's log when it does not or when
+      # the container stops.
+      - name: Start the NATS server with JetStream
+        run: |
+          # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml)
+          docker run --detach --name nats --publish 4222:4222 \
+            ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f \
+            -js
+          for _ in $(seq 60); do
+            if (exec 3<>/dev/tcp/127.0.0.1/4222 && IFS= read -r -t 5 greeting <&3 && [[ $greeting == INFO* ]]) 2>/dev/null; then
+              exit 0
+            fi
+            [ "$(docker inspect --format '{{.State.Status}}' nats)" = running ] || break
+            sleep 1
+          done
+          docker logs nats
+          echo "::error::the NATS server did not answer on 127.0.0.1:4222 with its INFO line; its log is above"
+          exit 1
       - uses: ./.github/actions/setup-bun
       - uses: ./.github/actions/install-jj
       # extensions/legion-phase-stall-omp.test.ts and controller-start-omp.test.ts run the pinned
@@ -154,7 +174,7 @@ jobs:
     # "Runners").
     runs-on: ubuntu-24.04-arm
     # The parts of pi-legion's budget above this job runs, at their slowest: the set-up and the
-    # checkout (15 s, with the NATS service it no longer starts), setup-bun (2), the workspace
+    # checkout (15 s, with the start of the NATS server it does not run), setup-bun (2), the workspace
     # install and contracts' build (14), the typecheck (16), the pack, the upload and the ci-ok
     # report (4), the post steps (5) and the job's own clock over its steps (5): 61 s, measured on
     # ubuntu-24.04. Ten minutes is about ten times that, room for a slow runner and a cold Bun
