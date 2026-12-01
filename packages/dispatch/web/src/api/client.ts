@@ -2201,8 +2201,8 @@ export class DispatchApiClient {
    *  answered by the caller's fallback, the reads the page made before this route, so sending it
    *  again through the retry's waits only kept a cold page on its skeleton for them, during the
    *  very rolling deploy that puts such a Dispatch in front of the browser. */
-  getLanding(read: Query<"/api/v1/landing", "get">) {
-    return this.read("/api/v1/landing", {}, read, {}, undefined, false);
+  getLanding(read: Query<"/api/v1/landing", "get">, init: { signal?: AbortSignal } = {}) {
+    return this.read("/api/v1/landing", {}, read, init, undefined, false);
   }
 
   /** Ends this browser's session. `/auth/logout` sits outside Dispatch's keyed layer and is the

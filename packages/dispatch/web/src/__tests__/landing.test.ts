@@ -21,7 +21,7 @@
 
 import { expect, spyOn, test } from "bun:test";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient } from "@tanstack/react-query";
+import { CancelledError, QueryClient } from "@tanstack/react-query";
 
 import { ApiError, api } from "../api/client";
 import { dispatchOrigins } from "../api/origins";
@@ -69,6 +69,7 @@ import { comment, issue, specArtifact } from "../features/margin/margin-fixture"
 import { agentsQuery } from "../features/refs/agent-registry";
 import { referenceRouteFromHref } from "../features/refs/routes";
 import { replyRow } from "../features/threads/replies-fixture";
+import { settle } from "./fake-clock";
 
 /** The project document the document landing opens, and the artifact it names. */
 const projectDocument: Artifact = {
@@ -286,7 +287,10 @@ test("an issue landing seeds every key the issue page reads, so the page reads n
   try {
     const viewer = await client.fetchQuery(whoAmIQuery());
 
-    expect(getLanding).toHaveBeenCalledWith({ key: "CORE-1", page: "issue" });
+    expect(getLanding).toHaveBeenCalledWith(
+      { key: "CORE-1", page: "issue" },
+      { signal: expect.any(AbortSignal) }
+    );
     expect(viewer).toEqual({ event_head: "41", kind: "user", login: "alice" });
     // The shell, which every page draws.
     expect(await client.fetchQuery(inboxQuery())).toEqual([]);
@@ -370,11 +374,10 @@ test("a document landing seeds the document its page gates on and everything tha
       queryFn: ({ client: on }) => readLanding(on, "/projects/CORE/documents/rollout-md"),
     });
 
-    expect(getLanding).toHaveBeenCalledWith({
-      page: "document",
-      project: "CORE",
-      slug: "rollout-md",
-    });
+    expect(getLanding).toHaveBeenCalledWith(
+      { page: "document", project: "CORE", slug: "rollout-md" },
+      { signal: undefined }
+    );
     // The read the page holds everything else behind: `project/slug` names the document's id.
     expect(
       await client.fetchQuery(projectArtifactQuery({ project: "CORE", slug: "rollout-md" }))
@@ -418,7 +421,10 @@ test("a board landing seeds the project's open issues, its asks, its sources and
       queryFn: ({ client: on }) => readLanding(on, "/projects/CORE/issues"),
     });
 
-    expect(getLanding).toHaveBeenCalledWith({ page: "board", project: "CORE" });
+    expect(getLanding).toHaveBeenCalledWith(
+      { page: "board", project: "CORE" },
+      { signal: undefined }
+    );
     expect(await client.fetchQuery(projectIssuesQuery("CORE", [], true))).toEqual([]);
     expect(await client.fetchQuery(projectInboxQuery("CORE"))).toEqual([]);
     expect(await client.fetchQuery(userStateQuery())).toEqual({});
@@ -445,7 +451,7 @@ test("an inbox landing seeds the threads the Inbox lists", async () => {
       queryFn: ({ client: on }) => readLanding(on, "/"),
     });
 
-    expect(getLanding).toHaveBeenCalledWith({ page: "inbox" });
+    expect(getLanding).toHaveBeenCalledWith({ page: "inbox" }, { signal: undefined });
     expect(await client.fetchQuery(inboxThreadsQuery())).toEqual(threads);
     expect(reads.whatWentOut()).toEqual([]);
   } finally {
@@ -628,6 +634,59 @@ test("the refusals the page is drawn from reach it rather than a fallback read",
       expect(refused).toBe(refusal);
       expect(whoAmI).not.toHaveBeenCalled();
     } finally {
+      getLanding.mockRestore();
+      whoAmI.mockRestore();
+      client.clear();
+    }
+  }
+});
+
+// A tab asks who is signed in again when another tab signs in or out (`askSignInAgain`,
+// `api/query-client.ts`), cancelling the check still out first, which on a cold page is the
+// landing. That landing's answer may be the signed-out person's, or older than the head the check
+// after it gives the feed, so it seeds nothing however it ends, and no whoami stands in for it.
+test("a landing cancelled before it answers seeds nothing and reads no whoami in its place", async () => {
+  const former = "https://old.example.test";
+  const answer = issueLanding();
+  // The two ways the request ends once the cancel aborts its signal: with the abort, as a
+  // browser's fetch ends, or with the answer all the same, which the server had already sent.
+  for (const ending of ["aborted", "answered"] as const) {
+    const landed = Promise.withResolvers<LandingResponse>();
+    const getLanding = spyOn(api, "getLanding").mockImplementation((_read, init) => {
+      const signal = init?.signal;
+      if (ending === "aborted") {
+        signal?.addEventListener("abort", () => landed.reject(signal.reason), { once: true });
+      }
+      return landed.promise;
+    });
+    const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+      event_head: "42",
+      kind: "user",
+      login: "bob",
+    });
+    const client = dashboardClient();
+    window.history.pushState({}, "", "/issues/CORE-1");
+    try {
+      const cold = client.fetchQuery(whoAmIQuery()).catch((error: unknown) => error);
+      expect(getLanding).toHaveBeenCalledTimes(1);
+      await client.cancelQueries({ queryKey: whoAmIQuery().queryKey });
+      expect(await cold).toBeInstanceOf(CancelledError);
+
+      landed.resolve({ ...answer, viewer: { ...answer.viewer, origins: [former] } });
+      await settle();
+
+      // `["whoami"]` is the cache's only key: nothing was written beside it.
+      const queries = client.getQueryCache().getAll();
+      expect(
+        {
+          keys: queries.map((query) => query.queryKey),
+          origins: dispatchOrigins().includes(former),
+          whoAmI: whoAmI.mock.calls.length,
+        },
+        `the landing ${ending}`
+      ).toEqual({ keys: [["whoami"]], origins: false, whoAmI: 0 });
+    } finally {
+      window.history.pushState({}, "", "/");
       getLanding.mockRestore();
       whoAmI.mockRestore();
       client.clear();

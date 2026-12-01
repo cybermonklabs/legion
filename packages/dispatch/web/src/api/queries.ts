@@ -85,10 +85,13 @@ import type {
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
-    queryFn: ({ client, queryKey }) =>
-      client.getQueryData<AuthenticatedUser>(queryKey) === undefined
-        ? readLanding(client)
-        : api.whoAmI(),
+    queryFn: (context) => {
+      const { client, queryKey } = context;
+      if (client.getQueryData<AuthenticatedUser>(queryKey) !== undefined) return api.whoAmI();
+      // Read on the cold branch alone: `api.whoAmI` takes no signal, and query-core cancels a
+      // fetch that read its signal when the last observer unmounts (`boardMovesSettled`).
+      return readLanding(client, window.location.pathname, context.signal);
+    },
   });
 
 /** Every ask the viewer can see, as the Inbox lists them. */
@@ -951,18 +954,19 @@ function refusalIsTheAnswer(error: unknown): boolean {
  *
  * `pathname` is the browser's own, read before React renders anything: `AuthGate` holds the
  * whole tree - the router included - behind this one read, and the router reads the same address
- * (`BrowserRouter` in `main.tsx`).
+ * (`BrowserRouter` in `main.tsx`). `signal` is the query's, so a cancel ends the request.
  */
 export async function readLanding(
   client: QueryClient,
-  pathname: string = window.location.pathname
+  pathname: string,
+  signal?: AbortSignal
 ): Promise<AuthenticatedUser> {
   const read = landingReadOf(pathname);
   let answer: LandingResponse;
   try {
-    answer = await api.getLanding(read);
+    answer = await api.getLanding(read, { signal });
   } catch (error) {
-    if (refusalIsTheAnswer(error)) throw error;
+    if (signal?.aborted === true || refusalIsTheAnswer(error)) throw error;
     return api.whoAmI();
   }
   // The viewer, in the shape `GET /auth/whoami` answers: this route resolves its caller as that
@@ -977,9 +981,15 @@ export async function readLanding(
   // replays every event after the head, and the replay of such an event refreshes the keys it
   // moves, which reads again what the part already held.
   //
+  // A read the query cancelled seeds nothing, sets no origins and reads no whoami in its place,
+  // however late its answer comes. `askSignInAgain` (`query-client.ts`) cancels the check still
+  // out when another tab signs in or out, and sends a new one: the old answer may be the
+  // signed-out person's, or older than the head the feed resumes from, which the new check gave.
+  //
   // The origins are whoami's too, and are held as `api.whoAmI` holds them (`setDispatchOrigins`):
   // a cold page reads no whoami, so a page that left them unheld would read a dashboard link at
   // the canonical, a served or a former address as an ordinary link until whoami was next read.
+  signal?.throwIfAborted();
   const { origins } = answer.viewer;
   const viewer: AuthenticatedUser = {
     event_head: answer.viewer.event_head,
