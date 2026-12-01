@@ -1,5 +1,5 @@
 kind: Added
-body: 'The shapes of a deleted document: `ArtifactSchema` has the optional `deleted_at` and `deleted_by`, the event `artifact.restored` (payload `{artifact}`) is in the event union, the ask resolution kind `document_deleted` is new, and the tool specs `dispatch_artifact_delete` and `dispatch_artifact_restore` give the two new commands.'
+body: 'The shapes of a deleted document: `ArtifactSchema` has the optional `deleted_at` and `deleted_by`, the event `artifact.restored` (payload `{artifact}`) is in the event union, the ask resolution kind `document_deleted` is new, and the tool specs `dispatch_artifact_delete` and `dispatch_artifact_restore` give the two new commands. An ask event payload has the optional `quiet`, true on the `ask.resolved` a delete or a restore on a closed issue appends for each ask it moves between `withdrawn` and `document_deleted`, which notifies no one.'
 time: 2026-11-30T20:44:50.150983881Z
 custom:
     Issue: pr6573

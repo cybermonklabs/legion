@@ -1404,6 +1404,76 @@ func TestRunRoutesAskResolutionToTheAskerAndHumanResolutionToTheRoute(t *testing
 	}
 }
 
+// On a closed issue, a document's delete rewrites each ask the close withdrew to
+// document_deleted, and its restore rewrites each back to withdrawn, each with an ask.resolved by
+// the person who deleted or restored it, marked quiet (model.AskEventPayload.Quiet): the ask was
+// closed and stays closed. Published as the scan publishes it - its Notify decided by the broker's
+// own rule when it was written, its payload decoded from JSON - on an issue with a route, a
+// claimant and a session following the ask, that event reaches the issue's topic alone. The same
+// resolution not marked quiet, a person's close of an open ask, reaches the route, the claimant
+// and the follower, so the issue is one where a resolution reaches all three.
+func TestAQuietAskResolutionReachesOnlyItsIssuesTopic(t *testing.T) {
+	t.Parallel()
+	const (
+		issueTopic    = "notifications.dispatch.issue.T-1.ask.resolved"
+		routeTopic    = "notifications.agent.session-routed"
+		claimantTopic = "notifications.agent.session-claimant"
+		askerTopic    = "notifications.agent.session-asker"
+	)
+	for _, tc := range []struct {
+		name  string
+		quiet bool
+		want  []string
+	}{
+		{name: "a closed ask's rewrite, marked quiet", quiet: true, want: []string{issueTopic}},
+		{name: "a person's close of an open ask", quiet: false, want: []string{issueTopic, routeTopic, claimantTopic, askerTopic}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			route := "session:session-routed"
+			seedIssue(t, database, "T-1", &route)
+			claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
+			askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Ship it?")
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			payload := model.NewAskEventPayload(model.Ask{
+				ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "resolved",
+				Resolution: &model.AskResolution{Kind: model.AskResolutionDocumentDeleted, Reason: "Withdrawn by the delete of design.md.", Actor: alice, At: fixtureTime},
+			}, model.ReferenceChanges{})
+			payload.Quiet = tc.quiet
+			payload.ThreadLogins = []string{}
+			event := model.Event{ID: 100, IssueKey: new("T-1"), Type: "ask.resolved", Actor: alice, CreatedAt: fixtureTime, Payload: payload}
+			event.Notify = events.NewBroker().Notify(event)
+			raw, err := json.Marshal(event.Payload)
+			if err != nil {
+				t.Fatalf("encode payload: %v", err)
+			}
+			event.Payload = nil
+			if err := json.Unmarshal(raw, &event.Payload); err != nil {
+				t.Fatalf("decode payload: %v", err)
+			}
+			publisher := &recordingPublisher{}
+			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}, event, "",
+				routing{route: &route, claimant: "session-claimant"}, map[string]struct{}{}); err != nil {
+				t.Fatalf("publish ask.resolved: %v", err)
+			}
+			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("topics = %#v, want %#v", got, tc.want)
+			}
+			var published struct {
+				Notify bool `json:"notify"`
+				Quiet  bool `json:"quiet"`
+			}
+			if err := json.Unmarshal([]byte(publisher.all()[0].Payload), &published); err != nil {
+				t.Fatalf("decode the published event: %v", err)
+			}
+			if published.Quiet != tc.quiet || published.Notify == tc.quiet {
+				t.Fatalf("published quiet = %t and notify = %t, want quiet %t and notify %t", published.Quiet, published.Notify, tc.quiet, !tc.quiet)
+			}
+		})
+	}
+}
+
 // A person who declines an ask closes it like any other resolution, so the decline takes the same
 // road out: the issue topic, the issue's route, and every session following the ask on its own
 // topic, the asker among them. Each copy names the ask it answers, and carries the four sentences

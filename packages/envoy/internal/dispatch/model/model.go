@@ -2830,6 +2830,16 @@ type AskEventPayload struct {
 	Ask
 	ReferenceChangesPayload
 	Restored bool `json:"restored,omitempty"`
+	// Quiet marks an `ask.resolved` that records a change of an already closed ask's resolution
+	// that no one is told of: on a closed issue, the delete of a document rewrites each ask the
+	// close withdrew to document_deleted, and the restore rewrites each such ask back to
+	// withdrawn (api's withdrawDocumentAsks and restoreDocumentAsks). The ask was closed before
+	// the event and stays closed after it; the event is appended so that the read at a past time
+	// (asof's ask shadow) reads the resolution the live read does. Such an event wakes no route,
+	// claimant or author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's
+	// follower routes), and the Legion daemon reads no close from it, while the event log and the
+	// event feed carry it as they carry every event. No other event sets it.
+	Quiet bool `json:"quiet,omitempty"`
 	// ThreadLogins is carried by ask.opened, ask.answered and ask.resolved: every login with a
 	// Replies row (user_threads) on the ask's thread once the write is in, read in its own
 	// transaction (events.ThreadLogins), so a viewer knows whether their Inbox can have moved;

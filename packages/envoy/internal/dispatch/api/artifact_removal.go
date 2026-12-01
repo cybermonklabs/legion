@@ -59,9 +59,10 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 //
 // Under both locks, and before the mark, the delete withdraws the document's asks: each open block
 // ask and each open approval request of it is resolved document_deleted with an ask.resolved, and
-// each ask its issue's close withdrew becomes document_deleted with an ask.resolved carrying no
-// thread logins (withdrawDocumentAsks), which the restore opens again; another document showing a
-// copy of an open block ask owes the settlement that opens the copy's own ask.
+// each ask its issue's close withdrew becomes document_deleted with an ask.resolved marked quiet
+// and carrying no thread logins, which notifies no one (withdrawDocumentAsks), and the restore
+// opens them again; another document showing a copy of an open block ask owes the settlement that
+// opens the copy's own ask.
 //
 // The transaction runs in two phases (Docs.Join): the locks and the reads first, holding no
 // transaction id, then one batch of every write in the order made - the asks' resolutions and

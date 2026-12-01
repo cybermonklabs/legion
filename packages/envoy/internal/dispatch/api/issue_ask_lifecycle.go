@@ -500,11 +500,13 @@ var documentAsksOf = `
 // artifact.removed's, and right after it the append of what that resolution stated on the ask's
 // node, under that event. An answered or resolved ask stays as it is, and so does an ask on a
 // passage of the document, as a comment does. An ask the close of the document's issue withdrew
-// becomes document_deleted with an ask.resolved event of its own whose thread_logins is [] (the
-// ask stayed closed, so it moves no Inbox row, and the event keeps the ask shadow at every cut
-// equal to the live read), so the issue's reopen leaves it closed (restorableAsk) and the
-// document's restore opens it. The delete writes nothing into the document: its blocks keep
-// showing each ask as it stood, for the restore.
+// becomes document_deleted with an ask.resolved event of its own, marked quiet
+// (model.AskEventPayload.Quiet) and with thread_logins [] (the ask stayed closed, so it moves no
+// Inbox row and nobody is told again that it closed: it wakes no route, claimant or author,
+// reaches no follower, and the Legion daemon reads no close from it; the event keeps the ask
+// shadow at every cut equal to the live read), so the issue's reopen leaves it closed
+// (restorableAsk) and the document's restore opens it. The delete writes nothing into the
+// document: its blocks keep showing each ask as it stood, for the restore.
 //
 // Another document of the owner that shows a copy of an open block ask withdrawn here owes its
 // settlement, which the delete marks and arms once it commits (docs.SettleCopiesOf). That
@@ -545,9 +547,11 @@ func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *do
 		if ask.State == "open" {
 			logins = events.ThreadLoginsOf(withdrawn.ID)
 		} else {
-			// The ask stayed closed, so this rewrite moves no Inbox row: name [] rather than
-			// leaving thread_logins absent (which the web treats as an older server and refreshes
-			// every viewer's Replies for).
+			// The ask stayed closed, so this rewrite tells nobody anything: it is quiet, so it wakes
+			// nobody and reaches no follower (events.Quiet, the outbox's follower routes), and it
+			// moves no Inbox row, so it names [] rather than leaving thread_logins absent (which the
+			// web treats as an older server and refreshes every viewer's Replies for).
+			payload.Quiet = true
 			payload.ThreadLogins = []string{}
 		}
 		event, err := s.queueLoggedEvent(ledger, ownerForArtifact(artifact).event(
@@ -587,11 +591,12 @@ func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *do
 // in the asks' server-owned attributes (docs.attributeRemovalCase). On a closed issue
 // each becomes withdrawn, as the close leaves an ask, with the close's reason, through the one
 // writer of an ask's answer state (docs.WriteAskResolution), its block written resolved as the
-// close's sweep writes it, and one ask.resolved event each carrying thread_logins [] (moving no
-// Inbox row, while keeping the ask shadow at every cut equal to the live read), and right after it
-// the append of what that withdrawal stated on the ask's node, under that event, so the issue's
-// reopen opens it (restorableAsk). It answers the events, filled in once Commit has run the write
-// phase.
+// close's sweep writes it, and one ask.resolved event each, marked quiet and carrying
+// thread_logins [] (it notifies no one and moves no Inbox row, as the delete's rewrite of a
+// closed ask does, while keeping the ask shadow at every cut equal to the live read), and right
+// after it the append of what that withdrawal stated on the ask's node, under that event, so the
+// issue's reopen opens it (restorableAsk). It answers the events, filled in once Commit has run
+// the write phase.
 func (s *server) restoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact, open bool, actor model.Actor) ([]*model.Event, error) {
 	withdrawn, err := s.readIssueAsks(ctx, tx, documentAsksOf+documentDeletedAsk+`
 		order by a.id
@@ -619,8 +624,9 @@ func (s *server) restoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *doc
 		appended := make([]*model.Event, 0, len(closed))
 		for index, ask := range closed {
 			payload := model.NewAskEventPayload(ask, model.ReferenceChanges{})
-			// The ask stayed closed, so this rewrite moves no Inbox row: name [] rather than
-			// leaving thread_logins absent.
+			// The ask stayed closed, so this rewrite tells nobody anything and moves no Inbox row,
+			// as the delete's does (withdrawDocumentAsks).
+			payload.Quiet = true
 			payload.ThreadLogins = []string{}
 			event, err := s.queueEvent(ledger, eventOwner.event("ask.resolved", actor, payload))
 			if err != nil {

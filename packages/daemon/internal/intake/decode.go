@@ -570,6 +570,25 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if ask.Restored {
 			return DispatchAskRestored{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), Mark: event.mark()}, nil
 		}
+		// On a closed issue, Dispatch's delete of a document rewrites each ask the close withdrew to
+		// document_deleted, and its restore rewrites each such ask back to withdrawn, each with an
+		// ask.resolved marked quiet (Dispatch's model.AskEventPayload.Quiet) so that its read at a
+		// past time reads the resolution its live read does. The ask was closed before the event
+		// and stays closed after it, and nobody answered or resolved it, so it is no fact. Only an
+		// ask.resolved carries the mark.
+		//
+		// A daemon of the build before reads no `quiet`, and decodes such an event as the close of
+		// an ask it already holds closed, by the person who deleted or restored the document
+		// (DispatchAskClosed): the mirror row of an ask of a tree root stays closed, and that
+		// person's act is recorded on it at the event's sequence (workflow's closeAsk). For a
+		// question, that daemon also relays the close as a person's resolution to the controller
+		// when the issue's tree is parked or lingers after its close, or keeps it for the next
+		// architect start of a root waiting for its slot (relayParkedDecision), as it does every
+		// person's close it reads there: while such a daemon runs, a delete or a restore on a
+		// closed issue can tell the controller of a question resolved that was already closed.
+		if ask.Quiet {
+			return nil, nil
+		}
 		closed := DispatchAskClosed{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), State: strings.TrimPrefix(event.Type, "ask."),
 			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}
 		// A person's decline is the one resolution the daemon acts on: it resumes the root's
@@ -752,10 +771,11 @@ func resolvedOnly(changed []string) bool {
 
 // askPayload is what the daemon reads of an ask.* event's payload, which is the ask itself
 // (Dispatch's model.AskEventPayload and AskEditEventPayload): its id, its kind, the author of an
-// opening, settlement's restored mark, an approval request's document with the version it now
-// names and the version its agent last handed to the person, and a close's resolution
-// (Dispatch's model.AskResolution), which says why a resolved ask needs no human answer and
-// carries the person's note and Dispatch's own words apart.
+// opening, settlement's restored mark, the quiet mark of an ask.resolved that rewrites an already
+// closed ask's resolution, an approval request's document with the version it now names and the
+// version its agent last handed to the person, and a close's resolution (Dispatch's
+// model.AskResolution), which says why a resolved ask needs no human answer and carries the
+// person's note and Dispatch's own words apart.
 type askPayload struct {
 	ID     string `json:"id"`
 	Kind   string `json:"kind"`
@@ -764,6 +784,10 @@ type askPayload struct {
 		ID   string `json:"id"`
 	} `json:"author"`
 	Restored bool `json:"restored"`
+	// Quiet is read of an ask.resolved alone: an ask.edited carries a `quiet` of its own, which
+	// marks a version move of an approval request (Dispatch's AskEditEventPayload.Quiet), and the
+	// ask.edited case reads the versions instead.
+	Quiet    bool `json:"quiet"`
 	Approval *struct {
 		ArtifactID       string `json:"artifact_id"`
 		Version          *int   `json:"version"`

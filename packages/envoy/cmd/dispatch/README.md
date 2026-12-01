@@ -7638,7 +7638,8 @@ Each item below names a path with its method and identity, then its purpose.
   - The delete withdraws each open block ask of the document and each open approval request of it.
     Each is recorded `resolved` with resolution kind `document_deleted` and the reason `Withdrawn by the delete of <name>.`, and gets one `ask.resolved`.
     An answered ask stays answered.
-    On a closed issue, each ask of the document that the close withdrew becomes `document_deleted`, with no event of its own.
+    On a closed issue, each ask of the document that the close withdrew becomes `document_deleted`, and the delete appends for each an `ask.resolved` marked `quiet`, which the read at a past time reads and which notifies no one: it wakes no route, claimant or author (`notify` is false), reaches no follower, and the Legion daemon reads no close from it.
+    While the release rolls, a process of the build before that publishes such an event from the outbox marks its envelope `quiet: false` and sends it to the ask's followers, since it does not know the mark, and the stored `notify` false still wakes no route, claimant or author; a Legion daemon of the build before reads it as a person's close of an ask it already holds closed.
     The issue's reopen and the ask repair open no `document_deleted` ask.
     The delete marks owed the settlement of each other document that shows a copy of an open block ask of the deleted document, and that settlement opens an ask of its own for the copy.
 
@@ -7648,7 +7649,7 @@ Each item below names a path with its method and identity, then its purpose.
   The restore takes the credentials and the optional body `{actor?}` that the delete takes.
   It clears the deleted mark, so the document reads again with every version, comment, ask, review and link it kept, and it answers `200` with the document and appends `artifact.restored` to the issue's history, or to a project document's own events.
   On an open issue, and for a project document, the asks its delete withdrew open again.
-  On a closed issue they become `withdrawn`, so the issue's reopen opens them.
+  On a closed issue they become `withdrawn`, so the issue's reopen opens them, and the restore appends for each an `ask.resolved` marked `quiet`, which notifies no one, as the delete's does.
   The settlement that the document owed at its delete runs, so an edit typed before the delete that no settlement saved is in the document again.
   A restore of a live document answers `200` with the document, changes nothing and appends nothing.
   A file, an image and a file of an agent's conversation are `400 ARTIFACT_KIND_MISMATCH`, and an artifact that no row holds is `404 ARTIFACT_NOT_FOUND`.

@@ -564,30 +564,33 @@ func requireNewestResolvedThreadLoginsEmpty(t *testing.T, database *store.Store,
 	}
 }
 
+// setupAsksAcrossDeleteAndRestore is an open issue of a new project named project whose design.md
+// holds one block ask and one approval request a session opened, and alice's reply in the block
+// ask's thread, which gives her a Replies row there: an event naming the thread's logins would
+// name her. It answers the handler, the database, the server, the issue's key, the document and
+// the two asks' ids.
+func setupAsksAcrossDeleteAndRestore(t *testing.T, project string) (http.Handler, *store.Store, *server, string, model.Artifact, string, string) {
+	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, project, "As-of delete and restore asks", "The spec.\n").Key
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+		askBlockText("cut_q", "Which store keeps the cut records?"))).Artifact
+	awaitSettled(t, database, design.ID)
+	blockAsk := requireBlockAsk(t, handler, issue, design.ID, "cut_q")
+	approval := requestApproval(t, handler, design.ID).ID
+	createThreadComment(t, handler, issue, map[string]any{"body": "Noted.", "ask_id": blockAsk}, "alice")
+	return handler, database, served, issue, design, blockAsk, approval
+}
+
 // Across every order of an issue's close, a document's delete and its restore on a closed issue,
 // the ask read at a cut after each write equals the live read in state and in every field of
 // resolution, for both a block ask and an approval request; and each rewrite of an already-closed
 // ask records thread_logins [] so no other viewer's Replies rows refresh.
 func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
 	t.Parallel()
-	setup := func(t *testing.T, project string) (http.Handler, *store.Store, *server, string, model.Artifact, string, string) {
-		t.Helper()
-		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-		issue := createInteractionIssue(t, handler, project, "As-of delete and restore asks", "The spec.\n").Key
-		design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
-			askBlockText("cut_q", "Which store keeps the cut records?"))).Artifact
-		awaitSettled(t, database, design.ID)
-		blockAsk := requireBlockAsk(t, handler, issue, design.ID, "cut_q")
-		approval := requestApproval(t, handler, design.ID).ID
-		// Give alice a Replies row on blockAsk's thread so an event naming thread logins would
-		// name her, proving the closed-to-closed rewrites carry [] instead.
-		createThreadComment(t, handler, issue, map[string]any{"body": "Noted.", "ask_id": blockAsk}, "alice")
-		return handler, database, served, issue, design, blockAsk, approval
-	}
-
 	t.Run("close then delete", func(t *testing.T) {
 		t.Parallel()
-		handler, database, served, issue, design, blockAsk, approval := setup(t, "CUDL")
+		handler, database, served, issue, design, blockAsk, approval := setupAsksAcrossDeleteAndRestore(t, "CUDL")
 		closeArtifactIssue(t, handler, issue)
 		time.Sleep(5 * time.Millisecond)
 		if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+design.ID, nil, "bob"); response.Code != http.StatusNoContent {
@@ -604,7 +607,7 @@ func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
 
 	t.Run("delete then close then restore", func(t *testing.T) {
 		t.Parallel()
-		handler, database, served, issue, design, blockAsk, approval := setup(t, "DCLR")
+		handler, database, served, issue, design, blockAsk, approval := setupAsksAcrossDeleteAndRestore(t, "DCLR")
 		removedDocument(t, handler, design.ID)
 		closeArtifactIssue(t, handler, issue)
 		time.Sleep(5 * time.Millisecond)
@@ -622,7 +625,7 @@ func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
 
 	t.Run("close then delete then restore", func(t *testing.T) {
 		t.Parallel()
-		handler, database, served, issue, design, blockAsk, approval := setup(t, "CDRS")
+		handler, database, served, issue, design, blockAsk, approval := setupAsksAcrossDeleteAndRestore(t, "CDRS")
 		closeArtifactIssue(t, handler, issue)
 		time.Sleep(5 * time.Millisecond)
 		if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+design.ID, nil, "bob"); response.Code != http.StatusNoContent {
@@ -640,6 +643,183 @@ func TestAnAskReadAtACutMatchesTheLiveReadAcrossDeleteAndRestore(t *testing.T) {
 		}
 		requireNewestResolvedThreadLoginsEmpty(t, database, blockAsk, "after close then delete then restore")
 	})
+}
+
+// askResolution is one ask.resolved of an issue's history: its id, and what its payload says of
+// the ask, as the events table holds it.
+type askResolution struct {
+	id      int64
+	payload struct {
+		ID           string               `json:"id"`
+		Quiet        bool                 `json:"quiet"`
+		ThreadLogins []string             `json:"thread_logins"`
+		Resolution   *model.AskResolution `json:"resolution"`
+	}
+}
+
+// askResolutionsBetween is every ask.resolved of issue's history whose id is above after and not
+// above through, in log order.
+func askResolutionsBetween(t *testing.T, database *store.Store, issue string, after, through int64) []askResolution {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select id, payload from events
+		where issue_key = $1 and type = 'ask.resolved' and id > $2 and id <= $3
+		order by id
+	`, issue, after, through)
+	if err != nil {
+		t.Fatalf("read the ask.resolved events of %s: %v", issue, err)
+	}
+	defer rows.Close()
+	var resolutions []askResolution
+	for rows.Next() {
+		var resolution askResolution
+		var payload []byte
+		if err := rows.Scan(&resolution.id, &payload); err != nil {
+			t.Fatalf("scan an ask.resolved of %s: %v", issue, err)
+		}
+		if err := json.Unmarshal(payload, &resolution.payload); err != nil {
+			t.Fatalf("decode ask.resolved %d of %s: %v", resolution.id, issue, err)
+		}
+		resolutions = append(resolutions, resolution)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the ask.resolved events of %s: %v", issue, err)
+	}
+	return resolutions
+}
+
+// On a closed issue, the delete of a document rewrites each ask the close withdrew to
+// document_deleted, and the restore rewrites each such ask back to withdrawn. Each rewrite appends
+// one ask.resolved marked quiet, with thread_logins [] and the resolution the live read gives,
+// and the read at a cut equals the live read. The outbox publishes each such event on the issue's
+// topic alone, on an issue routed to a session and with a session following both asks: neither
+// the route nor the follower is told again that an ask closed. The resolution before the rewrite
+// in each order - the close's withdrawal, or the delete's of an ask still open - closed an open
+// ask: it is not quiet, and reaches the route and the follower, so the issue is one where a
+// resolution reaches both.
+func TestAClosedIssuesAskRewritesAreQuietResolutions(t *testing.T) {
+	t.Parallel()
+	const routed = "session-routed"
+	follower, _ := sessionActor()["id"].(string)
+	for _, tc := range []struct {
+		name    string
+		project string
+		// before closes the issue, with whatever comes first in this order.
+		before func(t *testing.T, handler http.Handler, issue, document string)
+		// rewrite is the write on the closed issue whose ask.resolved events are the rewrites, by
+		// bob.
+		rewrite func(t *testing.T, handler http.Handler, document string)
+		// kind and reason are the resolution the rewrite leaves each ask with.
+		kind   string
+		reason func(issue string) string
+	}{
+		{
+			name:    "close then delete",
+			project: "QCDL",
+			before: func(t *testing.T, handler http.Handler, issue, _ string) {
+				closeArtifactIssue(t, handler, issue)
+			},
+			rewrite: func(t *testing.T, handler http.Handler, document string) {
+				if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+document, nil, "bob"); response.Code != http.StatusNoContent {
+					t.Fatalf("delete design.md as bob: status=%d body=%s", response.Code, response.Body.String())
+				}
+			},
+			kind:   model.AskResolutionDocumentDeleted,
+			reason: func(string) string { return deleteWithdrawnReason("design.md") },
+		},
+		{
+			name:    "delete then close then restore",
+			project: "QDCR",
+			before: func(t *testing.T, handler http.Handler, issue, document string) {
+				removedDocument(t, handler, document)
+				closeArtifactIssue(t, handler, issue)
+			},
+			rewrite: func(t *testing.T, handler http.Handler, document string) {
+				if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/restores", nil, "bob"); response.Code != http.StatusOK {
+					t.Fatalf("restore design.md as bob: status=%d body=%s", response.Code, response.Body.String())
+				}
+			},
+			kind:   model.AskResolutionWithdrawn,
+			reason: withdrawnReason,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, served, issue, design, blockAsk, approval := setupAsksAcrossDeleteAndRestore(t, tc.project)
+			if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+				"route": "session:" + routed,
+			}, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("route %s to %s: status=%d body=%s", issue, routed, response.Code, response.Body.String())
+			}
+			// The session that opened the approval request follows it; its reply in the block
+			// ask's thread makes it a follower of that ask too.
+			if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"body": "Watching this one.", "ask_id": blockAsk, "actor": sessionActor(),
+			}); response.Code != http.StatusCreated {
+				t.Fatalf("a session's reply on the block ask: status=%d body=%s", response.Code, response.Body.String())
+			}
+			start := eventHead(t, database)
+			tc.before(t, handler, issue, design.ID)
+			time.Sleep(5 * time.Millisecond)
+			head := eventHead(t, database)
+			tc.rewrite(t, handler, design.ID)
+			end := eventHead(t, database)
+
+			closes := askResolutionsBetween(t, database, issue, start, head)
+			rewrites := askResolutionsBetween(t, database, issue, head, end)
+			for _, ask := range []struct{ name, id string }{{"block ask", blockAsk}, {"approval request", approval}} {
+				what := tc.name + ", " + ask.name
+				live := requireAskMatchesAtCut(t, handler, database, served, ask.id, what)
+				if live.Resolution == nil || live.Resolution.Kind != tc.kind || live.Resolution.Reason != tc.reason(issue) || live.Resolution.Actor.ID != "bob" {
+					t.Fatalf("%s reads %s %+v, want %s by bob", what, live.State, live.Resolution, tc.kind)
+				}
+				of := func(resolutions []askResolution) []askResolution {
+					var mine []askResolution
+					for _, resolution := range resolutions {
+						if resolution.payload.ID == ask.id {
+							mine = append(mine, resolution)
+						}
+					}
+					return mine
+				}
+				if closed := of(closes); len(closed) != 1 || closed[0].payload.Quiet {
+					t.Fatalf("%s: the writes before the rewrite appended %+v, want one ask.resolved not marked quiet", what, closed)
+				}
+				rewrite := of(rewrites)
+				if len(rewrite) != 1 {
+					t.Fatalf("%s: the rewrite appended %+v, want one ask.resolved", what, rewrite)
+				}
+				payload := rewrite[0].payload
+				if !payload.Quiet || payload.ThreadLogins == nil || len(payload.ThreadLogins) != 0 {
+					t.Fatalf("%s: the rewrite's ask.resolved has quiet %t and thread_logins %#v, want quiet true and []", what, payload.Quiet, payload.ThreadLogins)
+				}
+				if got := payload.Resolution; got == nil || got.Kind != live.Resolution.Kind || got.Reason != live.Resolution.Reason ||
+					!reflect.DeepEqual(got.Actor, live.Resolution.Actor) || !got.At.Equal(live.Resolution.At) {
+					t.Fatalf("%s: the rewrite's ask.resolved carries the resolution %+v, want the live read's %+v", what, got, live.Resolution)
+				}
+			}
+
+			published := &recordingOutboxPublisher{}
+			runOutboxBeside(t, served.deps, published)
+			testwait.UntilPolling(t, 10*time.Millisecond, "the outbox to publish every event of the issue (the count still unpublished)", func() (int64, bool) {
+				unpublished := countRows(t, database, `select count(*) from events where issue_key = $1 and published_at is null`, issue)
+				return unpublished, unpublished == 0
+			})
+			issueTopic := "notifications.dispatch.issue." + issue + ".ask.resolved"
+			routeTopic, followerTopic := contracts.LegacyAgentSubject(routed), contracts.LegacyAgentSubject(follower)
+			for _, closed := range closes {
+				if destinations := publishedDestinations(t, database, closed.id); !slices.Contains(destinations, routeTopic) || !slices.Contains(destinations, followerTopic) {
+					t.Fatalf("the close of ask %s before the rewrite was published to %v, want the route %s and the follower %s among them",
+						closed.payload.ID, destinations, routeTopic, followerTopic)
+				}
+			}
+			for _, rewrite := range rewrites {
+				if destinations := publishedDestinations(t, database, rewrite.id); !slices.Equal(destinations, []string{issueTopic}) {
+					t.Fatalf("the quiet rewrite of ask %s was published to %v, want %s alone", rewrite.payload.ID, destinations, issueTopic)
+				}
+			}
+		})
+	}
 }
 
 // Restoring a document with a withdrawn block ask on a two-process fleet must not ask the other

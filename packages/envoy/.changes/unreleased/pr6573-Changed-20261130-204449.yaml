@@ -13,7 +13,10 @@ body: |-
   `include_deleted=true` lists it (any value of `include_deleted` but `true` or `false` is
   `400 INVALID_QUERY`). The delete withdraws the open block asks and approval requests
   of the document (resolution kind `document_deleted`), and a restore on an open issue opens them
-  again. The primary document and a document that plays a role are refused
+  again. On a closed issue, the delete makes each ask the close withdrew `document_deleted` and the
+  restore makes it `withdrawn` again, each with an `ask.resolved` marked `quiet` that notifies no
+  one: it wakes no route, claimant or author, and reaches no follower. The primary document and a
+  document that plays a role are refused
   `409 ARTIFACT_NOT_DELETABLE`, and a file or an image `400 ARTIFACT_KIND_MISMATCH`. The delete no
   longer refuses a document that holds writing or a project's document, so the two refusals of the
   removal of an untouched document are no longer answered.
