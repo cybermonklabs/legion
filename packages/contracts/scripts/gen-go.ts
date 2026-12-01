@@ -8,6 +8,7 @@ import {
   DISPATCH_SIGN_IN_SCOPES,
 } from "../src/dispatch-api";
 import {
+  DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
   DELETED_POST_DELIVERY_ERROR,
@@ -19,11 +20,13 @@ import {
   DISPATCH_AS_OF_NOT_SERVED,
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
+  DISPATCH_ASKS_HEADER,
   DISPATCH_INVALID_AS_OF,
   DISPATCH_LOGIN_CHANGED,
   DISPATCH_LOGIN_HEADER,
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_SIGN_IN_REQUIRED,
+  DISPATCH_WEB_BUILD_HEADER,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
@@ -50,10 +53,12 @@ import {
   JSON_REQUEST_MAX_BYTES,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   KNOWN_SESSIONS_MAX,
+  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_MAX_AGE_MS,
   LIVE_SOCKET_MAX_SUBSCRIPTIONS,
   LIVE_SOCKET_MIN_AGE_MS,
+  LIVE_SOCKET_WEB_BUILD_PARAM,
   MARKDOWN_DOCUMENT_MAX_BYTES,
   MARKDOWN_DOCUMENT_TOO_LARGE,
   MAX_BROADCAST_RECIPIENTS,
@@ -849,6 +854,20 @@ const LiveSocketMinAge = ${LIVE_SOCKET_MIN_AGE_MS} * time.Millisecond
 const LiveSocketMaxAge = ${LIVE_SOCKET_MAX_AGE_MS} * time.Millisecond
 const LiveSocketMaxSubscriptions = ${LIVE_SOCKET_MAX_SUBSCRIPTIONS}
 
+// LiveSocketBuildRetiredClose is the close code Dispatch ends a live socket with at once when its
+// page is of a retired build, which the page answers with Reload rather than a reconnect.
+// DashboardEntryChunkPattern is the path of a dashboard build's entry chunk, which a page names its
+// build by and dashboard_builds.entry records. DispatchWebBuildHeader is the request header a
+// dashboard page names its build in on every request, and LiveSocketWebBuildParam the query
+// parameter its live socket names it in, since a browser sets no header on a websocket; the
+// request's log line writes it as web_build. Generated from LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+// DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER and LIVE_SOCKET_WEB_BUILD_PARAM in
+// packages/contracts so the server and the dashboard name them once.
+const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
+const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
+const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
+const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
+
 // IdempotencyKeyHeader is the request header a write names its intent with, the same on every
 // retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
 // replayed from the first request under the key rather than run again. Generated from
@@ -959,6 +978,12 @@ const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
 // packages/contracts so the server's check and the page's header cannot drift apart.
 const DispatchLoginHeader = ${JSON.stringify(DISPATCH_LOGIN_HEADER)}
 const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
+
+// DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
+// with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
+// be served markdown with none of an ask block's eight server-owned attributes. Generated from
+// DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
+const DispatchAsksHeader = ${JSON.stringify(DISPATCH_ASKS_HEADER)}
 
 // IDAmbiguous is the code of the 409 an id written as a prefix two items or more carry is
 // refused with, on a page address, a dispatch:// reference and a dashboard address in text, and
@@ -1384,12 +1409,13 @@ ${keep}
 // renderers below read. `x-ordered` marks an object whose keys carry their declaration order and
 // `x-go-type` names the Go type holding such an object; an object without `x-ordered` is a plain
 // map, keyed by its property names. `x-go-constants` names the Go constant of each value of a
-// string enum.
+// string enum. `default` is the value a field holds where the manifest names none.
 type BlockProp = {
   description?: string;
   type?: "object" | "array" | "string" | "integer" | "boolean";
   $ref?: string;
   const?: string;
+  default?: unknown;
   enum?: string[];
   items?: BlockProp;
   anyOf?: BlockProp[];
@@ -1444,7 +1470,9 @@ function blockGoType(prop: BlockProp): string {
     case "integer":
       return "int";
     case "boolean":
-      return "bool";
+      // A flag true by default is held as a pointer: an absent one then reads as its default,
+      // and a false one is written back rather than dropped as the zero value `omitempty` drops.
+      return prop.default === true ? "*bool" : "bool";
     case "array":
       if (!prop.items) throw new Error("a block schema array has no items");
       return `[]${blockGoType(prop.items)}`;

@@ -1374,6 +1374,12 @@ export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
 export const PROJECT_KEY_RULE =
   "an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE";
 
+/** How many finished issues `dispatch plans` lists when it is given no `since`: the newest of
+ *  those with a plan or a rating. An owner reads the earlier plans to learn from plans, and a busy
+ *  project closes hundreds of issues a day that Legion never ran, so the read with no window lists
+ *  only these; an explicit `since` lists every finished issue of its window. */
+export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
+
 /** The refusal of a `project` argument that is not a project key, for the tools that hold their
  *  key to the rule before it is sent: `dispatch_related`, `dispatch_project_update` and
  *  `dispatch_plans`, which send it in the request path, and `dispatch_search` past an empty one. A
@@ -1386,13 +1392,16 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: `project is not a project key: ${PROJECT_KEY_RULE}`,
 };
 
-/** A GitHub repository as `owner/name`, as `dispatch architecture-sync --repo` sends it in the
- *  path of `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`. A name of `.` or
- *  `..` would resolve away as a path segment, so it is refused here rather than sent; the server
- *  holds the rest of GitHub's rule (`parseSourceRepo`). The owner takes an underscore, since a
- *  managed user's login ends in `_<shortcode>` (`mona-cat_octo`): the server saves a source in
- *  such an account, and a refusal here would leave it saved and never synced. */
-const ARCHITECTURE_SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
+/** A GitHub repository as `owner/name`, as the two source commands send it in a request path:
+ *  `dispatch architecture-sync --repo` in
+ *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`, and
+ *  `dispatch spec-source --repo` in `/api/v1/projects/{key}/spec-sources/{owner}/{repo}`. A name
+ *  of `.` or `..` would resolve away as a path segment, so it is refused here rather than sent;
+ *  the server holds the rest of GitHub's rule (`parseSourceRepo`) for both kinds of source. The
+ *  owner takes an underscore, since a managed user's login ends in `_<shortcode>`
+ *  (`mona-cat_octo`): the server takes a source in such an account, and a refusal here would put
+ *  it out of reach of the command, an architecture source saved and never synced. */
+const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
 export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
 
@@ -3449,9 +3458,54 @@ export const dispatchToolSpecs = [
     validation: {
       check: (value) => {
         const { repo } = value as { readonly repo?: unknown };
-        return typeof repo !== "string" || ARCHITECTURE_SOURCE_REPO_PATTERN.test(repo);
+        return typeof repo !== "string" || SOURCE_REPO_PATTERN.test(repo);
       },
       message: "repo is not a repository: give it as owner/name, such as acme/infra.",
+    },
+    strict: true,
+  },
+  {
+    name: "dispatch_spec_source",
+    example: { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
+    description:
+      "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. " +
+      "action add names repo a spec source read from branch, or moves it to that branch; list prints each " +
+      "source; remove takes repo off the list. add is 409 SOURCE_ACCESS when the GitHub App cannot read " +
+      "repo or branch is not the name of one of its branches (a SHA, HEAD or a refs/ path included). " +
+      "remove, and an add that moves a source to another branch, need the person scope: a credential " +
+      "without it, such as the shared token, is refused with 403 OAUTH_SCOPE_REQUIRED. 404 " +
+      "SOURCE_NOT_FOUND when remove names no source of the project.",
+    arguments: (z) => ({
+      action: z.enum(["add", "list", "remove"]).describe("add, list or remove."),
+      project: z
+        .string()
+        .describe("Project key whose spec sources to change or list, such as CORE."),
+      repo: z
+        .string()
+        .describe(
+          "The repository, owner/name, that add names or remove takes off; list takes none."
+        )
+        .optional(),
+      branch: z
+        .string()
+        .describe("The branch whose files The Spec of the repository is read from; add needs it.")
+        .optional(),
+    }),
+    validation: {
+      check: (value) => {
+        const { action, repo, branch } = value as {
+          readonly action?: unknown;
+          readonly repo?: unknown;
+          readonly branch?: unknown;
+        };
+        if (action === "list") return repo === undefined && branch === undefined;
+        if (typeof repo !== "string" || !SOURCE_REPO_PATTERN.test(repo)) return false;
+        return action === "add"
+          ? typeof branch === "string" && branch.trim() !== ""
+          : branch === undefined;
+      },
+      message:
+        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
     },
     strict: true,
   },
@@ -3636,11 +3690,15 @@ export const dispatchToolSpecs = [
     name: "dispatch_plans",
     example: { project: "INFRA" },
     description:
-      "Print each finished issue of a project, newest close first, with the plan Legion ran it " +
+      "Print finished issues of a project, newest close first, with the plan Legion ran each " +
       "from, the rating each retro gave that plan with its reason, its time, its count of " +
       "failed steps, and the experiment and the variant it was drawn into, where its records " +
-      "name one. An issue is finished when its status is done and Dispatch closed it. The " +
-      "first line is `<PROJECT>: <n> finished issues`. Then each issue prints one line: `<KEY> " +
+      "name one. An issue is finished when its status is done and Dispatch closed it. With " +
+      `no since, it prints the ${DISPATCH_PLANS_DEFAULT_COUNT} newest finished issues that have a plan or a rating, under the ` +
+      "first line `<PROJECT>: <n> of <m> finished issues with a plan or a rating; <total> finished " +
+      "in all; --since <RFC 3339 time> prints every finished issue closed since then`. With since, " +
+      "it prints every finished issue closed in the window, under the first line `<PROJECT>: <n> " +
+      "finished issues`. Then each issue prints one line: `<KEY> " +
       "closed <closed_at> plan <source> (<n> tasks: <steps of the first task>) ratings " +
       `<rating>/${LEGION_PLAN_RATING_MOST} "<reason>"[, <rating>/${LEGION_PLAN_RATING_MOST} "<reason>" ...] time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n>[ variant <experiment>/<variant>]\`. ` +
       "The line ends with variant <experiment>/<variant> where the records of the issue's " +
@@ -3662,7 +3720,9 @@ export const dispatchToolSpecs = [
       project: z.string().describe("Project key whose finished issues to list, such as INFRA."),
       since: z
         .string()
-        .describe("Optional RFC 3339 time; only issues closed at or after it.")
+        .describe(
+          `Optional RFC 3339 time; every finished issue closed at or after it. Without it, the ${DISPATCH_PLANS_DEFAULT_COUNT} newest with a plan or a rating.`
+        )
         .optional(),
       until: z
         .string()
