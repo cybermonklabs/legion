@@ -15,7 +15,7 @@ consumer reads.
 | --- | --- | --- | --- |
 | Session consumer | the session id | `s-<session id>` | `session~<random>` |
 | The listener's own durable | `listener-<machine id>` | the logical name | `listener-<machine id>~<random>` |
-| Dispatch's durables | `delivery-events`, `delivery-jobs` | the logical name | `<logical>~<random>` |
+| Dispatch's durables | `delivery-events`, `delivery-jobs`, `legion-state-events` | the logical name | `<logical>~<random>` |
 | A Legion daemon's durables | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
 
 - `FreshName(prefix)` is `<prefix>~<random>`, where `<random>` is 22 characters of `[0-9A-Za-z]`,
@@ -137,7 +137,8 @@ revision:
   `envoy.logical` the logical name). Every creator builds its `Config.Prefix`, `Config.Fixed`,
   `Config.Metadata` and `Config.CheckKey` from it.
   `FamilyNaming(family, logical)` takes only the family's own keys: Dispatch's store only
-  `delivery-events` and `delivery-jobs` (`DispatchDeliveryDurable`, `DispatchJobDurable`), a
+  `delivery-events`, `delivery-jobs` and `legion-state-events` (`DispatchDeliveryDurable`,
+  `DispatchJobDurable`, `DispatchLegionStateDurable`), a
   daemon's store only `legion-go-<project>-<kind>` of its own project for the kinds `dispatch`,
   `github`, `wake` and `ready`, and the session store a key `CheckKey` passes or the `DurableKey` of
   a listener's durable (`ListenerDurablePrefix`, the prefix `bus.ListenerDurable` names it by). Any
@@ -282,7 +283,7 @@ listener's sweep ends it (Recovery, below), so every key with no record keeps st
 operator rewrites the sentinel.
 
 A key never written, while the sentinel is present, is a new name, and the family's first-create
-rule applies. A family can refuse that too (`Config.MissingRecord`): Dispatch's two durables, and a
+rule applies. A family can refuse that too (`Config.MissingRecord`): Dispatch's three durables, and a
 daemon's checkpoint with no record. `IsSelectionStateLost` reports the lost-state errors together.
 
 **What this does not stop.** A NATS user that receives every reply on the account (`_INBOX.>`, as

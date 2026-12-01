@@ -5137,8 +5137,8 @@ The auth service grants a Dispatch connection more by the connection's own name
 (`natsgrant.ParseDispatchConnection`), for the fresh consumer names (`ENVOY_CONSUMER_NAMES=fresh`):
 `dispatch-intake/<durable>/<generation>[/<old generation>]` the create, info and acknowledgements
 of `<durable>~<generation>` and the info and delete of `<durable>~<old generation>`, for a durable
-`core.DispatchDurables()` names (the delivery intakes' `delivery-events` and `delivery-jobs` open
-such connections; the Legion state intake's `legion-state-events` opens none);
+`core.DispatchDurables()` names (the delivery intakes' `delivery-events` and `delivery-jobs` and the
+Legion state intake's `legion-state-events` open such connections);
 `dispatch-cleanup/<durable>/<generation>` the info and delete of that one generation; and
 `listener-intake/<machine id>/<generation>[/<old generation>]` and
 `listener-cleanup/<machine id>/<generation>` the same calls on the generations of its own
