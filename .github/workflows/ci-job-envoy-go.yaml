@@ -142,6 +142,7 @@ jobs:
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       # why: .github/ci-notes/ci.md#why-envoy-go-leg-5-installs-quint
+      # prepush: out-of-scope: behavior
       - name: Install pinned Quint for model replay
         if: matrix.leg == 5
         uses: ./.github/actions/install-model-tools
