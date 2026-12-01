@@ -51,9 +51,10 @@ func (p *Pool) TakeMergeReadSlot(ctx context.Context) (*MergeReadSlot, bool, err
 // does nothing, so a backstop defer cannot panic on a connection pgx has already released. A
 // holder whose ctx ended — a cancelled turn, a stopping daemon — closes the slot's connection,
 // which ends its session and the lock with it, as an unlock that could not run would leave the
-// lock held. A connection the server closed while the slot stood means its lock ended before the
-// request did, so Release logs a WARN and closes the connection. Otherwise it unlocks and returns
-// the connection to the pool, and closes it where the unlock fails.
+// lock held. Otherwise it unlocks and returns the connection to the pool. Where the unlock fails
+// — as it does where the server ended the session, which pgx learns only at this statement — it
+// logs a WARN that the lock ended before the request did and another holder may have taken the
+// slot, and closes the connection, which gives the lock back.
 func (s *MergeReadSlot) Release(ctx context.Context) {
 	if s.conn == nil {
 		return
@@ -62,14 +63,9 @@ func (s *MergeReadSlot) Release(ctx context.Context) {
 		s.close(ctx)
 		return
 	}
-	if s.conn.Conn().IsClosed() {
-		slog.Warn("store: the merge read's slot's lock ended before its request did, so another holder may have taken the slot while the request still stood, and its connection is closed")
-		s.close(ctx)
-		return
-	}
 	var unlocked bool
 	if err := s.conn.QueryRow(ctx, fmt.Sprintf(mergeReadLock, "pg_advisory_unlock")).Scan(&unlocked); err != nil || !unlocked {
-		slog.Warn("store: the merge read's slot did not unlock, so its connection is closed, which gives the lock back",
+		slog.Warn("store: the merge read's slot did not unlock, so its connection is closed, which gives the lock back; where the session had ended, the lock ended before the request did and another holder may have taken the slot",
 			"unlocked", unlocked, "error", err)
 		s.close(ctx)
 		return

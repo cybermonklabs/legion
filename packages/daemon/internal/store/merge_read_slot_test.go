@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -17,7 +18,7 @@ import (
 // The merge read's slot is one for the whole database. Two readers, each a store of its own on one
 // database as two projects' daemons are, never hold it at once: a reader that finds it held is
 // answered false at once, and while each sends its requests only under the slot, at most one
-// request to the far side stands. A holder whose context is cancelled while its request stands
+// request to the far side stands. A holder whose context is cancelled while it holds the slot
 // gives the slot back as its connection closes, and another reader takes it only then.
 func TestAMergeReadHasOneDatabaseWideSlot(t *testing.T) {
 	t.Parallel()
@@ -120,14 +121,15 @@ func takeWhenFree(t *testing.T, ctx context.Context, reader *Pool) (*MergeReadSl
 	t.Helper()
 	var slot *MergeReadSlot
 	var err error
-	if testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll, func() bool {
+	bound := testwait.Bounded(t, 10*time.Second, time.Second)
+	if testwait.Holds(bound, testwait.Poll, func() bool {
 		var ok bool
 		slot, ok, err = reader.TakeMergeReadSlot(ctx)
 		return err != nil || ok
 	}) {
 		return slot, err
 	}
-	return nil, errors.New("the slot stayed held for ten seconds")
+	return nil, fmt.Errorf("the slot stayed held for %s", bound)
 }
 
 // TestMergeReadSlotMarksItsCallerAndReturnsItsConnection holds that the slot counts as a
