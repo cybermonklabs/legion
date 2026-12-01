@@ -358,6 +358,12 @@ func TestTheLivePathStoresEveryReviewShapeAsTheRulingSays(t *testing.T) {
 			if reading != "" && !refusedReadsOtherwise[index] {
 				fail("shape %d, which main refuses: the live repair of %q is %s, which reads back otherwise %s, and the shape is none of the 51", index, shape.Markdown, inlineSummaries(live), reading)
 			}
+			// 2732, the 51st, is bounded more narrowly (the architect's ruling of 2026-12-01,
+			// dispatch://INFRA-4848/comment/426ca89f-4776-407b-8bfb-b1ab4f8f4560): its paste may read
+			// back otherwise in its links alone, never in its text or marks.
+			if index == 2732 && reading != "" && reading != "in links alone" {
+				fail("shape 2732, which main refuses: the live repair of %q is %s, which reads back otherwise %s, where the ruling allows links alone", shape.Markdown, inlineSummaries(live), reading)
+			}
 		} else {
 			uploaded, _, tier, err := parseWritten(shape.Markdown, nil)
 			if err != nil {
