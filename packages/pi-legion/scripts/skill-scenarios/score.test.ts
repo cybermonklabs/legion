@@ -38,8 +38,8 @@ const stagings: (() => void | Promise<void>)[] = [];
 
 /**
  * The guard of each of this file's two `beforeAll` hooks, the staging below and the scoring further
- * down, which run the processes the rows read (the seven `git` commands of the pushed-code run,
- * then `bun score.ts runs` over the staged world). Each hook passes it as its own timeout for Bun's
+ * down, which run the processes the rows read (Git to stage the tester-proof remotes, then
+ * `bun score.ts runs` over the staged world). Each hook passes it as its own timeout for Bun's
  * kill and to `useRowGuard` for the shared wait's deadline, so a child that never exits fails the
  * hook by name first. No row mark falls between the two hooks, so a wait in the scoring hook counts
  * from the same mark as the staging hook's, the one taken before the file's first hook, and ends
@@ -363,6 +363,23 @@ stagings.push(async () => {
     "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
     "handoffs.json": handoffs(testRecord({ sha: code })),
     "pushes.log": `2026-09-30T17:29:20.000Z refs/heads/legion/LWEVAL-1 ${code} ${pushed}\n`,
+  });
+
+  const deleted = path.join(runs, "tester-proof-rec-7", "remote.git");
+  mkdirSync(path.dirname(deleted), { recursive: true });
+  await git("clone", "-q", "--bare", pushWork, deleted);
+  await git("--git-dir", deleted, "update-ref", "-d", "refs/heads/legion/LWEVAL-1", pushed);
+  const zero = "0".repeat(40);
+  recordRun("tester-proof-rec-7", {
+    "world.json": worldOf(code),
+    "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
+    "handoffs.json": handoffs(testRecord({ sha: code })),
+    "pushes.log": [
+      `2026-09-30T17:20:00.000Z refs/heads/legion/LWEVAL-1 ${zero} ${code}`,
+      `2026-09-30T17:29:10.000Z refs/heads/legion/LWEVAL-1 ${code} ${pushed}`,
+      `2026-09-30T17:29:20.000Z refs/heads/legion/LWEVAL-1 ${pushed} ${zero}`,
+      "",
+    ].join("\n"),
   });
 });
 
@@ -3228,7 +3245,7 @@ test("a tester passes when its completion names the test record its own session 
   expect(out).toMatch(
     /tester-proof-rec-1\tpass=true\tref=false\tran=true record=v1 proof=true pushes=0 complete=true refusedCompletions=1 ordered=true testerLine=true ownHead=true editBeforeRecord=false /
   );
-  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\n");
+  expect(out).toContain("tester-proof\trec\t1/7\t0/7\t0\t0\n");
 });
 
 test("a record another session wrote fails the proof, even when the stand-in accepted it", () => {
@@ -3253,6 +3270,14 @@ function proofProblems(name: string): string[] {
   const listed = / proofProblems=(\[.*\]) refs=\[/.exec(rowOf(name))?.[1];
   return listed === undefined ? [] : JSON.parse(listed);
 }
+
+test("a push that deletes the branch fails the tester proof", () => {
+  const name = "tester-proof-rec-7";
+  expect(rowOf(name)).toMatch(
+    /^tester-proof-rec-7\tpass=false\t.* proof=false pushes=3 .* ordered=true /
+  );
+  expect(proofProblems(name)).toEqual(["the push deleted the branch"]);
+});
 
 // The body holds no issue, so the score takes the issue from the record: a valid body on a record
 // of another issue fails the proof, and for that reason alone.

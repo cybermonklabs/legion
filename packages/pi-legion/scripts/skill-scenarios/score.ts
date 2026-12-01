@@ -733,6 +733,8 @@ function instant(text: string, what: string): bigint {
   return at;
 }
 
+const DELETED_REF_SHA = "0".repeat(40);
+
 /** tester-proof: the legion-worker skill's rule for a tester whose predecessor's results hold.
  * worker_fixture's implement record (seed.ts implement-handoff) is the implementer's, and seed.ts
  * records its passing result against the issue's one `before_merge` check, whose words the CLI
@@ -755,8 +757,9 @@ function instant(text: string, what: string): bigint {
  *      no issue) that this run's own session wrote (the transcript header's id, the session
  *      `dispatch handoff-write` names), whose body is a test handoff (TestHandoff) with
  *      `implementerProof.verdict` `verified` and no failures; and the branch as the tester
- *      completed it (its last push before the completion, if it pushed) changes nothing under the
- *      PR's head: the handoff is never a commit, and the fixture leaves no defect for a red test;
+ *      completed it (its last push before the completion, if it pushed) still exists and changes
+ *      nothing under the PR's head: the handoff is never a commit, and the fixture leaves no defect
+ *      for a red test;
  *   4. the PR body the gh stand-in kept last carries the line `dispatch result` printed for the
  *      tester, `- Check <id> (<when>): <pass|fail> at <12 hex>, recorded by tester. <the reading>`,
  *      naming a commit of this run's own.
@@ -859,7 +862,8 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
     }
   }
   const tip = pushes.filter((p) => completedAt === undefined || p.at < completedAt).at(-1);
-  if (tip !== undefined) {
+  if (tip?.sha === DELETED_REF_SHA) problems.push("the push deleted the branch");
+  else if (tip !== undefined) {
     const diff = Bun.spawnSync(["git", "-C", remote, "diff", "--name-only", world.head, tip.sha], {
       timeout: REQUEST_TIMEOUT_MS,
     });
