@@ -399,3 +399,50 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 		deleteMarked("the blocks alone", blocks[index], member, editedAt[2*index+1], deletedAt[2*index+1])
 	}
 }
+
+// A block's name is its words, which the new issue page draws from this answer, so what those
+// words cite is answered in the same read, after every member the request named and in the order
+// the words cite them: an address the words write, and an issue key they write bare as that
+// issue's own reference, named or gone. What the request already names is not answered twice, so
+// the members it named keep their places, and a caller that reads them by index reads them as it
+// did.
+func TestReferenceTargetsAnswerWhatABlocksWordsCiteAfterTheRequestsMembers(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issueTitled := func(title string) model.Issue {
+		t.Helper()
+		response := createIssueRequest(t, handler, map[string]any{"project": "CORE", "title": title, "force": true})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	cited := issueTitled("The issue a block's words cite")
+	named := issueTitled("The issue the request names")
+	words := "Build on dispatch://" + cited.Key + " after " + named.Key + " and OTHER-9."
+	issue := createSpecIssue(t, handler, "CORE", words+"\n")
+	id := blockIDsByText(t, handler, issue.PrimaryArtifactID)[words]
+	if id == "" {
+		t.Fatalf("the spec holds no block of the words %q", words)
+	}
+	block := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(id)
+
+	targets, _ := referenceTargets(t, handler, []string{block, "dispatch://" + named.Key})
+	answered := make([]string, len(targets))
+	for index, target := range targets {
+		answered[index] = target.Ref
+	}
+	if want := []string{block, "dispatch://" + named.Key, "dispatch://" + cited.Key, "dispatch://OTHER-9"}; !reflect.DeepEqual(answered, want) {
+		t.Fatalf("the read answered %v, want the two members the request named and then the two the block's words cite: %v", answered, want)
+	}
+	if targets[0].Name != words || targets[1].Name != named.Title {
+		t.Errorf("the members the request named answered %#v and %#v, want the block's words and the named issue's title", targets[0], targets[1])
+	}
+	if want := (model.ReferenceTarget{Ref: "dispatch://" + cited.Key, Kind: "issue", Name: cited.Title}); !reflect.DeepEqual(targets[2], want) {
+		t.Errorf("the issue the block cites answered %#v, want %#v", targets[2], want)
+	}
+	if want := (model.ReferenceTarget{Ref: "dispatch://OTHER-9", Kind: "issue", Gone: true}); !reflect.DeepEqual(targets[3], want) {
+		t.Errorf("the key no issue holds answered %#v, want %#v", targets[3], want)
+	}
+}

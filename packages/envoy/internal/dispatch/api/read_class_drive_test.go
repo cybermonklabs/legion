@@ -84,6 +84,14 @@ const searchTook = "how long the search ran, which each read times on its own cl
 // post the seed corrected once.
 const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
 
+// landingResultsStore is why the issue a landing carries can differ between a read-only caller
+// and its writer: the writer's results part stores the pull request head GitHub names for a
+// result's commit, with the attribution event that comes with it, as GET
+// /api/v1/issues/{key}/results stores it (the landing's WriteNote), on its own connection beside
+// the database parts, so the issue those parts read may hold that write, where the read-only
+// caller's part stores nothing.
+const landingResultsStore = "the writer's results part stores the pull request head GitHub names and its attribution event beside the issue's read, which the read-only caller's stores nothing of"
+
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
 // not write and answers a read-only token as it answers that token's writer.
@@ -138,9 +146,21 @@ var readRowDrives = map[string]rowDrive{
 		holds:   holdsReadAndNotApprove,
 	}},
 	// The issue page's landing: its issue part reads the issue as GET /api/v1/issues/{key} does,
-	// and its threads part is GET /api/v1/me/replies's answer, as_of and all.
+	// its threads part is GET /api/v1/me/replies's answer, as_of and all, and its results part is
+	// GET /api/v1/issues/{key}/results's, with the moments that row's read learns from GitHub.
 	"GET /api/v1/landing": {target: "/api/v1/landing?page=issue&key=$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`),
-		volatile: []volatileMember{{"page.issue.threads.as_of", readTime}}},
+		volatile: []volatileMember{
+			{"page.issue.threads.as_of", readTime},
+			{"page.issue.results.checks.*.compared_with.*.learned_at.at", "the moment the results part learned a pull request's head from GitHub, its own clock: the read-only read stores nothing and keeps nothing after its request, so its writer's read asks GitHub again"},
+			{"page.issue.results.checks.*.results.*.commit_stands.basis.learned_at.at", "the same moment, on the basis each result stands at"},
+			{"page.issue.results.checks.*.pass_stands.subjects.*.basis.learned_at.at", "the same moment, on the basis each subject's pass stands at"},
+			{"page.issue.issue.last_seq", landingResultsStore},
+			{"page.issue.issue.updated_at", landingResultsStore},
+			{"page.issue.issue.pull_request", landingResultsStore},
+			{"shell.pinned_issues.*.last_seq", landingResultsStore},
+			{"shell.pinned_issues.*.updated_at", landingResultsStore},
+			{"shell.pinned_issues.*.pull_request", landingResultsStore},
+		}},
 	"GET /api/v1/dashboard/builds":        {target: "/api/v1/dashboard/builds", statement: statementOf(`\bfrom\s+dashboard_builds\b`)},
 	"GET /api/v1/priorities":              {target: "/api/v1/priorities", statement: statementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+state\b`)},
 	"GET /api/v1/priorities/{id}/history": {target: "/api/v1/priorities/$priority/history", statement: statementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+id\b`)},

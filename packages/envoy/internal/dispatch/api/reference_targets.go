@@ -93,12 +93,96 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees.resolve()
+	// After the trees: what they registered is a pointer into each member the request named,
+	// which a slice that grows past them would leave behind.
+	cited, err := s.citedTargets(r.Context(), who, r.URL.Query()["ref"], targets)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	targets = append(targets, cited...)
 	etag := referenceTargetsETag(targets)
 	if answerNotModified(w, r, etag) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, model.ReferenceTargets{Targets: targets})
 }
+
+// citedTargets is the members GET /api/v1/reference-targets adds after the ones its request named:
+// one for each address that the words of a block it answered cite and that the request names
+// nowhere, each read as the request's own members are (referenceTargets), with no tree. A plan
+// task's and a callout's words are the name this read answers for the block itself, so a page
+// that draws them from its answer could otherwise ask for the names of what they cite only in a
+// read after it, as the new issue page's outline would in its one more names read
+// (`useIssueTree.ts`), a third wave of its cold page. Read in the same answer, they cost no read
+// of their own.
+//
+// A cited address is written as the page asks for it (`citedReferences` in
+// web/src/features/issue-page/row-references.ts): a reference as its words write it
+// (text.ReferenceAt), and an issue key written bare as that issue's own reference,
+// `dispatch://<KEY>`, whether or not an issue holds the key, as the page asks for every bare key.
+// An address that names a party, that the request already names, or that this read refuses to
+// name is left out, and at most referenceTargetsMax are added. The members the request named keep
+// their places and their order, so a caller that reads the answer by index, or one built before
+// these members, reads them as it did; it is GET /api/v1's alone, and GET /api/v2's answer holds
+// one member per ?ref= as it did.
+func (s *server) citedTargets(ctx context.Context, who model.Actor, raw []string, answered []model.ReferenceTarget) ([]model.ReferenceTarget, error) {
+	asked := map[string]struct{}{}
+	for _, value := range raw {
+		asked[strings.TrimSpace(value)] = struct{}{}
+	}
+	var cited []string
+	for _, answer := range answered {
+		if answer.Kind != "block" || answer.Gone || answer.Name == "" {
+			continue
+		}
+		mentions, err := text.Mentions(answer.Name, s.deps.Origins, everyIssueKey{})
+		if err != nil {
+			return nil, err
+		}
+		for _, mention := range mentions {
+			if mention.IsParty() {
+				continue
+			}
+			reference := text.ReferenceAt(answer.Name, mention.Offset)
+			if reference == "" {
+				if mention.Kind != "issue" || mention.IssueKey == "" {
+					continue
+				}
+				reference = "dispatch://" + mention.IssueKey
+			}
+			if _, held := asked[reference]; held {
+				continue
+			}
+			asked[reference] = struct{}{}
+			if _, err := parseRequestRef(reference, s.deps.Origins); err != nil {
+				continue
+			}
+			cited = append(cited, reference)
+		}
+	}
+	if len(cited) == 0 {
+		return nil, nil
+	}
+	return s.referenceTargets(ctx, who, cited[:min(len(cited), referenceTargetsMax)], nil)
+}
+
+// everyIssueKey is the text.Resolver citedTargets reads a block's words with: every issue key
+// the words write bare is a reference, as the page reads one, and the read answers whether an
+// issue holds it; no `#id` and no short id is read, since the page asks for those as written.
+type everyIssueKey struct{}
+
+func (everyIssueKey) Issues(keys []string) (map[string]bool, error) {
+	all := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		all[key] = true
+	}
+	return all, nil
+}
+
+func (everyIssueKey) Questions() (map[string]text.Ref, error) { return nil, nil }
+
+func (everyIssueKey) Items([]text.Prefix) (map[int]string, error) { return nil, nil }
 
 // referenceTargets reads every reference raw holds - the ?ref= values of the request, in its
 // order - writes each id that a reference writes short as its whole id in one batch

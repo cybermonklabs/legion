@@ -2,7 +2,11 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -17,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -41,11 +46,15 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		map[string][]string{"ses-1": {"notifications.dispatch.>"}},
 		[]map[string]any{{"session_id": "ses-1", "title": "planner", "machine_id": "box-1", "last_seen": 100}})
 	served, former := []string{"https://b.dispatch.example"}, []string{"https://old.dispatch.example"}
-	handler, database, _ := newTestServer(t, testServerOptions{
-		settle: time.Hour, envoyURL: listenerURL, servedOrigins: served, formerOrigins: former,
-		// The list the router builds of the three (routes: hostOrigins.origins), canonical first.
-		whoamiOrigins: slices.Concat([]string{testServerURL}, served, former),
-	})
+	// The GitHub stand-in the results tests read (resultsGitHubOptions): the project's repository
+	// holds the commit a result is recorded at, so the results part carries a check with a
+	// result, compared with what GitHub answers, on both sides.
+	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, map[string]bool{headCommit: true}, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+	options.settle, options.envoyURL, options.servedOrigins, options.formerOrigins = time.Hour, listenerURL, served, former
+	// The list the router builds of the three (routes: hostOrigins.origins), canonical first.
+	options.whoamiOrigins = slices.Concat([]string{testServerURL}, served, former)
+	handler, database, _ := newTestServer(t, options)
 	createTestProject(t, handler, "LAND")
 	// A second project with a source of its own: the issue page's sources are the sources of the
 	// issue's own project, so a landing that read any other project's would answer this row here
@@ -68,6 +77,20 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		map[string]any{"question": "Does the landing carry this ask?"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create ask: status=%d body=%s", response.Code, response.Body.String())
 	}
+	// The plan, Verification and decisions documents, each a part of its own blocks, with a result
+	// recorded against the Verification document's check and a Change asked of the decisions
+	// document's one decision, so the results part and the decision changes part each carry a row.
+	owner := "/api/v1/issues/" + issue.Key
+	plan := uploadDocument(t, handler, owner, "plan.md", ":::plan_task{#t1}\nThe landing reads the plan.\n:::\n")
+	verification := uploadDocument(t, handler, owner, "verification.md", twoChecks)
+	if recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)); recorded.Code != http.StatusCreated {
+		t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
+	}
+	decisions := uploadDocument(t, handler, owner, "decisions.md", "## Read every document\n\nThe landing reads every document's blocks.\n")
+	createThreadComment(t, handler, issue.Key, map[string]any{
+		"body":   "Change this decision.",
+		"anchor": map[string]any{"artifact": decisions.Artifact.Slug, "quote": "The landing reads every document's blocks."},
+	}, "alice")
 	// A message on the issue, so the messages part carries a thread rather than the empty list.
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
 		map[string]any{"body": "a message the landing carries"}, "alice"); response.Code != http.StatusCreated {
@@ -143,6 +166,8 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		{"page.issue.messages", page["messages"], "/api/v1/issues/" + issue.Key + "/messages"},
 		// With no thread: the reader the dashboard seeds this part for asks for none.
 		{"page.issue.asks", page["asks"], "/api/v1/issues/" + issue.Key + "/asks?state=all"},
+		{"page.issue.open_asks", page["open_asks"], "/api/v1/issues/" + issue.Key + "/asks?state=open"},
+		{"page.issue.results", page["results"], "/api/v1/issues/" + issue.Key + "/results"},
 		{"page.issue.subscribers", page["subscribers"], "/api/v1/issues/" + issue.Key + "/subscribers"},
 		{"page.issue.decisions", page["decisions"], "/api/v1/issues/" + issue.Key + "/decisions"},
 		{"page.issue.coverage", page["coverage"], "/api/v1/issues/" + issue.Key + "/coverage"},
@@ -154,6 +179,53 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	} {
 		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
 	}
+
+	// The results carry the check and its result, or the row above compares nothing.
+	var results issueResults
+	if err := json.Unmarshal(page["results"], &results); err != nil {
+		t.Fatalf("decode the landing's page.issue.results %s: %v", page["results"], err)
+	}
+	if len(results.Checks) == 0 || len(results.Checks[0].Results) != 1 {
+		t.Fatalf("the landing's page.issue.results = %s, want the check k1 and its one result", page["results"])
+	}
+
+	// The role documents' blocks: plan, Verification and decisions, in that order, each what
+	// its own blocks route answers.
+	var roleBlocks []struct {
+		ArtifactID string          `json:"artifact_id"`
+		Blocks     json.RawMessage `json:"blocks"`
+	}
+	if err := json.Unmarshal(page["document_blocks"], &roleBlocks); err != nil {
+		t.Fatalf("decode the landing's page.issue.document_blocks %s: %v", page["document_blocks"], err)
+	}
+	wantRoles := []string{plan.Artifact.ID, verification.Artifact.ID, decisions.Artifact.ID}
+	if len(roleBlocks) != len(wantRoles) {
+		t.Fatalf("the landing's page.issue.document_blocks = %s, want the plan's, the Verification document's and the decisions document's", page["document_blocks"])
+	}
+	for index, id := range wantRoles {
+		if roleBlocks[index].ArtifactID != id {
+			t.Errorf("page.issue.document_blocks[%d] is %s, want %s", index, roleBlocks[index].ArtifactID, id)
+		}
+		assertSameJSON(t, fmt.Sprintf("page.issue.document_blocks[%d].blocks", index), roleBlocks[index].Blocks,
+			getBody(t, handler, "/api/v1/artifacts/"+id+"/blocks"))
+	}
+
+	// The decisions document's comments, under the document the decisions part names.
+	var changes struct {
+		ArtifactID string          `json:"artifact_id"`
+		Comments   json.RawMessage `json:"comments"`
+	}
+	if err := json.Unmarshal(page["decision_changes"], &changes); err != nil {
+		t.Fatalf("decode the landing's page.issue.decision_changes %s: %v", page["decision_changes"], err)
+	}
+	if changes.ArtifactID != decisions.Artifact.ID {
+		t.Errorf("page.issue.decision_changes names %q, want the decisions document %s", changes.ArtifactID, decisions.Artifact.ID)
+	}
+	if string(changes.Comments) == "[]" || string(changes.Comments) == "null" {
+		t.Errorf("page.issue.decision_changes.comments = %s, want the Change asked of the decision", changes.Comments)
+	}
+	assertSameJSON(t, "page.issue.decision_changes.comments", changes.Comments,
+		getBody(t, handler, "/api/v1/issues/"+issue.Key+"/comments?artifact="+decisions.Artifact.ID))
 
 	// The caller's unread threads of the issue: every field but as_of, the database time of the
 	// snapshot each read took, which is a different moment on the two reads by design
@@ -468,7 +540,8 @@ func TestLandingDoesNotWaitOnASilentListenerForARoutedIssue(t *testing.T) {
 	// could miss that bound.
 	listenerURL, _ := silentService(t)
 	brokerURL, _ := silentService(t)
-	handler := newLandingServicesHandler(t, listenerURL, brokerURL)
+	githubURL, _ := silentService(t)
+	handler := newLandingServicesHandler(t, listenerURL, brokerURL, githubURL)
 	createTestProject(t, handler, "LAND")
 	issueTitled := func(title string) model.Issue {
 		t.Helper()
@@ -540,16 +613,19 @@ const (
 // A cold page draws nothing but its skeleton until the landing answers, so a service outside the
 // database that accepts the connection and never answers must cost the landing no more than
 // landingServiceBound. The part that service answers is left null, which the page reads from its
-// own route once it has drawn, and every database part is answered beside it. Both stand-ins here
-// hold every request for as long as the test runs, so a landing that waited on the listener or the
-// broker for the client's own window would answer far past the bound; the request itself ends at
-// landingServiceTestLimit, so such a landing fails here on its time rather than hanging.
+// own route once it has drawn, and every database part is answered beside it. The stand-ins here -
+// the listener, the broker and GitHub - hold every request for as long as the test runs, so a
+// landing that waited on any of them for the client's own window would answer far past the
+// bound; the request itself ends at landingServiceTestLimit, so such a landing fails here on its
+// time rather than hanging. GitHub is reached by the issue page's check results: the issue holds a
+// Verification document and its project a default repository, so the results read asks GitHub
+// for that repository's default branch, which an issue with neither never asks.
 //
 // Each part left null is named in the log exactly once, so an operator sees which service is slow,
-// and the broker's part and the subscribers are named as late. The agents part is held only to
-// being named once: the roster's shared fetch stores the listener's silence once its own bound
-// (routeRosterTimeout) passes, and a landing that starts after that reads the stored silence as
-// the failure it is rather than waiting out landingServiceBound.
+// and the broker's part, the subscribers and the check results are named as late. The agents part
+// is held only to being named once: the roster's shared fetch stores the listener's silence once
+// its own bound (routeRosterTimeout) passes, and a landing that starts after that reads the stored
+// silence as the failure it is rather than waiting out landingServiceBound.
 func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault) and holds each landing to a
 	// wall-clock bound, landingServiceSpecBound plus landingServiceTestMargin.
@@ -557,15 +633,18 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 	logtest.SetDefault(t, records)
 	listenerURL, _ := silentService(t)
 	brokerURL, _ := silentService(t)
-	handler := newLandingServicesHandler(t, listenerURL, brokerURL)
+	githubURL, github := silentService(t)
+	handler := newLandingServicesHandler(t, listenerURL, brokerURL, githubURL)
 	createTestProject(t, handler, "LAND")
+	setDefaultRepository(t, handler, "LAND", "acme/widgets")
 	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nThe landing reads this document.\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	document := createProjectDocument(t, handler, "LAND", "rollout.md", "# Rollout\n\nThe document page reads this.\n")
 
 	// readSilently reads one landing and holds it to the bound, to the shell's two silent parts,
-	// to one warning for each silent part (subscribers names the page's own, empty for a page
-	// with none), and to the shell's database parts.
-	readSilently := func(t *testing.T, target, subscribers string) landingBody {
+	// to one warning for each silent part (silent names the page's own, none for a page with
+	// none), and to the shell's database parts.
+	readSilently := func(t *testing.T, target string, silent ...string) landingBody {
 		t.Helper()
 		mark := len(records.Records())
 		ctx, cancel := context.WithTimeout(t.Context(), landingServiceTestLimit)
@@ -593,8 +672,8 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 		}
 		named, late := landingWarnings(records.Records()[mark:])
 		want := map[string]int{"shell.agents": 1, "shell.credential_requests": 1}
-		if subscribers != "" {
-			want[subscribers] = 1
+		for _, part := range silent {
+			want[part] = 1
 		}
 		if !maps.Equal(named, want) {
 			t.Errorf("GET %s: the warnings name %v, want each silent part once and no database part: %v", target, named, want)
@@ -619,10 +698,23 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 	}
 
 	t.Run("the issue page", func(t *testing.T) {
-		page := readSilently(t, "/api/v1/landing?page=issue&key="+issue.Key, "issue.subscribers").
+		// Whatever reached GitHub before this landing - the seed's own writes - is no read of it.
+		for len(github) > 0 {
+			<-github
+		}
+		page := readSilently(t, "/api/v1/landing?page=issue&key="+issue.Key, "issue.subscribers", "issue.results").
 			partOf(t, "issue")
 		if string(page["subscribers"]) != "null" {
 			t.Errorf("page.issue.subscribers = %s, want null from a listener that never answered", page["subscribers"])
+		}
+		if string(page["results"]) != "null" {
+			t.Errorf("page.results = %s, want null from a GitHub that never answered", page["results"])
+		}
+		select {
+		case path := <-github:
+			t.Logf("the issue landing's results read asked GitHub for %s, which never answered", path)
+		default:
+			t.Errorf("the issue landing asked GitHub nothing, so its results part was held to no silent service")
 		}
 		spec := documentOf(t, page)
 		for _, part := range []struct {
@@ -661,7 +753,7 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 	})
 
 	t.Run("the shell alone", func(t *testing.T) {
-		inbox := readSilently(t, "/api/v1/landing?page=inbox", "").partOf(t, "inbox")
+		inbox := readSilently(t, "/api/v1/landing?page=inbox").partOf(t, "inbox")
 		assertSameJSONExcept(t, "page.inbox.threads", inbox["threads"],
 			getBody(t, handler, "/api/v1/me/replies?kind=reply,agent&state=inbox"), "as_of")
 	})
@@ -819,14 +911,21 @@ func silentService(t *testing.T) (string, <-chan string) {
 	return server.URL, reached
 }
 
-// newLandingServicesHandler mounts the real routes with the listener client pointed at listenerURL
-// and the secrets broker's at brokerURL, each at the client's own five-second window: a test
-// server with the relay beside the listener (testServerOptions.agentSecretsURL). The documents
-// never settle during the test, so every version it reads is one its own requests wrote.
-func newLandingServicesHandler(t *testing.T, listenerURL, brokerURL string) http.Handler {
+// newLandingServicesHandler mounts the real routes with the listener client pointed at listenerURL,
+// the secrets broker's at brokerURL and the GitHub App's at githubURL, each at the client's own
+// window: a test server with the relay beside the listener (testServerOptions.agentSecretsURL) and
+// an App key of its own, as the results tests hold one (resultsGitHubOptions). The documents never
+// settle during the test, so every version it reads is one its own requests wrote.
+func newLandingServicesHandler(t *testing.T, listenerURL, brokerURL, githubURL string) http.Handler {
 	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate fixture key: %v", err)
+	}
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	handler, _, _ := newTestServer(t, testServerOptions{
 		settle: time.Hour, envoyURL: listenerURL, agentSecretsURL: brokerURL,
+		app: &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}, githubAPIBase: githubURL,
 	})
 	return handler
 }

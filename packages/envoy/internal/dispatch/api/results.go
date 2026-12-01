@@ -727,22 +727,34 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 			"at must be a commit of 40 lowercase hex characters")
 		return
 	}
-	issueKey := r.PathValue("key")
-	if err := s.requireIssueExists(r.Context(), issueKey); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, trees)
+	body, err := s.readIssueResults(r.Context(), r.PathValue("key"), at, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if _, atCut := asof.CutFrom(r.Context()); !atCut {
+	WriteJSON(w, http.StatusOK, body)
+}
+
+// readIssueResults is the read behind GET /api/v1/issues/{key}/results once its query is read:
+// the route's 404 for a key that is no issue, then the checks with their results
+// (readIssueChecks), each check's compatibility currency answered at the present, and each tree
+// the caller asked for (trees, wantsDisplayTrees). listCheckResults answers it, and GET
+// /api/v1/landing carries it on its issue page, with no commit named, under the bound of a
+// service part, since it reads GitHub (landingIssueResults).
+func (s *server) readIssueResults(ctx context.Context, issueKey, at string, trees bool) (issueCheckResults, error) {
+	if err := s.requireIssueExists(ctx, issueKey); err != nil {
+		return issueCheckResults{}, err
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	body, _, err := s.readIssueChecks(ctx, issueKey, at, reader)
+	if err != nil {
+		return issueCheckResults{}, err
+	}
+	if _, atCut := asof.CutFrom(ctx); !atCut {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
-	trees.resolve()
-	WriteJSON(w, http.StatusOK, body)
+	reader.resolve()
+	return body, nil
 }
 
 // readIssueChecks is the checks of the issue key's Verification document with their results,

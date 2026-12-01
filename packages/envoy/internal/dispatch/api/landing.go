@@ -18,12 +18,13 @@
 // the cost that was paid in network round trips, not in query time.
 //
 // The parts a service outside the database answers are the exception: the agents and the
-// subscribers, which the Envoy listener answers, and the credential requests, which the secrets
-// broker answers. Each starts before the first database part, runs beside them on a goroutine
-// and a connection mark of its own, and is left null when its service has not answered within
-// landingServiceBound (landingServicePart). Read in line with the rest, a listener or a broker
-// that accepted the connection and never answered held the whole landing for each client's own
-// window in turn, and with it the first paint of every cold page.
+// subscribers, which the Envoy listener answers, the credential requests, which the secrets
+// broker answers, and the issue's check results, whose read reads GitHub. Each starts before the
+// first database part, runs beside them on a goroutine and a connection mark of its own, and is
+// left null when its service has not answered within landingServiceBound (landingServicePart).
+// Read in line with the rest, a listener, a broker or GitHub that accepted the connection and
+// never answered held the whole landing for each client's own window in turn, and with it the
+// first paint of every cold page.
 //
 // The listener answers the route roster too, which the agents and every database part that shows
 // a route read: the landing reads it once, under the same bound, for all of them
@@ -66,8 +67,8 @@ var landingPageList = strings.Join([]string{landingPageIssue, landingPageBoard, 
 
 // landingServiceBound is how long the landing waits on a service outside the database - the Envoy
 // listener behind the agents, the subscribers and the route roster, the secrets broker behind the
-// credential requests - before it leaves that service's part null, or, for the roster, reads
-// every route the landing shows as unknown.
+// credential requests, GitHub behind the issue's check results - before it leaves that service's
+// part null, or, for the roster, reads every route the landing shows as unknown.
 //
 // The dashboard draws nothing but its skeleton until the landing answers, so the bound is what one
 // silent service costs every cold page, and the roster's bound is paid once however many parts
@@ -179,6 +180,12 @@ type landingIssuePage struct {
 	// reader asks for no thread: the list is unpaged, so only a reader that draws the threads asks
 	// for them (listIssueAskThreads), and it reads them from the route.
 	Asks []issueAskRow `json:"asks"`
+	// OpenAsks is GET /api/v1/issues/{key}/asks?state=open, with no thread: the open asks the new
+	// issue page's Dashboard, its header's count and its Details read under a key of their own
+	// (openAsksQuery in web/src/api/queries.ts). Dashboard holds its one batched read of the names
+	// its items cite until this list has answered, so with it in the landing that read waits on no
+	// other answer.
+	OpenAsks []issueAskRow `json:"open_asks"`
 	// Threads is GET /api/v1/me/replies?issue={key}&state=unread: every thread of the issue
 	// somebody else has written in since the caller read it. The new issue page's Dashboard reads
 	// each of them by its thread's own route as it mounts, so with these rows in the landing those
@@ -189,6 +196,20 @@ type landingIssuePage struct {
 	Subscribers []subscriber `json:"subscribers"`
 	// Decisions is GET /api/v1/issues/{key}/decisions.
 	Decisions *issueDecisions `json:"decisions"`
+	// DecisionChanges is GET /api/v1/issues/{key}/comments?artifact=<id> for the issue's decisions
+	// document: the comments anchored in it, which hold the Changes a person asked of its
+	// decisions. The new issue page draws no decision of that document as waiting until this list
+	// has answered, so with it in the landing Dashboard's names read waits on no other answer. It
+	// is null where the issue holds no decisions document, which reads no such list.
+	DecisionChanges *landingDecisionChanges `json:"decision_changes"`
+	// Results is GET /api/v1/issues/{key}/results with no commit named: the checks of the issue's
+	// Verification document with their results. The new issue page's outline names every address
+	// its nodes cite in one batched read, and a check's words and a result's cite addresses no
+	// other read of the page holds, so read from the route this answer would ask that read again
+	// once it lands. Its read reads GitHub, so it is a service part (landingIssueResults), null
+	// when GitHub did not answer within landingServiceBound, and for a key that is no issue, the
+	// 404 that route answers for one.
+	Results *issueCheckResults `json:"results"`
 	// Coverage is GET /api/v1/issues/{key}/coverage: what each requirement of the issue's spec
 	// lacks, which the Spec tab draws beside the requirement. It is null for a key that is no
 	// issue, which is the 404 that route answers for one.
@@ -203,6 +224,33 @@ type landingIssuePage struct {
 	// - with the three reads the Spec tab makes of it. It is null for an issue that has no
 	// primary document, which is no failure: the page simply draws no spec.
 	Document *landingIssueDocument `json:"document"`
+	// DocumentBlocks is GET /api/v1/artifacts/{id}/blocks of each of the issue's plan,
+	// Verification and decisions documents (plan_artifact_id, verification_artifact_id and
+	// decisions_artifact_id), once each and in that order, leaving out the primary document,
+	// whose blocks Document carries. The new issue page's outline holds its one batched read of
+	// the names its nodes cite until these blocks have answered (treeDocumentIds in
+	// web/src/features/issue-page/useIssueTree.ts), so with them in the landing that read waits
+	// on no other answer. It is null for an issue that could not be read.
+	DocumentBlocks []landingDocumentBlocks `json:"document_blocks"`
+}
+
+// landingDecisionChanges is the comments of the issue's decisions document, as the decisions
+// document's Changes are read.
+type landingDecisionChanges struct {
+	// ArtifactID is the decisions document: the artifact of the issue's own `artifacts` that the
+	// decisions part's `document` names, which is how the dashboard finds it
+	// (web/src/features/decision-card/change-anchor.ts, decisionsDocumentId).
+	ArtifactID string `json:"artifact_id"`
+	// Comments is GET /api/v1/issues/{key}/comments?artifact=<artifact_id>.
+	Comments []shapedComment `json:"comments"`
+}
+
+// landingDocumentBlocks is one document's blocks.
+type landingDocumentBlocks struct {
+	ArtifactID string `json:"artifact_id"`
+	// Blocks is GET /api/v1/artifacts/{artifact_id}/blocks; null where that read failed, or for
+	// an artifact that is a file, which that route refuses NOT_DOCUMENT.
+	Blocks []model.ArtifactBlock `json:"blocks"`
 }
 
 // landingIssueDocument is the issue's primary document as the Spec tab reads it.
@@ -352,11 +400,11 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	trees := wantsDisplayTrees(r)
 	// The landing's roster read and the parts a service answers are on their way before the first
 	// database part is read. The service parts are taken after the last database part, so a slow
-	// listener or broker costs them landingServiceBound beside the database reads; the roster's
-	// bound is paid once, by the first part that shows a route, however many do
+	// listener, broker or GitHub costs them landingServiceBound beside the database reads; the
+	// roster's bound is paid once, by the first part that shows a route, however many do
 	// (startLandingRoster).
 	ctx := s.startLandingRoster(r.Context())
-	services := s.startLandingServices(ctx, caller, read)
+	services := s.startLandingServices(ctx, caller, read, trees)
 	answer := landingResponse{
 		Viewer: landingViewer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: caller.ID, Origins: s.deps.WhoamiOrigins},
 		Shell:  s.landingShell(ctx, caller, trees),
@@ -365,6 +413,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	case landingPageIssue:
 		answer.Page.Issue = s.landingIssuePage(ctx, caller, read.key, trees)
 		answer.Page.Issue.Subscribers = services.issueSubscribers.wait()
+		answer.Page.Issue.Results = services.issueResults.wait()
 	case landingPageBoard:
 		answer.Page.Board = s.landingBoardPage(ctx, caller, read.project, trees)
 	case landingPageInbox:
@@ -611,13 +660,15 @@ type landingServices struct {
 	agents             *landingServicePart[[]agentResponse]
 	credentialRequests *landingServicePart[*wire.PendingResponse]
 	issueSubscribers   *landingServicePart[[]subscriber]
+	issueResults       *landingServicePart[*issueCheckResults]
 }
 
 // startLandingServices starts the shell's agents and credential requests, and the issue page's
-// subscribers, which need only the key the request names. The document page's subscribers need
-// the document the page reads first, so landingDocumentPage starts them itself. ctx carries the
-// landing's roster read, which the agents part takes (startLandingRoster).
-func (s *server) startLandingServices(ctx context.Context, caller model.Actor, read landingRequest) landingServices {
+// subscribers and check results, which need only the key the request names. The document page's
+// subscribers need the document the page reads first, so landingDocumentPage starts them itself.
+// ctx carries the landing's roster read, which the agents part takes (startLandingRoster). trees
+// is what the request asked for (wantsDisplayTrees), which the results part is read with.
+func (s *server) startLandingServices(ctx context.Context, caller model.Actor, read landingRequest, trees bool) landingServices {
 	var started landingServices
 	// The agents and the subscribers are the listener's to answer, and loadSubscribers refuses
 	// with ENVOY_UNAVAILABLE where there is no listener configured. On such a deployment that
@@ -636,6 +687,13 @@ func (s *server) startLandingServices(ctx context.Context, caller model.Actor, r
 			})
 		}
 	}
+	// The results read needs no guard: a deployment with no GitHub App answers it from the
+	// database alone, as the route does there.
+	if read.page == landingPageIssue {
+		started.issueResults = startLandingServicePart(ctx, s, "issue.results", func(ctx context.Context) (*issueCheckResults, error) {
+			return s.landingIssueResults(ctx, read.key, trees)
+		})
+	}
 	// A deployment with no broker answers null, which is GET /api/v1/credential-requests' own
 	// answer there.
 	if s.deps.AgentSecrets != nil {
@@ -645,6 +703,25 @@ func (s *server) startLandingServices(ctx context.Context, caller model.Actor, r
 			})
 	}
 	return started
+}
+
+// landingIssueResults is the issue page's results part: GET /api/v1/issues/{key}/results with
+// no commit named, read through that route's own loader (readIssueResults). That read asks GitHub
+// where a check's results are compared with a pull request's head or derived from a CI run, and
+// for a caller that may write it stores what GitHub answered, as the route does; so it runs under
+// the bound of a service part (startLandingServices), and ctx is the part's own, which that bound
+// ends. A read the bound ended is no answer even where it returned one: what GitHub left
+// unanswered within the bound is what the route's own read would have waited for, so the body is
+// not that route's, and the part is left null for the page to read from the route.
+func (s *server) landingIssueResults(ctx context.Context, key string, trees bool) (*issueCheckResults, error) {
+	results, err := s.readIssueResults(ctx, key, noCommitNamed, trees)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &results, nil
 }
 
 // landingShell reads what every page draws from the database. The agents and the credential
@@ -703,11 +780,12 @@ func (s *server) landingCredentialRequests(ctx context.Context, caller model.Act
 
 // landingIssuePage reads what the issue page draws, each part through landingPart of its own,
 // so a read that failed leaves that part null and no other. A key that is no issue leaves the
-// issue null and with it the parts read through it - its document, its coverage and its
-// project's architecture sources; every other part is read by the key alone and is answered as
-// its own route answers that key (landing_test.go,
-// TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell). Its subscribers, which the listener
-// answers, are read beside it (startLandingServices) and set into it by getLanding.
+// issue null and with it the parts read through it - its document, its coverage, its project's
+// architecture sources, its decisions document's comments and its role documents' blocks; every
+// other part is read by the key alone and is answered as its own route answers that key
+// (landing_test.go, TestLandingLeavesAnUnknownIssueNullAndAnswersTheShell). Its subscribers,
+// which the listener answers, and its check results, which read GitHub, are read beside it
+// (startLandingServices) and set into it by getLanding.
 func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key string, trees bool) *landingIssuePage {
 	page := &landingIssuePage{}
 
@@ -728,6 +806,10 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 	// unpaged, so a thread read here is read for every ask of the issue and drawn by no one.
 	asks, err := s.loadIssueAskRows(ctx, caller, issueOwner(key), "all", false, trees)
 	page.Asks = landingPart(ctx, "issue.asks", asks, err)
+
+	// As GET /api/v1/issues/{key}/asks?state=open reads them, with no thread, for the caller.
+	open, err := s.loadIssueAskRows(ctx, caller, issueOwner(key), "open", false, trees)
+	page.OpenAsks = landingPart(ctx, "issue.open_asks", open, err)
 
 	// As GET /api/v1/issues/{key}/messages reads it with no page, for the caller.
 	messages, err := s.loadIssueMessages(ctx, caller, key, trees)
@@ -759,6 +841,10 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 		page.ArchitectureSources = landingPart(ctx, "issue.architecture_sources", sources, err)
 
 		page.Document = s.landingIssueDocument(ctx, caller, page.Issue, trees)
+		page.DocumentBlocks = s.landingIssueDocumentBlocks(ctx, page.Issue)
+		if page.Decisions != nil {
+			page.DecisionChanges = s.landingDecisionChanges(ctx, key, page.Issue, page.Decisions, reader)
+		}
 	}
 	reader.resolve()
 	return page
@@ -807,6 +893,66 @@ func (s *server) landingIssueDocument(ctx context.Context, caller model.Actor, i
 	mark, err := s.loadDocumentRead(ctx, caller.ID, artifact.ID)
 	document.Read = landingPart(ctx, "issue.document.read", &mark, err)
 	return document
+}
+
+// landingIssueDocumentBlocks reads the blocks of the issue's plan, Verification and decisions
+// documents - the artifacts of its own `artifacts` whose ids it names in plan_artifact_id,
+// verification_artifact_id and decisions_artifact_id, which is how the dashboard picks them
+// (roleDocument in web/src/api/issue-cache.ts) - each once and in that order, leaving out the
+// primary document, whose blocks landingIssueDocument reads. Each is read as GET
+// /api/v1/artifacts/{id}/blocks reads it (loadArtifactBlocks), and one whose read fails carries
+// null blocks and leaves the others as they are; an artifact that is a file is that route's
+// NOT_DOCUMENT, the caller's own miss, which writes no warning.
+func (s *server) landingIssueDocumentBlocks(ctx context.Context, issue *issueDetail) []landingDocumentBlocks {
+	documents := []landingDocumentBlocks{}
+	read := []string{issue.PrimaryArtifactID}
+	for _, role := range []struct{ name, id string }{
+		{"plan", issue.PlanArtifactID},
+		{"verification", issue.VerificationArtifactID},
+		{"decisions", issue.DecisionsArtifactID},
+	} {
+		if role.id == "" || slices.Contains(read, role.id) {
+			continue
+		}
+		index := slices.IndexFunc(issue.Artifacts, func(artifact artifactRead) bool {
+			return artifact.ID == role.id
+		})
+		if index < 0 {
+			continue
+		}
+		read = append(read, role.id)
+		blocks, err := s.loadArtifactBlocks(ctx, issue.Artifacts[index].Artifact)
+		documents = append(documents, landingDocumentBlocks{
+			ArtifactID: role.id,
+			Blocks:     landingPart(ctx, "issue.document_blocks."+role.name, blocks, err),
+		})
+	}
+	return documents
+}
+
+// landingDecisionChanges reads the comments of the issue's decisions document as GET
+// /api/v1/issues/{key}/comments?artifact=<id> reads them: every comment of the issue anchored in
+// that document, oldest first, read as everyReader (getLanding says why) and shaped over the
+// page's reader. The document is the artifact of the issue's own `artifacts` whose address is the
+// one decisions names, which is the artifact the dashboard finds by that address's slug
+// (decisionsDocumentId in web/src/features/decision-card/change-anchor.ts); an issue whose
+// decisions name none, or name one the issue does not hold, reads no such list and answers nil.
+func (s *server) landingDecisionChanges(ctx context.Context, key string, issue *issueDetail, decisions *issueDecisions, reader *displayTreeReader) *landingDecisionChanges {
+	if decisions.Document == nil {
+		return nil
+	}
+	index := slices.IndexFunc(issue.Artifacts, func(artifact artifactRead) bool {
+		return artifactReference(artifact.Artifact) == *decisions.Document
+	})
+	if index < 0 {
+		return nil
+	}
+	id := issue.Artifacts[index].ID
+	comments, err := s.loadOwnerComments(ctx, s.deps.Store.Pool, everyReader, issueOwner(key), id)
+	if landingPart(ctx, "issue.decision_changes", comments, err) == nil {
+		return nil
+	}
+	return &landingDecisionChanges{ArtifactID: id, Comments: shapedComments(comments, reader)}
 }
 
 // landingBoardPage reads what a project's board draws.
