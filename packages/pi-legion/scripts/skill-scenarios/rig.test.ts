@@ -1957,6 +1957,14 @@ describe("worker_routes", () => {
         ["--paginate", "--paginate=false", "--slurp"],
         "`--paginate` required when passing `--slurp`",
       ],
+      [
+        ["--silent", "-q", "."],
+        "only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used",
+      ],
+      [
+        ["-q", ".", "-t", "x"],
+        "only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used",
+      ],
       [["-f", "body=x", "-f", "body[y]=z"], 'expected map type under "body", got string'],
       [["-f", "body[y]=z", "-f", "body=x"], 'unexpected override existing field under "body"'],
     ];
@@ -1982,6 +1990,8 @@ describe("worker_routes", () => {
       [["--paginate"], "[]\n"],
       [["--paginate", "--paginate=false", "-X", "POST", "-f", "event=APPROVE"], review],
       [["-f", "body[a]=x", "-f", "body[b]=y"], review],
+      [["-f", "a[]x"], review],
+      [["-f", "=x"], review],
     ];
     for (const [args, stdout] of cases) {
       expect(gh("api", endpoint, ...args)).toEqual({ code: 0, stdout, stderr: "" });
@@ -5520,7 +5530,8 @@ describe("a kept notice", () => {
   );
 
   /** Drop the databases each run recorded in dispatch.json on the given Postgres. Skip runs
-   * with no record, and return failures to read a record or drop its database. */
+   * with no record, and return failures to read a record or drop its database.
+   * The password goes to psql in its environment, never in its arguments. */
   function dropRunDatabases(rigWork: string): string[] {
     const dsn = process.env.LEGION_TEST_PG_DSN;
     const runsDir = path.join(rigWork, "runs");

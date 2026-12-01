@@ -15,6 +15,8 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
   let slurp = false;
   let jq = "";
   let template = "";
+  let silent = false;
+  let verbose = false;
   let flags = true;
   const fields: Field[] = [];
   const rawFields: Field[] = [];
@@ -33,6 +35,8 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
     if (switchFlag.test(arg)) {
       if (arg.startsWith("--paginate")) paginate = !arg.endsWith("=false");
       if (arg.startsWith("--slurp")) slurp = !arg.endsWith("=false");
+      if (arg.startsWith("--silent")) silent = !arg.endsWith("=false");
+      if (arg.startsWith("--verbose")) verbose = !arg.endsWith("=false");
       continue;
     }
     const flag = valueFlag.exec(arg)?.[0];
@@ -64,6 +68,8 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
   if (slurp && (jq !== "" || template !== ""))
     return { error: "the `--slurp` option is not supported with `--jq` or `--template`" };
   if (slurp && !paginate) return { error: "`--paginate` required when passing `--slurp`" };
+  if (Number(template !== "") + Number(jq !== "") + Number(silent) + Number(verbose) > 1)
+    return { error: "only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used" };
 
   // gh builds one tree from raw fields first, regardless of their position in argv.
   const params: ParamMap = new Map();
@@ -118,10 +124,6 @@ function addField(
   { key, value: text }: Field,
   magic: boolean
 ): string | undefined {
-  if (!key) return `invalid key: ${JSON.stringify(text === undefined ? "" : `=${text}`)}`;
-  if (text === undefined && !key.endsWith("[]"))
-    return `field ${JSON.stringify(key)} requires a value separated by an '=' sign`;
-
   const parts: string[] = [];
   let start = 0;
   for (let i = 0; i < key.length; i += 1) {
@@ -133,6 +135,12 @@ function addField(
     }
   }
   if (start === 0 && text !== undefined) parts.push(key);
+  if (parts.length === 0) {
+    const field = text === undefined ? key : `${key}=${text}`;
+    return `invalid key: ${JSON.stringify(field)}`;
+  }
+  if (text === undefined && parts.at(-1) !== "")
+    return `field ${JSON.stringify(key)} requires a value separated by an '=' sign`;
 
   let dest = params;
   let array = false;
