@@ -25,9 +25,9 @@ type OwedRequest struct {
 
 // OwedResponse is the body POST /legion/v1/claims/owed answers: whether the claim owes work now,
 // and what that work is called, as a person reads it in a reminder — "the testing phase of
-// LEGION-208", "the production check of LEGION-208", "the retro after the close of LEGION-208".
-// Work is empty exactly when Owes is false, so a reminder renders the phrase it is given and never
-// one of its own.
+// LEGION-208", "the production check of LEGION-208", "the retro after the close of LEGION-208",
+// "fix 1 of task a of LEGION-208". Work is empty exactly when Owes is false, so a reminder renders
+// the phrase it is given and never one of its own.
 //
 // Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
 // architect while its claim holds its role, else the nearest one above it whose claim does, else
@@ -177,17 +177,17 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // The claim decides one thing first: whether its turn is on a look of a production check. A claim
 // serving a look the record holds open — the check open, its look open, the look the claim serves
 // being the check's current one of this check instance, and the check the claim's role's — owes
-// that look. Every other claim owes the retro after the close, its phase or nothing, by the rules
-// below, and that includes a claim whose served look the check has left: a phase task leaves the
-// served look in place (supervise's ServingCheck), so a tester that once served a look and holds
-// testing work again, a root reopened in its linger, owes its testing phase, and the completion
-// route takes that phase's completion from it, since only a report that names its check
-// (checkOpenedAt) is taken on the check route. A look the record holds open for the claim's role
-// while the claim serves none — its task not yet taken, or a testing turn still running behind a
-// merged close — is not owed yet: the look's task comes as the next prompt. This reading is the
-// owed route's alone. The check route reads no turn: it records a report that gives the current
-// look's id, which only that look's task gives, whatever the claim serves (the completion route's
-// checkReport).
+// that look. Every other claim owes the retro after the close, the fix that runs beside the
+// issue's step, its phase or nothing, by the rules below, and that includes a claim whose served
+// look the check has left: a phase task leaves the served look in place (supervise's
+// ServingCheck), so a tester that once served a look and holds testing work again, a root reopened
+// in its linger, owes its testing phase, and the completion route takes that phase's completion
+// from it, since only a report that names its check (checkOpenedAt) is taken on the check route. A
+// look the record holds open for the claim's role while the claim serves none — its task not yet
+// taken, or a testing turn still running behind a merged close — is not owed yet: the look's task
+// comes as the next prompt. This reading is the owed route's alone. The check route reads no
+// turn: it records a report that gives the current look's id, which only that look's task gives,
+// whatever the claim serves (the completion route's checkReport).
 //
 // The retro Legion runs after the issue's close is read the same way, after the look: a claim
 // serving that retro (servedRetroRun, the rule the completion route takes the retro's report on:
@@ -197,8 +197,16 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // can owe there, beside a look; a retro the record has ended, by its report, its bound or a todo,
 // is owed by nobody, whatever the claim still serves.
 //
-// A claim that owes neither a look nor that retro owes its phase while the five terms of R1 all
-// hold, and nothing otherwise. The second term is this function's own but for its last clause;
+// A running fix comes next, and only for the implementer: a fix runs the task's first
+// implementation step again beside the step the issue stands at (RunningFixOf, which
+// handoffPosition reads for the implementer alone), so while one runs the implementer owes it,
+// whatever phase the issue stands in and whatever its phases row records, and the answer names
+// the fix. The idle release's reminder hold and the idle backstop read the same (workflow's
+// FixWorkOf). The fix ends by its own completion or its own move back, and RunningFixOf then
+// reads none, so the implementer owes its phase or nothing again by the rule below.
+//
+// A claim that owes none of a look, that retro and a fix owes its phase while the five terms of R1
+// all hold, and nothing otherwise. The second term is this function's own but for its last clause;
 // that clause and the other four are record.PhaseOwed, the one rule the idle release's reminder
 // hold and the idle backstop read too (workflow's IdleRelease, internal/daemon's getsBackstop), so
 // a pod is held for a reminder only of a claim this route tells it owes its phase:
@@ -267,10 +275,13 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, r
 			return OwedResponse{Owes: true, Work: "the retro after the close of " + issue.Key, Architect: owner}
 		}
 	}
+	if fix := position.fix; fix != nil && c.Role == claim.RoleImplementer {
+		return OwedResponse{Owes: true, Work: fmt.Sprintf("fix %d of task %s of %s", fix.Fix, fix.Task, issue.Key), Architect: owner}
+	}
 	if position.lingers || roleFor(issue.Phase) != c.Role {
 		return nothing
 	}
-	serving, entry, _ := claimServes(c, *issue)
+	serving, entry, _ := claimServes(c, *issue, position.fix)
 	if !record.PhaseOwed(serving, issue.Generation, entry, position.entry, position.completed,
 		record.MergeForwardHolds(position.pullRequest, issue.Phase, c.Role),
 		record.MergedInMerging(position.pullRequest, issue.Phase)) {
