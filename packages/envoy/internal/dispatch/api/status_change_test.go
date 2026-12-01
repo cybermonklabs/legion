@@ -2041,13 +2041,15 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 
 // repeatRig is a status change rig, the rule on, whose keyed calls a test stops as a process that
 // died leaves them: the lease of a stopped holder is never renewed, and the test lapses it itself
-// (lapse). The lease and its renewal are pastTheRun (requestKeyLease, requestKeyRenewal), so a live
-// holder's lease never lapses within the run, however long a loaded machine takes, and no renewal
-// moves a lease the test lapsed; a drained repeat's body is read for pastTheRun (drainReadLimit),
-// so a body sent late is read and judged rather than cut off (body_drain_test.go's rows hold the
-// drain to production's bound). The server runs on clock, a fake that only the row which moves a
-// run to its bound (keyedHandlerLimit) moves: no other row waits on a timer of the server's clock.
-// sweeps records each ask sweep of a closed issue.
+// (lapse). The lease is the product's (contracts.IdempotencyLease, on the database's clock), and a
+// held run's lease is staged past the run (holdLease, which stopAfterStep calls), so a live
+// holder's lease never lapses within the run, however long a loaded machine takes. The renewal is
+// pastTheRun (requestKeyRenewal), so no renewal moves a lease the test staged or lapsed; a drained
+// repeat's body is read for pastTheRun (drainReadLimit), so a body sent late is read and judged
+// rather than cut off (body_drain_test.go's rows hold the drain to production's bound). The server
+// runs on clock, a fake that only the row which moves a run to its bound (keyedHandlerLimit)
+// moves: no other row waits on a timer of the server's clock. sweeps records each ask sweep of a
+// closed issue.
 type repeatRig struct {
 	statusChangeRig
 	sweeps *sweptAsks
@@ -2059,7 +2061,6 @@ func newRepeatRig(t *testing.T) repeatRig {
 	t.Helper()
 	fake := clocktest.New(time.Now())
 	rig := newStatusChangeRigWith(t, testServerOptions{parentStatusRule: true, clock: fake})
-	rig.served.requestKeyLease = pastTheRun
 	rig.served.requestKeyRenewal = pastTheRun
 	rig.served.drainReadLimit = pastTheRun
 	sweeps := &sweptAsks{API: rig.served.deps.Docs, swept: map[string][][]string{}}
@@ -2122,8 +2123,8 @@ func (rig repeatRig) seqs(t *testing.T, keys ...string) map[string]int {
 
 // stopAfterStep sends write under key in the background and stops its run once the step at index
 // step of its plan has committed, as a process that died there leaves its key: no answer, and a
-// lease nobody renews, which lapse ages. Only the first run to reach that step stops. resume lets
-// the stopped run go on and answers what it answered.
+// lease nobody renews, staged past the run (holdLease) until lapse ages it. Only the first run to
+// reach that step stops. resume lets the stopped run go on and answers what it answered.
 func (rig repeatRig) stopAfterStep(t *testing.T, write ruleWrite, key string, step int) (resume func() *httptest.ResponseRecorder) {
 	t.Helper()
 	stopped := make(chan struct{})
@@ -2149,6 +2150,7 @@ func (rig repeatRig) stopAfterStep(t *testing.T, write ruleWrite, key string, st
 	case <-testwait.Context(t).Done():
 		t.Fatalf("%s had not reached its step %d by the test's deadline", write, step)
 	}
+	rig.holdLease(t, key)
 	return func() *httptest.ResponseRecorder {
 		t.Helper()
 		releaseOnce()
@@ -2156,20 +2158,32 @@ func (rig repeatRig) stopAfterStep(t *testing.T, write ruleWrite, key string, st
 	}
 }
 
-// lapse ages the lease of key, which no answer holds, past the lease the rig sets (pastTheRun), as
-// a holder whose process died leaves it.
+// holdLease stages the lease of key, which a held run holds and no answer has settled, past the
+// run (runLeft), so a repeat finds it in flight however late in the run it comes.
+func (rig repeatRig) holdLease(t *testing.T, key string) {
+	t.Helper()
+	tag, err := rig.database.Pool.Exec(context.Background(), `
+		update request_keys set leased_at = now() + make_interval(secs => $2) where idempotency_key = $1 and status is null
+	`, key, runLeft(t).Seconds())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hold the lease of %s: %v (%d rows)", key, err, tag.RowsAffected())
+	}
+}
+
+// lapse ages the lease of key, which no answer holds, past the product's lease
+// (contracts.IdempotencyLease), as a holder whose process died leaves it.
 func (rig repeatRig) lapse(t *testing.T, key string) {
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(context.Background(), `
 		update request_keys set leased_at = now() - make_interval(secs => $2) where idempotency_key = $1 and status is null
-	`, key, (pastTheRun + 2*time.Minute).Seconds())
+	`, key, (contracts.IdempotencyLease + time.Minute).Seconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("lapse the lease of %s: %v (%d rows)", key, err, tag.RowsAffected())
 	}
 }
 
 // loseAnswer is loseAnswer under the rig's lease: key's row is left in flight as a process that
-// died after its request committed leaves it, its lease lapsed past the pastTheRun the rig sets.
+// died after its request committed leaves it, its lease lapsed past the product's.
 func (rig repeatRig) loseAnswer(t *testing.T, key string) {
 	t.Helper()
 	loseAnswer(t, rig.database, key)
@@ -2811,10 +2825,10 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		pattern := "/api/v1/issues/{key}/status-change"
 		holdSettled := func(t *testing.T, write ruleWrite, key, named string) {
 			t.Helper()
-			// The holder's lease was taken pastTheRun and two minutes ago: long lapsed under the lease
-			// the rig sets.
+			// The holder's lease was taken a minute past the product's lease ago
+			// (contracts.IdempotencyLease): long lapsed.
 			holdRequestKey(t, rig.database, heldKey{
-				login: "alice", key: key, pattern: pattern, leasedAgo: pastTheRun + 2*time.Minute,
+				login: "alice", key: key, pattern: pattern, leasedAgo: contracts.IdempotencyLease + time.Minute,
 				request: jsonRequest(t, write.method, write.path, write.body, map[string]string{"key": named}),
 			})
 			if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -2924,6 +2938,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				firstAnswer <- keyedAnswered{status: status, body: body, err: err}
 			}()
 			testwait.Receive(t, "the first run to reach its first step", reached)
+			rig.holdLease(t, key)
 			repeat, body := sendRepeat(t, write, key)
 			awaitFound(t)
 			releaseOnce()
