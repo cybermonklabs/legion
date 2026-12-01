@@ -44,15 +44,15 @@ func value(key string, v any) kept { return kept{Key: key, Value: v} }
 
 func group(key string, members ...kept) kept { return kept{Key: key, Group: members} }
 
-// requireRecords fails t unless records are, in order, records with the messages and attributes
-// want names.
+// requireRecords fails t unless records are, in order, records with the messages, levels and
+// attributes want names.
 func requireRecords(t *testing.T, records []slog.Record, want ...wantRecord) {
 	t.Helper()
 	if len(records) != len(want) {
 		t.Fatalf("the recorder kept %d records, %v; want %d, %v", len(records), messages(records), len(want), want)
 	}
 	for i, record := range records {
-		if got := (wantRecord{record.Message, keptAttrs(record)}); !reflect.DeepEqual(got, want[i]) {
+		if got := (wantRecord{record.Message, record.Level, keptAttrs(record)}); !reflect.DeepEqual(got, want[i]) {
 			t.Errorf("record %d is %v; want %v", i, got, want[i])
 		}
 	}
@@ -60,6 +60,7 @@ func requireRecords(t *testing.T, records []slog.Record, want ...wantRecord) {
 
 type wantRecord struct {
 	Message string
+	Level   slog.Level
 	Attrs   []kept
 }
 
@@ -75,14 +76,21 @@ func TestARecordLoggedThroughWithKeepsWithsAttributesBeforeItsOwn(t *testing.T) 
 	t.Parallel()
 	var rec logtest.Recorder
 	slog.New(&rec).With("a", 1).Info("m", "b", 2)
-	requireRecords(t, rec.Records(), wantRecord{"m", []kept{value("a", int64(1)), value("b", int64(2))}})
+	requireRecords(t, rec.Records(), wantRecord{"m", slog.LevelInfo, []kept{value("a", int64(1)), value("b", int64(2))}})
+}
+
+func TestARecordLoggedThroughWithKeepsItsLevel(t *testing.T) {
+	t.Parallel()
+	var rec logtest.Recorder
+	slog.New(&rec).With("a", 1).Warn("w")
+	requireRecords(t, rec.Records(), wantRecord{"w", slog.LevelWarn, []kept{value("a", int64(1))}})
 }
 
 func TestAGroupHoldsTheAttributesOfLaterWithCallsAndTheRecordsOwn(t *testing.T) {
 	t.Parallel()
 	var rec logtest.Recorder
 	slog.New(&rec).With("a", 1).WithGroup("g").With("c", 3).Info("n", "d", 4)
-	requireRecords(t, rec.Records(), wantRecord{"n", []kept{
+	requireRecords(t, rec.Records(), wantRecord{"n", slog.LevelInfo, []kept{
 		value("a", int64(1)),
 		group("g", value("c", int64(3)), value("d", int64(4))),
 	}})
@@ -97,9 +105,9 @@ func TestAGroupThatHoldsNoAttributeIsLeftOut(t *testing.T) {
 	slog.New(&rec).With("a", 1).WithGroup("g").WithGroup("h").Info("nested")
 	slog.New(&rec).WithGroup("g").With("c", 3).Info("held by a With")
 	requireRecords(t, rec.Records(),
-		wantRecord{"bare", nil},
-		wantRecord{"nested", []kept{value("a", int64(1))}},
-		wantRecord{"held by a With", []kept{group("g", value("c", int64(3)))}},
+		wantRecord{"bare", slog.LevelInfo, nil},
+		wantRecord{"nested", slog.LevelInfo, []kept{value("a", int64(1))}},
+		wantRecord{"held by a With", slog.LevelInfo, []kept{group("g", value("c", int64(3)))}},
 	)
 	if got := rec.WithGroup(""); got != &rec {
 		t.Errorf("WithGroup(\"\") is %#v; want the recorder itself", got)
@@ -125,13 +133,13 @@ func TestTheRecorderKeepsEveryDerivedLoggersRecordsInWriteOrder(t *testing.T) {
 	grouped.With("e", 5).Info("sixth")
 	with.Info("seventh")
 	requireRecords(t, rec.Records(),
-		wantRecord{"first", nil},
-		wantRecord{"second", []kept{value("a", int64(1))}},
-		wantRecord{"third", []kept{value("a", int64(1)), group("g", value("d", int64(4)))}},
-		wantRecord{"fourth", []kept{value("b", int64(2))}},
-		wantRecord{"fifth", []kept{value("a", int64(1)), group("g", value("c", int64(3)))}},
-		wantRecord{"sixth", []kept{value("a", int64(1)), group("g", value("e", int64(5)))}},
-		wantRecord{"seventh", []kept{value("a", int64(1))}},
+		wantRecord{"first", slog.LevelInfo, nil},
+		wantRecord{"second", slog.LevelInfo, []kept{value("a", int64(1))}},
+		wantRecord{"third", slog.LevelInfo, []kept{value("a", int64(1)), group("g", value("d", int64(4)))}},
+		wantRecord{"fourth", slog.LevelInfo, []kept{value("b", int64(2))}},
+		wantRecord{"fifth", slog.LevelInfo, []kept{value("a", int64(1)), group("g", value("c", int64(3)))}},
+		wantRecord{"sixth", slog.LevelInfo, []kept{value("a", int64(1)), group("g", value("e", int64(5)))}},
+		wantRecord{"seventh", slog.LevelInfo, []kept{value("a", int64(1))}},
 	)
 }
 
@@ -147,8 +155,26 @@ func TestSiblingLoggersOfOneParentKeepOnlyTheirOwnAttributes(t *testing.T) {
 	x.Info("x")
 	y.Info("y")
 	requireRecords(t, rec.Records(),
-		wantRecord{"x", []kept{value("a", int64(1)), value("b", int64(2)), value("c", int64(3)), value("x", int64(1))}},
-		wantRecord{"y", []kept{value("a", int64(1)), value("b", int64(2)), value("c", int64(3)), value("y", int64(2))}},
+		wantRecord{"x", slog.LevelInfo, []kept{value("a", int64(1)), value("b", int64(2)), value("c", int64(3)), value("x", int64(1))}},
+		wantRecord{"y", slog.LevelInfo, []kept{value("a", int64(1)), value("b", int64(2)), value("c", int64(3)), value("y", int64(2))}},
+	)
+}
+
+// A With of three pairs leaves room in its slice, where a With of one pair leaves none, so a record
+// whose attribute was written into that room would show the next record's attribute in its group.
+func TestEachRecordOfALoggerWithAGroupKeepsItsOwnAttributes(t *testing.T) {
+	t.Parallel()
+	var rec logtest.Recorder
+	logger := slog.New(&rec).WithGroup("g").With("c1", 1, "c2", 2, "c3", 3)
+	logger.Info("one", "d", 1)
+	logger.Info("two", "d", 2)
+	requireRecords(t, rec.Records(),
+		wantRecord{"one", slog.LevelInfo, []kept{
+			group("g", value("c1", int64(1)), value("c2", int64(2)), value("c3", int64(3)), value("d", int64(1))),
+		}},
+		wantRecord{"two", slog.LevelInfo, []kept{
+			group("g", value("c1", int64(1)), value("c2", int64(2)), value("c3", int64(3)), value("d", int64(2))),
+		}},
 	)
 }
 
@@ -167,12 +193,7 @@ func TestGoroutinesLoggingThroughOneDerivedLoggerKeepEveryRecord(t *testing.T) {
 			}
 		})
 	}
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	testwait.Receive(t, "every goroutine's last record", done)
+	testwait.Returns(t, "every goroutine's last record", wg.Wait)
 
 	records := rec.Records()
 	if len(records) != goroutines*each {
