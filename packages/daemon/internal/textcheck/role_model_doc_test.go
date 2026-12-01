@@ -42,7 +42,7 @@ func TestEachGuideThatChangesAModelNamesHowOneRoleGetsItsOwn(t *testing.T) {
 			t.Errorf("%s holds no sentence that changes a model by a line under `modelRoles`: this check found nothing to read there", guide)
 		}
 		for _, place := range places {
-			paragraph := onOneLine(paragraphAround(text, place[0]))
+			paragraph := onOneLine(paragraphAround(text, place[0]), false)
 			for _, want := range []string{"role_config_files", "modelRoles.default"} {
 				if !strings.Contains(paragraph, want) {
 					t.Errorf("%s: the paragraph that changes a model by a line under `modelRoles` does not name %s, "+
