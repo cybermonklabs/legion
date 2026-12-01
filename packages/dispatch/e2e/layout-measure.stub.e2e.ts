@@ -21,6 +21,7 @@ import {
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
+import { compareIssueBoxes, measureIssueGeometry } from "./layout-issue-measure";
 import {
   type LayoutBreach,
   type LayoutReading,
@@ -700,9 +701,17 @@ test("the width rule compares each open overlay and the sign-in card to its own 
   );
 });
 
-test("Details must open beside the column from 762 px but the phone sheet may cover it @pr", async ({
-  page,
-}) => {
+// Keep the Details cases in one pull-request row. Each step sets its own fixture.
+test("the issue layout readings find Details overlap and moved boxes @pr", async ({ page }) => {
+  await test.step("Details clears the column from 762 px but can cover the phone page", () =>
+    checkDetailsColumnFixture(page));
+  await test.step("header and view controls clear one another and the Details box", () =>
+    checkDetailsControlsFixture(page));
+  await test.step("whole-page movement is allowed but a 2 px change inside it fails", () =>
+    checkIssueBoxFixture(page));
+});
+
+async function checkDetailsColumnFixture(page: Page): Promise<void> {
   await page.setViewportSize({ height: 900, width: 762 });
   await page.setContent(`
     <style>
@@ -721,7 +730,98 @@ test("Details must open beside the column from 762 px but the phone sheet may co
   await page.setViewportSize({ height: 900, width: 762 });
   await page.addStyleTag({ content: "main { margin-right: 384px; }" });
   expect((await page.evaluate(measureWidths, options)).detailsOverlap).toBeUndefined();
-});
+}
+
+async function checkDetailsControlsFixture(page: Page): Promise<void> {
+  await page.setViewportSize({ height: 900, width: 900 });
+  await page.setContent(`
+    <style>
+      body { margin: 0; }
+      button, [role="button"] { box-sizing: border-box; width: 100px; height: 28px; }
+      [data-issue-header], [data-filter-row] { position: relative; height: 32px; }
+      [data-testid="header"] { position: absolute; top: 0; left: 0; }
+      [data-testid="view"] { position: absolute; top: -32px; left: 100px; }
+      aside { position: fixed; top: 0; bottom: 0; left: 200px; width: 384px; }
+    </style>
+    <main data-issue-page>
+      <div data-issue-header>
+        <button data-testid="header"><span role="button">Nested</span></button>
+      </div>
+      <div data-filter-row><button data-testid="view">View</button></div>
+    </main>
+    <aside data-testid="desktop-margin-shell" data-details>Details</aside>
+  `);
+  const options = { controls: true };
+  expect(await page.evaluate(measureIssueGeometry, options)).toMatchObject({
+    missing: [],
+    overlaps: [],
+  });
+  await page.addStyleTag({
+    content: '[data-testid="view"] { left: 98px; top: -6px; } aside { left: 197px; }',
+  });
+  const reading = await page.evaluate(measureIssueGeometry, options);
+  expect(reading.overlaps).toEqual([
+    {
+      first: {
+        box: { height: 28, width: 100, x: 0, y: 0 },
+        selector: expect.stringContaining('button[data-testid="header"]'),
+      },
+      height: 2,
+      kind: "controls",
+      second: {
+        box: { height: 28, width: 100, x: 98, y: 26 },
+        selector: expect.stringContaining('button[data-testid="view"]'),
+      },
+      width: 2,
+    },
+    {
+      first: {
+        box: { height: 28, width: 100, x: 98, y: 26 },
+        selector: expect.stringContaining('button[data-testid="view"]'),
+      },
+      height: 28,
+      kind: "details",
+      second: {
+        box: { height: 900, width: 384, x: 197, y: 0 },
+        selector: '[data-testid="desktop-margin-shell"][data-details]',
+      },
+      width: 1,
+    },
+  ]);
+}
+
+async function checkIssueBoxFixture(page: Page): Promise<void> {
+  const tree = `
+    <style>body { margin: 0; } main { width: 300px; } article { height: 40px; }</style>
+    <main data-issue-page>
+      <article><button data-testid="shifted">Go</button></article>
+      <p>Another box</p>
+    </main>
+  `;
+  const options = { snapshot: true };
+  await page.setContent(tree);
+  const original = (await page.evaluate(measureIssueGeometry, options)).snapshot;
+  await page.setContent(tree);
+  await page.addStyleTag({ content: "main { margin: 23px 0 0 56px; }" });
+  const shifted = (await page.evaluate(measureIssueGeometry, options)).snapshot;
+  if (original === undefined || shifted === undefined)
+    throw new Error("issue fixture drew no snapshot");
+  expect(compareIssueBoxes(original, shifted)).toBeUndefined();
+  const move = await page.addStyleTag({ content: "button { position: relative; left: 1px; }" });
+  const onePixel = (await page.evaluate(measureIssueGeometry, options)).snapshot;
+  if (onePixel === undefined) throw new Error("issue fixture drew no snapshot");
+  expect(compareIssueBoxes(original, onePixel)).toBeUndefined();
+  await move.evaluate((style) => {
+    style.textContent = "button { position: relative; left: 2px; }";
+  });
+  const twoPixels = (await page.evaluate(measureIssueGeometry, options)).snapshot;
+  if (twoPixels === undefined) throw new Error("issue fixture drew no snapshot");
+  expect(compareIssueBoxes(original, twoPixels)).toMatchObject({
+    kind: "box",
+    open: { box: { x: 0 }, selector: 'button[data-testid="shifted"]' },
+    reference: { box: { x: 2 }, selector: 'button[data-testid="shifted"]' },
+  });
+}
 
 // The rows require each pinned face to load (`pinFontFaces`, which any row that measures text may
 // call): it passes once the faces load, and again after the next load, and a face the route

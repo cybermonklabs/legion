@@ -9,3 +9,5 @@
 
 `bun run e2e:layout` checks points 2 (cut text), 3 and 4 at 360, 900, 1280, 1440, 1920, 2560 and 3840 px, plus 761, 762, 1024, 1279 and 1664 px on the new issue page.
 It reads the space beside rails and panels, the column's 24 px insets and capped blocks from 1280 px, compares exempt box widths at 1440 and 3840 px, and checks open Details for overlap above 761 px.
+On the new issue page it also checks that header and view controls clear one another and open Details, and compares the page's boxes with a Details-closed page of the same width.
+A reviewer checks the other points.

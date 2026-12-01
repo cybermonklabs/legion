@@ -13,11 +13,13 @@
  *  reads it without a browser or a harness: it imports Playwright, a key builder of the app's
  *  own, and modules of data, locators and the waits built from them, none of which starts a
  *  server or reaches `./psql`. */
-import type { BrowserContext, Locator, Page } from "@playwright/test";
+import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
 
 import type { RecordResponse } from "../web/src/api/types";
+import type { Preset } from "../web/src/features/issue-page/page-words";
 import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { expectTimeout } from "./expect-timeout";
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { hasReadingPane } from "./reading-pane";
@@ -122,17 +124,24 @@ export async function openCappedGroups(
 
 /** What the page draws once the reader has acted on it: a drawer open, rows selected, a group
  *  expanded. `act` runs on the settled page and returns once what it opened is drawn. */
-export interface LayoutState {
+export type LayoutState = {
   /** The state's own name, which a failing reading names it by. */
   readonly name: string;
-  readonly act: (page: Page) => Promise<void>;
   /** Clears a state-specific browser override before the next fresh load. */
   readonly after?: (page: Page) => void;
   /** The `data-layout-group` names the page must mark in this state beyond its route's own: a
    *  state draws on the page its route loads, so a state reading requires the route's groups
    *  (`LayoutRoute.requiredGroups`) and these (`requiredGroupsOf` in `e2e/layout-check.ts`). */
   readonly requiredGroups?: readonly string[];
-}
+} & (
+  | { readonly details?: never; readonly act: (page: Page) => Promise<void> }
+  | {
+      /** Open Details in the main reading, but not in the equal-width reference. The added
+       *  pair states run only at comparison widths. Their action runs on both sides. */
+      readonly details: "open" | "pair" | "pinned-foot-pair";
+      readonly act?: (page: Page) => Promise<void>;
+    }
+);
 
 export interface LayoutRoute {
   /** The route's own name, which a row's title and a failing reading name it by. */
@@ -148,7 +157,9 @@ export interface LayoutRoute {
   readonly setup?: (page: Page) => Promise<void>;
   /** Extra samples for this route, read in order with the common widths. */
   readonly extraWidths?: readonly number[];
-  /** The states read after the plain load, at every width. */
+  /** The preset of this route when it reads the new issue page. */
+  readonly issueView?: Preset;
+  /** The states read after the plain load. Pair-only states run at comparison widths. */
   readonly states?: readonly LayoutState[];
   /** The `data-layout-group` names the page must mark as it loads with the stress layer, so a
    *  growing group nobody marked fails rather than passing unmeasured. */
@@ -157,6 +168,8 @@ export interface LayoutRoute {
    *  where it is fewer than `MIN_ELEMENTS` (`e2e/layout-check.ts`), with why. The route's ready
    *  locators still have to be on the screen first, so a sign-in page or a skeleton still fails. */
   readonly minElements?: { readonly count: number; readonly reason: string };
+  /** Why the page has no shell column to measure. */
+  readonly noColumn?: { readonly reason: string };
 }
 
 /** The Peek drawer, the Inbox over the page it is opened from: the compact header's Peek below
@@ -400,15 +413,73 @@ const dashboardTilesOpen: LayoutState = {
   name: "tiles-open",
 };
 
-// Bound the new actions separately from route settling, leaving time for the fresh load and read.
-const STATE_WAIT = { timeout: 1_500 };
+const STATE_WAIT = { timeout: expectTimeout };
+
+export async function openNewIssueDetails(page: Page): Promise<void> {
+  await page.getByTestId("issue-details-control").click(STATE_WAIT);
+  await page.locator('[data-testid="desktop-margin-shell"][data-details]').waitFor(STATE_WAIT);
+}
 
 const issueDetailsOpenNew: LayoutState = {
-  act: async (page) => {
-    await page.getByTestId("issue-details-control").click(STATE_WAIT);
-    await page.getByTestId("desktop-margin-shell").waitFor(STATE_WAIT);
-  },
+  details: "open",
   name: "details-open-new",
+};
+
+const planChartBesideDetails: LayoutState = {
+  act: async (page) => {
+    // Chart is the default, but the body can show before the tasks reach it.
+    await page.locator('[data-plan-view="chart"][aria-pressed="true"]').waitFor(STATE_WAIT);
+    await page.locator("[data-plan-chart] [data-plan-bar-row]").first().waitFor(STATE_WAIT);
+  },
+  details: "pair",
+  name: "details-open-plan-chart",
+};
+
+const verificationRowsBesideDetails: LayoutState = {
+  act: async (page) => {
+    // The check and result cells draw after the view's reads. CSS chooses the number of columns.
+    await page
+      .locator("[data-verification-table] [data-verification-check]")
+      .first()
+      .waitFor(STATE_WAIT);
+  },
+  details: "pair",
+  name: "details-open-verification-rows",
+};
+
+const conversationFootBesideDetails: LayoutState = {
+  act: async (page) => {
+    const foot = page.locator("[data-testid='issue-column'] > div:has(> [data-foot-box])");
+    await foot.waitFor(STATE_WAIT);
+    // Move through the document rather than focus the composer, which changes its contents.
+    const scroll = 20;
+    await page.evaluate((top) => window.scrollTo({ behavior: "instant", top }), scroll);
+    await expect
+      .poll(
+        () =>
+          foot.evaluate(
+            (el) => ({
+              gap: Math.abs(window.innerHeight - el.getBoundingClientRect().bottom),
+              position: getComputedStyle(el).position,
+              scroll: window.scrollY,
+            }),
+            undefined,
+            STATE_WAIT
+          ),
+        {
+          message: `Conversation's sticky foot must meet the window bottom after scrolling ${scroll} px`,
+        }
+      )
+      .toEqual({ gap: expect.closeTo(0, 0), position: "sticky", scroll });
+  },
+  details: "pinned-foot-pair",
+  name: "details-open-conversation-foot",
+};
+
+const viewStates: Partial<Record<Preset, LayoutState>> = {
+  conversation: conversationFootBesideDetails,
+  plan: planChartBesideDetails,
+  verification: verificationRowsBesideDetails,
 };
 
 const createIssueOpen: LayoutState = {
@@ -631,15 +702,17 @@ const outlineViews = [
   { name: "issue-plan-new", view: "plan", drawn: "[data-plan-body]" },
   { name: "issue-decisions-new", view: "decisions", drawn: "[data-decisions-body]" },
   { name: "issue-threads-new", view: "threads", drawn: "[data-thread-record]" },
-];
+] satisfies readonly { name: string; view: Preset; drawn: string }[];
 
 export const layoutRoutes: readonly LayoutRoute[] = [
   ...reviewed,
-  ...outlineViews.map(
-    ({ name, view, drawn }): LayoutRoute => ({
+  ...outlineViews.map(({ name, view, drawn }): LayoutRoute => {
+    const extraState = viewStates[view];
+    return {
       name,
       // The new issue page: today's page unless the reader chose it, in this browser.
       extraWidths: ISSUE_PAGE_WIDTHS,
+      issueView: view,
       path: (seed) =>
         `/issues/${seed.issue}/${view}${view === "threads" ? `/${seed.issueThread}` : ""}`,
       pattern: "/issues/:key/*",
@@ -666,9 +739,9 @@ export const layoutRoutes: readonly LayoutRoute[] = [
           )
           .first(),
       ],
-      states: [issueDetailsOpenNew],
-    })
-  ),
+      states: extraState === undefined ? [issueDetailsOpenNew] : [issueDetailsOpenNew, extraState],
+    };
+  }),
   {
     minElements: {
       count: 20,
@@ -689,6 +762,7 @@ export const layoutRoutes: readonly LayoutRoute[] = [
       reason: "The signed-out card has no shell main-content or page column.",
     },
     name: "sign-in",
+    noColumn: { reason: "The signed-out card is rendered outside the shell's page column." },
     path: () => "/",
     pattern: "/",
     ready: (page) => [page.getByRole("link", { exact: true, name: "Sign in with Google" })],

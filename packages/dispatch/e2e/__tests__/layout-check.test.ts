@@ -1,12 +1,16 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  issueReferenceOf,
+  judgeIssueGeometry,
+  judgeIssuePair,
   judgeWidths,
   layoutRowTimeoutMs,
   layoutWidthsOf,
   loadRetryingNetworkChange,
   requiredGroupsOf,
 } from "../layout-check";
+import type { IssueBoxEntry } from "../layout-issue-measure";
 import type { WidthReading } from "../layout-measure";
 import { layoutRoutes } from "../layout-routes";
 
@@ -94,12 +98,39 @@ describe("the layout rows' budget and required groups", () => {
   test("reads the sorted union of common and route widths and budgets every extra reading", () => {
     const route = {
       extraWidths: [1664, 761, 1440, 762, 1279, 1024],
-      states: [{ act: async () => undefined, name: "details-open-new" }],
+      states: [{ details: "open" as const, name: "details-open-new" }],
     };
     expect(layoutWidthsOf(route)).toEqual([
       360, 761, 762, 900, 1024, 1279, 1280, 1440, 1664, 1920, 2560, 3840,
     ]);
-    expect(layoutRowTimeoutMs(route)).toBe(144_000);
+    expect(layoutRowTimeoutMs(route)).toBe(198_000);
+    expect(
+      layoutRowTimeoutMs({
+        ...route,
+        states: [...route.states, { details: "pinned-foot-pair", name: "the foot" }],
+      })
+    ).toBe(306_000);
+  });
+
+  test("matches the page width and changes only shell styles in the reference", () => {
+    const pairs = [
+      [900, 460, "Open navigation"],
+      [1024, 584, "Open navigation"],
+      [1279, 895, ""],
+      [1280, 896, "revert-layer"],
+      [1440, 1056, "revert-layer"],
+      [1664, 1280, ""],
+      [1920, 1536, ""],
+      [2560, 2176, ""],
+      [3840, 3456, ""],
+    ] as const;
+    for (const [open, closed, style] of pairs) {
+      const reference = issueReferenceOf(open);
+      expect(reference?.width).toBe(closed);
+      if (style === "") expect(reference?.style).toBe("");
+      else expect(reference?.style).toContain(style);
+    }
+    for (const width of [360, 761, 762]) expect(issueReferenceOf(width)).toBeUndefined();
   });
 
   // A state draws on the page its route loads, so a state reading requires the route's groups as
@@ -189,5 +220,53 @@ describe("the width readings' failures", () => {
       "settings in create-issue-dialog at 3840 px: #grows is 1000 px wide, more than its 500 px at 1440 px",
     ]);
     expect(judgeWidths({ ...place, width: 2560 }, reading, baseline)).toEqual([]);
+  });
+});
+
+describe("the issue geometry readings' failures", () => {
+  const place = { route: "issue-conversation-new", state: "details-open-new", width: 1440 };
+  const a = { box: { height: 20, width: 30, x: 20, y: 10 }, selector: "#first" };
+  const b = { box: { height: 20, width: 30, x: 48, y: 10 }, selector: "#second" };
+
+  test("reports both boxes for intersecting controls and Details", () => {
+    const panel = {
+      box: { height: 900, width: 384, x: 77, y: 0 },
+      selector: '[data-testid="desktop-margin-shell"][data-details]',
+    };
+    expect(
+      judgeIssueGeometry(place, {
+        missing: [],
+        overlaps: [
+          { first: a, height: 20, kind: "controls", second: b, width: 2 },
+          { first: b, height: 20, kind: "details", second: panel, width: 1 },
+        ],
+      }).map((failure) => failure.message)
+    ).toEqual([
+      "issue-conversation-new in details-open-new at 1440 px: #first (x=20, y=10, width=30, height=20 px) overlaps #second (x=48, y=10, width=30, height=20 px) by 2 × 20 px",
+      'issue-conversation-new in details-open-new at 1440 px: #second (x=48, y=10, width=30, height=20 px) reaches under [data-testid="desktop-margin-shell"][data-details] (x=77, y=0, width=384, height=900 px) by 1 × 20 px',
+    ]);
+  });
+
+  test("reports only the first different box, with both window widths", () => {
+    const original: IssueBoxEntry = { ...a, parent: -1 };
+    const moved = { ...original, box: { ...a.box, x: 22 } };
+    const reference = { elements: [moved] };
+    expect(
+      judgeIssuePair(place, 1056, { elements: [original, { ...b, parent: -1 }] }, reference).map(
+        (failure) => failure.message
+      )
+    ).toEqual([
+      "issue-conversation-new in details-open-new at 1440 px: drawn element 1 moved or changed size: #first (x=20, y=10, width=30, height=20 px) at 1440 px with Details open, #first (x=22, y=10, width=30, height=20 px) at 1056 px with Details closed",
+    ]);
+  });
+
+  test("reports the element left out of one drawing", () => {
+    expect(
+      judgeIssuePair(place, 1056, { elements: [{ ...a, parent: -1 }] }, { elements: [] }).map(
+        (failure) => failure.message
+      )
+    ).toEqual([
+      "issue-conversation-new in details-open-new at 1440 px: drawn element 1 differs (1 vs 0 elements): #first (x=20, y=10, width=30, height=20 px) at 1440 px with Details open, no element at 1056 px with Details closed",
+    ]);
   });
 });

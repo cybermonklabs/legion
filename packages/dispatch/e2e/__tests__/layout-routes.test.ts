@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { PRESET_ORDER } from "../../web/src/features/issue-page/page-words";
 import { layoutRoutes, layoutUnread } from "../layout-routes";
 import { reviewRoutes } from "../review-routes";
 
@@ -44,6 +45,27 @@ describe("the layout layer's route list", () => {
     }
   });
 
+  for (const preset of PRESET_ORDER) {
+    test(`reads the ${preset} preset of the new issue page`, () => {
+      expect(layoutRoutes.some((route) => route.issueView === preset)).toBe(true);
+    });
+  }
+
+  test("reads the chart, the Verification rows and the pinned foot with and without Details", () => {
+    const states = Object.fromEntries(
+      layoutRoutes.flatMap((route) =>
+        (route.states ?? [])
+          .filter((state) => state.details === "pair" || state.details === "pinned-foot-pair")
+          .map((state) => [route.issueView, state.name])
+      )
+    );
+    expect(states).toEqual({
+      conversation: "details-open-conversation-foot",
+      plan: "details-open-plan-chart",
+      verification: "details-open-verification-rows",
+    });
+  });
+
   test("keeps the reviewed states beside the width rule's new conditions", () => {
     const states = new Map(
       layoutRoutes.map((route) => [route.name, route.states?.map((state) => state.name)])
@@ -62,5 +84,8 @@ describe("the layout layer's route list", () => {
       count: 0,
       reason: expect.stringContaining("no shell main-content or page column"),
     });
+    expect(
+      layoutRoutes.find((route) => route.name === "sign-in")?.noColumn?.reason
+    ).not.toBeEmpty();
   });
 });

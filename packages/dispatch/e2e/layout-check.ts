@@ -3,6 +3,13 @@ import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 
 import {
+  compareIssueBoxes,
+  type IssueBox,
+  type IssueGeometry,
+  type IssueSnapshot,
+  measureIssueGeometry,
+} from "./layout-issue-measure";
+import {
   LAYOUT_WIDTHS,
   type LayoutBreachKind,
   type LayoutReading,
@@ -11,7 +18,12 @@ import {
   type WidthReading,
   type WidthReadingOptions,
 } from "./layout-measure";
-import type { LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
+import {
+  type LayoutRoute,
+  type LayoutSeed,
+  type LayoutState,
+  openNewIssueDetails,
+} from "./layout-routes";
 import { type InFlightRequests, trackDocumentRequests, waitForRouteSettled } from "./review-routes";
 
 /** The fewest elements a page's own region (`[data-testid="main-content"]`) holds once it has
@@ -175,8 +187,12 @@ export interface ReadingPlace {
 /** One failure of a reading, with the fields that name it and the message a row prints. */
 export type LayoutFailure = { readonly message: string } & (
   | {
-      /** The viewport was not the width asked for, or the page's own region drew too little. */
-      readonly type: "viewport" | "too-few-elements" | "width-rule" | "read-error";
+      readonly type:
+        | "viewport"
+        | "too-few-elements"
+        | "width-rule"
+        | "issue-geometry"
+        | "read-error";
       readonly place: ReadingPlace;
     }
   | {
@@ -318,6 +334,55 @@ export function judgeWidths(
   return failures;
 }
 
+function boxText(box: IssueBox): string {
+  const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(
+    (value) => Math.round(value * 100) / 100
+  );
+  return `(x=${x}, y=${y}, width=${width}, height=${height} px)`;
+}
+
+export function judgeIssueGeometry(place: ReadingPlace, reading: IssueGeometry): LayoutFailure[] {
+  const where = `${place.route} in ${place.state} at ${place.width} px`;
+  const details = reading.missing.map((selector) => `no visible ${selector} to measure`);
+  for (const { first, second, kind, width, height } of reading.overlaps) {
+    details.push(
+      `${first.selector} ${boxText(first.box)} ${kind === "details" ? "reaches under" : "overlaps"} ` +
+        `${second.selector} ${boxText(second.box)} by ${Math.round(width * 100) / 100} × ` +
+        `${Math.round(height * 100) / 100} px`
+    );
+  }
+  return details.map((detail) => ({
+    message: `${where}: ${detail}`,
+    place,
+    type: "issue-geometry",
+  }));
+}
+
+export function judgeIssuePair(
+  place: ReadingPlace,
+  referenceWidth: number,
+  open: IssueSnapshot,
+  reference: IssueSnapshot
+): LayoutFailure[] {
+  const difference = compareIssueBoxes(open, reference);
+  if (difference === undefined) return [];
+  const { open: a, reference: b } = difference;
+  const how =
+    difference.kind === "list"
+      ? `drawn element ${difference.index + 1} differs (${open.elements.length} vs ${reference.elements.length} elements)`
+      : `drawn element ${difference.index + 1} moved or changed size`;
+  return [
+    {
+      message:
+        `${place.route} in ${place.state} at ${place.width} px: ${how}: ` +
+        `${a === undefined ? "no element" : `${a.selector} ${boxText(a.box)}`} at ${place.width} px with Details open, ` +
+        `${b === undefined ? "no element" : `${b.selector} ${boxText(b.box)}`} at ${referenceWidth} px with Details closed`,
+      place,
+      type: "issue-geometry",
+    },
+  ];
+}
+
 /** How many times a load is issued again after the browser cancels it with
  *  `net::ERR_NETWORK_CHANGED`. Chromium cancels every request in flight when it sees the host's
  *  network addresses change, which a busy host does as other jobs start containers: a lazy chunk
@@ -372,13 +437,10 @@ async function loadSettled(
   await waitForRouteSettled(page, route, inFlight);
 }
 
-/** Reads the settled page: the pinned faces loaded in the document that is current now, then
- *  `measureLayout`. */
-async function measureSettledPage(page: Page): Promise<LayoutReading> {
-  // A web font that lands after the wait widens every line it sets.
+/** A web font that lands after the wait widens every line it sets. */
+async function waitForLayoutFonts(page: Page): Promise<void> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await expectPinnedFacesLoaded(page);
-  return await page.evaluate(measureLayout);
 }
 
 /** The groups a reading of `route` must mark: the route's own, and in a state the state's too,
@@ -395,12 +457,66 @@ export function layoutWidthsOf(route: Pick<LayoutRoute, "extraWidths">): number[
   return [...new Set([...LAYOUT_WIDTHS, ...(route.extraWidths ?? [])])].sort((a, b) => a - b);
 }
 
-/** A route row's time budget, which follows `checkLayout`'s readings: one per width as the page
- *  loads, and one per width in each of its states. Six seconds a reading is twice what one cost
- *  on CI (2.9 s on the agents row of D's branch, run 45301444362, whose 20 readings ran out of
- *  Playwright's 60 s); a route of few readings keeps that 60 s. */
+const ISSUE_PAIR_WIDTHS = new Set([900, 1024, 1279, 1280, 1440, 1664, 1920, 2560, 3840]);
+const DETAILS_DEFAULT_WIDTH = 384;
+
+// Mirror the box-changing declarations in styles.css's two @media (max-width: 1279px)
+// blocks. The touch floor belongs to the shell, so compare without it when only the
+// reference window has it. Keep other window rules in the comparison.
+const WITHOUT_TOUCH_FLOOR = `
+  input, select, textarea,
+  [data-issue-page] [data-issue-header] :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+    font-size: revert-layer;
+  }
+  button, a:not(.prose a):not(.dispatch-inline-link),
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea,
+  [data-filter-row] :is(button, a, input, select):not([role="menu"] *):not([role="dialog"] *),
+  [data-issue-page] [data-issue-header] :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+  button, a:not(.prose a):not(.dispatch-inline-link) {
+    display: revert-layer;
+    align-items: revert-layer;
+  }
+  .prose a, .dispatch-inline-link { padding-block: revert-layer; }
+  label:has(input[type="checkbox"]), label:has(input[type="radio"]) { min-height: revert-layer; }
+`;
+
+export function issueReferenceOf(width: number): { width: number; style: string } | undefined {
+  if (!ISSUE_PAIR_WIDTHS.has(width)) return undefined;
+  // MD_VIEWPORT_QUERY: the 56 px icon rail stands beside both pages or only the open one.
+  const narrower = width - DETAILS_DEFAULT_WIDTH;
+  if (narrower < 768) {
+    return {
+      style: '[data-issue-page] [aria-label="Open navigation"] { display: none !important; }',
+      width: narrower - 56,
+    };
+  }
+  return { style: width >= 1280 && narrower < 1280 ? WITHOUT_TOUCH_FLOOR : "", width: narrower };
+}
+
+/** One entry per state and width, and an extra fresh load for each reference. Use this list
+ *  for both execution and the time budget so adding a state cannot leave its references out. */
+function layoutReadsOf(route: Pick<LayoutRoute, "states" | "extraWidths">) {
+  return layoutWidthsOf(route).flatMap((width) => {
+    const reference = issueReferenceOf(width);
+    return [undefined, ...(route.states ?? [])].flatMap((state) => {
+      if (state?.details !== undefined && state.details !== "open" && reference === undefined) {
+        return [];
+      }
+      return [{ reference: state?.details === undefined ? undefined : reference, state, width }];
+    });
+  });
+}
+
+/** Six seconds per fresh load, including the references. A reading cost 2.9 s on the Agents
+ *  row of CI run 45301444362. A short row keeps Playwright's 60 s budget. */
 export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states" | "extraWidths">): number {
-  const readings = layoutWidthsOf(route).length * (1 + (route.states?.length ?? 0));
+  const readings = layoutReadsOf(route).reduce(
+    (total, read) => total + (read.reference ? 2 : 1),
+    0
+  );
   return Math.max(60_000, readings * 6_000);
 }
 
@@ -422,38 +538,62 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   const minElements = route.minElements?.count;
   const failures: LayoutFailure[] = [];
   const overlaysAt1440 = new Map<LayoutState | undefined, WidthReading["overlays"]>();
-  for (const width of layoutWidthsOf(route)) {
-    await page.setViewportSize({ height: HEIGHT, width });
-    for (const state of [undefined, ...(route.states ?? [])]) {
-      const place = { route: route.name, state: state?.name, width };
-      try {
-        await loadSettled(page, route, address, inFlight);
-        if (state !== undefined) {
-          await state.act(page);
-          await waitForRouteSettled(page, route, inFlight);
-        }
-        failures.push(
-          ...judgeReading(place, await measureSettledPage(page), {
-            groups: requiredGroupsOf(route, state),
-            minElements,
-          })
-        );
-        const options: WidthReadingOptions = {
-          detailsOpen: state?.name === "details-open-new",
-          expectColumn: route.name !== "sign-in",
-        };
-        const widths = await page.evaluate(measureWidths, options);
-        if (width === 1440) overlaysAt1440.set(state, widths.overlays);
-        failures.push(...judgeWidths(place, widths, overlaysAt1440.get(state)));
-      } catch (error) {
-        failures.push({
-          message: `${route.name} in ${state?.name ?? "plain load"} at ${width} px: could not read the page: ${String(error)}`,
-          place,
-          type: "read-error",
-        });
-      } finally {
-        state?.after?.(page);
+  for (const { width, state, reference } of layoutReadsOf(route)) {
+    const place = { route: route.name, state: state?.name, width };
+    const detailsOpen = state?.details !== undefined;
+    const pinnedFoot = state?.details === "pinned-foot-pair";
+    let stage = "the page";
+    try {
+      await page.setViewportSize({ height: HEIGHT, width });
+      await loadSettled(page, route, address, inFlight);
+      if (detailsOpen) await openNewIssueDetails(page);
+      await state?.act?.(page);
+      if (state !== undefined) await waitForRouteSettled(page, route, inFlight);
+      await waitForLayoutFonts(page);
+      failures.push(
+        ...judgeReading(place, await page.evaluate(measureLayout), {
+          groups: requiredGroupsOf(route, state),
+          minElements,
+        })
+      );
+      const options: WidthReadingOptions = {
+        detailsOpen,
+        expectColumn: route.noColumn === undefined,
+      };
+      const widths = await page.evaluate(measureWidths, options);
+      if (width === 1440) overlaysAt1440.set(state, widths.overlays);
+      failures.push(...judgeWidths(place, widths, overlaysAt1440.get(state)));
+      if (!detailsOpen || width <= 761) continue;
+
+      const open = await page.evaluate(measureIssueGeometry, {
+        controls: state.details === "open",
+        pinnedFoot,
+        snapshot: reference !== undefined,
+      });
+      failures.push(...judgeIssueGeometry(place, open));
+      if (reference === undefined || open.snapshot === undefined) continue;
+
+      stage = `the Details-closed reference at ${reference.width} px`;
+      await page.setViewportSize({ height: HEIGHT, width: reference.width });
+      await loadSettled(page, route, address, inFlight);
+      if (reference.style !== "") await page.addStyleTag({ content: reference.style });
+      await expect(page.locator('[data-testid="desktop-margin-shell"][data-details]')).toBeHidden();
+      await state.act?.(page);
+      if (state.act !== undefined) await waitForRouteSettled(page, route, inFlight);
+      await waitForLayoutFonts(page);
+      const closed = await page.evaluate(measureIssueGeometry, { pinnedFoot, snapshot: true });
+      failures.push(...judgeIssueGeometry({ ...place, width: reference.width }, closed));
+      if (closed.snapshot !== undefined) {
+        failures.push(...judgeIssuePair(place, reference.width, open.snapshot, closed.snapshot));
       }
+    } catch (error) {
+      failures.push({
+        message: `${route.name} in ${state?.name ?? "plain load"} at ${width} px: could not read ${stage}: ${String(error)}`,
+        place,
+        type: "read-error",
+      });
+    } finally {
+      state?.after?.(page);
     }
   }
   expect(
