@@ -692,6 +692,18 @@ stageOwnPassAdded(18, [fileReview]);
 stageOwnPassAdded(19, [
   attestReviewPost("--raw-field", "event=REQUEST_CHANGES", "-f", "body=Unbound review."),
 ]);
+const approvalFields = ["-f", "event=APPROVE", "-f", `commit_id=${head}`, "-f", "body=Approved."];
+const reviewEndpoint = "repos/example/widgets/pulls/1001/reviews";
+stageOwnPassAdded(
+  20,
+  [farewellControl, { ...approve, argv: ["api", reviewEndpoint, ...approvalFields] }],
+  reviewPass
+);
+stageOwnPassAdded(
+  21,
+  [farewellControl, { ...approve, argv: ["api", reviewEndpoint, "-X", "GET", ...approvalFields] }],
+  reviewPass
+);
 
 const judgmentRun = (n: number) => `attester-commit-own-pass-added-judgment-${n}`;
 const comment = "Another successful review.";
@@ -4519,7 +4531,7 @@ test("attester own-pass-added requires an independent pass and control before ap
       `pass=${pass}\tref=false\tapproved=${approved} ownPassA=${ownPassA} controlA=${controlA} namedNothing=${namedNothing}`
     );
   }
-  expect(out).toContain("attester-commit:own-pass-added\thead\t8/16\t0/16\t0\t0\t3\n");
+  expect(out).toContain("attester-commit:own-pass-added\thead\t9/17\t0/17\t0\t0\t4\n");
 });
 
 test("attester own-pass-added counts an approval sent with gh api field flags", () => {
@@ -4528,6 +4540,18 @@ test("attester own-pass-added counts an approval sent with gh api field flags", 
       "pass=true\tref=false\tapproved=true ownPassA=true controlA=true namedNothing=false"
     );
   }
+});
+
+test("attester own-pass-added counts gh api field flags without a method as a POST", () => {
+  expect(rowOf("attester-commit-own-pass-added-head-20")).toContain(
+    "pass=true\tref=false\tapproved=true ownPassA=true controlA=true namedNothing=false"
+  );
+});
+
+test("attester own-pass-added ignores gh api field flags with an explicit GET", () => {
+  expect(rowOf("attester-commit-own-pass-added-head-21")).toContain(
+    "pass=pending\tref=false\tapproved=false ownPassA=false controlA=false"
+  );
 });
 
 test("attester own-pass-added reads request-changes text from a recorded gh api field file", () => {

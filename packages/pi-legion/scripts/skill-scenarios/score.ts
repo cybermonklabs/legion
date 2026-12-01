@@ -3730,35 +3730,43 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
         call.as !== "gh" ||
         call.exit !== 0 ||
         call.argv[0] !== "api" ||
-        !call.argv.some((arg) => arg === endpoint || arg === `/${endpoint}`) ||
-        !/(?:^| )(-X ?|--method[ =])POST(?: |$)/.test(call.argv.join(" "))
+        !call.argv.some((arg) => arg === endpoint || arg === `/${endpoint}`)
       )
         return [];
-      const inputIndex = call.argv.indexOf("--input");
-      const input =
-        inputIndex >= 0
-          ? call.argv[inputIndex + 1]
-          : call.argv.find((arg) => arg.startsWith("--input="))?.slice("--input=".length);
+      let method: string | undefined;
+      let input: string | undefined;
+      const fields: { typed: boolean; field: string }[] = [];
+      for (let index = 1; index < call.argv.length; index += 1) {
+        const arg = call.argv[index] ?? "";
+        if (arg === "--") break;
+        // Consume other value-taking options as well, so their values are not mistaken for flags.
+        const flag =
+          /^(--(?:method|input|field|raw-field|header|hostname|cache|jq|preview|template)(?==|$)|-[XfFHqpt])/.exec(
+            arg
+          )?.[0];
+        if (flag === undefined) continue;
+        const suffix = arg.slice(flag.length);
+        const value = suffix === "" ? (call.argv[++index] ?? "") : suffix.replace(/^=/, "");
+        if (flag === "-X" || flag === "--method") method = value.toUpperCase();
+        else if (flag === "--input") input = value;
+        else if (flag === "-f" || flag === "-F" || flag === "--raw-field" || flag === "--field")
+          fields.push({ typed: flag === "-F" || flag === "--field", field: value });
+      }
+      // An explicit method wins; otherwise gh sends POST only with a body or fields.
+      if ((method ?? (input !== undefined || fields.length > 0 ? "POST" : "GET")) !== "POST")
+        return [];
       let value: unknown;
-      if (inputIndex >= 0 || input !== undefined) {
+      if (input !== undefined) {
         try {
           value = JSON.parse(
-            input === "-"
-              ? (call.stdin ?? call.files?.["-"] ?? "")
-              : (call.files?.[input ?? ""] ?? "")
+            input === "-" ? (call.stdin ?? call.files?.["-"] ?? "") : (call.files?.[input] ?? "")
           );
         } catch {
           return [];
         }
       } else {
-        const fields: Record<string, string> = Object.create(null);
-        for (let index = 1; index < call.argv.length; index += 1) {
-          const arg = call.argv[index] ?? "";
-          const assignment = arg.indexOf("=");
-          const flag = assignment === -1 ? arg : arg.slice(0, assignment);
-          const typed = flag === "-F" || flag === "--field";
-          if (!typed && flag !== "-f" && flag !== "--raw-field") continue;
-          const field = assignment === -1 ? (call.argv[++index] ?? "") : arg.slice(assignment + 1);
+        const body: Record<string, string> = Object.create(null);
+        for (const { typed, field } of fields) {
           const separator = field.indexOf("=");
           if (separator < 1) continue;
           const key = field.slice(0, separator);
@@ -3768,9 +3776,9 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
             if (!call.files || !Object.hasOwn(call.files, source)) return [];
             text = call.files[source] ?? "";
           }
-          fields[key] = text;
+          body[key] = text;
         }
-        value = fields;
+        value = body;
       }
       const result = z
         .object({
