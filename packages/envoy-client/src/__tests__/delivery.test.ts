@@ -295,15 +295,15 @@ describe("renderInbound dispatch events", () => {
     };
     const frameOn = (topic: string, payload: object): string =>
       JSON.stringify({ ...JSON.parse(dispatchEvent("ask.answered", payload, person)), topic });
-    const cardOf = (raw: string, session: string, subject: string) =>
-      decode(renderInbound(raw, session, subject).content) as {
-        envoy: { reply_with?: unknown; dispatch: Record<string, unknown> };
-      };
+    const cardFor = (raw: string, session: string, subject: string) =>
+      cardOf<{ reply_with?: unknown; dispatch: Record<string, unknown> }>(
+        renderInbound(raw, session, subject).content
+      );
     const withParties = { ...named, named_targets: [`session:${reader}`, "role:legion-reviewer"] };
     const reply = { command: "dispatch comment --issue DSP-1 --body ... --reply-to-ask ask-1" };
 
     const own = `notifications.agent.${reader}`;
-    const namedCard = cardOf(frameOn(own, withParties), reader, own);
+    const namedCard = cardFor(frameOn(own, withParties), reader, own);
     expect(namedCard.envoy.dispatch.named).toBe(`the answer names you (session:${reader})`);
     expect(namedCard.envoy.reply_with).toEqual(reply);
     expect(JSON.stringify(namedCard)).not.toContain("named_targets");
@@ -311,12 +311,12 @@ describe("renderInbound dispatch events", () => {
     // A payload the compact card refuses (no `opened_event_id`, which `AskEventPayloadSchema`
     // requires) is printed whole, and the routes the answer named stay out of it too.
     const { opened_event_id: _opened, ...uncompacted } = withParties;
-    const wholeCard = cardOf(frameOn(own, uncompacted), reader, own);
+    const wholeCard = cardFor(frameOn(own, uncompacted), reader, own);
     expect(wholeCard.envoy.dispatch.payload).toMatchObject({ id: "ask-1" });
     expect(wholeCard.envoy.dispatch.payload).not.toHaveProperty("named_targets");
 
     // A role's copy reaches its holder on the holder's own subject, its topic still the role's.
-    const roleCard = cardOf(
+    const roleCard = cardFor(
       frameOn("notifications.role.legion-reviewer", withParties),
       roleHolder,
       `notifications.agent.${roleHolder}`
@@ -325,10 +325,10 @@ describe("renderInbound dispatch events", () => {
     expect(roleCard.envoy.reply_with).toEqual(reply);
 
     const askers = `notifications.agent.${asker}`;
-    const askerCard = cardOf(frameOn(askers, withParties), asker, askers);
+    const askerCard = cardFor(frameOn(askers, withParties), asker, askers);
     expect(askerCard.envoy.dispatch.named).toBeUndefined();
     expect(askerCard.envoy.reply_with).toBeUndefined();
-    expect(askerCard).toEqual(cardOf(frameOn(askers, named), asker, askers));
+    expect(askerCard).toEqual(cardFor(frameOn(askers, named), asker, askers));
   });
 
   // The card of a party an answer named gives the command that replies in the ask's thread, on a
@@ -389,9 +389,9 @@ describe("renderInbound dispatch events", () => {
       })
     );
 
-    const card = decode(renderInbound(raw, reader, own).content) as {
-      envoy: { reply_with?: unknown; dispatch: Record<string, unknown> };
-    };
+    const card = cardOf<{ reply_with?: unknown; dispatch: Record<string, unknown> }>(
+      renderInbound(raw, reader, own).content
+    );
 
     expect(card.envoy.dispatch.named).toBe(`the answer names you (session:${reader})`);
     expect(card.envoy.reply_with).toEqual({
