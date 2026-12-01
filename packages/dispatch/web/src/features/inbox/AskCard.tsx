@@ -337,6 +337,12 @@ export function AskCard({
     );
   }
 
+  // The card draws its thread in one place in both thread orders: the body hands the box to the
+  // thread (`threadWithBox`), and a pick of order moves the box and the fold between the
+  // thread's own ends (`AskThread`'s three slots), never the thread past the answer. So a pick
+  // in the Inbox's View menu draws no thread again and the fold stays as the reader left it
+  // (#6626; `AskCard.test.tsx`, "an open ask's thread keeps its fold and its element when the
+  // thread order changes").
   const content =
     completed !== null ? (
       <>

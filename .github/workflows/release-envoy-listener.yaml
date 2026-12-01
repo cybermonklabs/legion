@@ -638,13 +638,24 @@ jobs:
   release_names:
     needs: release_build
     if: always() && needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true'
-    # contents: read is for the called workflow's checkout.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
-    uses: ./.github/workflows/release-notes-names.yaml
-    with:
-      artifact: envoy-release-notes
-      notes: ${{ needs.release_build.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.release_build.outputs.notes == 'true'
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/private-names-release-notes
+        if: needs.release_build.outputs.notes == 'true'
+        with:
+          artifact: envoy-release-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # Moves `latest` and publishes the release. It runs no Go, no bun and no built binary.
   # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-does-and-what-it-runs
