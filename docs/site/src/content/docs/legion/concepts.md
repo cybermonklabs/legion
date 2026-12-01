@@ -394,8 +394,10 @@ Every issue that is not working now carries
 `why` beside that: a `state`, one of `claim_stopped` (a claim nothing will wake), `waiting`,
 `blocked` and `unlisted` (the record holds it in the workflow and no list places it), with a
 `reason` sentence. An issue holding an admission slot carries no `why` unless it
-also stands in `admission.waiting` or `admission.blocked`, or a stranded claim names it: an
-answered root reads `waiting`, and an issue at work whose worker runs, one `held` and a root whose ask a person has
+also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
+change's start waits for the head its last pull request merged: an
+answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
+until its start at the branch has run, and an issue at work whose worker runs, one `held` and a root whose ask a person has
 not answered yet, which `waitingOn` answers for, read nothing. Neither does an issue the record
 does not hold in the workflow. So the daemon says why an issue stands where it does, and nobody has to
 work it out from the order.

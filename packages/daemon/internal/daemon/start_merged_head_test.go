@@ -2,21 +2,28 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // The merged head a next change's start carries comes from one of three places, one per rule of the
-// start's caller (the outbox's supervise, startMergedHead and noStartMergedHead). These tests hold
-// LEGION-208 at generation 2, a root on acme/widgets, and read the head for a start of its branch.
+// start's caller (the outbox's supervise and startMergedHead), and where none of them gives one the
+// start waits (noStartMergedHead, mergedHeadWait). These tests hold LEGION-208 at generation 2, a
+// root on acme/widgets, and read the head for a start of its branch.
 const startMergedBranch = "legion/LEGION-208"
 
 // startMergedRecordHead is the head the record's StartAt carries, startMergedGitHubHead the head
@@ -112,8 +119,27 @@ func TestANextChangeStartTakesTheMergedHeadFromItsRecord(t *testing.T) {
 	}
 }
 
-// Rule 2: where the record carries no merged head, the start reads the head GitHub answers for the
-// merged pull request the snapshot names (issue.Merge.Number).
+// Rule 2: where the start's record carries no merged head, the start takes the head the issue's
+// merge snapshot names at this attempt (record.Merge.Head), which a merge the record took after the
+// start was written gives, and reads GitHub for nothing. GitHub answers a head of its own for the
+// pull request, so the test can tell it is the snapshot's that was taken.
+func TestANextChangeStartWithNoHeadOnItsRowTakesTheMergeSnapshotsHead(t *testing.T) {
+	t.Parallel()
+	r := newStartMergedRig(t, record.Merge{Number: 12, Head: startMergedSnapshotHead})
+	r.pulls[12] = startMergedGitHubHead
+	head, err := r.runner.startMergedHead(context.Background(), r.issue,
+		record.StartAt{Bookmark: startMergedBranch, Base: "main"})
+	if err != nil || head != startMergedSnapshotHead {
+		t.Fatalf("startMergedHead = %q, %v; want the merge snapshot's head %s", head, err, startMergedSnapshotHead)
+	}
+	if r.readPull {
+		t.Fatal("startMergedHead read a pull request from GitHub, want it to take the snapshot's head without a read")
+	}
+}
+
+// Rule 3: where neither the start's record nor the merge snapshot carries a merged head, the start
+// reads the head GitHub answers for the merged pull request the snapshot names
+// (issue.Merge.Number).
 func TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{Number: 12})
@@ -128,21 +154,22 @@ func TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub(t *testing.T) {
 	}
 }
 
-// Rule 3: where neither the record nor GitHub gives a merged head, the start reads none, so its
-// caller sends no start, and the owning architect is told once per issue generation which head is
-// missing, naming the branch and the issue.
-func TestANextChangeStartWithNoHeadAnywhereSendsNoStartAndTellsTheArchitect(t *testing.T) {
+// Where no place gives a merged head, the start reads none, so its caller's start waits: the owning
+// architect is told once per issue generation which head is missing, naming the branch and the
+// issue and saying that the start waits, and the wait is a routine one (mergedHeadWait) that names
+// the branch and what it waits for.
+func TestANextChangeStartWithNoHeadAnywhereWaitsAndTellsTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{})
 	head, err := r.runner.startMergedHead(context.Background(), r.issue,
 		record.StartAt{Bookmark: startMergedBranch, Base: "main"})
 	if err != nil || head != "" {
-		t.Fatalf("startMergedHead = %q, %v; want no head, so the caller sends no start", head, err)
+		t.Fatalf("startMergedHead = %q, %v; want no head, so the caller's start waits", head, err)
 	}
 	if r.readPull {
 		t.Fatal("startMergedHead read a pull request from GitHub, want no read where the snapshot names none")
 	}
-	payload := record.SuperviseRequest{Issue: "LEGION-208", Generation: 2, Phase: phase.Implementing}
+	payload := record.SuperviseRequest{Issue: "LEGION-208", Generation: 2, Phase: phase.Implementing, Role: claim.RoleImplementer}
 	for range 2 {
 		if err := r.runner.noStartMergedHead(context.Background(), r.issue, payload, startMergedBranch); err != nil {
 			t.Fatalf("noStartMergedHead: %v", err)
@@ -150,8 +177,14 @@ func TestANextChangeStartWithNoHeadAnywhereSendsNoStartAndTellsTheArchitect(t *t
 	}
 	told := r.told()
 	if len(told) != 1 || told[0][0] != "next-change-workspace" ||
-		!strings.Contains(told[0][1], startMergedBranch) || !strings.Contains(told[0][1], "LEGION-208") {
-		t.Fatalf("told %v, want one next-change-workspace notice naming the branch and the issue, once per generation", told)
+		!strings.Contains(told[0][1], startMergedBranch) || !strings.Contains(told[0][1], "LEGION-208") ||
+		!strings.Contains(told[0][1], "start waits") {
+		t.Fatalf("told %v, want one next-change-workspace notice naming the branch and the issue and saying the start waits, once per generation", told)
+	}
+	held := mergedHeadWait(r.issue, payload, startMergedBranch)
+	if !errors.Is(held, wait.ErrWaiting) || !routineWait(held) ||
+		!strings.Contains(held.Error(), startMergedBranch) || !strings.Contains(held.Error(), "head") {
+		t.Fatalf("mergedHeadWait = %v, want a routine wait naming %s and the head it waits for", held, startMergedBranch)
 	}
 }
 
@@ -183,30 +216,99 @@ func callerIssue(key string, merge record.Merge) record.Issue {
 		Status: "in_progress", Rank: "U", HandedOver: true, Merge: merge}
 }
 
-// Rule 3, through the caller: the outbox's supervise runs a next change's start row carrying a
-// StartAt with no merged head, for an issue whose merge names no pull request. It sends no start —
-// the fake runtime receives no StartAtBranch — and tells the owning architect which head is missing
-// in one next-change-workspace notice, once per issue generation for the two role starts.
-func TestTheStartCallerWithNoMergedHeadSendsNoStartAndTellsTheArchitect(t *testing.T) {
+// callerAttempt is one attempt of issue's one start row as the supervise lane makes it: the row is
+// leased, run and settled (the outbox's settle), so a wait is kept and retried on its backoff and
+// anything else finishes the row, and every send a machine started is waited for. It returns the
+// run's own answer and the row as the attempt read it.
+func callerAttempt(t *testing.T, r *adoptionRig, issue string) (record.OutboxRow, error) {
+	t.Helper()
+	var row record.OutboxRow
+	if err := r.pool.QueryRow(r.ctx, `select id, kind, issue, payload, attempts, created_at from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, issue).
+		Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.Attempts, &row.CreatedAt); err != nil {
+		t.Fatalf("read the start row of %s: %v", issue, err)
+	}
+	row.LeaseToken = leaseOutboxRow(t, r.pool, row.ID)
+	err := r.runner.execute(r.ctx, row)
+	r.runner.settle(r.ctx, row, err)
+	r.settle()
+	return row, err
+}
+
+// The caller holds a next change's start where it knows no merged head: the outbox's supervise
+// runs the implementer's start row carrying a StartAt with no merged head, for an issue whose
+// record holds no merge at all, so neither the record nor GitHub gives one. The start waits: its
+// run answers a routine wait that names what it waits for, the fake runtime is asked for no
+// resume, no spawn and no StartAtBranch, the claim stays suspended holding no task and its agent
+// is sent nothing, the row stays in the outbox one attempt on with the wait as its last error,
+// and the owning architect is told in one next-change-workspace notice, which a second attempt
+// does not repeat. Then the issue's merge is recorded with its final head (PutMergeSnapshot), and
+// the next attempt of the same row starts the role: its run finishes the row, the claim is
+// resumed, and once its agent is ready the runtime's StartAtBranch carries that head.
+func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-2611"
+	head := strings.Repeat("e", 40)
 	r := newAdoptionRig(t)
 	r.put(callerIssue(key, record.Merge{}))
 	r.openTree(key)
 	r.admitClaims(r.suspended(key, key, claim.RoleImplementer))
 	r.restoreClaims()
+	branch := claim.IssueBranch(key)
+	callerStartRow(t, r, key, &record.StartAt{Bookmark: branch, Base: "main"})
 
-	at := &record.StartAt{Bookmark: claim.IssueBranch(key), Base: "main"}
-	callerStartRow(t, r, key, at)
-	callerStartRow(t, r, key, at)
-	r.run()
+	for attempt := 1; attempt <= 2; attempt++ {
+		row, err := callerAttempt(t, r, key)
+		if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) || !strings.Contains(err.Error(), branch) ||
+			!strings.Contains(err.Error(), "waits for the head") {
+			t.Fatalf("attempt %d of the start = %v, want a routine wait for the head %s's last pull request merged", attempt, err, key)
+		}
+		for _, method := range []string{"Resume", "Spawn", "StartAtBranch"} {
+			if calls := r.rt.CallsOf(method); len(calls) != 0 {
+				t.Fatalf("after attempt %d the fake runtime received %d %s calls, want none while the start waits for a merged head",
+					attempt, len(calls), method)
+			}
+		}
+		if held := r.claimOf(key, claim.RoleImplementer); held.State != supervise.StateSuspended {
+			t.Fatalf("after attempt %d the implementer's claim is %s, want it still suspended: no role starts while the start waits", attempt, held.State)
+		}
+		r.wantNothingSent(key, claim.RoleImplementer)
+		var attempts int
+		var lastError string
+		if err := r.pool.QueryRow(r.ctx, `select attempts, last_error from outbox where id = $1`, row.ID).Scan(&attempts, &lastError); err != nil {
+			t.Fatalf("after attempt %d the start row %d is not in the outbox (%v), want it kept for its next attempt", attempt, row.ID, err)
+		}
+		if attempts != attempt || !strings.Contains(lastError, "waits for the head") {
+			t.Fatalf("after attempt %d the start row holds %d attempts and the last error %q, want %d and the wait for the merged head",
+				attempt, attempts, lastError, attempt)
+		}
+		if told := nextChangeWorkspaceNotices(t, r, key); told != 1 {
+			t.Fatalf("after attempt %d the outbox holds %d next-change-workspace notices of %s, want one, once for the generation", attempt, told, key)
+		}
+	}
+
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.records.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: 41, Head: head, Base: "main", Repo: "acme/widgets"})
+		return err
+	}); err != nil {
+		t.Fatalf("record the merge of %s: %v", key, err)
+	}
+	row, err := callerAttempt(t, r, key)
+	if err != nil {
+		t.Fatalf("the attempt after the merge was recorded = %v, want the start to run", err)
+	}
+	var left int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where id = $1`, row.ID).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("the start row %d after its run is in the outbox %d times (%v), want it finished", row.ID, left, err)
+	}
 	r.boot(key, claim.RoleImplementer)
 
-	if starts := r.rt.CallsOf("StartAtBranch"); len(starts) != 0 {
-		t.Fatalf("the fake runtime received %d StartAtBranch requests, want none where no merged head is known", len(starts))
+	starts := r.rt.CallsOf("StartAtBranch")
+	if len(starts) != 1 || starts[0].StartAt.MergedHead != head || starts[0].StartAt.Bookmark != branch {
+		t.Fatalf("the fake runtime received %+v, want one StartAtBranch of %s carrying the recorded merged head %s", starts, branch, head)
 	}
 	if told := nextChangeWorkspaceNotices(t, r, key); told != 1 {
-		t.Fatalf("the outbox holds %d next-change-workspace notices of %s, want one, once for the generation's two starts", told, key)
+		t.Fatalf("the outbox holds %d next-change-workspace notices of %s after the start ran, want the one of its wait", told, key)
 	}
 }
 

@@ -132,7 +132,8 @@ inside its priority and part, `holdsSlot`, true for your root, which holds its s
 `rootRank`, `ownRank` and `rootKey` for one that has not started, and `reason`, the daemon's
 own sentence for that place. `why` on any issue of your tree that is not working now says the
 same in one word and one sentence: `claim_stopped`, a claim nothing will wake; `waiting`, this
-line; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
+line, or a next change whose roles' start waits for the head its last pull request merged;
+`blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
 holds in the workflow that no admission list places. Your resume task says what answered the
 wait.
 Act on neither the place nor the wait.
