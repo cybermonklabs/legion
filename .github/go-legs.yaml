@@ -223,6 +223,7 @@ packages/envoy:
       - internal/cipher/machine                 # 12 s
       - internal/cipher/oauthstore              # 12 s
       - internal/ciphertoken                    # 8 s
+      - internal/cipher/identity/boot           # 8 s (run 46579131681, job 142426699987)
       - cmd/cipher-helper                       # 5 s
       - internal/cipher/secretstore/backends    # 3 s (locally)
       - internal/cipher/secrets                 # 3 s
@@ -235,6 +236,10 @@ packages/envoy:
       - internal/cipher/secretstore/memory      # 1 s (locally)
       - internal/cipher/secretstore/secretstoretest  # 1 s (locally)
       - internal/cipher/secretstore/aws         # 1 s (locally)
+      - internal/cipher/identity/google
+      - internal/cipher/identity/kubernetes
+      - internal/cipher/identity/github
+      - internal/cipher/identity
       - internal/cipher/secretstore
       - internal/cipher/secretstore/aws/awstest
       - internal/cipher/secretstore/gcp/gcptest
@@ -266,7 +271,9 @@ packages/envoy:
       - internal/cipher/ciphertest/requestseed
       - internal/cipher/ciphertest/podclient
       - internal/cipher/dispatchread
+      - internal/cipher/enroll/enrolltest
       - internal/cipher/groups/groupstest
+      - internal/cipher/identity/identitytest
       - internal/cipher/placeholder
       - internal/cipher/policy/policytest
       - internal/cipher/projectaccess/projectaccesstest
