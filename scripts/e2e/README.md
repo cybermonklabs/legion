@@ -318,7 +318,7 @@ Each item below names a script, then what it proves.
   each `dispatch: request` line names its `Host`, and a sign-in's callback line names its person, address and user agent;
   a link at a served or a former address is a reference to the API, to `rebuild-refs` and to the `dispatch` command configured with either served address, and one at another address is none;
   behind a trusted proxy each caller is logged and limited by the client the proxy appended, never by an entry it wrote, a peer in no range keeps the rightmost entry, and a range that is no network or trusts every peer refuses the start.
-  Run against a base binary (`DISPATCH_BIN`) or the base commit's command (`DISPATCH_CLI`), it is the change's negative control
+  Run against a base binary (`DISPATCH_BIN`) or the command of the commit before INFRA-5491 (`DISPATCH_CLI`), it is the change's negative control
 
 - `dispatch-two-builds.sh`
 
@@ -4540,7 +4540,7 @@ Each item below names a subtest, then what it requires.
 
 - `c-l-served (2) …` — Origin `a` to Host `b`, Origin `b` with `X-Forwarded-Host: b.example.test` to Host `a`, and Origin `b` to Host `b.example.test:8443`
 
-  403 `invalid request origin` each
+  403 `ORIGIN_REFUSED` each
 
 - `c-l-served (4) …` — broker-token requests: a proof at `b` to Host `b`, the same proof again, a proof at `b` with the request's path to the cluster's Host, and a proof at `other` to Host `b`
 
@@ -4552,14 +4552,14 @@ Each item below names a subtest, then what it requires.
 
 - `c-l-served (7) …` — at Host `old`: `GET /auth/start`, `GET /auth/callback`, and cookie writes with Origin `old`, with Origin `a`, and with no Origin and `Sec-Fetch-Site: same-origin`; then a document socket (`/ws/doc/<artifact>`) with the session cookie and Origin `old` at Host `old`, with and without an `Authorization` header beside the cookie, beside the same socket at Host `b`
 
-  404, 404, and 403 `invalid request origin` for each write; the socket at `b` is granted read-write and neither socket at `old` is
+  404, 404, and 403 `ORIGIN_REFUSED` for each write; the socket at `b` is granted read-write and neither socket at `old` is
 
 - `c-l-refs …` — a document and a comment that hold links to four issues, at `a`, `b`, `old` and `other`;
   `GET /api/v1/references?from=` the document, before and after `envoy-dispatch rebuild-refs` run beside the server with its settings, `?to=` each link, and `?from=` the comment;
   cookie writes with Origin `old` to Hosts `old` and `b`, and broker-token proofs at `old` to Hosts `old` and `b`
 
   the links at `a`, `b` and `old` are references in each read and the link at `other` is none (`?to=` it is 400 `INVALID_REFERENCE`);
-  each write is 403 `invalid request origin` and each proof 401 `BROKER_TOKEN_PROOF_INVALID`
+  each write is 403 `ORIGIN_REFUSED` and each proof 401 `BROKER_TOKEN_PROOF_INVALID`
 
 - `c-l-cli …` — `dispatch read --ref` on one issue's page at `old`, at `b` and at `other`, from the command with `DISPATCH_URL=https://a.example.test` and then `https://b.example.test`
 
@@ -4600,18 +4600,18 @@ The work directory, under `TMPDIR`, holds the binaries, the base tree, the tests
 removed when the run passes, kept without the binaries and the base tree, and printed, when it fails.
 
 **Negative control.**
-Each run flips one input, against the base commit, whose tree and build sit outside the checkout.
-The base commit is the script's `BASE_COMMIT` default.
-The base commit's `envoy-dispatch` as `DISPATCH_BIN` reads neither list, logs no `host` and reads no `DISPATCH_TRUSTED_PROXY_RANGES`, so it fails every subtest that holds a served or a former address, the `host` field or the proxy's client:
+Each run flips one input to a build of `d871b84a1739ae79852f93b22ccc839883846d89`, a commit of main from before Dispatch served a list of addresses, whose tree and build sit outside the checkout.
+It is not the script's `BASE_COMMIT` default, which already serves them.
+That commit's `envoy-dispatch` as `DISPATCH_BIN` reads neither list, logs no `host` and reads no `DISPATCH_TRUSTED_PROXY_RANGES`, so it fails every subtest that holds a served or a former address, the `host` field or the proxy's client:
 the request lines name no `host`; the start at `b` names the canonical callback, which the issuer's client for `b` refuses, so no sign-in at `b` completes and each subtest that writes with its cookie or needs its person fails on it, `c-l-cli` among them; the proofs at `b` are refused in (4) and (4b), where the proof at the `DISPATCH_PROOF_ORIGINS` origin, which the base reads, is still taken;
 each of the eight starts of `c-l-served` (5) and `c-l-proxy` (5) still serves after 30 s; `c-l-proxy` (1) and (2) key both callers on `10.128.0.99`, and the refusals of (4) reach the broker.
-`c-l-served (6)` holds the base build equal to itself there, and `c-l-proxy (3)` passes by design: it proves that a peer in no range keeps the rule the base build already has.
-The base commit's `dispatch` command as `DISPATCH_CLI`, against this build's server, refuses the links at `old` and `b` with `DISPATCH_URL=https://a.example.test` and the link at `old` with `https://b.example.test`, reads only the link at its own address, and so fails `c-l-cli` alone.
+`c-l-served (6)` holds that build equal to itself there (the command names it as `BASE_BIN` too), and `c-l-proxy (3)` passes by design: it proves that a peer in no range keeps the rule that build already has.
+That commit's `dispatch` command as `DISPATCH_CLI`, against this build's server, refuses the links at `old` and `b` with `DISPATCH_URL=https://a.example.test` and the link at `old` with `https://b.example.test`, reads only the link at its own address, and so fails `c-l-cli` alone.
 The test of `auth.ForwardedAddress` for a peer outside every range that fails with the range check removed is the unit control of `c-l-proxy`, `TestAPeerOutsideEveryRangeKeepsTheRightmostEntry`, not this script's.
 
 ```sh
 base=$(mktemp -d "$TMPDIR/served-addresses-base.XXXXXX")
-git -C <the checkout> archive <the script's BASE_COMMIT default> | tar -x -C "$base"
+git -C <the checkout> archive d871b84a1739ae79852f93b22ccc839883846d89 | tar -x -C "$base"
 go -C "$base/packages/envoy" build -o "$base/envoy-dispatch" ./cmd/dispatch
 (cd "$base" && bun install --frozen-lockfile --ignore-scripts)
 LEGION_TEST_PG_DSN=… DISPATCH_BIN="$base/envoy-dispatch" BASE_BIN="$base/envoy-dispatch" \
@@ -4619,7 +4619,7 @@ LEGION_TEST_PG_DSN=… DISPATCH_BIN="$base/envoy-dispatch" BASE_BIN="$base/envoy
 # → FAIL naming c-l-record, c-l-served (1), (2), (3), (4), (4b), (5) and its four starts, and both
 #   steps of (7), the runtime read, c-l-refs, c-l-cli, c-l-proxy (1), (2), (4), and (5) and its four
 #   starts; c-l-served (6) and c-l-proxy (3) pass, exit 1
-LEGION_TEST_PG_DSN=… DISPATCH_CLI="$base/packages/envoy-client/bin/dispatch.ts" BASE_BIN="$base/envoy-dispatch" \
+LEGION_TEST_PG_DSN=… DISPATCH_CLI="$base/packages/envoy-client/bin/dispatch.ts" \
   bash scripts/e2e/dispatch-served-addresses.sh
 # → FAIL naming c-l-cli alone (old and b refused from a, old refused from b), exit 1
 ```
