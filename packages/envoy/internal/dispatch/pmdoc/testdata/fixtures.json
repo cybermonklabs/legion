@@ -76729,6 +76729,7 @@
             "negative_control": "Draw the asks unsorted and watch this fail.",
             "subject": null,
             "program": null,
+            "ci_repo": null,
             "blockId": "k1"
           },
           "content": [
@@ -76755,6 +76756,7 @@
             "when": "after_merge",
             "subject": null,
             "program": null,
+            "ci_repo": null,
             "blockId": "k2"
           },
           "content": [

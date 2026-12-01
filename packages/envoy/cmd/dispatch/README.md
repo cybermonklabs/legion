@@ -1838,7 +1838,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  It reads `decision`, `reading` and `ask`'s `shaped` from manifest version 12 and creates them from version 13, so it refuses a write that adds any of those three to a document not already holding that element.
+  It reads and creates the elements manifest version 12 reads and version 13 creates: `decision`, `reading`, every attribute of `decision`, and `ask`'s `shaped`.
+  It reads `check`'s `ci_repo` from version 13 and creates it from version 14, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -4718,6 +4719,10 @@ Migration `20261129151022` requires `20261129030553` to be applied first.
 It also sorts above `20261129073743_pull_request_window_facts`, whose `create sequence` is off the census's keep-on list ([Pre-deploy census](#pre-deploy-census)) and takes the census's size exemptions from every later pending migration, so it needs a store where `20261129073743` is applied already: its release follows `legion-envoy-v35.69.0`, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes its census with the migrations through `20261129073743` applied first.
 It makes `decision` and `reading` block types and adds their attribute nodes and `ask`'s `shaped`, each read from version 12 and created from version 13, marks `ask`'s `invalid` `markdown: false`, and moves every block type to version 12 in the same bounded shape.
 The attribute nodes of `plan_task`'s `parent`, `owner` and `merges` stay as `20261127114415`, `20261128205540` and `20261129030553` wrote them, so this makes `merges` creatable without changing its node.
+Migration `20261201081635` requires `20261129151022` to be applied first.
+It adds `check`'s `ci_repo` attribute node, a string read from version 13 and created from version 14, and moves all seven block types to version 13 in the same bounded shape.
+The supertag nodes of `decision` and `reading` keep the element versions `20261129151022` gave them, and the attribute nodes of `decision` and `ask`'s `shaped` stay as it wrote them, so this makes those elements creatable without changing their nodes.
+Its release follows a deployed release that reads version 12, the first `legion-envoy` release that carries #5542: a build of version 13 adds a `decision`, a `reading` or an ask's `shaped` to a document, which a build of version 11 answers `409 DOC_NEWER_CONTENT` for.
 
 ### The view over the store
 

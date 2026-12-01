@@ -8,10 +8,23 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+// A build at block schema version 12 reads the decision and reading blocks and an ask's shaped,
+// and creates none of them, which version 13 creates (pmdoc's TestThisBuildCreatesTheDecisionBlocks).
+// The test runs that build: the embedded manifest as of version 12 (manifestAsOf), installed
+// before the document service starts and put back after it stops. Each write route refuses to put
+// one into a document that holds none, and a document a later build stored with them is read and
+// edited around them.
 func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (pmdoc.UseManifestForTest).
+	const reads = 12
+	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, reads))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", reads, err)
+	}
+	t.Cleanup(restore)
 	handler, database, documents := settlingCarryDocuments(t, pastTheRun)
 	const intro = "Introductory prose.\n\n"
 	const requirement = ":::requirement{#target}\nA requirement.\n:::\n\n"

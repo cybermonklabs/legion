@@ -1,0 +1,12 @@
+-- This migration writes the type nodes of the store alone: it writes one `attribute` node,
+-- `check/ci_repo`, sets the attributes of the seven block type supertag nodes (callout, ask,
+-- requirement, plan_task, check, decision and reading) to what
+-- 20261129151022_graph_supertags_decision_reading left on them, the version moved from 12 to 13,
+-- and appends the tuples that state each new value. Nothing but a migration writes a type node
+-- (cmd/dispatch's requireNoRouteOrCommandWritesAType), and no migration between 20261129151022 and
+-- this one writes one, so the seven supertag nodes hold what that one left and the update
+-- rewrites only their version, and no `check/ci_repo` node exists for the insert to meet. Each
+-- statement is a literal insert or a primary-key update to a literal, and it reads no row of
+-- another table. The number of existing rows this migration would refuse or rewrite is therefore
+-- 0.
+select 0

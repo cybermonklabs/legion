@@ -1249,6 +1249,9 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   /** The CI run whose conclusion at the pull request's head is a check's result, read in place
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
   ci_check: "CI check",
+  /** The GitHub repository, as `owner/repo`, whose CI run proves a check (`ci_repo`, read from
+   *  block schema version 13). */
+  ci_repo: "CI repository",
   copied_from: "copied from",
   copied_from_document: "copied from document",
   /** The author of a decision, which the server writes from who wrote the block. */

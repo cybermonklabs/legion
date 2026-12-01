@@ -35,20 +35,30 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 		names[index] = typ.Name
 	}
 	want := []string{"callout", "ask", "requirement", "plan_task", "check", "decision", "reading"}
-	if schema.Version != 12 || !slices.Equal(names, want) {
-		t.Fatalf("schema = version %d, types %v; want version 12 and %v", schema.Version, names, want)
+	if schema.Version != 13 || !slices.Equal(names, want) {
+		t.Fatalf("schema = version %d, types %v; want version 13 and %v", schema.Version, names, want)
 	}
 	if ciCheck, declared := schema.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
+	// check's ci_repo is read from version 13 and created from version 14: this build reads a check
+	// that names its repository and refuses a write that adds one to a document that holds none.
+	if ciRepo, declared := schema.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 13 || ciRepo.CreatableSince != 14 {
+		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 13 and created from 14", ciRepo, declared)
+	}
 	if parents := schema.Types[6].Parents; !slices.Equal(parents, []string{"decision", "ask"}) {
 		t.Fatalf("reading parents = %v, want decision and ask", parents)
 	}
-	// decision and reading are read from version 12 and created from version 13: this build reads a
-	// store the slice that gives them nodes wrote, and refuses to create them before it.
+	// decision and reading, every attribute of decision and ask's shaped are read from version 12
+	// and created from version 13, so this build, at 13, creates them.
 	for _, typ := range schema.Types[5:] {
 		if typ.Since != 12 || typ.CreatableSince != 13 {
 			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from version 13", typ.Name, typ.Since, typ.CreatableSince)
+		}
+	}
+	for _, attribute := range schema.Types[5].Attributes {
+		if attribute.Since != 12 || attribute.CreatableSince != 13 {
+			t.Fatalf("decision attribute %s = %+v, want it read from version 12 and created from version 13", attribute.Name, attribute.BlockAttributeSchema)
 		}
 	}
 	if shaped, declared := schema.Types[1].Attributes.Lookup("shaped"); !declared || shaped.Since != 12 || shaped.CreatableSince != 13 {
