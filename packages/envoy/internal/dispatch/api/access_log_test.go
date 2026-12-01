@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -18,12 +19,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -153,12 +158,17 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 // A socket that outlives its request resolves its caller again on every heartbeat, and that
 // resolution names no one on the line: a shared-token bearer's re-resolution would otherwise
 // replace the session the socket was admitted as with a nameless shared token. The socket stays
-// open until ten of those resolutions have returned, so the line is written after them.
+// open until ten of those resolutions have returned, so the line is written after them. The
+// heartbeats are the server's own, at the production interval, on the server's clock: a fake the
+// handler moves through ten of them (driveHeartbeats), each only once the socket has armed it.
 func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	_, _, deps := newTestServer(t, testServerOptions{streamHeartbeat: 10 * time.Millisecond})
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 	logged := captureLog(t)
 	served := directServer(deps)
+	heartbeat := deps.StreamHeartbeat
 	var resolved atomic.Int32
 	stillResolves := func(r *http.Request) error {
 		defer resolved.Add(1)
@@ -167,6 +177,10 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	socket := accesslog.Handler("/ws/live", served.whileCallerResolves(stillResolves, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
+		// The socket arms its next heartbeat as each one fires, before it resolves its caller
+		// again, so the eleventh seen armed proves the tenth fired; its resolution is waited for
+		// on its own.
+		driveHeartbeats(t, fake, opened.Add(heartbeat), 10, heartbeat, 1)
 		testwait.Until(t, "ten heartbeats to resolve the socket's caller again (the resolutions returned)", func() (int32, bool) {
 			if r.Context().Err() != nil {
 				t.Fatalf("the socket closed after %d heartbeat resolutions: %v", resolved.Load(), context.Cause(r.Context()))
@@ -207,8 +221,10 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
 	}))
 	t.Cleanup(listener.Close)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Minute})
-	served.rosters.ttl, served.rosters.silenceTTL, served.rosters.timeout = 0, 0, time.Minute
+	// The listener client's window and the roster read's timeout run on the wall clock, and the row
+	// needs neither to end it: both are set past the run, out of reach on any machine.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastTheRun})
+	served.rosters.ttl, served.rosters.silenceTTL, served.rosters.timeout = 0, 0, pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	seedTestProject(t, database)
 	logged := captureLog(t)
@@ -262,7 +278,10 @@ func sendSearch(t *testing.T, handler http.Handler, logged *logBuffer, path stri
 		request.Header.Set(displayTreesHeader, "1")
 	}
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	// The shared wait bounds the search. Where a row holds the server's clock, the embedding's
+	// bound never ends, and where a row sets the fallback's budget past the run, the fallback's
+	// never does, so a search that stalls there fails here by name, before the binary's deadline.
+	testwait.Returns(t, "the search of "+path+" to answer", func() { handler.ServeHTTP(response, request) })
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s?%s = %d: %s", path, query.Encode(), response.Code, response.Body.String())
 	}
@@ -330,7 +349,10 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{broadenedQuery: queryVector()}},
 		refused:      degradedQuery,
 	}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	// The query's embedding runs under searchEmbedTimeout on the server's clock (embedQuery),
+	// which a held clock never makes due, so a slow machine cannot end it and turn a meaning
+	// shape into a keyword one.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "SHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
@@ -370,6 +392,11 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	}
 
 	t.Run("keyword fallback after a meaning timeout", func(t *testing.T) {
+		// Postgres's statement_timeout (searchStatementBound) ending the held meaning statement is
+		// the fact under test, and the held lock leaves it the only end. The keyword fallback after
+		// it runs under a budget of the wall clock (searchFallbackAllowance), which a loaded machine
+		// must not end before the fallback answers: the row sets it past the run.
+		served.searchFallbackBudget = pastTheRun
 		endSearchStatementsAt(t, 100*time.Millisecond)
 		release := holdMeaningStatements(t, database)
 		defer release()
@@ -387,6 +414,9 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 
 	t.Run("failed keyword fallback keeps the meaning timeout", func(t *testing.T) {
 		bound := 100 * time.Millisecond
+		// The warning this row reads is logged only while the fallback's budget has not ended
+		// (runMeaningSearchWithFallback), so the row sets that budget past the run as well.
+		served.searchFallbackBudget = pastTheRun
 		endSearchStatementsAt(t, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
@@ -476,24 +506,72 @@ func requireNoQueryOnTheLine(t *testing.T, line string, query url.Values) {
 	}
 }
 
+// awaitSafeHorizon waits for an observation of served's event horizon taken during the call to be
+// proven safe (events.Horizon.Await), so every event committed before the call is at or below the
+// horizon. It is safeHorizon (suggestion_outcomes_test.go) under the shared wait's bound: the wait
+// runs on testwait.Context, which ends where every shared wait gives up, so a horizon that never
+// comes safe fails the test naming it rather than holding it until go test's alarm.
+func awaitSafeHorizon(t *testing.T, served *server) {
+	t.Helper()
+	if _, err := served.horizon().Await(testwait.Context(t)); err != nil {
+		t.Fatalf("await the safe event horizon: %v", err)
+	}
+}
+
+// awaitTextVersionsPast runs the keyword table's fill up to the event horizon
+// (textversions.FillToHorizon, as fillTextVersions does) until the reach the table answers
+// (store.TextVersionsReach) is at or past cut, so a search at cut reads the table and is not
+// refused (store.TextVersionsAt). The reach stays a second behind the database's clock, and behind
+// every transaction still open that can write an event, so a cut read from that clock is reached
+// only once that clock, which no test moves, has gone a second past it: the helper waits for that
+// first, with one read of the clock a try, and only then runs the fill, whose tries before it
+// could not reach the cut. Each wait is the shared one (testwait.Until), at its pace and to its
+// bound, and its failure names the cut and the reading it last took; the fill and the read run on
+// testwait.Context, so a fill that waits on a horizon that never comes safe ends at the same bound.
+// It is fillTextVersionsPast (search_as_of_test.go) without that helper's own pace and
+// thirty-second bound.
+func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	testwait.Until(t, "the database's clock to read a second past the cut "+cut.String()+" (the clock last read)", func() (asof.Cut, bool) {
+		now := databaseCut(t, database)
+		return now, now.Time().After(cut.Time().Add(time.Second))
+	})
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the keyword table's reach to come to the cut "+cut.String()+" (the reach last read)", func() (string, bool) {
+		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+			t.Fatalf("fill the keyword table: %v", err)
+		}
+		reach, reached, err := database.TextVersionsReach(ctx)
+		if err != nil {
+			t.Fatalf("read the keyword table's reach: %v", err)
+		}
+		return fmt.Sprintf("%s (reached: %t)", reach.Format(time.RFC3339Nano), reached), reached && !reach.Before(cut.Time())
+	})
+}
+
 // A search at a cut names its key and its shape on its request line as a search of the present
 // does (TestASearchsRequestLineNamesItsKeyAndShape): keyword and keyword-degraded for the keyword
 // statement at the cut, meaning-as-of for the one meaning statement a search at a cut runs, whatever
 // project or filter it names, and none for a query of stop words alone. The line holds no query
 // text and no hash of it a reader could make without the key, the cut among the request's members
 // (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
+//
+// Each search statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s),
+// a timer of another process that no test clock reaches; it bounds statements over the row's few
+// rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the server's
+// clock (embedQuery), which this row holds, so the bound never ends it.
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}, refused: degradedQuery}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	awaitBackgroundWrites(t, served)
-	safeHorizon(t, served)
+	awaitSafeHorizon(t, served)
 	cut := databaseCut(t, database)
-	fillTextVersionsPast(t, database, cut)
+	awaitTextVersionsPast(t, database, cut)
 	logged := captureLog(t)
 
 	at := func(query url.Values) url.Values {
@@ -538,18 +616,23 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 // one as_of sent twice.
 //
 // A search at a cut is answered only once the keyword table's fill has reached the cut
-// (store.TextVersionsAt), so the test takes its two cuts, the later 5 ms after the earlier, and
-// fills the table past the later before it searches.
+// (store.TextVersionsAt), so the test takes its two cuts, the later the first the database's clock
+// reads past the earlier, and fills the table past the later before it searches. Each search
+// statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s), a timer of
+// another process that no test clock reaches; it bounds statements over the row's few rows and
+// decides no verdict.
 func TestEachSearchParameterMovesTheKey(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "MOVE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	awaitBackgroundWrites(t, served)
-	safeHorizon(t, served)
+	awaitSafeHorizon(t, served)
 	earlier := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
-	later := databaseCut(t, database)
-	fillTextVersionsPast(t, database, later)
+	later := testwait.Until(t, "the database's clock to read a cut past the earlier one, "+earlier.String()+" (the cut last read)", func() (asof.Cut, bool) {
+		cut := databaseCut(t, database)
+		return cut, cut.Time().After(earlier.Time())
+	})
+	awaitTextVersionsPast(t, database, later)
 	logged := captureLog(t)
 	base := func() url.Values { return url.Values{"q": {"lighthouse"}} }
 	_, baseKey := sendSearch(t, handler, logged, "/api/v1/search", base(), false)

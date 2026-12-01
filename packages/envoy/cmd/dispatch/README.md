@@ -6882,6 +6882,17 @@ Each item below names a path with its method and identity, then its purpose.
 
   - `404 NOT_FOUND`: no such issue.
 
+- `/api/v2/issues/{key}?exclude=artifacts` (GET; cookie, trusted header, or bearer)
+
+  One issue's own row, read without its documents: each field of the issue that `PATCH /api/v1/issues/{key}` answers, and no `artifacts` member.
+  The read runs two statements in one round trip, the issue's row and its external links, which that `PATCH` runs for its answer, and no statement on the issue's documents and their versions, asks, comments, events or children, so its time does not grow with them.
+  One exception, which every `/api/v2` read of an issue has: a request with `Dispatch-Trees: 1`, on an issue whose components attachment gives a reason for touching none, also reads that reason's stored display tree (`components_reason_tree`).
+  `include=` still adds the members it names, each read as on the default read.
+  The Legion daemon reads one issue this way (`IssueRow`, `packages/daemon/internal/dispatch/client.go`).
+  `404 ISSUE_NOT_FOUND` for no such issue.
+  It serves no read at a cut, as no `/api/v2` read does: a read-only token that carries a cut is `403 AS_OF_TOKEN_NOT_SERVED`.
+  A Dispatch from before the `exclude` key answers `400 QUERY_KEY_UNKNOWN` naming `exclude`, before any lookup, as every `/api/v2` route answers a query key it does not declare.
+
 - `/api/v1/issues/{key}/summary` (GET; cookie, trusted header, or bearer)
 
   What a reference to an issue shows, read without the full issue:

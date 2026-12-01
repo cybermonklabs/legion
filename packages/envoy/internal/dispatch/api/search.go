@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -931,12 +932,20 @@ func searchBoundsAtACut() (meaning, keyword time.Duration) {
 // searchBounds is the bound of a search's meaning statement and the budget of the keyword
 // statement its timeout falls back to, both read at the call since tests shorten them: at a cut
 // the two shares of searchStatementBound (searchBoundsAtACut), and at the present the whole
-// bound and searchTimeoutFallbackBudget.
-func searchBounds(ctx context.Context) (meaning, fallback time.Duration) {
+// bound and the server's fallback allowance (searchFallbackAllowance).
+func (s *server) searchBounds(ctx context.Context) (meaning, fallback time.Duration) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return searchBoundsAtACut()
 	}
-	return searchStatementBound, searchTimeoutFallbackBudget
+	return searchStatementBound, s.searchFallbackAllowance()
+}
+
+// searchFallbackAllowance is the budget the keyword fallback after a meaning timeout of a search
+// of the present runs under: searchTimeoutFallbackBudget on every server the deployment builds,
+// since register sets no searchFallbackBudget, and whatever a test set otherwise. A search at a
+// cut keeps its own share of the bound instead (searchBoundsAtACut).
+func (s *server) searchFallbackAllowance() time.Duration {
+	return cmp.Or(s.searchFallbackBudget, searchTimeoutFallbackBudget)
 }
 
 // searchClientConnectionCheck is the connection check both scans set (searchMeaningScan says
@@ -1009,7 +1018,7 @@ func searchFailed(ctx context.Context, err error) error {
 // meaning statement's share of it (searchBounds), which leaves the keyword fallback its
 // time; only a search runs at a cut, since the related-item check's routes hold no history.
 func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
-	bound, _ := searchBounds(ctx)
+	bound, _ := s.searchBounds(ctx)
 	return s.beginSearchScan(ctx, searchMeaningScan, bound)
 }
 
@@ -1904,12 +1913,12 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 
 // runMeaningSearchWithFallback tries one bounded keyword read after PostgreSQL cancels
 // a meaning statement while the caller still waits. It returns the original error
-// if the fallback cannot return a nonempty page. The read has searchTimeoutFallbackBudget at the
-// present and, at a cut, the keyword share of the bound the meaning statement left it
-// (searchBounds), since the keyword statement at a cut takes seconds. A search of the present on
-// a server that sets Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER) runs its keyword read
-// beside the meaning statement instead (runHedgedMeaningSearch); a search at a cut keeps its split
-// whatever that setting is.
+// if the fallback cannot return a nonempty page. The read has the server's fallback allowance at
+// the present (searchFallbackAllowance) and, at a cut, the keyword share of the bound the meaning
+// statement left it (searchBounds), since the keyword statement at a cut takes seconds. A search
+// of the present on a server that sets Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER) runs
+// its keyword read beside the meaning statement instead (runHedgedMeaningSearch); a search at a
+// cut keeps its split whatever that setting is.
 func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
 		return s.runHedgedMeaningSearch(ctx, parameters, vector)
@@ -1920,7 +1929,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		return response, err
 	}
 
-	_, budget := searchBounds(ctx)
+	_, budget := s.searchBounds(ctx)
 	fallbackCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	deadline, _ := fallbackCtx.Deadline()
@@ -2212,7 +2221,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // statement timeout and otherwise leaves the error unchanged.
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	started := time.Now()
-	bound, _ := searchBounds(ctx)
+	bound, _ := s.searchBounds(ctx)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return model.SearchResponse{}, searchEndedAt(err, bound)
