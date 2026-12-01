@@ -3446,16 +3446,16 @@ func ownersEnd(issue record.Issue, w Walk, pr *record.PullRequest, by claim.Toke
 		return reviewEnd{}, intake.Result{Refusal: waits, Unspent: true}, false
 	}
 	end = reviewEnd{required: required, act: act, direct: direct, owner: record.IsOwnerClaim(issue, by)}
-	recorded, refusal := ownersCommitAt(issue, w, pr, by, commit, end)
-	if refusal != nil {
-		return reviewEnd{}, intake.Result{Refusal: refusal}, false
-	}
-	end.commit = recorded
 	if direct {
 		end.named = commit
 	} else {
 		end.verdict, end.summary = verdict, summary
 	}
+	recorded, refusal := ownersCommitAt(issue, w, pr, by, commit, end)
+	if refusal != nil {
+		return reviewEnd{}, intake.Result{Refusal: refusal}, false
+	}
+	end.commit = recorded
 	return end, intake.Result{}, true
 }
 
@@ -3584,40 +3584,39 @@ func endsByWorkersVerdict(issue record.Issue, w Walk, pr *record.PullRequest) bo
 //     reviewEnd.named).
 func reviewedCommitAt(issue record.Issue, role claim.Role, pr *record.PullRequest, by claim.Token, commit string, end reviewEnd, landed string,
 ) (string, *intake.Refusal) {
-	direct, required, worker, act := end.direct, end.required, end.worker, end.act
 	if commit != "" {
 		if fence, fenced := mergedForwardRefusal(issue, role, by, issue.Phase, commit, pr); fenced {
-			if direct {
-				fence.Act = act
+			if end.direct {
+				fence.Act = end.act
 			}
 			return "", fence.Result().Refusal
 		}
 	}
 	switch {
-	case landed == "" && direct:
+	case landed == "" && end.direct:
 		return "", nil
 	case landed == "" || commit != "":
 		return commit, nil
-	case direct && required:
+	case end.direct && end.required:
 		stood, how := "waited for it", "the head you read, head "+landed+" as the daemon told you this step again."
-		if worker {
+		if end.worker {
 			stood, how = "ran", "the head you reviewed, head "+landed+", or end the step with handoff_complete with the verdict fail."
 		}
 		return "", &intake.Refusal{Status: 409, Code: "OWNER_COMMIT_REQUIRED", Message: fmt.Sprintf(
 			"%s: a merge of %s forward landed on pull request #%d at head %s while your step of %s %s, and this %s names no commit, so it changed nothing."+
 				" Send it again naming in `commit` %s",
-			issue.Key, pr.MergeForward.Base, pr.Number, landed, issue.Phase, stood, act, how)}
+			issue.Key, pr.MergeForward.Base, pr.Number, landed, issue.Phase, stood, end.act, how)}
 	}
 	return pr.HeadSHA, nil
 }
 
-// landedHere is the head a merge forward of pr landed where it was asked in the phase issue stands
-// in, "" where none did: from that landing on, the step there reviews the landed head.
+// landedHere is the head a merge forward of pr asked in the phase issue stands in landed at
+// (landingOf), "" where none did: from that landing on, the step there reviews the landed head.
 func landedHere(issue record.Issue, pr *record.PullRequest) string {
 	if pr == nil || pr.MergeForward == nil || pr.MergeForward.Phase != issue.Phase {
 		return ""
 	}
-	return pr.MergeForward.Landed
+	return landingOf(pr.MergeForward.Head, pr)
 }
 
 // ownersReadCommit is the commit the task of the owner's review step at place (from 1) on w gave

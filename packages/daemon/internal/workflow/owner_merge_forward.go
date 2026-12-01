@@ -53,7 +53,7 @@ import (
 // end of that step by the owner - its complete_step, and its direct sign_off and
 // request_backward_move - is refused OWNER_STEP_WAITS_FOR_MERGE_FORWARD and records nothing
 // (ownersStepWaits). The ask's end tells that step again, once (tellWaitingStepAgain), and from a
-// landing on, the head it landed is the commit that step reviews (ownersCommitAt).
+// landing on (landingOf), the head it landed at is the commit that step reviews (ownersCommitAt).
 
 // ownersMergeForwardWritten acts on what a write of issue's records does to a merge forward asked
 // of its owner, asking the one predicate (record.OwnersMergeForward) of the records before the
@@ -83,10 +83,11 @@ func (e *Engine) ownersMergeForwardWritten(ctx context.Context, tx pgx.Tx, befor
 }
 
 // landsNow says whether the write of a pull request from before to after lands the merge forward
-// before holds: after holds the same ask, of the same head, landed (workflow's mergeForwardLanded).
+// before holds: before holds no landing of that ask and after holds one (landingOf), the landing a
+// synchronize read (mergeForwardLanded) or the head the pull request merged at past the head asked.
 func landsNow(before, after *record.PullRequest) bool {
-	return before != nil && before.MergeForward != nil && before.MergeForward.Landed == "" &&
-		after != nil && after.MergeForward != nil && after.MergeForward.Landed != "" && after.MergeForward.Head == before.MergeForward.Head
+	return before != nil && before.MergeForward != nil && landingOf(before.MergeForward.Head, before) == "" &&
+		landingOf(before.MergeForward.Head, after) != ""
 }
 
 // waitingStep is the owner's step of issue, standing on w, that a merge forward asked waits for:
@@ -117,15 +118,17 @@ func waitingStep(issue record.Issue, w Walk, asked record.MergeForward) (standin
 // writer of the notice (tellOwner). A row whose executor already holds its lease is not dropped:
 // its publish cannot be taken back, and the one queued here follows it.
 //
-// The text (toldAgainTask) names, where the merge landed, the head before it and the head it
-// landed, the commit the step reviews from then on (ownersCommitAt); where the ask ended with no
-// landing, as when the pull request closed unmerged or merged, the head the step waited at, which
-// stays its source, and the state the pull request is in. A merged pull request moves no issue
-// that does not stand in merging (closeMerged), so the step that waited still runs and is told as
-// at a close. A pull request whose record no longer holds the ask (a clear of it on a move into
-// the implementation step or awaiting_children, a leave, a new generation), a tree that lingers
-// and an issue that no longer stands at that step tell nothing: a move ends the step's run, and
-// the step it reaches is told by its own start.
+// The text (toldAgainTask) names, where the merge landed (landingOf), the head before it and the
+// head it landed at, the commit the step reviews from then on (ownersCommitAt): the landing a
+// synchronize read, or the head the pull request merged at where the merge's push moved it there
+// from the head the step waited at and no landing was read. Where the ask ended with no landing,
+// as when the pull request closed unmerged or merged at the head the step waited at, it names that
+// head, which stays the step's source, and the state the pull request is in. A merged pull request
+// moves no issue that does not stand in merging (closeMerged), so the step that waited still runs
+// and is told as at a close. A pull request whose record holds no ask (a clear of it on a move
+// into the implementation step or awaiting_children, a leave, a new generation), a tree that
+// lingers and an issue that does not stand at that step tell nothing: a move ends the step's run,
+// and the step it reaches is told by its own start.
 func (e *Engine) tellWaitingStepAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, asked record.MergeForward, pr *record.PullRequest) error {
 	if pr == nil || pr.MergeForward == nil || !issue.ActiveInWorkflow() {
 		return nil
@@ -150,16 +153,7 @@ func (e *Engine) tellWaitingStepAgain(ctx context.Context, tx pgx.Tx, issue reco
 		return nil
 	}
 	starts := runs[open].Starts
-	landed := ""
-	if pr.MergeForward.Head == asked.Head {
-		landed = pr.MergeForward.Landed
-	}
-	// A pull request that merged at a head the merge's push moved it to, where that push's
-	// synchronize came after the merge or never came, records that head and no landing: the step goes
-	// on at the head that merged, not at the one the merge replaced.
-	if landed == "" && pr.State == record.PullRequestMerged && pr.HeadSHA != "" && pr.HeadSHA != asked.Head {
-		landed = pr.HeadSHA
-	}
+	landed := landingOf(asked.Head, pr)
 	task, err := e.toldAgainTask(ctx, tx, issue, w, step, asked, *pr, landed)
 	if err != nil {
 		return err
@@ -204,10 +198,11 @@ func (e *Engine) toldAgainTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // waitedSentences is what the telling again of an owner's step at the end of asked says first:
-// where the merge landed at landed, the landed message every worker of a step is told
+// where the merge landed at landed (landingOf), the landed message every worker of a step is told
 // (record.MergeForwardLanded: both heads and how to read what the merge changed), and that the step
 // goes on at the landed head, which the owner names as the commit it read when it ends the step;
-// where it ended with no landing, that it ended and the step goes on at the head it waited at.
+// where landed is "", that the ask ended without landing, the state the pull request is in, and
+// that the step goes on at the head it waited at.
 func waitedSentences(issue record.Issue, asked record.MergeForward, pr record.PullRequest, landed string) string {
 	if landed != "" {
 		message := record.MergeForwardMessage{Step: record.MergeForwardLanded, Head: asked.Head, Landed: landed, Base: asked.Base, Phase: issue.Phase,
@@ -244,19 +239,42 @@ func ownersStepWaits(issue record.Issue, w Walk, pr *record.PullRequest, by clai
 		issue.Key, asked.Base, asked.Head, pr.Number, asked.Asked(), step.at, act, asked.Base)}
 }
 
-// waitedLanding is the head a merge forward landed while the owner's review step issue stands at
-// on w waited for it (waitingStep), "" where none did: the record's merge forward of pr landed,
-// was asked in the phase the issue stands in, and its hold reached that step, whoever pushed it,
-// the owner asked as the agent of the implementation step or another implementer. From that
-// landing on, the landed head is the step's one source (ownersCommitAt).
+// waitedLanding is the head a merge forward landed at (landingOf) while the owner's review step
+// issue stands at on w waited for it (waitingStep), "" where none did: the record's merge forward
+// of pr was asked in the phase the issue stands in and its hold reached that step, and it landed,
+// whoever pushed it, the owner asked as the agent of the implementation step or another
+// implementer, or the pull request merged at a head past the one asked with no landing read. It
+// is the head the step is told to go on at (tellWaitingStepAgain), and from then on the step's one
+// source (ownersCommitAt).
 func waitedLanding(issue record.Issue, w Walk, pr *record.PullRequest) string {
-	if pr == nil || pr.MergeForward == nil || pr.MergeForward.Landed == "" {
+	if pr == nil || pr.MergeForward == nil {
 		return ""
 	}
 	if _, waited := waitingStep(issue, w, *pr.MergeForward); !waited {
 		return ""
 	}
-	return pr.MergeForward.Landed
+	return landingOf(pr.MergeForward.Head, pr)
+}
+
+// landingOf is the head the merge forward of head landed at as pr, its pull request's record,
+// holds it, "" for none and for no record: the landing the record's ask of head holds
+// (mergeForwardLanded); else, for a pull request that merged at a head other than head, the head
+// it merged at, which the merge's push moved it to and whose synchronize came after the merge or
+// never came (merged records the head the merge names, and the synchronize handler drops a merged
+// record). It is the one rule of that head: the head the owner's step that waited is told to go on
+// at (tellWaitingStepAgain, landsNow), the head that step's end and a worker's own move of a review
+// step are judged at (waitedLanding, landedHere), and the head the completion fence names
+// (mergedForwardRefusal).
+func landingOf(head string, pr *record.PullRequest) string {
+	switch {
+	case pr == nil:
+		return ""
+	case pr.MergeForward != nil && pr.MergeForward.Head == head && pr.MergeForward.Landed != "":
+		return pr.MergeForward.Landed
+	case pr.State == record.PullRequestMerged && pr.HeadSHA != "" && pr.HeadSHA != head:
+		return pr.HeadSHA
+	}
+	return ""
 }
 
 // ownersCommitAt is the commit an end of the owner's review step issue stands at on w records as

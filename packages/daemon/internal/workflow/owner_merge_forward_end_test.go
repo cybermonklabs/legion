@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// askedAtReview is LEGION-208 at the reviewer's step of words, the steps of task a, with the merge
-// forward of its pull request #42 asked in reviewing and not landed, of the claim the implementer's
-// phases row names, the agent that did step 1 (record.MergeForward.Agent).
-func askedAtReview(t *testing.T, words ...string) (*pgxpool.Pool, *Engine, record.Issue) {
+// askedAtReview is LEGION-208 at the review step 2 of words, the steps of task a, which runs in at
+// (reviewing for a reviewer's step, accepting for an acceptance), with the merge forward of its pull
+// request #42 asked in at and not landed, of the claim the implementer's phases row names, the
+// agent that did step 1 (record.MergeForward.Agent).
+func askedAtReview(t *testing.T, at phase.Phase, words ...string) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -28,13 +29,13 @@ func askedAtReview(t *testing.T, words ...string) (*pgxpool.Pool, *Engine, recor
 	} else {
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	}
-	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
+	assertWalksAt(t, pool, engine, root.Key, at, stepPlace(2))
 	pr := recordedPR(t, pool, root.Key)
 	agent := storedPhaseRow(t, pool, root.Key, claim.RoleImplementer).Claim
 	if agent == "" {
 		t.Fatalf("%s holds no implementer's phases row to name the agent asked: this fixture proves nothing", root.Key)
 	}
-	pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: "main", Phase: phase.Reviewing, Agent: agent, Why: record.ConflictCheckNotGreen, AskedAt: stepClock}
+	pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: "main", Phase: at, Agent: agent, Why: record.ConflictCheckNotGreen, AskedAt: stepClock}
 	seedPR(t, pool, pr)
 	return pool, engine, issueOf(t, pool, engine, root.Key)
 }
@@ -116,7 +117,7 @@ func TestEveryEndOfAMergeForwardAskedOfTheOwnerGivesItsSlotItsOwnApp(t *testing.
 		{name: "control: the close of an ask of a fresh implementer", steps: []string{"implementer", "reviewer"}, end: "the pull request's close"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, engine, issue := askedAtReview(t, tc.steps...)
+			pool, engine, issue := askedAtReview(t, phase.Reviewing, tc.steps...)
 			before := superviseRowsOf(t, pool, issue.Key, "slot_credential")
 			pr := recordedPR(t, pool, issue.Key)
 			if !issue.ActiveInWorkflow() || !pr.MergeForwardOpen() {
@@ -179,7 +180,7 @@ func TestARetriedHoldAsksTheOwnerAgainForTheMergeForwardItsPullRequestHolds(t *t
 		{name: "control: the owner's ask still queued at the retry", steps: []string{"implementer:owner", "reviewer"}, queued: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, engine, issue := askedAtReview(t, tc.steps...)
+			pool, engine, issue := askedAtReview(t, phase.Reviewing, tc.steps...)
 			owner := claim.Token(treeRoleToken(t, issue.Key, claim.RoleArchitect))
 			pr := recordedPR(t, pool, issue.Key)
 			asked := *pr.MergeForward

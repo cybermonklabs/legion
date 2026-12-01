@@ -189,12 +189,9 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	switch {
 	case !w.Stored && beforeItsWork(*issue):
 		// The stop's task is one of the plan the issue's first step would walk (record.ReadFirstPlan),
-		// or the task default of the project's default steps.
-		group, err := e.groupOf(ctx, tx, issue.Key)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		waiting, err := record.ReadFirstPlan(ctx, e.store, tx, *issue, takesNoPlan(group))
+		// or the task default of the project's default steps. The issue's group takes a plan here,
+		// since the stop of a group that takes none is answered PLAN_NOT_TAKEN above.
+		waiting, err := record.ReadFirstPlan(ctx, e.store, tx, *issue, false)
 		if err != nil {
 			return intake.Result{}, err
 		}

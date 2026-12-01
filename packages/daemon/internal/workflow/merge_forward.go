@@ -1318,13 +1318,13 @@ func mergeForwardReviewOwed(pr record.PullRequest) bool {
 // a landing replaced and delayed past the landing is refused as every other completion is. The
 // workflow keeps that refusal under the completion's key (intake.ApplyFact), so a completion at
 // the new head, its handoff record naming that head where its phase writes one, is a new key and
-// is applied. The merge
-// forward is the record's landed ask (record.MergeForward.Landed) or any that landed before it in
-// the same stretch of work (record.MergeForward.Earlier, mergedForwardOf), so a head the first
-// merge replaced stays fenced after the head that merge left conflicts in its turn and is merged
-// forward again. The refusal names the head that merge replaced, the head it left and the head the
-// pull request stands at now, and tells the role to read what the merge changed and complete again
-// at that head.
+// is applied. The merge forward is the record's ask once it landed (landingOf: the landing a
+// synchronize read, or the head the pull request merged at past the head asked, where no landing
+// was read) or any that landed before it in the same stretch of work (record.MergeForward.Earlier,
+// mergedForwardOf), so a head the first merge replaced stays fenced after the head that merge left
+// conflicts in its turn and is merged forward again. The refusal names the head that merge
+// replaced, the head it left and the head the pull request stands at, and tells the role to read
+// what the merge changed and complete again at that head.
 //
 // A completion that names no commit is refused the same way once a merge forward of the record's
 // stretch of work landed: the tester and the reviewer take their commit from the head their
@@ -1400,7 +1400,7 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, by claim.Token, r
 	asked := pr.MergeForward
 	fence := mergedForwardFence{Issue: issue.Key, Role: role, Reported: reported, Number: pr.Number, Head: pr.HeadSHA, Base: asked.Base}
 	if commit == "" {
-		fence.Landed = asked.Landed
+		fence.Landed = landingOf(asked.Head, pr)
 		if fence.Landed == "" && len(asked.Earlier) > 0 {
 			fence.Landed = asked.Earlier[len(asked.Earlier)-1].Landed
 		}
@@ -1408,7 +1408,7 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, by claim.Token, r
 			return mergedForwardFence{}, false
 		}
 	} else {
-		replaced, ok := mergedForwardOf(asked, commit)
+		replaced, ok := mergedForwardOf(asked, landingOf(asked.Head, pr), commit)
 		if !ok {
 			return mergedForwardFence{}, false
 		}
@@ -1520,12 +1520,12 @@ func (f mergedForwardFence) Result() intake.Result {
 }
 
 // mergedForwardOf is the merge forward of the record's stretch of work that replaced commit: the
-// ask the record holds, when it landed and commit is its head, or else the newest of the merge
-// forwards that landed before it (record.MergeForward.Earlier) whose head commit is. It answers
-// false where no merge forward the record keeps replaced commit.
-func mergedForwardOf(asked *record.MergeForward, commit string) (record.LandedMergeForward, bool) {
-	if asked.Landed != "" && asked.Head == commit {
-		return record.LandedMergeForward{Head: asked.Head, Landed: asked.Landed}, true
+// ask the record holds, asked, when it landed at landed (landingOf) and commit is its head, or else
+// the newest of the merge forwards that landed before it (record.MergeForward.Earlier) whose head
+// commit is. It answers false where no merge forward the record keeps replaced commit.
+func mergedForwardOf(asked *record.MergeForward, landed, commit string) (record.LandedMergeForward, bool) {
+	if landed != "" && asked.Head == commit {
+		return record.LandedMergeForward{Head: asked.Head, Landed: landed}, true
 	}
 	for i := len(asked.Earlier) - 1; i >= 0; i-- {
 		if asked.Earlier[i].Head == commit {
