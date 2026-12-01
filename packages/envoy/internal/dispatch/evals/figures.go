@@ -1754,20 +1754,33 @@ func compareDayFigureKeys(a, b dayFigureKey) int {
 		strings.Compare(a.deployRepo, b.deployRepo))
 }
 
-// buildFigureEnds folds, in tx, what ends names of project's stored figures (figureEnds): every
+// buildFigureEnds folds, in tx, what ends names of project's stored figures (foldFigureEnds), and
+// then writes them where they moved (writeFigures), under the project's figures lock, which it
+// takes once every cut is folded.
+func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, repo *string, every bool, ends figureEnds) error {
+	var writes figureWrites
+	if err := foldFigureEnds(ctx, tx, scope, entries, repo, every, ends, &writes); err != nil {
+		return err
+	}
+	return writeFigures(ctx, tx, scope, writes)
+}
+
+// foldFigureEnds folds, in tx, what ends names of project's stored figures (figureEnds): every
 // range that ends on one of its end days and the day row of each of its days, of each eval of
 // entries in each cut the project's rows of the days those ranges and days span hold
 // (readFigureCuts), or in the one cut of repo where repo is not nil (a stale cut's refold,
-// refoldCut, and its first-paint batch, foldFirstPaint), and writes them where they moved
-// (writeFigures): one read of the rows of each cut over those days. Every stored row of those end
-// days and days, of the cuts it folds, that no row holds any more is deleted: one an earlier build
-// folded, of an eval, a cut or a deploy repository that holds none now, or one a move of a default
-// repository left in a cut that no longer holds its rows. Where every is set, entries being every
-// eval of the project, every stored range row of those end days is read for it, whatever eval it
-// is of; where it is not (the refold of the evals a stale mark names), only those of entries' evals
-// are, so no stored row of another eval is written or deleted. It is a batch of the figures walk,
-// the whole of a new end day's ranges once the walk stands at today, a batch of a stale cut's
-// refold and a stale cut's first-paint batch.
+// refoldCut, its first-paint batch, foldFirstPaint, and each first paint of a readings write past
+// its bound, foldWrittenPaints), and adds to writes what a write of them writes where they moved
+// (writeFigures): one read of the rows of each cut over those days. It writes nothing and takes no
+// lock. Every stored row of those end days and days, of the cuts it folds, that no row holds any
+// more is among the rows to delete: one an earlier build folded, of an eval, a cut or a deploy
+// repository that holds none now, or one a move of a default repository left in a cut that no
+// longer holds its rows. Where every is set, entries being every eval of the project, every stored
+// range row of those end days is read for it, whatever eval it is of; where it is not (the refold
+// of the evals a stale mark names), only those of entries' evals are, so no stored row of another
+// eval is written or deleted. It is a batch of the figures walk, the whole of a new end day's
+// ranges once the walk stands at today, a batch of a stale cut's refold, a stale cut's first-paint
+// batch and a readings write's first paint of a cut.
 //
 // The stored day rows are read through eval_day_figures_eval_day, one range of the days for each
 // eval, the project's evals in statements of at most statementBytes: no route bounds how many
@@ -1779,16 +1792,16 @@ func compareDayFigureKeys(a, b dayFigureKey) int {
 // Each cut's ranges and days are folded once its rows are read, on up to foldWorkersIn(ctx)
 // goroutines at once (foldInChunks of figurePlan.fold, whose folds of one group share it as a
 // write's do), each into a target of its own, and gathered on the calling goroutine, which sends
-// every statement of tx, one at a time: so the rows it upserts and deletes, and the order each
-// statement takes them in, are those a fold on one goroutine gives. On one goroutine the fold is
-// most of a first paint's time: on the farm at INFRA's size, a first paint folded so showed gaps
-// of up to 500 ms in which no statement took over 10 ms. It writes nothing while it folds: its
-// range upserts take the ranges in the byte order of their keys, in which the cuts of a repository
-// interleave (a key orders by length and end day before eval and deploy repository), so they could
-// begin only once a repository's last cut is folded, and a plan of every cut would hold all their
-// rows at once, where it holds one cut's; and it deletes the stored rows no fold built, which it
-// reads once every cut is folded.
-func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, repo *string, every bool, ends figureEnds) error {
+// every statement of tx, one at a time: so the rows its write upserts and deletes, and the order
+// each statement takes them in, are those a fold on one goroutine gives. On one goroutine the fold
+// is most of a first paint's time: on the farm at INFRA's size, a first paint folded so showed gaps
+// of up to 500 ms in which no statement took over 10 ms. Its write comes once every cut is folded:
+// its range upserts take the ranges in the byte order of their keys, in which the cuts of a
+// repository interleave (a key orders by length and end day before eval and deploy repository), so
+// they could begin only once a repository's last cut is folded, and a plan of every cut would hold
+// all their rows at once, where it holds one cut's; and it deletes the stored rows no fold built,
+// which it reads once every cut is folded.
+func foldFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, repo *string, every bool, ends figureEnds, writes *figureWrites) error {
 	read := ends.rows()
 	cuts, err := readFigureCuts(ctx, tx, scope.project, read, repo)
 	if err != nil {
@@ -1796,7 +1809,6 @@ func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries 
 	}
 	evalIDs := slices.Sorted(maps.Keys(entries))
 	workers := foldWorkersIn(ctx)
-	var writes figureWrites
 	var plan figurePlan
 	built := map[rangeFigureKey]bool{}
 	builtDays := map[dayFigureKey]bool{}
@@ -1893,7 +1905,7 @@ func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries 
 			return fmt.Errorf("read %s's stored day figures: %w", scope.project, err)
 		}
 	}
-	return writeFigures(ctx, tx, scope, writes)
+	return nil
 }
 
 // readFigureCuts reads, in q, each cut project's listed day rows of the days of r hold, its own and

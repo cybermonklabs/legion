@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1234,4 +1235,60 @@ func TestAReadingsWriteWaitsForNoFoldOfAWriteOfSeveralProjectsFigures(t *testing
 		return
 	}
 	expectTruth(t, "after the readings write and the held transaction", r.storedFigures(t), r.truthFigures(t))
+}
+
+// secondMarkRead is a tracer (storetest.TracedStore) that calls held at the second read of a stale
+// cut's mark it traces (readCutMark), once, before its statement is sent, on the goroutine that
+// sends it, which waits for it: with the backend that sends it and the repository of the cut it
+// reads.
+type secondMarkRead struct {
+	reads atomic.Int32
+	held  func(pid uint32, repo string)
+}
+
+func (s *secondMarkRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "select generation, ready_through, next_day, evals from eval_figure_cuts_stale") && s.reads.Add(1) == 2 {
+		repo, _ := data.Args[1].(string)
+		s.held(conn.PgConn().PID(), repo)
+	}
+	return ctx
+}
+
+func (s *secondMarkRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestAReadingsWritePastItsBoundHoldsNoFiguresLockWhileItFoldsItsNextCut: over a project whose
+// figures are folded through the database's clock's day, a readings write past what a write folds
+// in its own transaction (writeBackfill), whose rows reach the project's own cut and acme/web's,
+// folds the first paint of each (foldWrittenPaints). A hook on its statements (secondMarkRead)
+// holds it at its read of acme/web's mark, once the first cut's first paint is folded and before
+// the second's is, and its transaction then holds no figures lock of the project. The write lands,
+// each cut marked stale naming the eval with its first paint folded through the last end day. Red
+// where the write writes each cut's first paint once it is folded: it took the lock for the first
+// cut's, and holds it while it reads and folds the second.
+func TestAReadingsWritePastItsBoundHoldsNoFiguresLockWhileItFoldsItsNextCut(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	today := r.settleAtTheDatabasesClock(t)
+	var heldAt *string
+	hold := &secondMarkRead{held: func(pid uint32, repo string) {
+		heldAt = &repo
+		if holders, _ := figuresLockWaits(t, r.rig, r.project); slices.Contains(holders, int32(pid)) {
+			t.Errorf("the readings write holds %s's figures lock at its read of the mark of its second cut, %q, before it folds that cut's first paint", r.project, repo)
+		}
+	}}
+	plain := r.registry
+	r.registry = New(storetest.TracedStore(t, r.database, hold), r.documents, plain.events, plain.attributor)
+	evalID := r.writeBackfill(t, today)
+	r.registry = plain
+	if heldAt == nil || *heldAt != "acme/web" {
+		t.Fatalf("the write's second read of a cut's mark was of the cut %v, want acme/web's, after the project's own", heldAt)
+	}
+	through := r.figuresFolded(t)[r.project]
+	marks := r.staleMarks(t)
+	for _, cut := range []staleCut{{project: r.project}, {project: r.project, repo: "acme/web"}} {
+		if mark, held := marks[cut]; !held || mark.ready == nil || !mark.ready.Equal(through) || !slices.Equal(mark.evals, []string{evalID}) {
+			t.Errorf("the write left %s's cut %q marked %t (%v), want it marked naming %s with its first paint through %s folded",
+				cut.project, cut.repo, held, mark, evalID, through.Format(time.DateOnly))
+		}
+	}
 }
