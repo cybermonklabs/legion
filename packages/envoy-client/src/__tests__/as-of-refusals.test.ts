@@ -7,10 +7,10 @@ import {
   DISPATCH_INVALID_AS_OF,
 } from "@legion/contracts";
 import {
+  leftOutParts,
   READ_COMMANDS,
   READ_FORMS,
   type Run,
-  leftOutParts,
   refusal,
   startAsOfStandIn,
 } from "./as-of-stand-in";
