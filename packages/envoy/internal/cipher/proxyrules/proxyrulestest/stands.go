@@ -433,8 +433,8 @@ func (a *AWSStand) Refusals() []string {
 }
 
 // sigV4Scheme is the signing algorithm's name, which an Authorization header opens with. It is
-// the name AWS gives it and the one proxy's aws.go spells out as well: a wire constant,
-// not a setting, and the two cannot differ.
+// the name AWS gives it and the one the proxy's sign row (proxy/way/sign.go) spells out as well:
+// a wire constant, not a setting, and the two cannot differ.
 const sigV4Scheme = "AWS4-HMAC-SHA256"
 
 // VerifySigV4 is one call's check against the real key: the Signature Version 4 specification

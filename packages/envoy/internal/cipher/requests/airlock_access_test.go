@@ -8,10 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/slot"
 )
 
-// accessSlot is one slot the proxy encodes an exchange into, in the shape proxy's
-// azure.go writes: the prefix, and base64url with no padding of the endpoint, the scope and the
-// application. It is written out here rather than built, because this package must never
-// import the proxy that writes it - the proxy imports this one.
+// accessSlot is one slot the proxy encodes an exchange into, in the shape the proxy's exchange
+// row (proxy/way/exchange.go) writes: the prefix, and base64url with no padding of the endpoint,
+// the scope and the application. It is written out here rather than built with way.AccessSlot,
+// so these tests hold the release to the slot's own text and not to whatever the encoder writes.
 var accessSlot = slot.AzureAccessPrefix + base64.RawURLEncoding.EncodeToString([]byte(
 	`{"endpoint":"https://login.microsoftonline.com/the-tenant/oauth2/v2.0/token","scope":"https://management.azure.com/.default","client_id":"the-application"}`))
 
