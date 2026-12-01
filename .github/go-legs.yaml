@@ -308,6 +308,8 @@ packages/envoy:
       - internal/dispatch/evals/independent
       - internal/dispatch/evals/independent/cmd
       - internal/dispatch/specform/ste
+      - internal/dispatch/specreport
+      - internal/dispatch/specresults
     # Dispatch's heavier packages.
     4:
       - internal/dispatch/outbox                # 320 s
