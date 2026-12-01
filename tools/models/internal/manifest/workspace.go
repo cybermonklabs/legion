@@ -425,14 +425,13 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		}
 		return local, nil
 	}
+	var named []string
 	for _, module := range modules {
 		local, err := member(module)
 		if err != nil {
 			return result, err
 		}
-		if !slices.Contains(result.members, local) {
-			result.members = append(result.members, local)
-		}
+		named = append(named, local)
 	}
 	// The root workspace's own modules come after the requested ones, so
 	// Directories[0] stays the module the caller named.
@@ -441,6 +440,15 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		if err != nil {
 			return result, err
 		}
+		if !slices.Contains(result.members, local) {
+			result.members = append(result.members, local)
+		}
+	}
+	// Go looks a module version up member by member, in the order of the use
+	// lines, and the order decides which replacement applies, or whether two
+	// conflict. So the members keep the root go.work's order, and a module
+	// the caller named that it does not use comes after them.
+	for _, local := range named {
 		if !slices.Contains(result.members, local) {
 			result.members = append(result.members, local)
 		}
@@ -497,10 +505,11 @@ func (w GoWorkspace) CopyLinks(tree string) error {
 // Write places a workspace at tree, naming each module directory under base:
 // the tree's own copies for a scratch tree, the source modules for a caller
 // that reads the repository in place, such as the Go package listing. Its use
-// lines are the members and its replace lines the root go.work's own, so Go
-// itself applies them, and the replacements of the members' go.mod files,
-// which a scratch tree copies (see Mirror), by its own rules: the go.work's
-// over the go.mod files', a conflict between two members refused or not.
+// lines are the members, in the root go.work's order, and its replace lines
+// the root go.work's own, so Go itself applies them, and the replacements of
+// the members' go.mod files, which a scratch tree copies (see Mirror), by its
+// own rules: the go.work's over the go.mod files', and which member's applies
+// or whether two conflict by the order of the use lines.
 func (w GoWorkspace) Write(tree, base string) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "go %s\n\nuse (\n", w.Go)

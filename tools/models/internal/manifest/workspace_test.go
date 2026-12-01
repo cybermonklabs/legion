@@ -328,10 +328,12 @@ func TestTreeResolvesAMembersModuleReplacement(t *testing.T) {
 // Go looks a module version up in the go.work's replacements, then member by
 // member in the order of the use lines (replacementFrom in
 // cmd/go/internal/modload): a later member's replacement without a version
-// stands over an earlier member's exact one. And its eager check of the
-// members' replacements skips every replacement of a path the go.work
-// replaces (replacedByWorkFile), so two members' different targets for one
-// unused version build. The tree leaves each of those to Go.
+// stands over an earlier member's exact one, and an exact one after a
+// wildcard is a conflict Go reports. And its eager check of the members'
+// replacements skips every replacement of a path the go.work replaces
+// (replacedByWorkFile), so two members' different targets for one unused
+// version build. The tree leaves each of those to Go, in the root go.work's
+// order of members, whichever module the caller named.
 func TestTwoMembersReplacingOneModuleResolveAsGoDoes(t *testing.T) {
 	env, sums := fileProxy(t)
 	for _, tc := range []struct {
@@ -339,8 +341,12 @@ func TestTwoMembersReplacingOneModuleResolveAsGoDoes(t *testing.T) {
 	}{
 		{"a module version, then a member's wildcard", "./app ./other", "",
 			"replace example.com/lib v1.2.3 => example.com/fork v1.2.3\n", "replace example.com/lib => ../local\n", "value local"},
+		{"a member's wildcard, then a module version", "./other ./app", "",
+			"replace example.com/lib v1.2.3 => example.com/fork v1.2.3\n", "replace example.com/lib => ../local\n", "conflicting replacements found for example.com/lib@v1.2.3"},
 		{"a directory, then a member's wildcard", "./app ./other", "",
 			"replace example.com/lib v1.2.3 => ../a\n", "replace example.com/lib => ../local\n", "value local"},
+		{"a member's wildcard, then a directory", "./other ./app", "",
+			"replace example.com/lib v1.2.3 => ../a\n", "replace example.com/lib => ../local\n", "conflicting replacements found for example.com/lib@v1.2.3"},
 		{"two targets for an unused version, beside a go.work replacement", "./app ./other", "replace example.com/lib v1.2.3 => ./a\n",
 			"replace example.com/lib v1.9.9 => ../local\n", "replace example.com/lib v1.9.9 => ../b\n", "value a"},
 	} {
