@@ -198,8 +198,8 @@
         },
         "branches": {
           "kind": "string",
-          "since": 13,
-          "creatable_since": 14
+          "since": 14,
+          "creatable_since": 15
         }
       },
       "since": 3,
@@ -269,6 +269,23 @@
       "attributes": {},
       "parents": ["decision", "ask"],
       "since": 12,
+      "creatable_since": 15
+    },
+    {
+      "name": "plan_role",
+      "content": "block+",
+      "render": "host",
+      "attributes": {
+        "type": {
+          "kind": "string",
+          "default": ""
+        },
+        "model": {
+          "kind": "string",
+          "default": ""
+        }
+      },
+      "since": 13,
       "creatable_since": 15
     }
   ]

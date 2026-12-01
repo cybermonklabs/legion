@@ -1840,10 +1840,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  This build serves manifest version 14.
-  It reads `check.branches` from version 13 and creates it from version 14.
+  This build serves manifest version 14 and reads `check.branches` from that version.
+  It reads the `plan_role` block from version 13.
   It reads `decision`, `reading`, the `decision` attributes, and `ask.shaped` from version 12.
-  Those elements stay staged until version 15.
+  All these elements stay staged until version 15.
   Version 14 refuses a write that adds one to a document that does not already hold it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
@@ -4737,13 +4737,21 @@ It makes `decision` and `reading` block types and adds the `decision` attributes
 It makes them readable from version 12 and initially stages creation for 13.
 It marks `ask`'s `invalid` `markdown: false` and sets every block type to version 12.
 The attribute nodes of `plan_task`'s `parent`, `owner` and `merges` stay as `20261127114415`, `20261128205540` and `20261129030553` wrote them, so `merges` is creatable without changing its node.
-Migration `20261201075000` follows `20261129151022`.
-It adds the `check/branches` attribute node, read from version 13 and created from 14.
-It moves all seven block types to version 13 and appends a version-13 tuple to each, leaving the version-12 tuples in history.
-It moves the creation gate for `decision`, `reading`, `decision`'s attributes and `ask/shaped` to version 14 because their writer is not on `main`.
-Migration `20261201171000` moves all seven block types to version 14 and appends a version-14 tuple to each.
-This makes `check.branches` creatable without changing its node.
-It moves the creation gate for `decision`, `reading`, `decision`'s attributes and `ask/shaped` to version 15 and appends their new value tuples.
+Migration `20261201075933` requires `20261129151022` to be applied first.
+It adds the typed block `plan_role` after `reading`, with its `type` and `model` attribute nodes.
+It sets `since` to 13 and the initial `creatable_since` to 14 on `plan_role`.
+This migration also writes version 13 on the existing block types.
+It sets `creatable_since` to 14 on `decision`, `reading`, `decision`'s eight attribute nodes and `ask/shaped`, leaving `since` at 12.
+The `plan_role` migration also requires `20261129073743_pull_request_window_facts` to be applied first.
+Its `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does.
+The release that contains it, `legion-envoy-v35.69.0`, must therefore be applied first.
+`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census with the migrations through `20261129073743` applied first.
+`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` exercises the migration over a backfilled store migrated through `releaseBeforePlanRole` in `supertag_nodes_test.go`.
+Migration `20261201080000` runs after `20261201075933`.
+It adds `check/branches`, read from version 14 and created from 15.
+It moves all eight block types to version 14 and appends a version-14 tuple to each.
+It moves `creatable_since` to 15 on `plan_role`, `decision`, `reading`, `decision`'s eight attribute nodes and `ask/shaped`.
+A raise by a change that is not an element's writer sets the element's `creatable_since` to the new version plus one.
 
 ### The view over the store
 
@@ -5274,12 +5282,12 @@ Each item below names a status and code, then its meaning.
 
   A repeat under a key whose first request finished, with the same method, route, path values, query, media type and body:
   the stored status, every header the first answer set and its body, and nothing runs again.
-  What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-limits.ts`.
+  What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
 - The first status with `ANSWER_NOT_KEPT`
 
   A repeat whose first answer Dispatch gives no copy of: one larger than the 1 MiB a key keeps, or one that holds a comment or a message that was deleted or a document version name a delete replaced.
-  What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-limits.ts`.
+  What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
 - `409 KEY_IN_FLIGHT`, `Retry-After: 1`
 
@@ -5528,7 +5536,7 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
 - *Answers* (`asOfAnswers`): the route answers `as_of` and the cut of a read-only token.
   These are the routes that the list "The members an answer can leave out at a cut" names, below.
   Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`), but `GET /api/v1/search`.
-  A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-search.ts`).
+  A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-constants.ts`).
   `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds the committed OpenAPI document to these declarations.
 
 - *No history* (`asOfNoHistory`): each other GET row but whoami and `GET /api/v2/me`, every `/api/v2` row among them: `/api/v2` stands at main's freeze (R2 of dispatch://INFRA-4071/spec).
@@ -7726,8 +7734,9 @@ Each item below names a path with its method and identity, then its purpose.
 
   - Every answer carries `coverage`, one line per requirement of the issue's spec with no check, or the single line `the spec marks no requirements` for a spec that marks none (`GET /api/v1/issues/{key}/coverage`), and no line at all for a covered spec;
     it is empty for a document that is not a spec.
-    It never names a missing plan task, since the plan comes after the approval;
-    a spec with gaps still opens the request, and a coverage read that failed answers `coverage_unread: true` with no lines.
+    It never names a missing plan task, even for an issue that already holds a plan.
+    A spec with gaps still opens the request.
+    A coverage read that failed answers `coverage_unread: true` with no lines.
 
   - The form of The Spec: `DISPATCH_SPEC_ROOTS` names the roots of The Spec, issue keys separated by commas.
     A document is covered when its issue has a root as its nearest named ancestor and the document is the issue's spec or Verification document.
@@ -8302,7 +8311,7 @@ What each node type weighs:
 | `table_header_row`, `table_row` | a row | 3 | block id |
 | `table_header`, `table_cell` | a cell and its paragraph | 4 | block id, alignment, spans |
 | `footnote_definition` | a footnote definition | 3, and 3 when empty | block id, label |
-| `callout`, `ask`, `requirement`, `plan_task`, `check` (typed blocks) | a `:::name{…}` block | 3, and 3 when empty | block id and the schema's attributes |
+| `callout`, `ask`, `requirement`, `plan_task`, `plan_role`, `check` (typed blocks) | a `:::name{…}` block | 3, and 3 when empty | block id and the schema's attributes |
 | `text` | a run of text; each mark a run carries is the inline syntax that opens it | 1 | none (marks) |
 | `hardbreak` | a hard line break | 3, beside its line's 1 | isInline |
 | `image` | an image; its alt text's nodes weigh 1 each | 3 | source, alt, title |

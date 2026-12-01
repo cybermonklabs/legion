@@ -2293,7 +2293,7 @@ type CheckCI struct {
 // IssueCoverage is what each requirement of an issue's spec lacks: the requirements the spec
 // marks, in document order, and one Gaps line per gap, which `dispatch read --issue` prints
 // after `Coverage: `. HasPlan says whether the issue has a plan document; before it has one, a
-// requirement with no plan task is no gap, since the plan comes after the spec's approval.
+// requirement with no plan task is no gap.
 // Nothing is ever refused for a gap.
 type IssueCoverage struct {
 	Issue          string                `json:"issue"`

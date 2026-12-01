@@ -57,10 +57,12 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. The manifest creates `check.branches`, read from version 13. It reads
-// `decision`, its attributes, `reading` and `ask.shaped` from version 12 and creates them
-// from version 15. Removing `branches`, the newest attribute it creates, lowers R to
-// `merges`'s `since`.
+// computes it. The manifest reads `check.branches` from 14, `plan_role` from 13, and `decision`,
+// `reading` and `ask.shaped` from 12. It creates all of them from 15. It already creates
+// `plan_task.merges`, `plan_task.owner`, `plan_task.parent`, `check.subject` and `check.program`.
+// R is `merges`'s `since`, the newest of these attributes. Removing the newest created attribute
+// drops R to the next one's `since`. At version 15, `check.branches` sets R to 14. Without it,
+// `plan_role` sets R to 13, and without either, the remaining staged elements set R to 12.
 test("the compiled manifest creates plan and check attributes and stages new blocks and attributes", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
@@ -71,6 +73,7 @@ test("the compiled manifest creates plan and check attributes and stages new blo
     "check",
     "decision",
     "reading",
+    "plan_role",
   ]);
   const version = compiledBlockSchema.version;
   expect(version).toBe(14);
@@ -100,34 +103,41 @@ test("the compiled manifest creates plan and check attributes and stages new blo
     expect(creatable).toBeLessThanOrEqual(version);
     expect(since).toBe(creatable - 1);
   }
-  const withoutBranches = withoutAttributes(compiledBlockSchema, "check", ["branches"]);
-  expect(schemaCreatable(withoutBranches)).toBe(versionsOf(merges).since);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(merges).since);
   const newestFirst = ["merges", "owner", "parent"];
   const nextCreated = [owner, parent, subject];
   for (const [index, name] of newestFirst.entries()) {
     const creatable = schemaCreatable(
-      withoutAttributes(withoutBranches, "plan_task", newestFirst.slice(0, index + 1))
+      withoutAttributes(compiledBlockSchema, "plan_task", newestFirst.slice(0, index + 1))
     );
     expect(creatable).toBeLessThan(versionsOf(task.attributes[name]).since);
     expect(creatable).toBe(versionsOf(nextCreated[index]).since);
   }
   expect(versionsOf(program).since).toBe(versionsOf(subject).since);
   expect(check.attributes.branches).toMatchObject({
-    creatable_since: 14,
+    creatable_since: version + 1,
     kind: "string",
-    since: 13,
+    since: version,
   });
 
   const ask = compiledBlockSchema.types.find(({ name }) => name === "ask");
   const decision = compiledBlockSchema.types.find(({ name }) => name === "decision");
   const reading = compiledBlockSchema.types.find(({ name }) => name === "reading");
+  const planRole = compiledBlockSchema.types.find(({ name }) => name === "plan_role");
   const shaped = ask?.attributes.shaped;
-  if (decision === undefined || reading === undefined || shaped === undefined) {
+  if (
+    decision === undefined ||
+    reading === undefined ||
+    planRole === undefined ||
+    shaped === undefined
+  ) {
     throw new Error(
-      "the compiled manifest declares the decision and reading blocks and the ask block's shaped"
+      "the compiled manifest declares the decision, reading and plan_role blocks and the ask block's shaped"
     );
   }
-  for (const element of [decision, ...Object.values(decision.attributes), reading, shaped]) {
+  expect(planRole.since).toBe(13);
+  expect(planRole.creatable_since).toBe(version + 1);
+  for (const element of [decision, reading, shaped]) {
     expect(element.since).toBe(12);
     expect(element.creatable_since).toBe(version + 1);
   }
@@ -135,17 +145,27 @@ test("the compiled manifest creates plan and check attributes and stages new blo
     const withoutShaped = withoutAttributes(schema, "ask", ["shaped"]);
     return {
       ...withoutShaped,
-      types: withoutShaped.types.filter(({ name }) => name !== "decision" && name !== "reading"),
+      types: withoutShaped.types.filter(
+        ({ name }) => name !== "decision" && name !== "reading" && name !== "plan_role"
+      ),
     };
   };
+  const withoutBranches = withoutAttributes(compiledBlockSchema, "check", ["branches"]);
   const withoutNewBlocks = withoutTheNewBlocks(compiledBlockSchema);
+  const withoutPlanRole = {
+    ...compiledBlockSchema,
+    types: compiledBlockSchema.types.filter(({ name }) => name !== "plan_role"),
+  };
+  const withoutBranchesOrPlanRole = withoutAttributes(withoutPlanRole, "check", ["branches"]);
   const withoutStaged = withoutTheNewBlocks(withoutBranches);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(13);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(schemaCreatable(withoutNewBlocks));
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(13);
-  expect(schemaCreatable(raisedByOne(withoutBranches))).toBe(12);
-  expect(schemaCreatable(raisedByOne(withoutNewBlocks))).toBe(13);
-  expect(schemaCreatable(raisedByOne(withoutStaged))).toBe(versionsOf(merges).since);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(schemaCreatable(withoutStaged));
+  expect(schemaCreatable(compiledBlockSchema)).toBeLessThan(version);
+  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(version);
+  expect(schemaCreatable(raisedByOne(withoutBranches))).toBe(13);
+  expect(schemaCreatable(raisedByOne(withoutPlanRole))).toBe(version);
+  expect(schemaCreatable(raisedByOne(withoutBranchesOrPlanRole))).toBe(12);
+  expect(schemaCreatable(raisedByOne(withoutNewBlocks))).toBe(version);
+  expect(schemaCreatable(raisedByOne(withoutStaged))).toBeLessThan(version);
 });
 
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {

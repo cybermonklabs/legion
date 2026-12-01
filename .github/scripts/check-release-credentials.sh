@@ -66,14 +66,11 @@
 #    without one the step exits 127 and the job carries on: that is what left every legion
 #    release's "## Worker image" section unwritten until release.yaml's worker_image_release,
 #    a job that checked nothing out, got its checkout.
-# 7. (A job that calls a reusable workflow and forwards it a secret, or hands it every secret with
-#    `secrets: inherit`, is refused by .github/scripts/check-workflow-secrets.py's rule 3, for every
-#    workflow; the notes names workflow's job reads the term list from its own Environment.)
+# 7. .github/scripts/check-workflow-secrets.py refuses forwarding stored secrets to a reusable
+#    workflow or using `secrets: inherit`.
 # 8. A step that starts publishing a build job's output waits for that output's private-name check.
-#    A names job is a job whose text names secrets.PRIVATE_NAME_TERMS, or a job that calls the
-#    notes names workflow (`uses: ./.github/workflows/release-notes-names.yaml`), whose job reads
-#    that secret; it checks the output of
-#    each job it needs. In any other job, a step whose `if:` tests `needs.<build>.result ==
+#    A names job maps secrets.PRIVATE_NAME_TERMS and checks the output of each job it needs.
+#    In any other job, a step whose `if:` tests `needs.<build>.result ==
 #    'success'` for such a build, as a conjunction (no `||`), is the first step of that package's
 #    chain, since every later step of it reads the step before it: that `if:` also tests
 #    `needs.<names job>.result == 'success'`. Else a finding of the names job publishes anyway.
@@ -116,11 +113,9 @@
 # earlier in the `run:` has moved the shell, which this check cannot follow, so it is dependency
 # code. check-private-names.sh is not dependency code: it sources nothing, and runs bash builtins
 # and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all
-# the runner's own; it is the one script a job holding the deployment's term list runs
-# (release.yaml's claude_envoy_names and release-notes-names.yaml's job, through
-# .github/actions/private-names-packed-plugin and .github/actions/private-names-release-notes).
-# The
-# classification is of a command a step runs, never of a word a comment or another command's
+# the runner's own. The names jobs run it through .github/actions/private-names-packed-plugin
+# or .github/actions/private-names-release-notes.
+# The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
 # steps are read as a job's steps are (each `run:` under its own `shell:`), and any other kind of
@@ -142,16 +137,10 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: exactly the five workflows WORKFLOWS lists: release.yaml, release-envoy-listener.yaml,
-# release-envoy-infra.yaml, release-notes-names.yaml, the reusable workflow that release.yaml's
-# and the listener's notes names jobs call, whose job holds the deployment's term list, and
-# image-candidate.yaml, whose job pushes another run's image as data. Rules 1-3
-# and 6 read every job that has `steps:`; a job that calls a reusable workflow (`uses:` and no
-# steps: those names jobs, and release.yaml's worker_image) is out of their scope, since what it
-# runs is that workflow's own jobs, which this check reads when the workflow is on WORKFLOWS
-# (release-notes-names.yaml is; worker-image.yaml, which builds the worker image, is not). Rule 4
-# reads the job it names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a
-# workflow_run workflow.
+# Scope: the three release workflows and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3
+# and 6 read jobs with steps, not reusable workflow calls such as release.yaml's worker_image.
+# Rule 4 reads the job it names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every
+# job of a workflow_run workflow.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
 # CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
@@ -194,7 +183,6 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
-NOTES_NAMES = Path(".github/workflows/release-notes-names.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
@@ -221,7 +209,7 @@ TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 # tag, and nothing else pushes.
 PUSH_COMMAND = "release-push.sh push-tag"
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, NOTES_NAMES, CANDIDATE]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, CANDIDATE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -833,10 +821,7 @@ SUCCESS_TEST = re.compile(NEEDS_REF + r"result\s*==\s*'success'", re.IGNORECASE)
 def check_names_gates(path: Path, jobs: Mapping) -> None:
     names_of: dict[str, list[str]] = {}
     for name, job in jobs.items():
-        if isinstance(job, Mapping) and (
-            job.get("uses") == f"./{NOTES_NAMES}"
-            or any(NAMES_SECRET.search(text) for _, _, text in texts_of(job))
-        ):
+        if isinstance(job, Mapping) and any(NAMES_SECRET.search(text) for _, _, text in texts_of(job)):
             for build in needs_of(job):
                 names_of.setdefault(str(build).lower(), []).append(str(name))
     for name, job in jobs.items():
