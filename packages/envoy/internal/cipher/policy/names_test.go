@@ -73,8 +73,9 @@ func TestNameSlugRoundTrip(t *testing.T) {
 // table's rows that are an access word or a profile are names and have no id: each parses into its
 // kind, its namespace and the labels after them, and none is loaded.
 //
-// Each fixture's owner is the person its namespace names, but those of the namespaces legion and
-// acme, which are the deployment's own and so owned by shared.
+// Each fixture's owner is the person its namespace names, but in the namespaces legion and acme,
+// which are the deployment's own: the test's profiles file declares them, and their fixtures are
+// owned by shared.
 func TestADottedNameRoundTripsThroughItsStoreID(t *testing.T) {
 	longest := dottedOfLength(policy.MaxDottedName)
 	stored := []struct{ name, slug, owner string }{
@@ -106,7 +107,9 @@ func TestADottedNameRoundTripsThroughItsStoreID(t *testing.T) {
 		names[row.slug] = row.name
 		store.Put(storedAt(policytest.Prefix+row.slug, row.owner))
 	}
-	set, err := policytest.Loader(store).Load(context.Background())
+	loader := policytest.Loader(store)
+	loader.Profiles = policytest.Profiles(t, declaring(policytest.ProfilesFile(), "legion", "acme"))
+	set, err := loader.Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

@@ -84,9 +84,9 @@ func gcloudList(t *testing.T, store []memory.Secret) string {
 // TestProfilesCheckReadsASourceWaitingForItsValueAsServed's. Four rows are of a dotted name, whose
 // id in the store's list holds an underscore for the name's dot (readStoreTags): a stored secret
 // and a profile of it owned by the person their namespace names, and a stored secret and a profile
-// of Legion's own namespace, owned by shared, whose first label is not the kind its proxy tag, or
-// its source's, names. The control, a narrowed profile within its kind, is served by the load and
-// passes the check.
+// of Legion's own namespace, which each row's file declares, owned by shared, whose first label is
+// not the kind its proxy tag, or its source's, names. The control, a narrowed profile within its
+// kind, is served by the load and passes the check.
 func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.T) {
 	t.Parallel()
 	narrowed := map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}
@@ -227,7 +227,9 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			file := policytest.KindsFileOf(faultKinds, c.profiles...)
+			// Each file declares legion, the deployment's own namespace, whose rows' secrets
+			// shared owns.
+			file := `{"namespaces": ["legion"], ` + strings.TrimPrefix(policytest.KindsFileOf(faultKinds, c.profiles...), "{")
 			// The load first, so the row is the refusal it names.
 			set := policytest.ProfiledCurrent(t, memory.New(c.store...), file).Get()
 			key, subject := "profile:"+c.profile, `profile "`+c.profile+`"`

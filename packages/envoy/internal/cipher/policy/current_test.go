@@ -991,7 +991,8 @@ func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 // ServableMessage line naming the same id, now=servable, since the policy serves the name that id
 // gives back, and the series goes.
 //
-// The fixture is of the namespace legion, the deployment's own, and so owned by shared.
+// The fixture is of the namespace legion, the deployment's own, which the test's profiles file
+// declares, and is owned by shared.
 func TestADottedSecretsStateLinesNameItsStoreID(t *testing.T) {
 	const id = policytest.Prefix + "slack_legion"
 	tagged := func(kind string) memory.Secret {
@@ -1000,7 +1001,7 @@ func TestADottedSecretsStateLinesNameItsStoreID(t *testing.T) {
 	store := memory.New(tagged("github"))
 	logged := policytest.CaptureLog(t)
 	registry := metrics.New()
-	cur := policytest.MeteredProfiledCurrent(t, store, registry, policytest.KindsFile())
+	cur := policytest.MeteredProfiledCurrent(t, store, registry, declaring(policytest.KindsFile(), "legion"))
 	gained := logChecker(logged)
 
 	refused := strings.TrimSuffix(refusedLine(id, policy.ReasonNameKindMismatch, policy.OwnerShared, true, ""), "\n") +

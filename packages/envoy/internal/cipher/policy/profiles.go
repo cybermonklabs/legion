@@ -18,10 +18,11 @@ import (
 )
 
 // Profiles is the deployment's profiles file, BROKER_PROFILES_FILE, as ParseProfiles read it: the
-// kinds a secret behind Cipher's proxy is served under, and the names a caller asks for, each naming
+// kinds a secret behind Cipher's proxy is served under, the names a caller asks for, each naming
 // the stored secret it is made from, the scope it is cut to and, with an allow of its own, where
-// at the proxy its credential may go within its kind. It is immutable once read, and the zero value
-// is a deployment with no profiles file, which declares no kind and holds no profile.
+// at the proxy its credential may go within its kind, and the namespaces the deployment holds as
+// its own. It is immutable once read, and the zero value is a deployment with no profiles file,
+// which declares no kind and no namespace and holds no profile.
 type Profiles struct {
 	list []Profile
 	// digests is Digest of each profile of list, at the same index, computed once as the file is
@@ -54,6 +55,10 @@ type Profiles struct {
 	// left for the broker or `profiles check --against` to read, which is once every deployment's
 	// file in force declares kinds.
 	legacy []*ProxyBlock
+	// namespaces is Namespaces: the namespaces the file declares, sorted and each once, nil for a
+	// file that declares none. A dotted name's namespace the file does not declare is a person's
+	// (namespaceFault).
+	namespaces []string
 	// fileDigest is the SHA-256, in hex, of the file's bytes as ParseProfiles read them, and ""
 	// for the zero Profiles and for DecodeProfiles' answer. ProfilesAppliedMessage writes it.
 	fileDigest string
@@ -174,8 +179,9 @@ type profileEntry struct {
 
 // ParseProfiles reads a profiles file and refuses one the broker would not serve. It decodes the
 // file strictly (decodeProfiles: a field the broker does not know, and anything after the file's
-// one object, are refused), then holds its kinds to what the proxy serves (checkKinds), and then
-// each profile, in the file's order, to the file's shape: a name a caller can ask for, held once;
+// one object, are refused), then holds its kinds to what the proxy serves (checkKinds), its
+// namespaces to labels, each given once (checkNamespaces), and then each profile, in the file's
+// order, to the file's shape: a name a caller can ask for, held once;
 // a source of that form; a tier of agent or human; requesters of a person's, a group's or a
 // service's shape, and never an empty list, which would serve the profile to nobody; a maxGrant of
 // at least a second; a github block of GitHub logins, repositories of those accounts, at most
@@ -199,11 +205,14 @@ type profileEntry struct {
 // with no proxy string is its source's tag. Nor does it read the deployment's services:
 // CheckRequesters does, at the boot.
 func ParseProfiles(data []byte) (Profiles, error) {
-	kinds, entries, err := decodeProfiles(data)
+	kinds, entries, namespaces, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
 	if err := checkKinds(kinds); err != nil {
+		return Profiles{}, err
+	}
+	if err := checkNamespaces(namespaces); err != nil {
 		return Profiles{}, err
 	}
 	seen := make(map[string]int, len(entries))
@@ -213,7 +222,7 @@ func ParseProfiles(data []byte) (Profiles, error) {
 		}
 		seen[e.Name] = i
 	}
-	profiles, err := readProfiles(kinds, entries)
+	profiles, err := readProfiles(kinds, entries, namespaces)
 	if err != nil {
 		return Profiles{}, err
 	}
@@ -228,23 +237,43 @@ func ParseProfiles(data []byte) (Profiles, error) {
 // and a report that refused it would also refuse the pull request that fixes it. So it reads a file
 // in either form, kinds or the proxy blocks they replaced, whose blocks LegacyProxy answers, and a
 // proxy block's judge and guidance, which a file written before they became the source key's tags
-// still sets, and drops them. It still refuses a file that is not JSON or holds a field the broker
-// does not know, and a maxGrant that is no duration, since such a file has no profiles to compare.
+// still sets, and drops them; and it reads each namespace as written, a label or not. It still
+// refuses a file that is not JSON or holds a field the broker does not know, and a maxGrant that is
+// no duration, since such a file has no profiles to compare.
 func DecodeProfiles(data []byte) (Profiles, error) {
-	kinds, entries, err := decodeProfiles(data)
+	kinds, entries, namespaces, err := decodeProfiles(data)
 	if err != nil {
 		return Profiles{}, err
 	}
-	return readProfiles(kinds, entries)
+	return readProfiles(kinds, entries, namespaces)
 }
 
-// readProfiles answers each entry in the one form the broker serves it in, under the file's kinds.
-// The entries have been checked when ParseProfiles calls it, so the forms it falls back to for a
-// value the rules refuse (a login as written, a proxy block of a kind the kinds replaced in a file
-// of kinds) are DecodeProfiles' alone; a maxGrant that is no duration has no form. In a file that
+// checkNamespaces holds the file's namespaces list to the form a namespace has, the second label
+// of a dotted name (labelPattern), and to each namespace once, each refusal naming the namespace
+// by its index and as written: a namespace that is no label is the namespace of no name, and one
+// given twice says the file means something it does not.
+func checkNamespaces(namespaces []string) error {
+	seen := make(map[string]int, len(namespaces))
+	for i, namespace := range namespaces {
+		if !labelPattern.MatchString(namespace) {
+			return fmt.Errorf("namespaces[%d] %q: is not a label (a lowercase letter, then lowercase letters, digits and single hyphens, not ending in a hyphen), so it is the second label of no dotted name", i, namespace)
+		}
+		if j, ok := seen[namespace]; ok {
+			return fmt.Errorf("namespaces[%d] %q: repeats namespaces[%d]: declare each namespace once", i, namespace, j)
+		}
+		seen[namespace] = i
+	}
+	return nil
+}
+
+// readProfiles answers each entry in the one form the broker serves it in, under the file's kinds,
+// with the file's namespaces sorted and each once. The entries have been checked when
+// ParseProfiles calls it, so the forms it falls back to for a value the rules refuse (a login as
+// written, a proxy block of a kind the kinds replaced in a file of kinds, a namespace given twice
+// held once) are DecodeProfiles' alone; a maxGrant that is no duration has no form. In a file that
 // declares no kinds, each proxy block of kind "", aws or azure is served behind a kind of its own,
 // named for its profile (readsBlocks), which the rules hold after the file's kinds.
-func readProfiles(kinds []proxyrules.Kind, entries []profileEntry) (Profiles, error) {
+func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []string) (Profiles, error) {
 	list := make([]Profile, 0, len(entries))
 	var legacy []*ProxyBlock
 	declared, blocks := len(kinds), readsBlocks(kinds)
@@ -283,7 +312,7 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry) (Profiles, er
 		}
 		list = append(list, p)
 	}
-	profiles := Profiles{list: list, digests: make([]string, len(list)), index: make(map[string]int, len(list)), legacy: legacy, declared: declared}
+	profiles := Profiles{list: list, digests: make([]string, len(list)), index: make(map[string]int, len(list)), legacy: legacy, declared: declared, namespaces: sortedOnce(namespaces)}
 	profiles.fileRules.Kinds = kinds
 	for _, k := range kinds {
 		if k.Allow != nil {
@@ -854,6 +883,14 @@ func (p Profiles) Names() []string {
 // is p's own and is never changed.
 func (p Profiles) Kinds() []proxyrules.Kind {
 	return p.fileRules.Kinds[:p.declared]
+}
+
+// Namespaces is the namespaces the file declares, sorted and each once: the second labels of
+// dotted names the deployment holds as its own, whose secrets keep any owner infrastructure code
+// gives them, where every other namespace is a person's (namespaceFault). A file that declares
+// none, and the zero Profiles, has none. The answer is p's own and is never changed.
+func (p Profiles) Namespaces() []string {
+	return p.namespaces
 }
 
 // FileRules is the airlock's rules as the file alone gives them, before any secret's tags are

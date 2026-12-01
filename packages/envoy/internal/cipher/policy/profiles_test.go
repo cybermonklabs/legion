@@ -3,6 +3,7 @@ package policy_test
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -282,6 +283,50 @@ func TestParseProfilesRefusesUnknownFieldsAndASecondValue(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestParseProfilesReadsTheNamespaces: the file's namespaces list is read sorted, as Namespaces
+// answers it, beside its profiles, and a file that declares none has none, as the zero Profiles,
+// a deployment with no file, has none. A namespace is the second label of a dotted name, so
+// ParseProfiles refuses one that is no label (an uppercase letter, an underscore, a dot) and one
+// the list gives twice, naming it by its index and as written. DecodeProfiles, which reads the
+// file in force for `profiles check --against`, reads the list without those rules.
+func TestParseProfilesReadsTheNamespaces(t *testing.T) {
+	profiles, err := policy.ParseProfiles([]byte(`{"namespaces": ["legion", "acme"], "profiles": [` + githubRead + `], "kinds": ` + policytest.Kinds + `}`))
+	if err != nil {
+		t.Fatalf("ParseProfiles of a file of two namespaces: %v", err)
+	}
+	if got, want := profiles.Namespaces(), []string{"acme", "legion"}; !slices.Equal(got, want) {
+		t.Errorf("Namespaces() = %q; want %q, sorted", got, want)
+	}
+	if profiles.Lookup("GITHUB_READ") == nil {
+		t.Errorf("the file's profile GITHUB_READ is not read beside its namespaces")
+	}
+	for _, file := range []string{`{"profiles": []}`, profilesFile(githubRead)} {
+		none, err := policy.ParseProfiles([]byte(file))
+		if err != nil || len(none.Namespaces()) != 0 {
+			t.Errorf("ParseProfiles(%q) = namespaces %q, %v; want none", file, none.Namespaces(), err)
+		}
+	}
+	if got := (policy.Profiles{}).Namespaces(); len(got) != 0 {
+		t.Errorf("the zero Profiles' Namespaces() = %q; want none", got)
+	}
+
+	for _, c := range []struct{ namespaces, want string }{
+		{`["Acme"]`, `namespaces[0] "Acme": is not a label`},
+		{`["a_b"]`, `namespaces[0] "a_b": is not a label`},
+		{`["a.b"]`, `namespaces[0] "a.b": is not a label`},
+		{`["acme", "acme"]`, `namespaces[1] "acme": repeats namespaces[0]`},
+	} {
+		if _, err := policy.ParseProfiles([]byte(`{"namespaces": ` + c.namespaces + `, "profiles": []}`)); err == nil || !strings.HasPrefix(err.Error(), c.want) {
+			t.Errorf("ParseProfiles of the namespaces %s = %v; want a refusal that opens %q", c.namespaces, err, c.want)
+		}
+	}
+
+	decoded, err := policy.DecodeProfiles([]byte(`{"namespaces": ["legion", "Acme"], "profiles": []}`))
+	if got, want := decoded.Namespaces(), []string{"Acme", "legion"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("DecodeProfiles of a namespace ParseProfiles refuses = %q, %v; want %q", got, err, want)
+	}
 }
 
 // TestParseProfilesReadsEachFieldAsTheBrokerServesIt: a profile is answered in the one form the

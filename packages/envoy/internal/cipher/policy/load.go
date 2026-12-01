@@ -116,6 +116,18 @@ const (
 	// ReasonOwnerTagMalformed: the owner tag is not shared, a lowercase email, a group as
 	// group:<lowercase email>, or a registered service.
 	ReasonOwnerTagMalformed = "owner-tag-malformed"
+	// ReasonNamespaceOwnerMismatch: the secret's dotted name is in a person's namespace, one the
+	// profiles file does not declare (Profiles.Namespaces), and its owner is a person whose email's
+	// local part is not that namespace, as github.bob owned by alice@example.com is. A profile's
+	// owner is its source's, so github.bob.read-all, a profile of an App alice@example.com owns, is
+	// refused too (namespaceFault). Its detail names the namespace and the owner.
+	ReasonNamespaceOwnerMismatch = "namespace-owner-mismatch"
+	// ReasonNamespaceUndeclared: the secret's dotted name is in a namespace the profiles file does
+	// not declare, and its owner is no person: shared, a registered service or a group. Such a
+	// namespace is a person's, and a secret no person owns is in a namespace of the deployment's
+	// own only where the file declares it (namespaceFault). Its detail names the namespace and
+	// the owner.
+	ReasonNamespaceUndeclared = "namespace-undeclared"
 	// ReasonTierTagMissing: the secret has no tier tag.
 	ReasonTierTagMissing = "tier-tag-missing"
 	// ReasonTierTagMalformed: the tier tag is not agent or human.
@@ -550,14 +562,14 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 }
 
 // secret reads one secret under the prefix at now, answering the reason it is refused when it is,
-// and that refusal's detail where it has one: a proxy tag's (proxyTags), or the kind rule's
-// (nameKindFault). It asks the store whether the secret is on the agent-secrets key only after
-// every tag check, so a secret refused for its name or tags costs no key lookup; a failed lookup
-// is an error.
+// and that refusal's detail where it has one: the namespace rule's (namespaceFault), a proxy
+// tag's (proxyTags), or the kind rule's (nameKindFault). It asks the store whether the secret is
+// on the agent-secrets key only after every tag check, so a secret refused for its name or tags
+// costs no key lookup; a failed lookup is an error.
 func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing, now time.Time) (Secret, string, string, error) {
-	s, reason, err := l.storedSecret(ctx, slug, ls)
+	s, reason, detail, err := l.storedSecret(ctx, slug, ls)
 	if err != nil || reason != "" {
-		return Secret{}, reason, "", err
+		return Secret{}, reason, detail, err
 	}
 	if reason, detail := proxyTags(l.Profiles, &s, ls.Tags); reason != "" {
 		return Secret{}, reason, detail, nil
@@ -723,19 +735,21 @@ func kindMaxGrant(kind proxyrules.Kind, maxGrant time.Duration) string {
 }
 
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
-// proxy and proxy-narrowed, answering the reason it is refused when it is. Its name is the one its
-// slug gives back (SlugToName), of either form; a slug that gives back none, and an uppercase name
-// in a deployment whose uppercase names are off (Loader.UppercaseNamesOff), is
-// ReasonNameMalformed.
-func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Listing) (Secret, string, error) {
+// proxy and proxy-narrowed, answering the reason it is refused when it is, and the namespace
+// rule's detail for a refusal of that rule. Its name is the one its slug gives back (SlugToName),
+// of either form; a slug that gives back none, and an uppercase name in a deployment whose
+// uppercase names are off (Loader.UppercaseNamesOff), is ReasonNameMalformed. Its owner is then
+// held to its name's namespace (namespaceFault), before any other tag, since which owner may hold
+// a name is the name's own rule.
+func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Listing) (Secret, string, string, error) {
 	name := SlugToName(slug)
 	if back, err := NameToSlug(name); err != nil || back != slug || l.UppercaseNamesOff && !isDotted(name) {
-		return Secret{}, ReasonNameMalformed, nil
+		return Secret{}, ReasonNameMalformed, "", nil
 	}
 	s := Secret{Name: name, Source: ls.Source}
 	var ok bool
 	if s.Owner, ok = ls.Tags[TagOwner]; !ok {
-		return Secret{}, ReasonOwnerTagMissing, nil
+		return Secret{}, ReasonOwnerTagMissing, "", nil
 	}
 	switch {
 	case s.Owner == OwnerShared:
@@ -747,33 +761,36 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	case slices.Contains(l.Services, s.Owner):
 		s.ownership = ownerService
 	default:
-		return Secret{}, ReasonOwnerTagMalformed, nil
+		return Secret{}, ReasonOwnerTagMalformed, "", nil
+	}
+	if reason, detail := namespaceFault(name, s.Owner, s.ownership, l.Profiles.namespaces); reason != "" {
+		return Secret{}, reason, detail, nil
 	}
 	if s.Tier, ok = ls.Tags[TagTier]; !ok {
-		return Secret{}, ReasonTierTagMissing, nil
+		return Secret{}, ReasonTierTagMissing, "", nil
 	}
 	if s.Tier != TierAgent && s.Tier != TierHuman {
-		return Secret{}, ReasonTierTagMalformed, nil
+		return Secret{}, ReasonTierTagMalformed, "", nil
 	}
 	if s.ownership == ownerService && s.Tier == TierHuman {
-		return Secret{}, ReasonServiceOwnerHumanTier, nil
+		return Secret{}, ReasonServiceOwnerHumanTier, "", nil
 	}
 	onKey, err := ls.OnKey(ctx)
 	if err != nil {
-		return Secret{}, "", err
+		return Secret{}, "", "", err
 	}
 	if !onKey {
-		return Secret{}, ReasonNotOnAgentSecretsKey, nil
+		return Secret{}, ReasonNotOnAgentSecretsKey, "", nil
 	}
 	secretType, reason := grantAndType(&s, ls.Tags, func() string { return listingType(ls) })
 	if reason != "" {
-		return Secret{}, reason, nil
+		return Secret{}, reason, "", nil
 	}
 	if secretType != "" {
 		if s.GitHubOwners, err = GitHubOwnersFor(secretType, ls.Tags[TagGitHubOwners]); errors.Is(err, ErrGitHubOwnersMissing) {
-			return Secret{}, ReasonGitHubOwnersMissing, nil
+			return Secret{}, ReasonGitHubOwnersMissing, "", nil
 		} else if err != nil {
-			return Secret{}, ReasonGitHubOwnersMalformed, nil
+			return Secret{}, ReasonGitHubOwnersMalformed, "", nil
 		}
 	}
 	// Read after max-grant and type, both of which the tag rules weigh: Secret.Type reads the type
@@ -788,24 +805,24 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	if raw, tagged := ls.Tags[TagRequesters]; tagged {
 		if rest, project, kinds := SplitGuards(raw); !(project || kinds) || rest != "" {
 			if s.Requesters, err = ParseRequesters(rest, l.Services); err != nil {
-				return Secret{}, ReasonRequestersMalformed, nil
+				return Secret{}, ReasonRequestersMalformed, "", nil
 			}
 		}
 	}
 	if raw, tagged := ls.Tags[TagAdmin]; tagged {
 		if raw != AdminTrue {
-			return Secret{}, ReasonAdminMalformed, nil
+			return Secret{}, ReasonAdminMalformed, "", nil
 		}
 		s.Admin = true
 	}
 	if raw, tagged := ls.Tags[TagScopes]; tagged {
 		if s.Scopes, err = ParseScopes(raw); err != nil {
-			return Secret{}, ReasonScopesMalformed, nil
+			return Secret{}, ReasonScopesMalformed, "", nil
 		}
 	}
 	if raw, tagged := ls.Tags[TagJudge]; tagged {
 		if s.Judge, err = ParseJudge(raw); err != nil {
-			return Secret{}, ReasonJudgeOutOfRange, nil
+			return Secret{}, ReasonJudgeOutOfRange, "", nil
 		}
 	}
 	s.Guidance = ls.Tags[TagGuidance]
@@ -820,34 +837,71 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 		Guidance:     s.Guidance,
 		BoundAccount: l.ServiceAccounts[s.Name],
 	}); reason != "" {
-		return Secret{}, reason, nil
+		return Secret{}, reason, "", nil
 	}
 	// Read after the rules that weigh the other tags: no rule of TagRules reads the project.
 	// A misspelled key, and then a malformed tag, is the tag's own fault, refused before whether
 	// the broker could check it.
 	if misspelledProjectKey(ls.Tags) {
-		return Secret{}, ReasonProjectTagMisspelled, nil
+		return Secret{}, ReasonProjectTagMisspelled, "", nil
 	}
 	if raw, tagged := ls.Tags[TagProject]; tagged {
 		if s.Project, err = ParseProject(raw); err != nil {
-			return Secret{}, ReasonProjectMalformed, nil
+			return Secret{}, ReasonProjectMalformed, "", nil
 		}
 		if !l.ProjectChecks {
-			return Secret{}, ReasonProjectUnchecked, nil
+			return Secret{}, ReasonProjectUnchecked, "", nil
 		}
 	}
 	// The same place, for the same reason: no rule of TagRules reads it, and a value the broker
 	// cannot read names no limit it could apply.
 	if raw, tagged := ls.Tags[TagProjectChannels]; tagged {
 		if raw != ProjectChannelsSlack {
-			return Secret{}, ReasonProjectChannelsMalformed, nil
+			return Secret{}, ReasonProjectChannelsMalformed, "", nil
 		}
 		s.ProjectChannels = raw
 	}
 	// Read as written: only a profile's claim on this secret's name reads it (supersededBy), and a
 	// value that is no profile's source matches none, so the name stays the stored secret's.
 	s.SupersededBy = ls.Tags[TagSupersededBy]
-	return s, "", nil
+	return s, "", "", nil
+}
+
+// namespaceFault is the namespace rule of the secret of name owned by owner, of the kind
+// ownership, under declared, the namespaces the profiles file declares (Profiles.Namespaces),
+// sorted: the reason and detail it is refused for, and "" for a secret the rule serves. It holds a
+// stored secret (Loader.storedSecret) and a profile, whose owner is its source's (Profiles.serve),
+// alike. Its rules, in their order:
+//
+//   - an uppercase name has no namespace, and takes no rule;
+//   - a dotted name's namespace is its second label (Dotted.Namespace), and a namespace the file
+//     declares takes any owner, the one infrastructure code gives it;
+//   - a namespace the file does not declare is a person's, the local part of the owner's email,
+//     so an owner that is no person, shared, a service or a group, is ReasonNamespaceUndeclared.
+//     It is weighed first, since the loader cannot tell a person's namespace from one the file
+//     left out: github.bob owned by shared is refused as slack.spend is;
+//   - a person whose email's local part is not the namespace is ReasonNamespaceOwnerMismatch. A
+//     person whose local part is no label, such as first.last@example.com, owns no namespace,
+//     since every namespace is a label.
+func namespaceFault(name, owner string, ownership ownerKind, declared []string) (reason, detail string) {
+	dotted, err := ParseDotted(name)
+	if err != nil {
+		// The one other form a name the policy serves takes is the uppercase one, which has no
+		// namespace.
+		return "", ""
+	}
+	namespace := dotted.Namespace
+	if _, held := slices.BinarySearch(declared, namespace); held {
+		return "", ""
+	}
+	const personal = "the namespace %s is not one the profiles file declares, so it is "
+	if ownership != ownerPerson {
+		return ReasonNamespaceUndeclared, fmt.Sprintf(personal+"a person's, and its owner %s is no person", namespace, owner)
+	}
+	if local, _, _ := strings.Cut(owner, "@"); local != namespace {
+		return ReasonNamespaceOwnerMismatch, fmt.Sprintf(personal+"the namespace of the person whose email's local part is %s, and its owner is %s", namespace, namespace, owner)
+	}
+	return "", ""
 }
 
 // misspelledProjectKey reports whether tags hold a key that is not TagProject or

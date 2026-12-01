@@ -87,6 +87,12 @@ hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_gra
 source, tier, requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
 rows, its GitHub accounts, repositories, permissions and value, its Google scopes, and a `dpop`
 block's hosts, headers, `allow` and `kind`.
+It prints each namespace of the file's `namespaces` list that the file adds or removes, one line
+each (`namespace "<name>": added` or `removed`), after the kinds and the profiles; and a file that
+declares namespaces gets, after the line that says it is valid, one line naming them all on every
+run, `profiles check: <file> declares the namespaces <a>, <b>`, whether or not they changed.
+A namespace the file declares is the deployment's own, whose secrets keep any owner; every other
+namespace is a person's, the local part of the owner's email.
 Who decides a request is no field of the file: it is the source key's `judge` and `guidance` tags;
 an old file's proxy block may still set `judge` and guidance, which `--against` reads and drops.
 So a pull request changing the deployment's `profiles.json` leaves a reviewer only the question of

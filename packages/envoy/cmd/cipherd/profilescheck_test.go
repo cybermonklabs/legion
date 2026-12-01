@@ -100,6 +100,68 @@ profile "OPENAI": proxy block none
 	}
 }
 
+// TestTheProfilesCheckPrintsTheNamespaces: the report holds the file's namespaces. A file that
+// declares namespaces prints one line naming them all, after the is-valid line, which keeps its
+// text, on every run, whether or not they changed; and each namespace it adds or removes against
+// the file --against names, or against an empty profiles file, which a file read alone is compared
+// against, prints a line of its own after the kinds and the profiles. A run against the same file
+// prints the list, no namespace added or removed, and that nothing changed. A file that declares
+// none prints no namespace line.
+func TestTheProfilesCheckPrintsTheNamespaces(t *testing.T) {
+	t.Parallel()
+	now := profilesFile(t, `{"namespaces": ["legion", "acme"], "profiles": []}`)
+	without := profilesFile(t, `{"profiles": []}`)
+	old := profilesFile(t, `{"namespaces": ["acme", "old"], "profiles": []}`)
+	check := func(t *testing.T, args ...string) []string {
+		t.Helper()
+		code, stdout, stderr := runCheck(t, args...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("broker profiles check %s = exit %d with stderr %q; want exit 0", strings.Join(args, " "), code, stderr)
+		}
+		return strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	}
+	namespaceLines := func(lines []string) []string {
+		var held []string
+		for _, line := range lines {
+			if strings.HasPrefix(line, "namespace ") {
+				held = append(held, line)
+			}
+		}
+		return held
+	}
+	valid := "profiles check: " + now + " is valid: 0 profiles and 0 kinds"
+	declares := "profiles check: " + now + " declares the namespaces acme, legion"
+
+	alone := check(t, now)
+	if want := []string{valid, declares, "profiles check: compared against an empty profiles file, so every kind and profile reads as added", `namespace "acme": added`, `namespace "legion": added`}; !slices.Equal(alone, want) {
+		t.Errorf("the report of the file alone is\n%s\nwant\n%s", strings.Join(alone, "\n"), strings.Join(want, "\n"))
+	}
+	for _, c := range []struct {
+		against string
+		want    []string
+	}{
+		{without, []string{`namespace "acme": added`, `namespace "legion": added`}},
+		{old, []string{`namespace "legion": added`, `namespace "old": removed`}},
+		{now, nil},
+	} {
+		lines := check(t, now, "--against", c.against)
+		if len(lines) < 2 || lines[0] != valid || lines[1] != declares {
+			t.Errorf("--against %s: the report opens\n%s\nwant the is-valid line and then the namespaces line:\n%s\n%s", c.against, strings.Join(lines, "\n"), valid, declares)
+		}
+		if got := namespaceLines(lines); !slices.Equal(got, c.want) {
+			t.Errorf("--against %s: the namespace lines are %q; want %q", c.against, got, c.want)
+		}
+		if changed := !slices.Contains(lines, "profiles check: nothing changed"); changed != (c.want != nil) {
+			t.Errorf("--against %s: the report says something changed: %t; want %t:\n%s", c.against, changed, c.want != nil, strings.Join(lines, "\n"))
+		}
+	}
+	for _, line := range check(t, without) {
+		if strings.HasPrefix(line, "namespace ") || strings.Contains(line, " declares the namespaces") {
+			t.Errorf("a file that declares no namespace prints %q; want no namespace line", line)
+		}
+	}
+}
+
 // everyField is a profiles file that sets every field a kind and a profile have: one kind that
 // sets each of its fields, and three profiles, since a profile holds a github block or a google
 // block and never both, and a dpop block alone: GITHUB_READ sets every field but google and the

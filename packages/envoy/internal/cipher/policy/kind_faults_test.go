@@ -180,10 +180,11 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 // tag SecretOfTags reads: an unknown kind, a way the kind does not hold, a malformed
 // proxy-narrowed tag, a malformed max-grant, a malformed default-grant and an unknown type. Two
 // rows are of a dotted name, whose first label its proxy tag holds to its kind: one whose first
-// label is that kind, served, and one whose first label is another, refused. The test fails,
-// rather than passing on nothing, if the load serves or refuses fewer rows than it names.
+// label is that kind, served, and one whose first label is another, refused; both are of the
+// namespace legion, which the file declares, and owned by shared. The test fails, rather than
+// passing on nothing, if the load serves or refuses fewer rows than it names.
 func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
-	profiles := policytest.Profiles(t, policytest.KindsFile(), daemonService)
+	profiles := policytest.Profiles(t, declaring(policytest.KindsFile(), "legion"), daemonService)
 	tag := func(s memory.Secret, tags map[string]string) memory.Secret {
 		for k, v := range tags {
 			s.Tags[k] = v

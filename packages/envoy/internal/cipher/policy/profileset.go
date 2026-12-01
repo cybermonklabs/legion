@@ -225,11 +225,12 @@ func scopedOnlyByProxy(secretType string) bool {
 // the Secret it is served as, or the refusal of the first rule it fails, in R2's order, after the
 // two rules that read no source: a profile of kind dpop is never served, and with uppercaseOff
 // (Loader.UppercaseNamesOff) neither is a profile of an uppercase name. Then: its source is no
-// stored secret set serves; its name is another stored secret's; its github or google block does
-// not fit the source; the tag rules (TagRules) refuse its tags, the profile's own over its
-// source's, so a profile of an admin source is held to the admin rules; it is looser than its
-// source; or it does not fit Cipher's proxy (proxied), which holds the first label of its dotted
-// name to its kind too.
+// stored secret set serves; its name is another stored secret's; its dotted name's namespace does
+// not take its owner, which is its source's (namespaceFault), so a file cannot serve one person's
+// source in another's namespace; its github or google block does not fit the source; the tag
+// rules (TagRules) refuse its tags, the profile's own over its source's, so a profile of an admin
+// source is held to the admin rules; it is looser than its source; or it does not fit Cipher's
+// proxy (proxied), which holds the first label of its dotted name to its kind too.
 func (p Profiles) serve(i int, set *Set, prefix string, uppercaseOff bool) (Secret, Refusal) {
 	profile := &p.list[i]
 	if profile.Proxy != nil {
@@ -251,6 +252,9 @@ func (p Profiles) serve(i int, set *Set, prefix string, uppercaseOff bool) (Secr
 	}
 	if profile.Name != profile.Source && storeHolds(set, profile.Name, prefix) && !supersededBy(set, profile, prefix) {
 		return refuse(ReasonProfileNameTaken, "the stored secret "+profile.Name+" holds this name")
+	}
+	if reason, detail := namespaceFault(profile.Name, source.Owner, source.ownership, p.namespaces); reason != "" {
+		return refuse(reason, detail)
 	}
 	if detail := blockMismatch(profile, source); detail != "" {
 		return refuse(ReasonProfileBlockMismatch, detail)
