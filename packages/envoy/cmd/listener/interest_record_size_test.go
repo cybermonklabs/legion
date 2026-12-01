@@ -301,6 +301,18 @@ func TestARegistrationWhoseConsumerFilterIsPastTheMaxPayloadIsAnsweredTooLarge(t
 // the publish route refuses a `notifications.dispatch.` topic, which Dispatch alone publishes. Every
 // one of the three is read and logged before any is judged, so a run that fails names all three
 // answers.
+//
+// The routes run on a fake clock the case never moves (stillClock), so no bound the registration
+// arms on it can end: its budget (sendRequestBudget, 3.5 s), its consumer calls' and its
+// known-session record write's (knownRecordWriteTimeout, 1 s). The record is the registration's
+// last write, and one its bound no longer covers is answered 503 with no record at all. With only
+// the budget and the consumer calls given the time left before the test binary's deadline
+// (budgetsUntilTheDeadline), the write would keep its 1 s of the real clock, and a record past the
+// server's max payload, written in chunks, can run past it on a loaded machine. So the case
+// asserts what the registration writes, not how soon, and the send waits through the shared wait
+// (sendOnStillClock), which names a route that never answers. The rows that assert those bounds
+// move their clock past them (registration_known_record_test.go) or keep them
+// (write_routes_frozen_bus_test.go).
 func requireStoppedSessionKnown(t *testing.T, sessionID string, tokenBytes int, pastMax bool) {
 	t.Helper()
 	const topic = "notifications.team.counted"
@@ -315,7 +327,7 @@ func requireStoppedSessionKnown(t *testing.T, sessionID string, tokenBytes int, 
 	rig.stop(t, sessionID)
 	rig.reapInterest(t, sessionID)
 
-	sent := rig.send(t, sessionID, nil)
+	sent := rig.sendOnStillClock(t, sessionID, nil)
 	t.Logf("a send to the stopped %s: status %d, state %q, recipient_state %q, error %q", sessionID, sent.status, sent.State, sent.RecipientState, sent.Error)
 	published := rig.publish(t, topic, "stopped-"+sessionID)
 	t.Logf("a publish on %s: %s", topic, strings.TrimSpace(published.Body.String()))
