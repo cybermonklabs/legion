@@ -5337,7 +5337,9 @@ Neither send route takes a body `idempotency_key` any more.
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (Routes, below).
 A repeat of one that finished answers its `200` from the point, with each entry's `issue`, and the answer's `issue`, as its step's write answered it.
 A repeat that claims the key of one that stopped before it marked the point finished runs only the writes that the point does not hold, and its `changed` lists the point's entries first.
-A `2xx` that a status change answered beside a point with no mark, a call whose finish a bound of the server's ended (`unwritten`), is taken over the same way by its next repeat, which writes the comment and the mark, while a `2xx` beside a finished point or with no point is replayed as before.
+A `2xx` that a status change answered beside a point with no mark, a call whose finish a bound of the server's ended (`unwritten`), is taken over by its next repeat too, which makes none of the call's writes again: it writes only the comment and the mark, and answers that `2xx` again, its `issue` and its `changed`, so a write made since, such as another writer's event on the issue past the call's `expected_sequence` or a new child that `include_children` would now move, changes neither what it writes nor what it answers.
+The take-over marks the point with that answer (`answered`), so every repeat after it finishes the call the same way, one after a repeat that died or answered a `5xx` before it finished included.
+A `2xx` beside a finished point or with no point is replayed as before.
 
 A delivery a dead process left owed is made whether anyone asks again or not.
 Every write that delivers to sessions claims each attempt before its send and settles it after, on a context its client's cancellation does not reach.

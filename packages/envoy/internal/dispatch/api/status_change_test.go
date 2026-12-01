@@ -2209,7 +2209,7 @@ func TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember(t *testing.
 	t.Parallel()
 	members := map[string]string{
 		"Changed": pointChanged, "Events": pointEvents, "Withdrawn": pointWithdrawn, "Moved": pointMoved, "Finished": pointFinished,
-		"Issue": pointIssue,
+		"Issue": pointIssue, "Answered": pointAnswered,
 	}
 	fields := reflect.VisibleFields(reflect.TypeFor[statusChangeRecovery]())
 	if len(fields) != len(members) {

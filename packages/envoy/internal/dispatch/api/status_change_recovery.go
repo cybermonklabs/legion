@@ -34,6 +34,10 @@ const (
 	pointFinished = "finished"
 	// pointIssue is the answer's issue, written with the mark.
 	pointIssue = "issue"
+	// pointAnswered is the mark that an attempt of the call answered its 200 beside the point
+	// before the point carried pointFinished, which the take-over of the key from that 200
+	// writes (claimRequestKey).
+	pointAnswered = "answered"
 )
 
 // statusChangeRecovery is the recovery point of a keyed status change (request_keys.go): what
@@ -42,11 +46,15 @@ const (
 // head's members in its SQL and adds its entry, and what a step of an option changed, as a row of
 // request_key_steps (queueStatusChangeStep), and the call marks it finished, with the answer's
 // issue, once its last step has run, in the transaction that writes the comment on the named issue
-// (markStatusChangeFinished). Every reader reads it with the steps' entries under changed and
-// their moves under moved (recoveryPointRead). Each field's json tag is the name of its member
-// above, so every json.Unmarshal of the point (resumedStatusChange, refuseStatusChangeKey,
-// replayRecovered) names each member as those statements do, and a member the point does not hold
-// stays empty.
+// (markStatusChangeFinished). A repeat that takes over a key whose call answered 200 beside the
+// point before that mark marks the point answered in the statement that takes the key over
+// (claimRequestKey). Then that attempt, and every attempt after it, writes from the point only the
+// comment, listing its moves, and the finish mark, and answers that 200 with its entries,
+// planning no step again (changeIssueStatusFrom). Every reader reads it with the steps' entries
+// under changed and their moves under moved (recoveryPointRead). Each field's json tag is the name
+// of its member above, so every json.Unmarshal of the point (resumedStatusChange,
+// refuseStatusChangeKey, replayRecovered) names each member as those statements do, and a member
+// the point does not hold stays empty.
 type statusChangeRecovery struct {
 	// Changed is the entry of each step that wrote, in the order the steps committed, each with
 	// its issue as its step's write answered it, which every answer from the point carries.
@@ -65,6 +73,12 @@ type statusChangeRecovery struct {
 	// Issue is the answer's issue (statusChangeRun.namedIssue), written with the mark, which a
 	// replay answers.
 	Issue *model.Issue `json:"issue,omitempty"`
+	// Answered is the mark that an attempt answered the call's 200 beside the point before it was
+	// Finished: a call whose finish a bound of the server's ended after every step that 200 named
+	// committed. The attempt that takes the key over from that 200 writes it with the take-over,
+	// so it stays for every later attempt, one after a take-over that died or answered a 5xx
+	// included, and each of them finishes the call with no plan and no step.
+	Answered bool `json:"answered"`
 }
 
 // holds reports whether the point holds the entry of key's step, which counts that step as made.
@@ -96,9 +110,12 @@ func (point *statusChangeRecovery) fence(sequence int64) *issueWriteFence {
 
 // resumedStatusChange is the recovery point that an earlier attempt of the keyed request ctx
 // carries left, when this attempt took that request's key over (claimRequestKey), with the steps'
-// entries (recoveryPointRead): the call this attempt finishes. It is nil for every other request:
-// one with no key, a first attempt, and an attempt that took over a key with no point, which runs
-// the call as a first attempt does.
+// entries (recoveryPointRead): the call this attempt finishes. Where the point carries the mark
+// that an attempt answered the call's 200 (Answered), this attempt finishes the call with no plan
+// and no step, writing only the comment and the finish mark (changeIssueStatusFrom); otherwise it
+// runs the steps the point does not hold first. It is nil for every other request: one with no
+// key, a first attempt, and an attempt that took over a key with no point, which runs the call as
+// a first attempt does.
 func (s *server) resumedStatusChange(ctx context.Context) (*statusChangeRecovery, error) {
 	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
 	if !keyed || claim.attempt == 1 {
