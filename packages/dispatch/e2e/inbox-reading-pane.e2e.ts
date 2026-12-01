@@ -1166,27 +1166,32 @@ test("an approval whose Verification changed since its request is approved from 
   }
 });
 
-// At 390, 360 and 320 px beside v12, the key keeps at least "INF…", its link keeps its full
-// title and accessible name, the version stays whole, and all four controls fit. At 390 px
-// "Verification v12" stays whole. At 360 px the name may end in an ellipsis. At 320 px beside
-// either v12 or v2, the mark may hide the name whole if its first letter and ellipsis do not fit,
-// and neither the mark nor the key draws a cut letter. The v2 mark keeps its full text and title,
-// draws the version whole, and leaves all four controls inside the screen
-// (dispatch://INFRA-6757/comment/7d911913-bd83-41c8-8f4c-3eaf995e053e).
+// The fixtures cover the phone strip at 390, 360 and 320 px. INFRAXYZ and COMMS keep at least
+// three key characters and an ellipsis at the widths tested. The wide synthetic key may keep
+// fewer at 320 px. Every case keeps the version whole and the controls inside the screen,
+// with no overlap from key to mark or mark to Previous, and no cut letters.
+// The owner link and mark keep their full labels. At 390 px beside INFRAXYZ-1, the mark draws
+// "Verification" whole (dispatch://INFRA-6757/comment/f64e27f6-a4b3-4b1b-96b3-ed3d5eddd5cc).
 const LONG_KEY_PROJECT = "INFRAXYZ";
+// "COM…" measured 50.1 px in 600 14px Inter, the widest three-character prefix with an
+// ellipsis among the 25 project keys on 2026-12-01 (builds Job e2e-rows-27svq).
+const WIDEST_REAL_KEY_PROJECT = "COMMS";
+const WIDE_KEY_PROJECT = "WWWWWWWW";
 
 const LONG_KEY_TITLE = "A key as long as the owner's";
 // The second request's issue: another title, since Dispatch refuses a near-duplicate issue (409).
 const SECOND_LONG_KEY_TITLE = "Ledger rotation under a second key";
 
 /** Seeds a request whose spec is approved and whose Verification advances to the given version. */
-async function seedLongKeyRequest(finalVersion: number, title: string): Promise<string> {
+async function seedLongKeyRequest(project: string, finalVersion: number, title: string) {
   const issue = await createIssue({
-    project: LONG_KEY_PROJECT,
+    project,
     spec: PAIR_SPEC,
     title,
   });
-  expect(issue.key, "the seeded key is not ten characters long").toHaveLength(10);
+  if (project === LONG_KEY_PROJECT) {
+    expect(issue.key, "the seeded key is not ten characters long").toHaveLength(10);
+  }
   const spec = issue.primary_artifact_id;
   const verification = (
     await createIssueArtifact(issue.key, { content: PAIR_VERIFICATION, name: "verification.md" })
@@ -1207,26 +1212,44 @@ async function seedLongKeyRequest(finalVersion: number, title: string): Promise<
       )
     )
     .toEqual([1, finalVersion]);
-  return askId;
+  return { askId, key: issue.key, title, version: finalVersion };
 }
 
-// SLOW(>=2s): two requests are seeded, then read at three widths for v12 and at 320 px for v2.
+// SLOW(>=2s): four requests across three projects are seeded and read at seven key/width pairs.
 test("on a phone the strip's mark covers no part of a ten-character key and names a two-digit version whole @phone @phone-only", async ({
   browser,
 }) => {
   await createProject({ key: LONG_KEY_PROJECT, name: "Long keys" });
-  const v12 = await seedLongKeyRequest(12, LONG_KEY_TITLE);
-  const v2 = await seedLongKeyRequest(2, SECOND_LONG_KEY_TITLE);
+  const v12 = await seedLongKeyRequest(LONG_KEY_PROJECT, 12, LONG_KEY_TITLE);
+  const v2 = await seedLongKeyRequest(LONG_KEY_PROJECT, 2, SECOND_LONG_KEY_TITLE);
+  expect(v12.key).toBe("INFRAXYZ-1");
+  expect(v2.key).toBe("INFRAXYZ-2");
+
+  await createProject({ key: WIDEST_REAL_KEY_PROJECT, name: "Communications" });
+  const real = await seedLongKeyRequest(WIDEST_REAL_KEY_PROJECT, 12, "Review the release notice");
+  expect(real.key).toBe("COMMS-1");
+
+  await createProject({ key: WIDE_KEY_PROJECT, name: "Wide keys" });
+  // Distinct titles let both plain issues be created before the request on the third issue.
+  await createIssue({ project: WIDE_KEY_PROJECT, title: "Replace the build runner" });
+  await createIssue({ project: WIDE_KEY_PROJECT, title: "Audit invoice totals" });
+  const wide = await seedLongKeyRequest(WIDE_KEY_PROJECT, 12, "Check the retention policy");
+  expect(wide.key).toBe("WWWWWWWW-3");
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    for (const [version, width, askId, key, issueTitle] of [
-      [12, 390, v12, "INFRAXYZ-1", LONG_KEY_TITLE],
-      [12, 360, v12, "INFRAXYZ-1", LONG_KEY_TITLE],
-      [12, 320, v12, "INFRAXYZ-1", LONG_KEY_TITLE],
-      [2, 320, v2, "INFRAXYZ-2", SECOND_LONG_KEY_TITLE],
+    for (const [seed, width] of [
+      [v12, 390],
+      [v12, 360],
+      [v12, 320],
+      [v2, 320],
+      [real, 390],
+      [real, 360],
+      [wide, 320],
     ] as const) {
-      await test.step(`${width} px beside v${version}`, async () => {
+      const { askId, key, title, version } = seed;
+      const caseLabel = `${key} at ${width} px beside v${version}`;
+      await test.step(caseLabel, async () => {
         await page.setViewportSize({ height: 664, width });
         await page.goto(INBOX);
         await selectRow(page, askId);
@@ -1236,38 +1259,45 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
         await expect(awaits).toHaveText(awaitsText);
         await expect(awaits).toHaveAttribute("title", awaitsText);
         const owner = strip.locator("[data-inbox-reading-title] a");
-        await expect(owner).toHaveAttribute("title", `${key} ${issueTitle}`);
-        await expect(owner).toHaveAccessibleName(new RegExp(`^${key}\\s?${issueTitle}$`));
-        if (width === 320) {
-          // The mark and owner have both reached their expected text before measuring the glyphs.
-          const markText = await awaits.evaluate(readStripText);
-          expect
-            .soft(
-              markText.cutText,
-              `at 320 px beside v${version} the strip's mark draws a cut letter: ${markText.cutText}`
-            )
-            .toBeNull();
-          // The owner link names this key before its visible text is measured.
-          const keyText = await owner.getByText(key, { exact: true }).evaluate(readStripText);
-          expect
-            .soft(
-              keyText.cutText,
-              `at 320 px beside v${version} the strip's key draws a cut letter: ${keyText.cutText}`
-            )
-            .toBeNull();
-        }
-        if (version === 2) {
-          const versionText = awaits.getByText("v2", { exact: true });
-          await expect.soft(versionText, "at 320 px v2 is not drawn").toBeVisible();
-          await expect.soft(versionText, "at 320 px v2 is clipped").toBeInViewport({ ratio: 1 });
-        }
-        // The mark is drawn, waited for above, and the strip draws nothing more after it.
+        await expect(owner).toHaveAttribute("title", `${key} ${title}`);
+        await expect(owner).toHaveAccessibleName(new RegExp(`^${key}\\s?${title}$`));
+
+        // The mark and owner have both reached their expected text before measuring the glyphs.
+        const markText = await awaits.evaluate(readStripText);
+        expect
+          .soft(
+            markText.cutText,
+            `${caseLabel}: the strip's mark draws a cut letter: ${markText.cutText}`
+          )
+          .toBeNull();
+        // The owner link names this key before its visible text is measured.
+        const keyText = await owner.getByText(key, { exact: true }).evaluate(readStripText);
+        expect
+          .soft(
+            keyText.cutText,
+            `${caseLabel}: the strip's key draws a cut letter: ${keyText.cutText}`
+          )
+          .toBeNull();
+        expect
+          .soft(
+            keyText.firstLetterAndEllipsisFits,
+            `${caseLabel}: the key has no room for its first character and ellipsis`
+          )
+          .toBe(true);
+
+        const versionText = awaits.getByText(`v${version}`, { exact: true });
+        await expect.soft(versionText, `${caseLabel}: the version is not drawn`).toBeVisible();
+        await expect
+          .soft(versionText, `${caseLabel}: the version is clipped`)
+          .toBeInViewport({ ratio: 1 });
+        // The owner and version checks above settle the strip content before measuring its boxes.
         const fit = await strip.evaluate(
           (bar, { screen, version }) => {
             const title = bar.querySelector("[data-inbox-reading-title]");
             const mark = bar.querySelector("[data-request-awaits]");
-            if (title === null || mark === null)
-              throw new Error("the strip lost its title or mark");
+            const previous = bar.querySelector("[data-inbox-previous]");
+            if (title === null || mark === null || previous === null)
+              throw new Error("the strip lost its title, mark or Previous control");
             // The right edge of every box between `node` and the strip that clips what it holds.
             const clipOf = (node: Node): number => {
               let right = Number.POSITIVE_INFINITY;
@@ -1282,9 +1312,8 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
               }
               return right;
             };
-            // The key, the title's first text (as row 802 reads it): none of its characters that
-            // is painted stands under the mark.
-            const markLeft = mark.getBoundingClientRect().left;
+            // None of the painted characters in the title's first text stand under the mark.
+            const { left: markLeft, right: markRight } = mark.getBoundingClientRect();
             const range = document.createRange();
             const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
             if (key === null || key.parentElement === null) {
@@ -1304,7 +1333,7 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
               keyHead.width === 0 ||
               keyHead.right > keyClip + 0.5 ||
               keyStyle.visibility !== "visible";
-            // keyEllipsis passes if the whole key fits or the cut key has room for "…" after "INF".
+            // keyEllipsis passes if the whole key fits or "…" fits after its first three characters.
             let keyEllipsis = true;
             // The owner link and mark checks above wait for the strip content before this measurement.
             if (keyHolder.scrollWidth > keyHolder.clientWidth + 0.5) {
@@ -1343,7 +1372,9 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
               keyEllipsis,
               keyHeadCut,
               keyUnderMark,
+              markRight,
               nameCut: cut("Verification"),
+              previousLeft: previous.getBoundingClientRect().left,
               versionCut: cut(`v${version}`),
             };
           },
@@ -1351,26 +1382,31 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
         );
         // Soft assertions report each fault without skipping the narrower widths.
         expect
-          .soft(fit.keyUnderMark, `at ${width} px the strip's mark covers the item's key`)
+          .soft(fit.keyUnderMark, `${caseLabel}: the strip's mark covers the item's key`)
           .toBe(false);
         expect
-          .soft(fit.keyHeadCut, `at ${width} px the strip cuts the key's first three characters`)
-          .toBe(false);
-        expect
-          .soft(fit.keyEllipsis, `at ${width} px the strip cuts the key without its ellipsis`)
-          .toBe(true);
-        expect
-          .soft(fit.versionCut, `at ${width} px the strip's mark cuts the document's version`)
-          .toBe(false);
-        // The document name must stay whole only at the widest viewport.
-        if (width === 390) {
+          .soft(fit.markRight, `${caseLabel}: the strip's mark runs under Previous`)
+          .toBeLessThanOrEqual(fit.previousLeft + 0.5);
+        // Only the synthetic wide key at 320 px may give up the three-character minimum.
+        if (seed !== wide) {
           expect
-            .soft(fit.nameCut, `at ${width} px the strip's mark cuts the document's name`)
+            .soft(fit.keyHeadCut, `${caseLabel}: the strip cuts the key's first three characters`)
+            .toBe(false);
+          expect
+            .soft(fit.keyEllipsis, `${caseLabel}: the strip cuts the key without its ellipsis`)
+            .toBe(true);
+        }
+        expect
+          .soft(fit.versionCut, `${caseLabel}: the strip's mark cuts the document's version`)
+          .toBe(false);
+        if (seed === v12 && width === 390) {
+          expect
+            .soft(fit.nameCut, `${caseLabel}: the strip's mark cuts the document's name`)
             .toBe(false);
         }
         for (const { name, onScreen } of fit.controls) {
           expect
-            .soft(onScreen, `at ${width} px the strip's ${name} ends past the screen`)
+            .soft(onScreen, `${caseLabel}: the strip's ${name} is not inside the screen`)
             .toBe(true);
         }
       });
