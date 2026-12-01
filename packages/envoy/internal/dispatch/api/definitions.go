@@ -123,11 +123,16 @@ type myDefinitionsQuery struct {
 }
 
 // definitionAnswerRead is what POST /api/v1/messages/{id}/reply answers a session's answer to a
-// definition's side question: the definition's id and the side question's state. The definition
-// itself is its person's alone.
+// definition's side question: the definition's id, the side question's state, and the answer the
+// definition keeps. Its id and body make it the row a deployed client's messageReply reads of a
+// reply's answer (WRITE_ROWS.messageReply, packages/envoy-client/src/dispatch-write-rows.ts). The
+// definition itself is its person's alone.
 type definitionAnswerRead struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
+	// Body is the answer the definition keeps: the first answer the session gave, whichever
+	// request it came with, and empty while the side question waits.
+	Body string `json:"body"`
 }
 
 // defineSubject is where a Define's words are: the record's subject, the agent text its record
@@ -578,6 +583,7 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 // session's answer, kept with the definition, and writes no message row and no event. It reports
 // whether id is a definition's, having answered the request. Only the session the side question
 // went to answers it, once, within the side question's wait; an error report records nothing.
+// Every 202 carries the answer the definition keeps, the first one, empty while it waits.
 func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input messageReplyInput) bool {
 	if s.deps.Store == nil {
 		return false
@@ -607,7 +613,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		writeError(w, r, apicode.ReplyForbidden, "only the session a definition's side question went to answers it")
 		return true
 	case answer != "":
-		WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentAnswered})
+		WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentAnswered, Body: answer})
 		return true
 	case !open:
 		writeError(w, r, apicode.DefinitionAnswerLate,
@@ -626,9 +632,17 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		return true
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `
+	// The definition keeps the first answer. Where another request's answer committed first, the
+	// update changes no row, and the read after it, a statement of its own, sees that answer.
+	var kept string
+	err = tx.QueryRow(ctx, `
 		update definitions set agent_answer = $2, agent_answered_at = now()
-		where id = $1::uuid and agent_answer is null`, id, *input.Body); err != nil {
+		where id = $1::uuid and agent_answer is null
+		returning agent_answer`, id, *input.Body).Scan(&kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `select coalesce(agent_answer, '') from definitions where id = $1::uuid`, id).Scan(&kept)
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}
@@ -636,6 +650,6 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		s.writeHandlerError(w, r, err)
 		return true
 	}
-	WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentAnswered})
+	WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: definitionAgentAnswered, Body: kept})
 	return true
 }

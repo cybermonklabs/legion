@@ -21362,6 +21362,9 @@
       },
       "DefinitionAnswerRead": {
         "properties": {
+          "body": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -21371,7 +21374,8 @@
         },
         "required": [
           "id",
-          "state"
+          "state",
+          "body"
         ],
         "type": "object"
       },

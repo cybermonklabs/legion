@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// jsonBody is body as a request's JSON body, none for nil.
-func jsonBody(t *testing.T, body any) io.Reader {
+// requestJSON is body as a request's JSON body, none for nil.
+func requestJSON(t *testing.T, body any) io.Reader {
 	t.Helper()
 	if body == nil {
 		return nil
@@ -33,7 +33,7 @@ func jsonBody(t *testing.T, body any) io.Reader {
 // server's own origin sends a write.
 func personRequest(t *testing.T, method, target string, body any, login string) *http.Request {
 	t.Helper()
-	request := signedIn(t, httptest.NewRequest(method, target, jsonBody(t, body)), login)
+	request := signedIn(t, httptest.NewRequest(method, target, requestJSON(t, body)), login)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Sec-Fetch-Site", "same-origin")
 	return request
@@ -43,7 +43,7 @@ func personRequest(t *testing.T, method, target string, body any, login string) 
 // sets, body as its JSON.
 func agentRequest(t *testing.T, method, target string, body any) *http.Request {
 	t.Helper()
-	request := httptest.NewRequest(method, target, jsonBody(t, body))
+	request := httptest.NewRequest(method, target, requestJSON(t, body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	return request

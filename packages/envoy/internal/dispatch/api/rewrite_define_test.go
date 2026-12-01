@@ -1101,7 +1101,9 @@ func (rig *rewriteRig) define(login string, body map[string]any) definitionRead 
 // A Define answers at once with the definition read from the record, records the use as the
 // person's word question with source define, and sends the live writer session one side question
 // as a frame from Dispatch carrying the definition's id. The session's answer is kept with the
-// definition and writes no message row and no event; another session's answer is refused.
+// definition and writes no message row and no event; another session's answer is refused. Each
+// 202 carries the answer the definition keeps: empty on an error report, and the first answer on
+// every answer after it.
 func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -1122,11 +1124,26 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	}, "agent-token"); other.Code != http.StatusForbidden {
 		t.Fatalf("another session's answer: %d %s, want 403", other.Code, other.Body.String())
 	}
-	answered := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+defined.ID+"/reply", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": askWriter}, "attempt": 1, "body": agentAnswer,
-	}, "agent-token")
-	if answered.Code != http.StatusAccepted || decodeBody[definitionAnswerRead](t, answered).State != definitionAgentAnswered {
-		t.Fatalf("the writer's answer: %d %s", answered.Code, answered.Body.String())
+	reply := func(extra map[string]any) definitionAnswerRead {
+		t.Helper()
+		payload := map[string]any{"actor": map[string]any{"kind": "session", "id": askWriter}, "attempt": 1}
+		for k, v := range extra {
+			payload[k] = v
+		}
+		answered := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+defined.ID+"/reply", payload, "agent-token")
+		if answered.Code != http.StatusAccepted {
+			t.Fatalf("the writer's reply %v: %d %s, want 202", extra, answered.Code, answered.Body.String())
+		}
+		return decodeBody[definitionAnswerRead](t, answered)
+	}
+	if got := reply(map[string]any{"error": "the host could not deliver"}); got != (definitionAnswerRead{ID: defined.ID, State: definitionAgentWaiting, Body: ""}) {
+		t.Fatalf("the writer's error report = %+v, want waiting with an empty body", got)
+	}
+	if got := reply(map[string]any{"body": agentAnswer}); got != (definitionAnswerRead{ID: defined.ID, State: definitionAgentAnswered, Body: agentAnswer}) {
+		t.Fatalf("the writer's answer = %+v, want the definition answered with it", got)
+	}
+	if got := reply(map[string]any{"body": "A second answer."}); got != (definitionAnswerRead{ID: defined.ID, State: definitionAgentAnswered, Body: agentAnswer}) {
+		t.Fatalf("the writer's second answer = %+v, want the first answer the definition keeps", got)
 	}
 	read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/definitions/"+defined.ID, nil, "alice")
 	if read.Code != http.StatusOK {
