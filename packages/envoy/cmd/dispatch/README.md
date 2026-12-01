@@ -1487,7 +1487,7 @@ What the two processes share, and what each keeps to itself:
 - A reader's events subscription on its live socket carries the other process's events.
   It is re-sourced from Postgres through a per-process relay on `listen dispatch_events` (migration `0107_events_notify`), so an event committed on either process reaches every open subscription with no reconnect.
 
-- The two delivery durables keep their shape, and each delivers to one process at a time:
+- Dispatch's three held durables, the delivery intakes' `delivery-events` and `delivery-jobs` and the Legion state intake's `legion-state-events` (The Legion state intake, below), keep their shape, and each delivers to one process at a time:
   the process that holds that durable's hold (`duty.Hold`, migration `20261101143201_duty_holds`, a row with a 15-second lease on the database's clock, renewed every five seconds).
   The other processes stand by and try for the hold every two seconds.
   A process that stops hands back every message it was delivered and did not handle and releases the hold, so another process takes the durable over at once and is redelivered those messages within seconds;
@@ -1496,12 +1496,14 @@ What the two processes share, and what each keeps to itself:
   a subscription its client sends again after a reconnect gets nothing.
   It runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
   A durable bound by a build before holds, which binds by lookup and holds nothing, is left to that build until it lets go (`delivery/held_durable.go`, `heldDurable`).
-  That take-over deletes one fixed name, `delivery-events`, `delivery-jobs` or the Legion state intake's `legion-state-events` (The Legion state intake, below), and creates it again, which `ENVOY_CONSUMER_NAMES=fixed`, the default, keeps.
-  `ENVOY_CONSUMER_NAMES=fresh` replaces the durable's current consumer with a new physical one instead, `<durable>~<generation>` (22 random characters), created once and never again, behind the durable's row in `intake_consumers` (`delivery/fresh_names.go`, `consumernames.Names`):
+  That take-over deletes one fixed name and creates it again, which `ENVOY_CONSUMER_NAMES=fixed`, the default, keeps.
+
+- `ENVOY_CONSUMER_NAMES=fresh` replaces a held durable's current consumer at each take-over with a new physical one instead, `<durable>~<generation>` (22 random characters), created once and never again, behind the durable's row in `intake_consumers` (`delivery/fresh_names.go`, `consumernames.Names`):
   nats-server can leave a deleted consumer's late state write in the next consumer of the same name, which then skips messages after a restart, and a fresh name leaves that write in a directory no consumer reads.
   The take-over reserves its replace in the row, connects for the new generation, saves the start at the old consumer's ack floor + 1 (or the hold's start where lower), subscribes, creates and publishes the new one, and deletes the old; the next holder finishes an interrupted one, binding a candidate it adopts at that candidate's deliver subject.
   An adopted candidate must match the durable's create in every setting no update changes (`bus.Client.ConsumerAdoptable`), the rest being corrected before the bind; a refused one stops the intake, at ERROR naming it, until an operator deletes it from `ENVOY_NOTIFICATIONS`, and the next take-over creates a fresh generation at the saved start.
-  The intake's own connection (`dispatch-intake`, `dispatch-job-intake`, `dispatch-legion-intake`) then only reads the stream: each generation's calls, its deliveries and their acknowledgements go on a connection named for it, which the NATS auth service grants by that name (`natsgrant.ParseDispatchConnection`), so `fresh` needs Dispatch to connect through the auth service:
+
+- In the fresh mode an intake's own connection (`dispatch-intake`, `dispatch-job-intake`, `dispatch-legion-intake`) only reads the stream: each generation's calls, its deliveries and their acknowledgements go on a connection named for it, which the NATS auth service grants by that name (`natsgrant.ParseDispatchConnection`), so `fresh` needs Dispatch to connect through the auth service:
 
   - `dispatch-intake/<durable>/<generation>[/<old generation>]`, a take-over's: `$JS.API.CONSUMER.INFO`, `$JS.API.CONSUMER.CREATE` (with the filter subject after the name) and `$JS.ACK` of `<durable>~<generation>`, and `$JS.API.CONSUMER.INFO` and `$JS.API.CONSUMER.DELETE` of `<durable>~<old generation>`.
 
