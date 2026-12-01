@@ -1,6 +1,6 @@
 import type { FocusEvent, ReactNode } from "react";
 
-import { focusVisibleRing, surfaceMutedBg } from "../../theme/classes";
+import { focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
 import { closestMatching } from "../shell/roving";
 import type { AskOrdinal } from "./ask-name";
 import { type InboxListRow, rowId } from "./list-row";

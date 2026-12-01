@@ -17,7 +17,7 @@
 
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
-import { borderDefault, focusVisibleRing } from "../../theme/classes";
+import { borderDefault, focusVisibleRing } from "../../theme/shell-classes";
 import { MARGIN_WIDTH_STEP } from "../margin/margin-width";
 import { useUserPreference } from "../shell/userPreference";
 

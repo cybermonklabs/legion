@@ -8,12 +8,8 @@ import {
 } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
-import {
-  badgeLow,
-  dsLinkText,
-  secondaryButtonCompact,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { badgeLow, dsLinkText, textMutedOnCanvas } from "../../theme/classes";
+import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
 import { useLiveRegistration } from "../writes/useKeyedWrite";

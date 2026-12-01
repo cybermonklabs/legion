@@ -2,13 +2,10 @@ import type { ReactNode } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
 import {
-  borderDefault,
   cardHoverBorder,
   pageHairBorder,
   pageInkBorder,
-  pageInkText,
   pageMarkBg,
-  pageMutedText,
   pageRowHoverBg,
   pageStateText,
   selectedCardBg,
@@ -17,6 +14,7 @@ import {
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
+import { borderDefault, pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";

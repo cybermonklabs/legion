@@ -11,11 +11,13 @@ import {
   dsOrangeText,
   pageLabelChip,
   pagePaneBg,
-  pageQuietText,
   surfaceMutedHoverBg,
+} from "../../theme/classes";
+import {
+  pageQuietText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AskHandOnLiveContext } from "../inbox/hand-on-live";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import { useAskHandOn } from "../inbox/useAskHandOn";

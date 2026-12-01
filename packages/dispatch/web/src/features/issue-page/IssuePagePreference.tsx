@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import { checkboxAccent, textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/classes";
+import { checkboxAccent } from "../../theme/classes";
+import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { StatusIcon, type StatusIconSet } from "../issue/StatusIcon";
 import { issueStatuses } from "../project/board-model";
 import {

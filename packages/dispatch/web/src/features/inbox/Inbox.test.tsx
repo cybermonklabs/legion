@@ -34,7 +34,7 @@ import type {
 } from "../../api/types";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { InboxRoute } from "../refs/routes";
+import type { InboxRoute } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";

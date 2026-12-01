@@ -21,13 +21,8 @@ import type {
 } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
-import {
-  activeTabIndicatorBorder,
-  activeTabIndicatorText,
-  borderDefault,
-  borderTransparent,
-  textMutedOnSurface,
-} from "../../theme/classes";
+import { activeTabIndicatorBorder, activeTabIndicatorText } from "../../theme/classes";
+import { borderDefault, borderTransparent, textMutedOnSurface } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";

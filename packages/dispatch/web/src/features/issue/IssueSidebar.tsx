@@ -12,17 +12,16 @@ import { Link } from "react-router-dom";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
 import { ChevronDownIcon } from "../../components/design-controls";
+import { dsGhostHoverOnHead, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  dsGhostHoverOnHead,
   focusVisibleRing,
   linkHoverText,
   linkText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 
 /** The sidebar's groups, in the order it draws them (the design's Part 2, 11.2). */
 export const SIDEBAR_GROUPS = [

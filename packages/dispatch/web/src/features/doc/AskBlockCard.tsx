@@ -3,14 +3,8 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import type { Ask } from "../../api/types";
-import {
-  askBlockPill,
-  badgeBlocking,
-  badgeLow,
-  dangerText,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { askBlockPill, badgeLow, textPrimaryOnSurface } from "../../theme/classes";
+import { badgeBlocking, dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { AskCard } from "../inbox/AskCard";

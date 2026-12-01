@@ -15,7 +15,8 @@ import {
 
 import { issueQuery } from "../../api/queries";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { canvasText, card } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { IssueUnit } from "./AskFrameHead";

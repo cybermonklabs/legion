@@ -2,7 +2,7 @@ import { useLocation } from "react-router-dom";
 
 import { parseInboxSearch } from "../refs/routes";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { inboxEntryState } from "./pane-selection";
+import { inboxEntryState } from "./entry-state";
 
 /**
  * Whether the Inbox page fills the viewport, rather than scrolling as one document, for the

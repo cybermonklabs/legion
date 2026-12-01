@@ -2,7 +2,8 @@ import { type ReactNode, useId, useRef, useState } from "react";
 
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { card, surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
+import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
+import { card } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 
 /**

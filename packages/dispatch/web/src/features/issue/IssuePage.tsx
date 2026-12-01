@@ -6,15 +6,15 @@ import { ApiError } from "../../api/client";
 import type { Artifact, IssuePriority } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
@@ -25,13 +25,12 @@ import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { useMarginSidebarBox } from "../issue-page/margin-slot";
 import { PlanTab } from "../plan/PlanTab";
 import {
-  buildReferencePath,
-  documentRoute,
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
   unknownToShell,
-} from "../refs/routes";
+} from "../refs/page-routes";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";

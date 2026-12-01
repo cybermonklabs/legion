@@ -1,4 +1,4 @@
-import { actorActText } from "@legion/contracts";
+import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -10,16 +10,14 @@ import type {
   AskWithTrees,
 } from "../../api/types";
 import { dsGhostControl } from "../../components/design-controls";
+import { inlineWarningText, pageStateText, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  inlineWarningText,
   linkHoverText,
   linkText,
   pageInkText,
   pageQuietText,
-  pageStateText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askResolutionReason } from "../refs/actor";
 import { issueArtifactItemPath } from "../refs/routes";

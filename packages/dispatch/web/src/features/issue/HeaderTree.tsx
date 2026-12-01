@@ -4,9 +4,10 @@ import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
-import { linkHoverText, textMutedOnSurface, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { linkHoverText, textMutedOnSurface } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath, buildProjectPath } from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 
 /**
  * The header's tree, its first line (dispatch://INFRA-6758; the design's Part 2, 11.1 row 1):

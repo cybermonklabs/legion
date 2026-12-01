@@ -13,13 +13,11 @@ import {
   dsOrangeText,
   dsRedText,
   dsStrokePaper,
-  pageInkText,
   pageLabelChip,
-  pageMutedText,
   pagePaneBg,
-  pageQuietText,
   priorityBadge,
 } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { usePrototypeChoice } from "../prototype/prototype-choices";
 import {
   badgeSelectBadge,

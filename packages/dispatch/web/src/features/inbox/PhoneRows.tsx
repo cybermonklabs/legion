@@ -3,12 +3,12 @@ import { Link } from "react-router-dom";
 
 import type { Actor, InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
-import { linkHoverText, linkText, textMutedOnSurfaceMuted } from "../../theme/classes";
+import { linkHoverText, linkText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
-import { referenceTriggerProps } from "../refs/RefPreview";
+import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";

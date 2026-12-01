@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
-import { pageAvatar, surfaceMutedStrongBg, textSecondaryOnSurface } from "../../theme/classes";
+import { pageAvatar, surfaceMutedStrongBg } from "../../theme/classes";
+import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "../refs/AgentName";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";

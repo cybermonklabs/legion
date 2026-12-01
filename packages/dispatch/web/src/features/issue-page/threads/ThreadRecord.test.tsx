@@ -16,16 +16,13 @@ import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
+import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
 import {
   borderDefault,
-  calloutSuccessBg,
   inputClasses,
-  pageHairBorder,
   pageInkText,
   pageMutedText,
-  pagePaneBg,
-  pagePaperBg,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS, ASK_FORM_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";

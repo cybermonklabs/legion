@@ -5,15 +5,8 @@ import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
 import { useTooltips } from "../../components/tooltips";
-import {
-  dsCardHead,
-  dsOrangeText,
-  dsRedText,
-  pageHairBorder,
-  pageInkText,
-  pageMenu,
-  pageMutedText,
-} from "../../theme/classes";
+import { dsCardHead, dsOrangeText, dsRedText, pageHairBorder, pageMenu } from "../../theme/classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
@@ -21,7 +14,8 @@ import { StatusIcon } from "../issue/StatusIcon";
 import { usePrototypeChoice } from "../prototype/prototype-choices";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath, type DispatchReferenceRoute } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import type { DispatchReferenceRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { AssignToMe } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";

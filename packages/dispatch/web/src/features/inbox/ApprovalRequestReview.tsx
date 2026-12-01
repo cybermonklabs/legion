@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 
 import type { Artifact, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
-import { successText, textMutedOnCanvas, textSecondaryOnCanvas } from "../../theme/classes";
+import { successText, textMutedOnCanvas } from "../../theme/classes";
+import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
