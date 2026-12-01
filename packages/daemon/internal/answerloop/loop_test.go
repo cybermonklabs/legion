@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -20,7 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -724,6 +729,102 @@ func TestOverTheDailyLimitTheDaemonRepliesAndPassesTheQuestionOn(t *testing.T) {
 	if q.State != store.QuestionPassedOn || len(r.rec.passed) != 1 || r.rec.passed[0] != (passed{q.ID, "over_limit", "user:person@example.com", "dispatch://LEGION-9/message/m-1"}) {
 		t.Fatalf("question = %s, passed on %+v; want passed on over_limit with the asker and where", q.State, r.rec.passed)
 	}
+}
+
+// Under a database store (answers.conversation_store.dsn_file) the engine is handed the newest row
+// the session table holds under the conversation's session id, as the role launcher resumes a
+// session named by its id alone (ompsessions.FindByID): a Store naming that row's path beside the
+// DSN file (answer.Store.SessionFile), and not the older row the conversation's location records,
+// and the answer is posted. A conversation whose session the table holds no row of is no longer
+// kept: the engine is never asked, and its question goes to the controller as no_conversation with
+// the daemon's reply naming it posted in the agent's name. A session table that cannot be asked
+// ends the pass with the engine never asked and nothing posted or passed on, and the question stays
+// received for the next sweep.
+func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
+	const kept, gone = "01a1f5de-4835-7667-b005-e99e3e17edd3", "01a1f5de-4835-7667-b005-e99e3e17edd4"
+	const sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
+	older := sessions + "/--legion-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T00-00-00-000Z_" + kept + ".jsonl"
+	newest := sessions + "/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + kept + ".jsonl"
+	_, dsnFile := testdb.DSNFile(t, "legion_answerloop_sessions_test")
+	conn, err := ompsessions.Connect(context.Background(), dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, at := range map[string]time.Time{older: testNow, newest: testNow.Add(time.Hour)} {
+		if _, err := ompsessions.Import(context.Background(), conn, path, []byte("{}\n"), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// onDatabase is a rig whose loop reads conversations from the session database dsnFile names,
+	// holding session's conversation, recorded at location.
+	onDatabase := func(t *testing.T, dsnFile, session, location string) *rig {
+		t.Helper()
+		r := newRig(t)
+		r.cfg.Answers.ConversationStore.DSNFile = dsnFile
+		r.restart()
+		if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
+			Session: session, Project: project, Issue: "LEGION-9", Role: claim.RoleTester, Token: testerToken,
+			Harness: runtime.BackendOmp, Location: location, StartedAt: testNow, RecordedAt: testNow,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	t.Run("a session the table holds rows of", func(t *testing.T) {
+		r := onDatabase(t, dsnFile, kept, older)
+		r.receive(messageHandoff(kept, "m-1", 1, "Why plum?"))
+		r.drain()
+		if r.answerCount() != 1 {
+			t.Fatalf("the engine was asked %d times; want once", r.answerCount())
+		}
+		if got, want := r.requests[0].Store, (answer.Store{DSNFile: dsnFile, SessionFile: newest}); got != want {
+			t.Fatalf("the engine was handed the store %+v; want %+v, the session's newest row", got, want)
+		}
+		if q := r.only(); q.State != store.QuestionPosted {
+			t.Fatalf("question = %s; want posted", q.State)
+		}
+	})
+
+	t.Run("a session the table holds no row of", func(t *testing.T) {
+		r := onDatabase(t, dsnFile, gone, sessions+"/--legion-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T00-00-00-000Z_"+gone+".jsonl")
+		r.receive(messageHandoff(gone, "m-1", 1, "Why plum?"))
+		r.drain()
+		if r.answerCount() != 0 {
+			t.Fatalf("the engine was asked %d times; want never", r.answerCount())
+		}
+		q := r.only()
+		if want := (passed{q.ID, string(ReasonNoConversation), "user:person@example.com", "dispatch://LEGION-9/message/m-1"}); q.State != store.QuestionPassedOn ||
+			len(r.rec.passed) != 1 || r.rec.passed[0] != want {
+			t.Fatalf("question = %s, passed on %+v; want it passed to the controller once as %+v", q.State, r.rec.passed, want)
+		}
+		const reply = "My conversation is no longer kept, so I cannot answer from it. I passed your question to the Legion controller."
+		if posts := r.dispatch.posts(); len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), reply) {
+			t.Fatalf("Dispatch posts = %s; want the daemon's reply that the conversation is no longer kept", describe(posts))
+		}
+	})
+
+	t.Run("a session table that cannot be asked", func(t *testing.T) {
+		unreachable := filepath.Join(t.TempDir(), "session-database-url")
+		if err := os.WriteFile(unreachable, []byte("postgres://legion@127.0.0.1:1/none?sslmode=disable&connect_timeout=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := onDatabase(t, unreachable, kept, older)
+		r.receive(messageHandoff(kept, "m-1", 1, "Why plum?"))
+		r.drain()
+		if r.answerCount() != 0 {
+			t.Fatalf("the engine was asked %d times; want never", r.answerCount())
+		}
+		if q := r.only(); q.State != store.QuestionReceived || len(r.rec.passed) != 0 {
+			t.Fatalf("question = %s, passed on %+v; want it received still and passed to nobody", q.State, r.rec.passed)
+		}
+		if posts := r.dispatch.posts(); len(posts) != 0 {
+			t.Fatalf("Dispatch posts = %s; want none", describe(posts))
+		}
+	})
 }
 
 // heldReply is the daemon's reply, in the agent's name, to a question its claim's cyber-policy
