@@ -1647,11 +1647,7 @@ func (c *stepClaimant) disconnect() {
 	t.Helper()
 	c.closeConn()
 	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the daemon's drop of the connection of "+string(c.token), func() bool {
-		c.r.built.mu.Lock()
-		conns := c.r.built.conns
-		c.r.built.mu.Unlock()
-		_, connected := conns.Conn(c.token)
-		return !connected
+		return !c.r.built.connected(c.token)
 	})
 }
 

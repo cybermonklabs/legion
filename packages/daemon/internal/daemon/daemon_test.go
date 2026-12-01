@@ -378,6 +378,15 @@ type built struct {
 	cached     func() []ghrepo.Repository
 }
 
+// connected is whether the daemon's connection directory holds a connection of token's claim.
+func (b *built) connected(token claim.Token) bool {
+	b.mu.Lock()
+	conns := b.conns
+	b.mu.Unlock()
+	_, ok := conns.Conn(token)
+	return ok
+}
+
 // fakeRuntime is a daemon whose runtime is rt — the fake, or a test's runtime built over it: the
 // real stream listener, store, and machines, with nothing launched for real.
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
