@@ -61,10 +61,12 @@
 # other); its tests are in check-private-names.test.sh, those of the term list in
 # check-private-names-terms.test.sh, and those of the issue-key rule in
 # check-private-names-keys.test.sh.
-# check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list, and
-# GITHUB_EVENT_NAME from this script's environment, so both of those steps map that secret: on
-# the merge queue's group the list is required (check-private-names.sh's header), and this script
-# then exits 2 without it.
+# check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
+# PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
+# a pull request's own workflow files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
+# .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
+# pull request's events, under the check name private-names; without the list there, a
+# pull_request_target run, the script exits 2.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
