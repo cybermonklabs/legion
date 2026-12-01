@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -1632,7 +1633,7 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 					}
 					return staticCredential(ctx, role, repo)
 				}
-				return withOptions(func(o *Options) { o.GitHubCredential = credential }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
+				return withOptions(func(o *Options) { o.GitHubBundles = appauth.BundlesOf(credential) }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
 			},
 			want: "write its launcher secrets: write the github credential for " + string(claim.Roles[0]) + ": no installation token",
 		},

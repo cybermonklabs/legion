@@ -21,12 +21,13 @@ body: |-
     and a jj command that snapshots the same workspace and commits while the adoption runs no
     longer leaves it stale, or with the previous author, behind an answer of success; `@`'s
     change can stay divergent with a commit of the adoption's own, which the role can abandon.
-    The adoption and the shim's workspace read each hold the new workspace lock
-    (`.jj/legion-workspace.lock`) for their whole run, the adoption waits for jj's working-copy
-    lock before its first command and before its check after the change, and it is done only
-    when that check reads the working copy fresh and `@` undescribed and authored by the
-    requested identity. Otherwise it runs again, at most three times in all, and an update names
-    the divergent commit that already holds the edits too. Where another jj command's operation
+    The adoption, the shim's workspace read and its start at the branch each hold the new
+    workspace lock (`.jj/legion-workspace.lock`) for their whole run, the adoption waits for
+    jj's working-copy lock before its first command and before its check after the change, and
+    it is done only when that check reads the working copy fresh and `@` undescribed and
+    authored by the requested identity. Otherwise it runs again, at most three times in all, and
+    an update names the divergent commit that already holds the edits too.
+    Where another jj command's operation
     was merged in beside its change, the adoption ends with `jj metaedit --force-rewrite -r @`,
     so git's HEAD names `@`'s parent again after `jj new`. A role's own jj command that loaded the
     repository before the change and commits only after the adoption answered can still leave the

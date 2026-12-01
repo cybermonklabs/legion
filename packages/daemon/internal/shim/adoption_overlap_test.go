@@ -390,13 +390,13 @@ func holdLock(t *testing.T, path string) {
 	}
 }
 
-// The adoption and the workspace read each hold the workspace lock (.jj/legion-workspace.lock)
-// from before their first jj command until their last one has ended, across every role's shim of
-// the workspace. A lock held past the adoption's whole budget refuses the adoption before it runs
-// any jj command, with a reason that names the lock and the wait, and the shim's log says once
-// that it waited. A workspace read sent to another role's shim while an adoption holds the lock
-// says once that it waits, and runs its first jj command, the read's one snapshot, only once the
-// adoption's last command has ended.
+// The adoption, the workspace read and the start at the branch each hold the workspace lock
+// (.jj/legion-workspace.lock) from before their first jj command until their last one has ended,
+// across every role's shim of the workspace. A lock held past the adoption's whole budget, or
+// past the start's, refuses that frame before it runs any jj command, with a reason that names the
+// lock and the wait, and the shim's log says once that it waited. A workspace read sent to another
+// role's shim while an adoption holds the lock says once that it waits, and runs its first jj
+// command, the read's one snapshot, only once the adoption's last command has ended.
 func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) {
 	t.Run("the lock held past the adoption's budget", func(t *testing.T) {
 		// A workspace needs no more than its .jj directory for the lock, and the adoption runs no
@@ -418,6 +418,32 @@ func TestTheWorkspaceLockKeepsTheAdoptionAndTheWorkspaceReadApart(t *testing.T) 
 		}
 		if n := shim.log.count("the adoption waits for the workspace lock " + lock); n != 1 {
 			t.Errorf("the shim's log says %d time(s) that the adoption waits for the workspace lock, want once:\n%s", n, shim.log)
+		}
+	})
+
+	t.Run("the lock held past a start at the branch's budget", func(t *testing.T) {
+		// The start's first jj command snapshots the working copy, so a start that ran it while
+		// an adoption held the lock would be the overlap the lock is for; it runs no jj at all.
+		w := podWorkspace{t: t, home: t.TempDir(), dir: t.TempDir()}
+		if err := os.Mkdir(filepath.Join(w.dir, ".jj"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lock := filepath.Join(w.dir, ".jj", "legion-workspace.lock")
+		holdLock(t, lock)
+		bin, log := recordingJJ(t, "jj-is-never-run", "")
+		starting, shim := w.startShim(bin)
+
+		starting.send(t, shimwire.StartAtBranch{ID: "start", Bookmark: "legion/WIDGETS-42", Base: "main",
+			MergedHead: strings.Repeat("a", 40), TimeoutMs: 1_500})
+		got, ok := starting.next(t).(shimwire.StartAtBranchResult)
+		if !ok || got.OK || !strings.Contains(got.Error, "the workspace lock "+lock+" was still held") || !strings.Contains(got.Error, "its budget of 1.5s") {
+			t.Fatalf("the shim answered %#v, want a refusal of the start naming the workspace lock %s and the wait's bound; log:\n%s", got, lock, shim.log)
+		}
+		if ran, err := os.ReadFile(log); !os.IsNotExist(err) {
+			t.Errorf("jj ran (%v):\n%s\nwant no jj command while the workspace lock is held", err, ran)
+		}
+		if n := shim.log.count("the start at the branch waits for the workspace lock " + lock); n != 1 {
+			t.Errorf("the shim's log says %d time(s) that the start waits for the workspace lock, want once:\n%s", n, shim.log)
 		}
 	})
 

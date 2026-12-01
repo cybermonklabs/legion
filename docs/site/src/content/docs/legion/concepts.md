@@ -55,7 +55,8 @@ with exactly one repository per issue — never two.
 A change that spans repositories uses child issues, each in one repository.
 Several children may share a repository, and each child's record follows the repository Dispatch resolves for it.
 An issue may name any `owner/name`, and the account that installs a role's GitHub App decides what that role reaches.
-Every worker holds a gh bundle of its role's GitHub App, with at most one token for each owner that App is installed on.
+Each role's gh bundle of its GitHub App holds at most one token for each owner that App is installed on,
+and a worker in an issue pod sees only the owners both role Apps are installed on (below).
 Each token is minted on that owner's installation with the role's own permissions cut to what the
 installation is granted: the implement App's write set for the implementer and the merger, the
 review App's review set for every other role.
@@ -88,9 +89,11 @@ repositories alone.
 The controller is the one Legion agent a person talks to directly. By default (`controller:
 operator`) the operator starts it with `legion controller start` in a terminal on their own machine,
 and it runs there as an interactive Oh My Pi session; closing that terminal leaves the project
-without a controller until someone runs the command again. Under `controller: daemon` the daemon
-launches it and relaunches it when it dies, as a pod in the cluster or a pane under tmux. A person
-reaches it through Dispatch. The daemon wakes it when something needs a judgment no tree owns:
+without a controller until someone runs the command again.
+Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the
+cluster or a pane under tmux.
+A person reaches it through Dispatch.
+The daemon wakes it when something needs a judgment no tree owns:
 
 - a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
   person's label is queued by the daemon: the issue moves to `todo` without the controller);
@@ -815,11 +818,18 @@ as not run, which the agent writes on the pull request. `legion state` prints ho
 are open and the oldest of them, with when its next look is due.
 
 A child's close deletes its pod, or the end of its retro after the close does, and the disk goes
-with it; a root's close releases any admission
+with it.
+Where the close is the child's merge and a production check opens, the pod and its disk go when
+each look of the check ends, the next look's wake makes them again, and the check's close takes
+them for good; a retro after the close holds the pod until it ends.
+A root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
 workflow, and the finished tree **lingers** for
 `linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
-database; then its Sandboxes are deleted, once no member's check or retro after a close is open.
+database.
+Its Sandboxes are deleted at the root's close, except a member's whose retro after a close is
+still open, which goes when that retro ends; a production check's next look makes its issue's
+Sandbox again for that look.
 Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a

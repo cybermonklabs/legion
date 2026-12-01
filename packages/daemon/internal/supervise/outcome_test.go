@@ -47,6 +47,7 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 		runtime.OutcomeAgentBusy:                  false,
 		runtime.OutcomePromptRefused:              false,
 		runtime.OutcomeAdoptionRefused:            false,
+		runtime.OutcomeStartAtRefused:             false,
 		runtime.OutcomeIdentityUnavailable:        false,
 		runtime.OutcomeTransportLost:              false,
 		runtime.OutcomeNoTurnStarted:              true,

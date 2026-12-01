@@ -19,11 +19,12 @@ import (
 // load merges with the change's: @'s change is then divergent, @ is one of its commits, and the
 // working copy records the snapshot's tree.
 //
-// The workspace lock is the shim's own (lockWorkspace): the adoption and the workspace read each
-// hold it from before their first jj command until their last one has ended, so neither starts
-// while the other runs, in this role's shim or in another role's, since every role of an issue
-// works the one workspace. That closes the daemon's own trigger: the workspace read snapshots,
-// and the daemon sends it with no order against an adoption.
+// The workspace lock is the shim's own (lockWorkspace): the adoption, the workspace read and the
+// start at the branch each hold it from before their first jj command until their last one has
+// ended, so none of them starts while another runs, in this role's shim or in another role's,
+// since every role of an issue works the one workspace. That closes the daemon's own triggers: the
+// workspace read and the start at the branch snapshot, the start writes the working copy too, and
+// the daemon sends each with no order against an adoption.
 //
 // jj's working-copy lock is jj's (awaitWorkingCopy): the adoption takes it as jj does and lets it
 // go at once, before its first jj command and again before the check after its change. jj holds
@@ -112,22 +113,24 @@ func remaining(ctx context.Context) time.Duration {
 	return time.Until(deadline).Round(time.Millisecond)
 }
 
-// lockWorkspace takes the workspace lock for one frame, what ("adoption", "workspace read"), and
-// answers the release the frame calls once its last jj command has ended. A frame that finds the
-// lock held writes one line to the shim's log as it starts to wait. The wait is bounded by the
-// frame's budget (opened.ctx), and one that the budget ends refuses the frame with a reason that
-// names the lock and the wait, before the frame has run any jj command: the daemon sends a refused
-// adoption again at its next sweep, and reads a refused workspace read as a read that failed.
+// lockWorkspace takes the workspace lock for one frame, what ("adoption", "workspace read",
+// "start at the branch"), and answers the release the frame calls once its last jj command has
+// ended. A frame that finds the lock held writes one line to the shim's log as it starts to wait.
+// The wait is bounded by the frame's budget (opened.ctx), and one that the budget ends refuses the
+// frame with a reason that names the lock and the wait, before the frame has run any jj command:
+// the daemon sends a refused adoption again at its next sweep, reads a refused workspace read as a
+// read that failed, and reads a refused start as the shim's refusal of it
+// (runtime.ErrStartAtRefused).
 func (s *shim) lockWorkspace(opened openedWorkspace, what string) (func(), error) {
 	path := filepath.Join(opened.dir, ".jj", workspaceLock)
 	began := time.Now()
 	release, err := takeLock(opened.ctx, path, func() {
-		s.log.Printf("[worker-shim] the %s waits for the workspace lock %s, which another adoption or workspace read of this workspace holds, in this role's shim or another role's: it waits at most %s",
+		s.log.Printf("[worker-shim] the %s waits for the workspace lock %s, which another adoption, workspace read or start at the branch of this workspace holds, in this role's shim or another role's: it waits at most %s",
 			what, path, remaining(opened.ctx))
 	})
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return nil, fmt.Errorf("worker-shim: the workspace lock %s was still held when the %s had waited %s for it, the end of its budget of %s: another adoption or workspace read of this workspace held it all that time; the %s ran no jj command",
+		return nil, fmt.Errorf("worker-shim: the workspace lock %s was still held when the %s had waited %s for it, the end of its budget of %s: another adoption, workspace read or start at the branch of this workspace held it all that time; the %s ran no jj command",
 			path, what, time.Since(began).Round(time.Millisecond), opened.budget, what)
 	case errors.Is(err, context.Canceled):
 		return nil, fmt.Errorf("worker-shim: the shim ended while the %s waited for the workspace lock %s", what, path)
