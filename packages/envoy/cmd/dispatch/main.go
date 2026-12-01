@@ -133,8 +133,12 @@ type bootConfig struct {
 	// the text of the number GitHub's own objects carry it as. The CI reconcile pass leaves that
 	// App's check suites out of the record, as the listener does (ENVOY_VERDICT_APP_ID). Empty
 	// means the pass records every App's completed suite.
-	VerdictAppID   string
-	IdentityHeader string
+	VerdictAppID string
+	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
+	// the intake records and the merge window reconcile reads (mergeWindowRepos); empty turns
+	// the window off.
+	MergeWindowRepos []string
+	IdentityHeader   string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
@@ -259,6 +263,11 @@ type bootConfig struct {
 	// its jittered first tick; only DISPATCH_TEST_RECONCILE_AT_START=1, under the test hooks, sets
 	// it.
 	ReconcileAtStart bool
+	// HoldDecisionsStep keeps the server from running any phase of the decisions step
+	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
+	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
+	// kept for one release: decisions-step
+	HoldDecisionsStep bool
 	// ArchitectureImportAtStart makes the architecture import run one pass as it starts rather than
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
@@ -527,8 +536,9 @@ func main() {
 	// install is here, beside the migration run: a process serving on a schema that is not the
 	// store's would hold documents to types the deployment has moved on from, so a failure
 	// stops the boot as a failed migration does. The reinstall on each change is a loop of its
-	// own, started beside the other woken loops below.
-	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
+	// own, started beside the other woken loops below. Each opens the pool's transactions, so
+	// each marks its context for the pool's nested-acquire guard (store.WithTransactionTracking).
+	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
 	}
@@ -582,6 +592,26 @@ func main() {
 		os.Exit(1)
 	} else if filled > 0 {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
+	}
+
+	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
+	// release before wrote is stated on its ask's node and marked, in committed batches, before
+	// this process serves, as document_search is filled above. A reading's check of its ask takes
+	// the answer from the node, which reads an ask the backfill has not stated as open, so a
+	// failure stops the boot, and the release before keeps serving in a roll until this process
+	// can. The process waits here for the step's lock only while the first phase owes a row, so a
+	// process that holds the lock, stalled or not, keeps no boot waiting when nothing is owed. Its
+	// catch-up and its later passes run on its own tick once the server listens, below: the boot
+	// reads only what the first phase reads, so a table it does not need, held by another
+	// transaction, keeps no process from serving.
+	// kept for one release: decisions-step
+	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
+	// kept for one release: decisions-step
+	if !boot.HoldDecisionsStep {
+		if err := decisionStep.Boot(ctx); err != nil {
+			slog.Error("dispatch: the decisions step's backfill", "error", err)
+			os.Exit(1)
+		}
 	}
 
 	// asks_anchor_artifact_id (migration 0148) indexes the anchors whose artifact_id is a
@@ -909,6 +939,7 @@ func main() {
 	// same in every configuration.
 	redeliverLeases := reserve("webhook redelivery")
 	ciReconcileLeases := reserve("CI reconcile")
+	windowReconcileLeases := reserve("merge window reconcile")
 	// The CI verify loop's (cireconcile.Reconciler.Verify), apart from the reconcile pass's: a
 	// reconcile pass holds its lease connection for up to five minutes while a verify pass that has
 	// requests to answer holds another under its own lease.
@@ -1100,6 +1131,10 @@ func main() {
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 	}
+	var windowRefreshWake <-chan struct{}
+	if len(boot.MergeWindowRepos) != 0 && appCtx.GitHub() != nil {
+		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
+	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers
@@ -1143,7 +1178,7 @@ func main() {
 			}
 			documentService.CloseDocumentSockets()
 		},
-	}).Run(ctx)
+	}).Run(store.WithTransactionTracking(ctx))
 	// project_key (migration 20261109120000) is the project each embeddings row belongs to, the
 	// predicate every arm of a project-scoped meaning search reads (api/search.go). Both write
 	// functions set it from the deploy on, and this labels the rows stored before it, in
@@ -1220,6 +1255,13 @@ func main() {
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
 	// a build indexed without the block grammar.
 	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
+	// The decisions step's tick, for as long as the process runs: the backfill while a row the
+	// release before wrote stands unmarked, and the catch-up of what a process of another build
+	// writes while one lives.
+	// kept for one release: decisions-step
+	if !boot.HoldDecisionsStep {
+		go decisionStep.Run(ctx)
+	}
 	// The reference forms drain: each comment, ask, issue message and document a build that
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
 	// (refs_forms_owed). A loop of its own under a lease of its own, on the block index's
@@ -1265,20 +1307,23 @@ func main() {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
-	// INFRA-1211: a webhook that never arrived leaves a head short of a check, and a head short
-	// of a check never settles, so every interval one process reads each open pull request's head
-	// from GitHub and records the completed checks Envoy's record of that head lacks. It is a
-	// timer that stays, as the webhook redelivery sweep and the delivery reconcile beside it are:
-	// GitHub has no feed of the webhook it never delivered, so there is nothing to wake on.
+	// A webhook that never arrived leaves a head's record behind GitHub. Every interval one
+	// process takes up the open pull request heads an event moved since a pass last looked, and
+	// reads from GitHub those whose record does not carry them (cireconcile.Reconciler.Pass): a
+	// head no webhook reached, a fork's head, a head whose record no webhook has marked (every
+	// record written before this release, until a webhook of the head marks it), and a head whose
+	// record holds no check run. No pass lists a repository's open pull requests, so a run missed
+	// whole on a head other webhooks recorded, and a head whose pull_request event was lost, are
+	// not repaired. It is a timer over rows the `pull_request` events write, so a pass with no
+	// unread head reads nothing of GitHub.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
 	}
-	// The interval is the pass's own bound as well as the loop's period: a pass reads from the
-	// cursor the pass before it left and ends on that bound, so the loop's lease is free when
-	// the next pass is due and the one line each pass logs says how far round the cycle it got.
-	// ciInstance is filled in once this process is registered, below, and each pass records its
-	// counts in ci_reconcile_passes under the id it then holds.
+	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
+	// bound with the heads it did not reach still unread for the next, so the loop's lease is
+	// free when the next pass is due. ciInstance is filled in once this process is registered,
+	// below, and each pass records its counts in ci_reconcile_passes under the id it then holds.
 	ciInstance := &registeredInstance{}
 	// The verify loop's one watch of the CI verify requests, which every writer the reconcile binds
 	// lists them from, kept for the process's life. Its end is deferred after the NATS client's
@@ -1286,7 +1331,7 @@ func main() {
 	// its consumer.
 	ciVerifyWatch := newCIVerifyWatch()
 	defer endCIVerifyWatch(ciVerifyWatch)
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.ReviewerAppID, boot.VerdictAppID, ciReconcileInterval, ciInstance, renames, gitHubCalls, ciVerifyWatch)
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.ReviewerAppID, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
@@ -1305,10 +1350,11 @@ func main() {
 		// pass that runs.
 		go duty.RunLeased(ctx, ciReconcileLeases, cireconcile.Lease, ciReconcileInterval, duty.TickAfterInterval, reconciler.Pass)
 		// A listener with ENVOY_CI_VERIFY on publishes a head's settlement only after this loop has
-		// read the head from GitHub after it asked. It lists the requests every VerifyInterval with
-		// no lease, and answers any it finds under a lease of its own (VerifyLeases), so a pass with
-		// nothing to answer takes no lease connection and logs nothing, and a reconcile pass that
-		// runs for minutes holds none back.
+		// read the head from GitHub after it asked, and every listener asks it to read a head it
+		// holds on a run whose end may be lost (cistore's read requests). It lists both kinds of
+		// request every VerifyInterval with no lease, and answers any it finds under a lease of its
+		// own (VerifyLeases), so a pass with nothing to answer takes no lease connection and logs
+		// nothing, and a reconcile pass that runs for minutes holds none back.
 		reconciler.VerifyLeases = ciVerifyLeases
 		go duty.RunWoken(ctx, duty.WokenLoop{
 			MinGap: cireconcile.VerifyInterval,
@@ -1316,6 +1362,15 @@ func main() {
 		})
 	} else {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
+	}
+	switch {
+	case len(boot.MergeWindowRepos) == 0:
+	case appCtx.GitHub() == nil:
+		slog.Info("dispatch: merge window reconcile off: it needs the GitHub App private key", "repositories", boot.MergeWindowRepos)
+	default:
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, boot.MergeWindowRepos, slog.Default()).
+			WithHeads(attributor, broker)
+		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
 	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
@@ -1379,7 +1434,7 @@ func main() {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -1939,6 +1994,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
+		return bootConfig{}, err
+	}
 	for _, setting := range []struct {
 		name   string
 		target *bool
@@ -1947,6 +2005,8 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
 		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
+		// kept for one release: decisions-step
+		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 	} {
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {

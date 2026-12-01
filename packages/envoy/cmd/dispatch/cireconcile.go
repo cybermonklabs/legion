@@ -7,8 +7,11 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -17,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -87,25 +89,20 @@ func (r *registeredInstance) get() string {
 // since GitHub budgets the App rather than a process.
 //
 // interval is the period the loop runs the pass on, which is the pass's own bound: a pass too big
-// for one interval ends on it, logs its line and leaves the next pass the cursor it reached, so
-// the loop's lease is never held past the pass that is due next. It is also what the pass spreads
-// its requests over: the gap it leaves between two of them is a share of this interval divided by
-// the requests the work it knows of will take (cireconcile.RequestPace is the slowest it will
-// read, cireconcile.FastestRequestPace the fastest).
+// for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
+// next, so the loop's lease is never held past the pass that is due next. The pass leaves
+// cireconcile.RequestPace between two of its requests.
 //
 // instance is the holder the registration fills in (registeredInstance), which each pass records
 // its row under: the loop starts before the process is registered, so a pass has to ask for the
-// id rather than be handed it.
-//
-// renames is the rename pairs the boot read, which each pass names its repositories by
-// (cireconcile.Reconciler.Renames). counted is the process's one count of its calls to GitHub,
-// which the pass's client counts on for the rate reading (nil counts none).
+// id rather than be handed it. counted is the process's one count of its calls to GitHub, which
+// the pass's client counts on for the rate reading (nil counts none).
 //
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, reviewer, verdict string,
-	interval time.Duration, instance *registeredInstance, renames refs.Renames, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -134,7 +131,6 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}
 	return &cireconcile.Reconciler{
 		Pool:          database.Pool,
-		Renames:       renames,
 		GitHub:        github,
 		Limits:        limits,
 		Open:          open,
@@ -145,6 +141,44 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		PassTimeout:   interval,
 		Instance:      instance.get,
 	}, nil
+}
+
+// windowCIRecords is the merge window reconcile's read of the listener's CI record bucket
+// (delivery.CIRecords), bound as ciReconciler's writer is: through the client's own connection
+// and JetStream context, so a read after a reconnect binds the connection the client now holds.
+// It binds once per connection rather than once per read. A bus that is down answers an error,
+// which marks the head's checks unread, and does not stop the boot.
+type windowCIRecords struct {
+	client *bus.Client
+	mu     sync.Mutex
+	conn   *nats.Conn
+	reader *cistore.Reader
+}
+
+func (r *windowCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	reader, err := r.bind()
+	if err != nil {
+		return cistore.State{}, false, err
+	}
+	return reader.Head(ctx, owner, repo, number, sha)
+}
+
+// bind is the reader of the client's current connection.
+func (r *windowCIRecords) bind() (*cistore.Reader, error) {
+	if !r.client.Connected() {
+		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
+	}
+	conn, js := r.client.Connection(), r.client.JS()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil || r.conn != conn {
+		reader, err := cistore.OpenReader(conn, js)
+		if err != nil {
+			return nil, err
+		}
+		r.conn, r.reader = conn, reader
+	}
+	return r.reader, nil
 }
 
 // ciVerifyWatchEnd bounds the shutdown's end of the watch of the verify requests
