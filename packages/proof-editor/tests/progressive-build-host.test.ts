@@ -426,69 +426,41 @@ describe("a reader in the editor as its plugins change", () => {
   // statement.
   test("keeps a caret move the browser has not yet reported when the next batch lands", async () => {
     const update = await theDocumentAsAnUpdate();
-    await withDomWindow(async (window) => {
-      const built = Promise.withResolvers<EditorView>();
-      const held = Promise.withResolvers<"held">();
-      const letGo = Promise.withResolvers<void>();
-      /** The batch after which one more batch lands and the build is held again. */
-      const heldAt = 1;
-      const { building, root } = startTheBuild(window, update, {
-        beforeBuild: (view) => built.resolve(view),
-        betweenBatches: (batchesDone) => {
-          if (batchesDone === heldAt) {
-            held.resolve("held");
-            return letGo.promise;
-          }
-          return endOfTask();
-        },
-      });
-      const view = await built.promise;
-      const first = await Promise.race([held.promise, building.then(() => "ended" as const)]);
-      expect(first, "the build ended without stopping after its first batch").toBe("held");
-      const doc = window.document as unknown as Document;
-
-      // The browser's report of a selection change, held back until the test lets it through,
-      // as a browser's own comes a task after the move. The listener goes on before the
-      // editor's next write of its selection, which puts the editor's own listener after it.
-      let reporting = true;
-      doc.addEventListener(
-        "selectionchange",
-        (event) => {
-          if (!reporting) event.stopImmediatePropagation();
-        },
-        true
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      let builtAtKey = 0;
+      let end = -1;
+      // The act comes after ProseMirror's focus timer (`theReaderClicksIn` waits it out), so
+      // that only the batch stands between the reader's move and the browser's report of it.
+      // The focus timer is "keeps a caret move made right after a focus when a batch is due at
+      // once"'s subject.
+      const reader = await theReaderActsIn(
+        window,
+        update,
+        "as the next batch lands",
+        ({ root, text }) => {
+          builtAtKey = blocksBuilt(root);
+          reports.holdBack();
+          end = theReaderPressesEnd(text);
+        }
       );
-      // The reader clicks into the first block: the editor holds the caret at its start.
-      view.focus();
-      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)));
-      const block = view.dom.querySelector("[data-block-id]");
-      const text = block?.firstChild?.firstChild ?? block?.firstChild ?? null;
-      expect(text?.nodeType, "the first block holds no text").toBe(3);
-      const end = (text?.textContent ?? "").length;
-      // End: the browser moves the caret to the end of the block's text, and has not reported
-      // the move yet.
-      reporting = false;
-      doc.getSelection()?.collapse(text as Node, end);
-      const builtAtKey = blocksBuilt(root);
-
-      letGo.resolve();
-      // The next batch lands, a task after the hold lets go, with the move still unreported.
+      // The next batch lands, in the microtask after the hold lets go, with the move still
+      // unreported.
       await endOfTask();
-      expect(blocksBuilt(root), "no batch landed after the reader's key").toBeGreaterThan(
+      expect(blocksBuilt(reader.root), "no batch landed after the reader's key").toBeGreaterThan(
         builtAtKey
       );
       // The browser's report arrives.
-      reporting = true;
-      doc.dispatchEvent(new window.Event("selectionchange") as unknown as Event);
+      reports.letThrough();
 
-      const handle = await building;
+      const handle = await reader.building;
       try {
         expect(
-          doc.getSelection()?.focusOffset,
+          reader.view.dom.ownerDocument.getSelection()?.focusOffset,
           "a batch put the caret back where it stood before the reader's key"
         ).toBe(end);
         expect(
-          view.state.selection.head,
+          reader.view.state.selection.head,
           "the editor holds the caret before the reader's key"
         ).toBe(1 + end);
       } finally {
@@ -1115,6 +1087,160 @@ describe("an act of the reader the browser has not reported, at each write of th
       } finally {
         await handle.destroy();
         reader.awareness?.destroy();
+      }
+    });
+  });
+});
+
+/** A timer on the held clock `createHeldClock` drives. */
+interface HeldTimer {
+  readonly callback: () => void;
+  readonly due: number;
+  readonly id: number;
+}
+
+/** A stand-in clock for the bare global `setTimeout` and `clearTimeout`, so a row fixes the
+ *  order timers run in and how long a batch holds the thread. */
+function createHeldClock() {
+  let now = 0;
+  let nextId = 1;
+  const scheduled: HeldTimer[] = [];
+
+  const setTimeoutStandIn = (
+    callback: (...args: unknown[]) => void,
+    delay = 0,
+    ...args: unknown[]
+  ): number => {
+    const wait = Math.max(0, Number(delay) || 0);
+    const id = nextId;
+    nextId += 1;
+    scheduled.push({ callback: () => callback(...args), due: now + wait, id });
+    return id;
+  };
+
+  const clearTimeoutStandIn = (id: number | undefined): void => {
+    const index = scheduled.findIndex((timer) => timer.id === id);
+    if (index >= 0) scheduled.splice(index, 1);
+  };
+
+  /** Runs the earliest due timer (ties broken by registration order), advances `now` to at least
+   *  its `due`, and drains microtasks queued by it. Answers false when no timer remains. */
+  const runNext = async (): Promise<boolean> => {
+    if (scheduled.length === 0) return false;
+    let earliest = 0;
+    for (let index = 1; index < scheduled.length; index += 1) {
+      if (scheduled[index].due < scheduled[earliest].due) earliest = index;
+    }
+    const [timer] = scheduled.splice(earliest, 1);
+    if (timer.due > now) now = timer.due;
+    timer.callback();
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+    return true;
+  };
+
+  return {
+    clearTimeout: clearTimeoutStandIn,
+    runNext,
+    setTimeout: setTimeoutStandIn,
+    /** Advances the clock while a synchronous task (such as a batch) holds the thread. */
+    spend: (ms: number): void => {
+      now += ms;
+    },
+  };
+}
+
+// On focus, ProseMirror sets a 20 ms timer (`handlers.focus` in `prosemirror-view`). When a
+// batch runs right after the focus and lasts past 20 ms, End arrives during or right after it
+// and its `selectionchange` report is queued behind the overdue timer. In `prosemirror-view`
+// 1.42.3 that timer writes the editor's old selection over End; 1.42.9 records the selection at
+// focus and leaves a selection that has moved alone.
+describe("a focus of the editable while the build runs", () => {
+  test("keeps a caret move made right after a focus when a batch is due at once", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const clock = createHeldClock();
+      const ydoc = new Y.Doc();
+      Y.applyUpdate(ydoc, update);
+      const root = window.document.body.appendChild(
+        window.document.createElement("div")
+      ) as unknown as HTMLElement;
+      const built = Promise.withResolvers<EditorView>();
+      const held = Promise.withResolvers<"held">();
+      const letGo = Promise.withResolvers<void>();
+      let batchCostMs = 0;
+      const building = createProofEditor(root, {
+        beforeBuild: (view) => built.resolve(view),
+        betweenBatches: (batchesDone) => {
+          if (batchesDone === 1) {
+            held.resolve("held");
+            return letGo.promise.then(endOfTask);
+          }
+          return endOfTask();
+        },
+        heatMapMode: "hidden",
+        onBatch: () => () => {
+          if (batchCostMs > 0) clock.spend(batchCostMs);
+        },
+        onMarkClick: () => {},
+        onMarkHover: () => {},
+        user: { color: "#0369a1", name: "alice" },
+        ydoc,
+      });
+      const view = await built.promise;
+      const first = await Promise.race([held.promise, building.then(() => "ended" as const)]);
+      expect(first, "the build ended without stopping after its first batch").toBe("held");
+      const block = view.dom.querySelector("[data-block-id]");
+      const text = block?.firstChild?.firstChild ?? block?.firstChild ?? null;
+      expect(text?.nodeType, "the first block holds no text").toBe(3);
+
+      let end = -1;
+      let handle: ProofEditorHandle | undefined;
+      try {
+        await withStandIn(globalThis, "setTimeout", clock.setTimeout, () =>
+          withStandIn(globalThis, "clearTimeout", clock.clearTimeout, async () => {
+            batchCostMs = 30;
+            // Release the hold so the next batch's `endOfTask()` timer is due at once (t = 0).
+            letGo.resolve();
+            for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+            // The reader focuses the editable at t = 0 with the caret at the start of block 1.
+            (text as Text).ownerDocument.getSelection()?.collapse(text as Node, 0);
+            view.focus();
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)));
+            // End arrives within 20 ms of the focus (t = 10); the browser reports the move in a
+            // task of its own.
+            clock.setTimeout(() => {
+              reports.holdBack();
+              end = theReaderPressesEnd(text as Text);
+              clock.setTimeout(() => reports.letThrough(), 0);
+            }, 10);
+
+            let finished = false;
+            void building.then(
+              (resolved) => {
+                handle = resolved;
+                finished = true;
+              },
+              () => {
+                finished = true;
+              }
+            );
+            while (!finished && (await clock.runNext())) {
+              // Step every timer until the build resolves.
+            }
+          })
+        );
+        handle ??= await building;
+        expect(end).toBeGreaterThan(0);
+        expect(
+          view.dom.ownerDocument.getSelection()?.focusOffset,
+          "ProseMirror's focus timer put the caret back where it stood before End"
+        ).toBe(end);
+        expect(view.state.selection.head, "the editor holds the caret from before End").toBe(
+          1 + end
+        );
+      } finally {
+        await handle?.destroy();
       }
     });
   });

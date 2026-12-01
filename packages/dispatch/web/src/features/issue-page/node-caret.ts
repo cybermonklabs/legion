@@ -89,7 +89,7 @@ export function drawsBlock(host: HTMLElement, blockId: string | undefined): bool
  * selection is reported the moment it is made (happy-dom), the emptied one reads as a caret out
  * of the block (`caretOutOfBlock`), which places it again, and again.
  */
-export function selectInEditor(anchor: Point, focus: Point = anchor): void {
+function selectInEditor(anchor: Point, focus: Point = anchor): void {
   window.getSelection()?.setBaseAndExtent(anchor[0], anchor[1], focus[0], focus[1]);
   document.dispatchEvent(new Event("selectionchange"));
 }
@@ -150,7 +150,7 @@ const EDITING_CHORDS: Readonly<Record<string, true>> = {
 export const MAC_PLATFORM = /Mac|iP(hone|[oa]d)/;
 
 /** A place in the page, as each end of a selection is one. */
-export type Point = readonly [node: Node, offset: number];
+type Point = readonly [node: Node, offset: number];
 
 /**
  * Keeps a key pressed in the editor in `host` from taking its caret out of `blockId`'s block,
