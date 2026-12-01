@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  A launcher can wait for its role's gh files before it starts a child. A start command may name
+  the credential those files must hold (`gitHubCredential`: the default owner's `hosts.yml` and the
+  SHA-256 of its token), and the launcher then starts the child only once the file holds that
+  token, reading it once a second. The wait ends at the bound the command names (`waitMs`, counted
+  from the moment the command reaches the launcher, which refuses a credential with no bound), at a
+  stop of the start's generation, or at the container's end, and the start is then refused with
+  the reason. The launcher now reads its daemon connection on a goroutine of its own, so a stop
+  that arrives while a start waits is read at once. Its hello says it waits so
+  (`credentialWait`). A start that names no credential starts at once, as before, and this
+  release's daemon names none.
+time: 2026-12-01T09:23:13Z
+custom:
+  Issue: pr0000
