@@ -40,8 +40,8 @@ import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./thread
 
 /**
  * The opened record of Threads (dispatch://INFRA-5704/spec#b-r-open, R9) over the server's answers
- * captured at the stack base (`fixtures/README.md`): the read mark, the boxes and the send (R11),
- * the renderer its entries are drawn through, and the link of a record on text to its node (R8).
+ * captured (`fixtures/README.md`): the read mark, the boxes and the send (R11), the renderer its
+ * entries are drawn through, and the link of a record on text to its node (R8).
  */
 
 const COMMENTS = (commentsInBody as unknown as CommentThreadPage).items ?? [];
@@ -302,7 +302,7 @@ describe("the read mark (R9)", () => {
       await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
       expect(
         sent.limited,
-        "opening a record for a non-human principal read /me/replies?limit=200"
+        "opening a record for a non-human principal read /me/threads?limit=200"
       ).toBe(0);
     } finally {
       drawn.done();

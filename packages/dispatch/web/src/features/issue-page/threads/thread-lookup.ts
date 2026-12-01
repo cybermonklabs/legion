@@ -2,7 +2,8 @@
  * R12's lookups (dispatch://INFRA-5704/spec#b-r-addresses): the record that
  * `/threads/<id>` names where no page the view holds has it. The id is read through the three
  * routes that read one thread, `GET /api/v2/asks/{id}?include=thread`, `GET /api/v2/comments/{id}`
- * and `GET /api/v2/messages/{id}`, at once, each once. A read the server refuses with a `4xx` is not
+ * and `GET /api/v2/messages/{id}`, at once, each once. A read the server refuses with a `4xx`, or
+ * that a build older than the page answers with the rolling-release `404` (`isOlderBuild`), is not
  * sent again. One that failed past its retries is sent again by the reader's Retry, or once a
  * page the view holds has had the record and the pages then answer without it. Only an answer
  * whose `issue_key` is this issue's gives a record of this page.
@@ -18,7 +19,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { ApiError, api } from "../../../api/client";
+import { ApiError, api, isOlderBuild } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
 import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
@@ -39,6 +40,12 @@ export type ThreadLookup =
     }
   /** The id names no record of this issue: the page's line for an address it cannot find. */
   | { readonly kind: "missing" }
+  /** No read gave the record and one met a build older than the page (`isOlderBuild`), while a
+   *  release rolls out: that `404` says nothing of the record, so the page says what the list
+   *  does (`ANSWER_LINES.threads_older_build`), not that the id names no record. It is no
+   *  failed read, and draws no Retry: where another read failed past its retries, that read's
+   *  `failed` line comes first, since its Retry may still reach the record. */
+  | { readonly kind: "olderBuild" }
   /** A read failed past its retries and no other gave the record: the page's failed-read
    *  sentence, whose Retry reads the failed routes again and keeps the others' answers. A read
    *  that Retry sent is out with no answer, so the lookup is reading again meanwhile. While the
@@ -51,7 +58,9 @@ export type ThreadLookup =
 /** A record's id as the server stores it and every address writes it: a uuid. */
 const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Whether `error` is the server's refusal of the read, which a read again would answer alike. */
+/** Whether `error` is a `4xx` that a read again would answer alike: the server's refusal of the
+ *  read, or a build older than the page (`isOlderBuild`), which a read again would reach as likely
+ *  as not. */
 function refused(error: unknown): boolean {
   return error instanceof ApiError && error.status >= 400 && error.status < 500;
 }
@@ -207,7 +216,11 @@ export function useThreadLookup(
   // stays drawn while each event of the issue reads the list's pages again.
   if (answers.some((answer) => answer.out)) return { kind: "reading" };
   const failed = answers.filter((answer) => answer.failed);
-  if (failed.length === 0) return { kind: "missing" };
+  if (failed.length === 0) {
+    return answers.some((answer) => answer.olderBuild)
+      ? { kind: "olderBuild" }
+      : { kind: "missing" };
+  }
   return {
     kind: "failed",
     retry: () => {
@@ -228,6 +241,8 @@ interface Answer {
   readonly out: boolean;
   /** Whether the read failed past its retries with no refusal of the server's. */
   readonly failed: boolean;
+  /** Whether the read met a build older than the page (`isOlderBuild`). */
+  readonly olderBuild: boolean;
   readonly retry: () => void;
 }
 
@@ -239,6 +254,7 @@ function answerOf(
   return {
     failed: read.isError && !refused(read.error),
     issue,
+    olderBuild: isOlderBuild(read.error),
     // Pending holds neither an answer nor a failure: TanStack Query 5 makes a read with no
     // answer pending again as Retry sends it.
     out: read.isPending,

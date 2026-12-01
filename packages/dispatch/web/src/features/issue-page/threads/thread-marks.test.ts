@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
+import { marksById, type WholeList } from "../../../api/client";
 import type { EventPages } from "../../../api/event-feed";
 import type {
   CommentThreadPage,
   CommentWithTrees,
   DispatchEvent,
+  EventsPage,
   Marks,
-  MarkV2,
   MessageWithTrees,
   MyThreadsV2,
 } from "../../../api/types";
@@ -16,31 +17,17 @@ import eventsPast200Body from "./fixtures/events-past-200.json";
 import meStateBody from "./fixtures/me-state.json";
 import meStateFreshBody from "./fixtures/me-state-fresh.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { fixtureRecord as record } from "./thread-fixtures";
+import { KEY, fixtureRecord as record, SECOND_KEY } from "./thread-fixtures";
 import { type MarkedRecord, type MarkReads, recordMark } from "./thread-marks";
 import { threadRecords } from "./thread-records";
 
-/** A page of `GET /api/v2/issues/{key}/events`: the issue's events, newest first. */
-interface EventsPage {
-  readonly items: DispatchEvent[];
-}
-
 /** A page of `GET /api/v2/me/marks?kind=issue`: the reader's mark of each issue. */
-interface MarksPage {
-  readonly items: readonly MarkV2[] | null;
-}
+type MarksPage = WholeList<"/api/v2/me/marks">;
 
-/** The reader's marks as the page holds them (`api.getMyState`): each page row by its id. */
-function marksById(page: MarksPage): Marks {
-  return Object.fromEntries((page.items ?? []).map((mark) => [mark.id, mark]));
-}
-
-// The answers the server gave the reader, alice, at the stack base (fixtures/README.md), each as
-// the page of its `/api/v2` route.
-const KEY = "P45649706-1";
-const SECOND_KEY = "P45649706-2";
-const EVENTS = (eventsBody as unknown as EventsPage).items;
-const EVENTS_PAST_200 = (eventsPast200Body as unknown as EventsPage).items;
+// The answers the server gave the reader, alice (fixtures/README.md), each as the page of its
+// `/api/v2` route.
+const EVENTS = (eventsBody as unknown as EventsPage).items ?? [];
+const EVENTS_PAST_200 = (eventsPast200Body as unknown as EventsPage).items ?? [];
 const REPLIES = repliesUnreadBody as unknown as MyThreadsV2;
 const STATE = marksById(meStateBody as unknown as MarksPage);
 const FRESH_STATE = marksById(meStateFreshBody as unknown as MarksPage);
@@ -86,7 +73,7 @@ test("a record the reader wrote in counts the writes of others past its thread's
   expect(recordMark(record("5d7c54dd"), reads())).toBe("2");
 });
 
-test("a record the reader wrote in draws no mark where me/replies lists no row for its thread, whatever the events say", () => {
+test("a record the reader wrote in draws no mark where me/threads lists no row for its thread, whatever the events say", () => {
   // The planner asked at seq 110, past the reader's last read at 81, and the reader answered.
   expect(recordMark(record("ed5883e9"), reads())).toBeUndefined();
   expect(recordMark(record("a5dc9352"), reads())).toBeUndefined();
@@ -117,12 +104,12 @@ test("a record that a reply with a quote begins counts only its own writes, by i
 });
 
 test("the open ask that waits on the reader counts by the reader's last read of the issue", () => {
-  // The reader replied in it, but me/replies leaves it out. The planner's reply at seq 83 is past
+  // The reader replied in it, but me/threads leaves it out. The planner's reply at seq 83 is past
   // the last read at 81.
   expect(recordMark(record("6e895e6e"), reads())).toBe("1");
 });
 
-test("on a closed issue the open ask is a thread of me/replies again", () => {
+test("on a closed issue the open ask is a thread of me/threads again", () => {
   expect(recordMark(record("6e895e6e"), reads({ issueOpen: false }))).toBeUndefined();
 });
 

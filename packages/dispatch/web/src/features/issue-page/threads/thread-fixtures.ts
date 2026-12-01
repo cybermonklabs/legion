@@ -1,7 +1,8 @@
 /**
- * Captured thread records shared by the pure unit tests of Threads (`ThreadRow.test.tsx`,
- * `thread-marks.test.ts`, `thread-row.test.ts`), read from the server's answers captured at the
- * stack base (`fixtures/README.md`). Holds no DOM or test-runner imports.
+ * What the unit tests of Threads share of the seeded issue: its keys and its project, and the
+ * thread records the pure tests read (`ThreadRow.test.tsx`, `thread-marks.test.ts`,
+ * `thread-row.test.ts`) from the server's answers captured (`fixtures/README.md`). Holds no DOM or
+ * test-runner imports.
  */
 import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "../../../api/types";
 import asksThreadBody from "./fixtures/asks-thread.json";
@@ -10,6 +11,12 @@ import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import { type ThreadRecord, threadRecords } from "./thread-records";
+
+/** The project of the seeded issues. */
+export const PROJECT = "P45649706";
+/** The seeded issue the fixtures were read from, and the second issue of the seed. */
+export const KEY = `${PROJECT}-1`;
+export const SECOND_KEY = `${PROJECT}-2`;
 
 /** Every record of the seeded issue's captured thread pages. */
 const RECORDS: readonly ThreadRecord[] = [

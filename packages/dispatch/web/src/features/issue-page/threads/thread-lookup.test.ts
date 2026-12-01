@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -17,12 +18,10 @@ import commentQuoteReplyBody from "./fixtures/comment-quote-reply.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import message404Body from "./fixtures/message-404.json";
 import messageRootBody from "./fixtures/message-root.json";
+import { KEY, SECOND_KEY } from "./thread-fixtures";
 import { type ThreadLookup, useThreadLookup } from "./thread-lookup";
 
-// The answers the server gave at the stack base (fixtures/README.md), and the ids it read them
-// by.
-const KEY = "P45649706-1";
-const SECOND_KEY = "P45649706-2";
+// The answers the server gave (fixtures/README.md), and the ids it read them by.
 const ASK = askBody as unknown as AskWithThread;
 const HEAD = commentHeadBody as unknown as CommentReadV2;
 const QUOTE_REPLY = commentQuoteReplyBody as unknown as CommentReadV2;
@@ -38,6 +37,10 @@ const ROOT_ID = ROOT.id;
 const ASK_404 = () => new ApiError(404, ask404Body);
 const COMMENT_404 = () => new ApiError(404, comment404Body);
 const MESSAGE_404 = () => new ApiError(404, message404Body);
+/** What the client rejects a read with once every attempt of it met a process that serves no route
+ *  for it, while a release rolls out (`isOlderBuild`): a `404` that says nothing of the record. */
+const OLDER_BUILD = () =>
+  new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
 
 type Route = "ask" | "comment" | "message";
 
@@ -393,6 +396,71 @@ test("a 403 is not read again either", async () => {
   expect(view.result.current.kind).toBe("missing");
   await tick(5_000);
   expect(reads.asked.message).toEqual([ASK_ID]);
+});
+
+describe("a route that a build older than the page answered while a release rolls out", () => {
+  const refusals: Record<Route, () => ApiError> = {
+    ask: ASK_404,
+    comment: COMMENT_404,
+    message: MESSAGE_404,
+  };
+  test.each(["ask", "comment", "message"] as const)(
+    "%s: the others' 404s draw the older-build line, not the line for an address that names no record, and no route is read again",
+    async (route) => {
+      jest.useFakeTimers();
+      reads = routes();
+      view = lookUp(KEY, ASK_ID);
+      await jump(0);
+      for (const other of (["ask", "comment", "message"] as const).filter((one) => one !== route)) {
+        await reads.answer(other, { error: refusals[other]() });
+        expect(view.result.current.kind, "the lookup settled with a route still out").toBe(
+          "reading"
+        );
+      }
+      await reads.answer(route, { error: OLDER_BUILD() });
+      expect(view.result.current.kind).toBe("olderBuild");
+      await tick(5_000);
+      expect(view.result.current.kind).toBe("olderBuild");
+      expect(reads.asked).toEqual({ ask: [ASK_ID], comment: [ASK_ID], message: [ASK_ID] });
+    }
+  );
+
+  test("a route that failed with a 5xx keeps its Retry before the older-build line, which Retry's answer then draws", async () => {
+    jest.useFakeTimers();
+    reads = routes();
+    view = lookUp(KEY, ASK_ID);
+    await jump(0);
+    await reads.answer("ask", { error: OLDER_BUILD() });
+    await reads.answer("comment", { error: COMMENT_404() });
+    await reads.answer("message", { error: new ApiError(503, message404Body) });
+    await tick(2_000);
+    const failed = view.result.current;
+    expect(failed.kind, "the older build's answer hid the failed read's Retry").toBe("failed");
+    reads.again("message");
+    await act(async () => {
+      if (failed.kind === "failed") failed.retry();
+    });
+    await jump(0);
+    await reads.answer("message", { error: MESSAGE_404() });
+    expect(view.result.current.kind).toBe("olderBuild");
+    await tick(5_000);
+    expect(reads.asked).toEqual({
+      ask: [ASK_ID],
+      comment: [ASK_ID],
+      message: [ASK_ID, ASK_ID, ASK_ID, ASK_ID],
+    });
+  });
+
+  test("a route that gave the record stands before the older build's answer of another", async () => {
+    jest.useFakeTimers();
+    reads = routes();
+    view = lookUp(KEY, ASK_ID);
+    await jump(0);
+    await reads.answer("comment", { error: OLDER_BUILD() });
+    await reads.answer("message", { error: MESSAGE_404() });
+    await reads.answer("ask", { body: ASK });
+    expect(recordOf(view.result.current)).toBe(ASK_ID);
+  });
 });
 
 test("a route that fails with a 5xx draws the failed read with Retry, and Retry reads that route alone", async () => {

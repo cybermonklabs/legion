@@ -6,15 +6,15 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesListBody from "./fixtures/messages-list.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import { focusedEntry, messageRecord, recordChoice } from "./thread-address";
+import { PROJECT } from "./thread-fixtures";
 import { threadRecords } from "./thread-records";
 
 /**
  * Where an address opens a record of Threads (dispatch://INFRA-5704/spec#b-r-addresses, R12),
- * over the server's answers captured at the stack base (`fixtures/README.md`): the choice a record
- * opens under, and the record `/messages/<id>` opens in Threads.
+ * over the server's answers captured (`fixtures/README.md`): the choice a record opens under, and
+ * the record `/messages/<id>` opens in Threads.
  */
 
-const PROJECT = "P45649706";
 /** The issue's conversation as the outline reads it: every root with its replies, the rows of
  *  `GET /api/v2/issues/{key}/messages` (`api.listIssueMessages`). */
 const CONVERSATION = (messagesListBody as unknown as WholeList<"/api/v2/issues/{key}/messages">)

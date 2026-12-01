@@ -18,9 +18,10 @@ import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
+import { KEY } from "./thread-fixtures";
 import { nodeLink, type ThreadRecord, threadRecords } from "./thread-records";
 
-// The pages the server answered at the stack base (fixtures/README.md).
+// The pages the server answered (fixtures/README.md).
 const COMMENT_ROWS = [
   ...((commentsInBody as unknown as CommentThreadPage).items ?? []),
   ...((commentsInBeforeBody as unknown as CommentThreadPage).items ?? []),
@@ -239,9 +240,6 @@ test("no entry of any page is in two records, and every entry is in one", () => 
 });
 
 // R8: a record on text draws a link to its node, where a view draws that node.
-
-/** The issue the fixtures were read from (`fixtures/README.md`). */
-const KEY = "P45649706-1";
 
 /** The record of `records` whose id begins with `prefix`. */
 function recordOf(records: readonly ThreadRecord[], prefix: string): ThreadRecord {

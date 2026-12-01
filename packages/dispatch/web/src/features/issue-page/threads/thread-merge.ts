@@ -11,7 +11,7 @@
 import type { AskThreadWithThread, CommentThreadV2, MessageThreadItemV2 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isViewer } from "../../refs/actor";
-import { positionBelow, remainingAfter, THREADS_PAGE } from "./thread-reads";
+import { hasPageBelow, remainingAfter, THREADS_PAGE } from "./thread-reads";
 import { type ThreadRecord, threadRecords } from "./thread-records";
 
 /** One page of a route, as the thread routes answer it. */
@@ -91,7 +91,7 @@ export function mergeThreads({
   const before = read.slice(0, Math.max(0, shown - THREADS_PAGE));
   const refill = routes.flatMap((pages, route) => {
     const last = pages.at(-1);
-    if (shown <= THREADS_PAGE || last === undefined || positionBelow(last) === undefined) {
+    if (shown <= THREADS_PAGE || last === undefined || !hasPageBelow(last)) {
       return [];
     }
     const waiting =

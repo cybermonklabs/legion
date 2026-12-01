@@ -10,17 +10,15 @@ import { NoTooltips } from "../NoTooltips";
 import { Publisher, publishedNames } from "../projection-fixture";
 import { AppProviders } from "../slots/stage-fixtures";
 import { ThreadRow } from "./ThreadRow";
-import { fixtureRecord as record } from "./thread-fixtures";
+import { KEY, PROJECT, fixtureRecord as record } from "./thread-fixtures";
 import type { ThreadRecord } from "./thread-records";
 import { threadRow } from "./thread-row";
 
 /**
  * A row's first line (R7): the page's one line of its record's root, through the projection the
- * page draws a node's first line with (`node-line.tsx`), over the server's answers captured at
- * the stack base (`fixtures/README.md`).
+ * page draws a node's first line with (`node-line.tsx`), over the server's answers captured
+ * (`fixtures/README.md`).
  */
-
-const KEY = "P45649706-1";
 
 /** Renders one row of `shown` under the page's providers. */
 function drawRow(shown: ThreadRecord, published?: PublishedReferences) {
@@ -36,7 +34,7 @@ function drawRow(shown: ThreadRecord, published?: PublishedReferences) {
               issueKey={KEY}
               mark={undefined}
               record={shown}
-              text={threadRow(shown, { author: (actor) => actor.id, project: "P45649706" })}
+              text={threadRow(shown, { author: (actor) => actor.id, project: PROJECT })}
             />
           </ol>
         </NoTooltips>

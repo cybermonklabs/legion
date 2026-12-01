@@ -11,12 +11,19 @@ import type { CollaboratorV2, MessageWithTrees } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import {
+  answerThreads,
+  drawThreads,
+  KEY,
+  spyOnLookups,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 /**
  * New thread (dispatch://INFRA-5704/spec#b-r-new-thread, R10, R11, R15) in each of its states:
  * opened, no agent or no words, sending, refused and sent. The reads of Threads
- * and Dispatch's `201` are the server's answers captured at the stack base (`fixtures/README.md`).
+ * and Dispatch's `201` are the server's answers captured (`fixtures/README.md`).
  * No capture holds the agent registry or the issue's collaborators, so the two reads of the `@`
  * picker are answered as every picker's test answers them (`__tests__/search-fixture.ts`): the
  * planner live and holding its role, and the issue's reviewer role, which no live session holds.
@@ -291,7 +298,7 @@ describe("New thread (R10, R11, R15)", () => {
     const at = drawWithParties();
     const user = userEvent.setup();
     const create = spyOn(api, "createMessage").mockResolvedValue(CREATED as never);
-    const lookups = [spyOn(api, "getMessage"), spyOn(api, "getComment"), spyOn(api, "getAsk")];
+    const lookups = spyOnLookups();
     try {
       await openNewThread(user);
       await user.click(option(STOPPED_ROLE) as HTMLElement);
@@ -307,11 +314,9 @@ describe("New thread (R10, R11, R15)", () => {
       const root = document.querySelector<HTMLElement>(`[data-thread-entry="${CREATED.id}"]`);
       expect(root, "the opened thread draws no message").toBeTruthy();
       expect(root?.textContent).toContain(CREATED.body);
-      for (const lookup of lookups) {
-        expect(lookup, "the sent thread was looked up").not.toHaveBeenCalled();
-      }
+      lookups.expectNone("the sent thread was looked up");
     } finally {
-      for (const lookup of lookups) lookup.mockRestore();
+      lookups.restore();
       create.mockRestore();
       at.done();
     }

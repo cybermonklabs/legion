@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
 
 import type { Actor } from "../../../api/types";
-import { fixtureRecord as record } from "./thread-fixtures";
+import { PROJECT, fixtureRecord as record } from "./thread-fixtures";
 import { threadRow } from "./thread-row";
 
-// The pages the server answered at the stack base (fixtures/README.md), on the project whose
-// Legion daemon replied in the reader's remark.
-const PROJECT = "P45649706";
+// The pages the server answered (fixtures/README.md), on the project (`PROJECT`) whose Legion
+// daemon replied in the reader's remark.
 
 /** The page's name of an author stands here as the session's title, else the actor's id. */
 const names = {
@@ -41,7 +40,7 @@ test("a row names each author of its record once, in the order of their first wr
   expect(threadRow(record("641167d9"), names).people).toEqual([
     "alice",
     "Planner (threads)",
-    "Legion daemon · P45649706",
+    `Legion daemon · ${PROJECT}`,
   ]);
   expect(threadRow(record("ded250ff"), names).people).toEqual(["alice", "Planner (threads)"]);
   // The planner asked, the reader answered, then each replied.

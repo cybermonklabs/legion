@@ -50,9 +50,10 @@ interface DrawnRecord {
  * opens it at that address, which goes on the browser's history, so Back returns to the list; with
  * no caret in a box, Escape does too. Where no page the view holds has the record, once All's first
  * pages have answered, R12's lookups read it (`useThreadLookup`), and an id that names no record of
- * the issue draws the page's line for an address it cannot find. A record the address opens, and
- * no row of the choice that is on draws, opens under its own choice (`recordChoice`): Agents for a
- * thread between agents, All otherwise.
+ * the issue draws the page's line for an address it cannot find, or, where a build older than the
+ * page answered a lookup while a release rolls out (`isOlderBuild`), the list's older-build
+ * sentence. A record the address opens, and no row of the choice that is on draws, opens under its
+ * own choice (`recordChoice`): Agents for a thread between agents, All otherwise.
  *
  * A write that lands while a record is open is drawn in it with no reload, from the pages read
  * again (R14). A record whose write moves it out of its choice stays open, and its row is drawn
@@ -177,6 +178,11 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
         ) : lookup.kind === "missing" ? (
           <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
             {ANSWER_LINES.threads_not_found}
+          </p>
+        ) : lookup.kind === "olderBuild" ? (
+          // The list says the same of a thread route an older build answered (`ThreadList`).
+          <p className={`text-sm ${pageMutedText}`} role="status" {...pageChrome}>
+            {ANSWER_LINES.threads_older_build}
           </p>
         ) : lookup.kind === "failed" ? (
           // A read Retry sends makes the lookup reading again, so the line is never drawn busy.

@@ -66,7 +66,7 @@ interface RecordFields {
    *  quote that begins the record. */
   readonly id: string;
   /** The id of the thread on the server that the record is part of: the ask's id, else the id of
-   *  the thread's first comment or root message. Its `me/replies` row and its read mark go by
+   *  the thread's first comment or root message. Its `me/threads` row and its read mark go by
    *  this id (R7, R9), so the record a reply with a quote begins shares its post's. */
   readonly thread: string;
   /** The newest time of the record's own writes, a deleted entry's included, and for a record
@@ -366,25 +366,24 @@ function commentRecords(
  * the message that reply answers.
  */
 function messageRecords(
-  first: MessageWithTrees,
-  replies: readonly MessageWithTrees[],
+  thread: MessageReadV2 | MessageThreadItemV2,
   lastActivity: string | undefined
 ): ThreadRecord[] {
+  const replies = thread.replies ?? [];
   const root: Part<MessageWithTrees> = {
     answers: undefined,
-    id: first.id,
+    id: thread.id,
     onText: false,
-    posts: [first],
+    posts: [thread],
     quote: undefined,
   };
-  const parts = partsOf(root, replies, (reply) => reply.in_reply_to ?? first.id);
-  const thread = { ...first, replies: [...replies] };
+  const parts = partsOf(root, replies, (reply) => reply.in_reply_to ?? thread.id);
   const history = historyIds(undefined, [thread], undefined);
   const shared: ThreadFields = {
     entry: isThreadsOnly(thread) ? () => undefined : drawnEntry(history, "message"),
     lastActivity,
-    thread: first.id,
-    threadWriters: people([first, ...replies].map((message) => message.author)),
+    thread: thread.id,
+    threadWriters: people([thread, ...replies].map((message) => message.author)),
     waitsOn: undefined,
     whole: parts.length === 1,
   };
@@ -417,7 +416,7 @@ export function threadRecords(source: ThreadSource): readonly ThreadRecord[] {
       ? askRecords(source, source.thread?.replies ?? [], lastActivity)
       : "reply_to" in source
         ? commentRecords(source, source.replies ?? [], lastActivity)
-        : messageRecords(source, source.replies ?? [], lastActivity);
+        : messageRecords(source, lastActivity);
   return records.sort(
     (one, two) =>
       compareTimestamps(two.lastActivity, one.lastActivity) || (two.id > one.id ? 1 : -1)

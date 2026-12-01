@@ -20,10 +20,10 @@ import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./thread
  * the box at the foot and the box under an entry say before the send that a send to a live party
  * that advertises no delivery mode records a failed attempt, as New thread's box says it
  * (`NewThread.test.tsx`), and the send goes as it would without the warning. The record is the
- * reader's message to the planner's role over the server's answers captured at the stack base
- * (`fixtures/README.md`). No capture holds the agent registry, so each case puts the registry's
- * answer in the cache before the record opens, as a page that read it earlier holds it, with the
- * planner as every picker's test draws it (`__tests__/search-fixture.ts`).
+ * reader's message to the planner's role over the server's answers captured (`fixtures/README.md`).
+ * No capture holds the agent registry, so each case puts the registry's answer in the cache
+ * before the record opens, as a page that read it earlier holds it, with the planner as every
+ * picker's test draws it (`__tests__/search-fixture.ts`).
  */
 
 const MESSAGES = (messagesInBody as unknown as MessageThreadPage).items ?? [];

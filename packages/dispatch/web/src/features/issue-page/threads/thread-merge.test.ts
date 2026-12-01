@@ -9,8 +9,8 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesInAuthorBody from "./fixtures/messages-in-author.json";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
 
-// The pages the server answered at the stack base (fixtures/README.md): All's three first pages,
-// the comments' second page from the first page's `before`, and Mine's three pages.
+// The pages the server answered (fixtures/README.md): All's three first pages, the comments'
+// second page, which the `before` of the first page's last thread reads, and Mine's three pages.
 const COMMENTS = commentsInBody as unknown as CommentThreadPage;
 const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
 const MESSAGES = messagesInBody as unknown as MessageThreadPage;
@@ -88,7 +88,7 @@ test("All draws the first 20 rows of its three first pages in one order, the new
   expect(merged.refill).toEqual([]);
 });
 
-test("the count left is the rows read and not drawn and the threads each route's remaining counts", () => {
+test("the count left is the rows read and not drawn and the threads each route holds past its last page", () => {
   // 20 comment rows, 17 message rows and 12 ask rows are read, 20 are drawn, and the comments'
   // first page says 2 threads follow it.
   const merged = mergeThreads({ routes: [[COMMENTS], [MESSAGES], [ASKS]], shown: 20 });

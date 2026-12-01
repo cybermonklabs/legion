@@ -265,6 +265,7 @@ export type {
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 
+import type { DispatchEvent } from "@legion/contracts";
 import type {
   AgentMessageV2 as AgentMessageV2Document,
   ArtifactUploadV2 as ArtifactUploadV2Document,
@@ -285,6 +286,7 @@ import type {
   IssueReachV2 as IssueReachV2Document,
   IssueReadV2 as IssueReadV2Document,
   IssueSummaryV2 as IssueSummaryDocument,
+  LogPageOfEvent as LogPageOfEventDocument,
   MarkV2,
   MessageReadV2 as MessageReadV2Document,
   MessageThreadItemV2 as MessageThreadItemV2Document,
@@ -379,6 +381,15 @@ export type MessageThreadPage = Live<PageOfMessageThreadItemV2Document>;
  *  (`GET /api/v2/issues/{key}/ask-threads?include=thread`). */
 export type AskThreadPage = Omit<Live<PageOfAskThreadItemV2Document>, "items"> & {
   readonly items: AskThreadWithThread[] | null;
+};
+
+/** One page of an issue's event log (`GET /api/v2/issues/{key}/events`), newest first under
+ *  `sort=-seq`. The document types every event's `payload` as `unknown`, because Go carries it as
+ *  the bytes it was written as and no OpenAPI schema can say which payload belongs to which
+ *  `type`; `DispatchEvent` is that union over the same bytes, so this page's items are named
+ *  here rather than read. */
+export type EventsPage = Omit<Live<LogPageOfEventDocument>, "items"> & {
+  readonly items: DispatchEvent[] | null;
 };
 
 /** One document read with its text (`include=text`): its markdown, the token a write of it goes

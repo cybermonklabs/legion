@@ -19,8 +19,8 @@ import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./t
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
- * The Threads view over the server's answers captured at the stack base (`fixtures/README.md`),
- * with a query client: the widths (R2) and load, failure, an older build and empty.
+ * The Threads view over the server's answers captured (`fixtures/README.md`), with a query
+ * client: the widths (R2) and load, failure, an older build and empty.
  */
 
 /** The newest thread of All's first pages, the reader's comment: a record a page holds. */

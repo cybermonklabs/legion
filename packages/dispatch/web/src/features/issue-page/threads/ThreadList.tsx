@@ -62,7 +62,7 @@ export function useRowNames(project: string): RowNames {
 
 /**
  * The rows of Waiting on me (dispatch://INFRA-5704/spec#b-r-waiting, R6): every row of the
- * reader's unread `me/replies` of the issue, less each row whose root the Legion daemon of the
+ * reader's unread `me/threads` of the issue, less each row whose root the Legion daemon of the
  * issue's project wrote (`isDaemon`, Dashboard's own rule), in that route's order, the newest reply
  * first. Undefined while that read has not answered. The Threads control counts these rows (R1),
  * never the read's `total`, so the count and the choice read one rule.

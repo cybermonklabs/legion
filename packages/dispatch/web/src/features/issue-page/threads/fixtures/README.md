@@ -4,7 +4,7 @@ Answers of the real Dispatch server, captured whole for the unit tests of Thread
 (dispatch://INFRA-5704, moved to `/api/v2` by dispatch://INFRA-4771). The unit tests read server
 shapes only from these files. Do not edit a file by hand: capture it again with its command below.
 
-- **Commit**: `fac91489fc2a` (the head of `legion/INFRA-4771` before this change), with the seed
+- **Commit**: `fac91489fc2a` (the head of `legion/INFRA-4771`), with the seed
   `seedThreads({ second: true })` of `packages/dispatch/e2e/issue-page-threads.ts` as the working
   copy held it.
 - **Time**: 2026-12-01T02:34:20Z, as `date -u +%FT%TZ` printed it before the first read.
@@ -69,7 +69,6 @@ select, and its next page starts at `before=<last_activity_at>,<id>` of the page
 | `messages-none-author.json` | the same, with `&author=alice` | `MessageThreadPage`: no thread. |
 | `asks-thread.json` | `/api/v2/issues/$KEY/ask-threads?include=thread&limit=20` | `AskThreadPage` whose items carry `thread`: 12 asks, the open ask that waits on the reader among them. |
 | `asks-thread-author.json` | the same, with `&author=alice` | `AskThreadPage`: the 12 asks the reader answered or replied in. |
-| `comments-list.json` | `/api/v2/issues/$KEY/comments` | The list page of the issue's comments: 37 comments. |
 | `messages-list.json` | `/api/v2/issues/$KEY/messages` | The list page of the issue's root messages: 18, each with its replies. |
 | `events.json` | `/api/v2/issues/$KEY/events?sort=-seq&limit=200` | The page of the seeded issue's 112 events, newest first. |
 | `events-past-200.json` | `/api/v2/issues/$SECOND_KEY/events?sort=-seq&limit=200` | The page of 200 events of the second issue (`total` 208), newest first, every one past the reader's `last_read_seq` of that issue (2, in `me-state.json`): one `message.answered` in the note's thread, which the reader did not write in, and 199 `comment.created`. |

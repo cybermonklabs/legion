@@ -7,7 +7,7 @@
  * address under what the app and the page provide, with the router's
  * address and its Back, and a window whose width a case sets.
  */
-import { spyOn } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import { http } from "msw";
@@ -35,10 +35,12 @@ import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesLimitBody from "./fixtures/replies-limit-200.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
+import { KEY, PROJECT } from "./thread-fixtures";
 
-/** The seeded issue the fixtures were read from, and its project. */
-export const KEY = "P45649706-1";
-export const ISSUE = { ...issueDetails(), key: KEY, project: "P45649706" };
+/** The seeded issue the fixtures were read from (`thread-fixtures.ts`): its key is named here as
+ *  well, for the tests that draw it. */
+export { KEY };
+export const ISSUE = { ...issueDetails(), key: KEY, project: PROJECT };
 
 /** The address of Threads, and of the record `id`. */
 export function threadsAt(id?: string): string {
@@ -97,7 +99,10 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
     // blocks refuses the read, and the edit then carries no block ids (`MentionComposer`); every
     // other read of a comment goes on to the handler that answers it.
     http.get("/api/v2/comments/:id", ({ request }) =>
-      new URL(request.url).searchParams.get("include")?.split(",").includes("blocks")
+      new URL(request.url).searchParams
+        .getAll("include")
+        .flatMap((value) => value.split(","))
+        .includes("blocks")
         ? new Response(null, { status: 404 })
         : undefined
     ),
@@ -109,6 +114,21 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
     )
   );
   return sent;
+}
+
+/** Spies on the three reads that look a record up by its id (`useThreadLookup`), which still go
+ *  to the network as they would unspied, so that a case can say none was sent. */
+export function spyOnLookups() {
+  const spies = [spyOn(api, "getAsk"), spyOn(api, "getComment"), spyOn(api, "getMessage")];
+  return {
+    /** Fails the case, saying `why`, where one of the three was read. */
+    expectNone(why: string): void {
+      for (const spy of spies) expect(spy, why).not.toHaveBeenCalled();
+    },
+    restore(): void {
+      for (const spy of spies) spy.mockRestore();
+    },
+  };
 }
 
 /** What the router holds as a case reads it: its own navigation, which a case moves the address

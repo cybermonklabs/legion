@@ -50,14 +50,19 @@ export function remainingAfter(page: ThreadLogPage): number {
   return Math.max(0, page.total - (page.items?.length ?? 0));
 }
 
+/** Whether a page lies below `page`: it holds a thread, and the route holds threads past it. */
+export function hasPageBelow(page: ThreadLogPage): boolean {
+  return (page.items?.length ?? 0) > 0 && remainingAfter(page) > 0;
+}
+
 /** The `before` that reads the page below `page`: the position of its last thread, its
  *  `last_activity_at` and its `id` as the thread itself writes them (`<last_activity_at>,<id>`,
- *  the one form the route takes back); undefined where no thread is left. */
+ *  the one form the route takes back); undefined where no thread is left (`hasPageBelow`). */
 export function positionBelow(page: ThreadLogPage): string | undefined {
   const last = page.items?.at(-1);
-  return last === undefined || remainingAfter(page) === 0
-    ? undefined
-    : `${last.last_activity_at},${last.id}`;
+  return last !== undefined && hasPageBelow(page)
+    ? `${last.last_activity_at},${last.id}`
+    : undefined;
 }
 
 /** The comment pages of All, or of Mine with `author` the reader's login (R3, R4): each page's
