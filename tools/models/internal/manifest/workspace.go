@@ -269,12 +269,17 @@ func workspace(ctx context.Context, root, original string, fill func(string) err
 		}
 		newest(work.Go)
 	}
-	// Go reads a go.mod replacement of a module the go.work replaces with the
-	// same path and version only from the go.work, so the go.mod's target is
-	// neither read nor copied.
-	overridden := map[string]bool{}
+	// Go looks a module version up in the go.work's replacements by its path
+	// and version, then by its path alone, and reads a go.mod replacement only
+	// when the go.work has none. A go.mod replacement the go.work stands over,
+	// one of the same path and version or any of a path the go.work replaces
+	// without a version, is neither read nor copied.
+	workReplaced := map[string]bool{}
 	for _, replace := range work.Replace {
-		overridden[replace.Old.Path+"\x00"+replace.Old.Version] = true
+		workReplaced[replace.Old.Path+"\x00"+replace.Old.Version] = true
+	}
+	overridden := func(path, version string) bool {
+		return workReplaced[path+"\x00"] || workReplaced[path+"\x00"+version]
 	}
 	type goMod struct {
 		Module  struct{ Path string }
@@ -361,7 +366,7 @@ func workspace(ctx context.Context, root, original string, fill func(string) err
 		result.Directories = append(result.Directories, local)
 		result.modulePaths[local] = mod.Module.Path
 		for _, replace := range mod.Replace {
-			if replace.New.Version != "" || overridden[replace.Old.Path+"\x00"+replace.Old.Version] || used[replace.Old.Path] {
+			if replace.New.Version != "" || overridden(replace.Old.Path, replace.Old.Version) || used[replace.Old.Path] {
 				continue
 			}
 			directory, err := replaced(resolved, replace.New.Path)
@@ -505,8 +510,8 @@ func (w GoWorkspace) Write(tree, base string) error {
 		}
 		return nil
 	}
-	// A go.work replacement stands over a go.mod replacement of the same
-	// module and version, as Go applies it, so it is written first.
+	// workspace() left out each go.mod replacement a go.work replacement
+	// stands over, so no module and version is in both lists.
 	if err := write(w.workReplaces); err != nil {
 		return err
 	}

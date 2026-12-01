@@ -92,6 +92,53 @@ func TestWorkspaceReadsGoWorkUseAndReplace(t *testing.T) {
 	}
 }
 
+// Go looks a module version up in the go.work's replacements by its path and
+// version, then by its path alone, and reads a go.mod's replacement only when
+// the go.work has none. So a go.work replacement without a version stands over
+// every go.mod replacement of that path, and the go.mod's target is neither
+// read nor copied (measured: go test builds against ./fork although the
+// go.mod's ../gone does not exist). One with a version stands over that version
+// only, and Go reads the go.mod's replacement without a version for any other.
+func TestGoWorkReplacementStandsOverTheGoModReplacementsGoSkips(t *testing.T) {
+	for _, tc := range []struct {
+		name, work, mod string
+		refused         bool
+	}{
+		{"go.work without a version", "replace example.com/lib => ./fork", "replace example.com/lib v1.2.3 => ../gone", false},
+		{"go.work with a version", "replace example.com/lib v1.2.3 => ./fork", "replace example.com/lib => ../gone", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\n"+tc.mod+"\n")
+			put(t, root, "fork/go.mod", "module example.com/lib\ngo 1.23\n")
+			put(t, root, "go.work", "go 1.23\n\nuse ./app\n\n"+tc.work+"\n")
+			w, err := Workspace(t.Context(), root, "app")
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "gone") {
+					t.Fatalf("a go.mod replacement Go reads for other versions, with a missing target, gives %v, want it refused", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("a go.mod replacement the go.work stands over is read: %v", err)
+			}
+			tree := t.TempDir()
+			if err := w.Write(tree, "/scratch"); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(tree, "go.work"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// fork is a module of the scratch workspace, so it resolves
+			// example.com/lib with no replace line.
+			if text := string(data); !slices.Equal(w.Directories, []string{"app", "fork"}) || !strings.Contains(text, "\"/scratch/fork\"") || strings.Contains(text, "gone") {
+				t.Fatalf("closure %v and scratch workspace:\n%s\nwant app and fork, and no go.mod replacement", w.Directories, text)
+			}
+		})
+	}
+}
+
 func TestWorkspaceCopiesImmediateLinkTargets(t *testing.T) {
 	f := newFixture(t)
 	f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../linkedlib\n")
