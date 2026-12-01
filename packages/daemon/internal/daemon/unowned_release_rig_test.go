@@ -229,11 +229,9 @@ func idleRigOtherIssues(rig *idleWakeRig, except idleRigIssue) []idleRigIssue {
 // to answer on the worker stream: in a loaded run its `negotiate_protocol` missed its deadline,
 // and the task reached the role five seconds after the claim read ready. A pod with a delivery
 // waiting or a turn running is one the idle rule keeps for a reason of its own (workflow's
-// IdleHoldDelivery, IdleHoldInTurn), which would say nothing about the gate; read on the claim's
-// state alone, this wait passed before that delivery, and the turn it started was what the read
-// after the release met. The pods are quiet once that task is done, since every wait of this
-// test back-dates the project's claim rows (idleWakeRig.quiet), so the one thing left between
-// them and a release is the listener gate.
+// IdleHoldDelivery, IdleHoldInTurn), which would say nothing about the gate. The pods are quiet
+// once that task is done, since every wait of this test back-dates the project's claim rows
+// (idleWakeRig.quiet), so the one thing left between them and a release is the listener gate.
 func idleRigAwaitIdleCandidates(t *testing.T, rig *idleWakeRig, issues []idleRigIssue) {
 	t.Helper()
 	stood := "never read"
