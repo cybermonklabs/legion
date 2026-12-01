@@ -40,7 +40,7 @@ import {
   hostWidth,
   NARROWEST,
   readAtHostWidth,
-  STEP,
+  SWEPT_WIDTHS,
   WIDEST,
 } from "./ask-header-reader";
 import {
@@ -301,12 +301,6 @@ test("the Inbox card's header holds its layout from 216 px to its widest, whoeve
 const LONG_QUESTION =
   "The mirror replays the ledger on every cold start, and the replay takes about forty minutes on the largest shard. The budget holds until the window closes, but a second replay inside the same window would overrun it. Should the mirror skip the replay when the ledger has not changed since its last snapshot, or replay it anyway and move the window?";
 
-/** Every body width a sweep reads a header at: from `NARROWEST` to `WIDEST`, `STEP` px apart. */
-const SWEPT_WIDTHS = Array.from(
-  { length: (WIDEST - NARROWEST) / STEP + 1 },
-  (_, index) => NARROWEST + index * STEP
-);
-
 /** What an ask card's first line draws at each body width a row reads it at
  *  (`firstLineFailures`): each width where the question's words do not stand under the line
  *  across the row's whole width (`words`), and each width where the bullet's dot is not centred
@@ -421,6 +415,14 @@ test("an open ask's header line stands above the question, and the question take
   const person = await createAsk(issue.key, { question: LONG_QUESTION }, { login: "bob" });
   const { alice, page } = await alicePage(browser);
   const read = { kind: ASK_LINE_WORDS.kind, widths: SWEPT_WIDTHS };
+  // Where a header's question and bullet stand at each width, then the sweep's rules (`holds`,
+  // as `what`); `line` names the header's line in the messages.
+  const holdsFirstLine = async (header: Locator, drawn: Drawn, line: string, what: string) => {
+    const failures = await header.evaluate(firstLineFailures, read);
+    expect.soft(failures.words, `the Inbox card's question under ${line}`).toEqual([]);
+    expect.soft(failures.bullet, `the Inbox card's bullet beside ${line}`).toEqual([]);
+    await holds(header, drawn, what);
+  };
   try {
     await page.goto("/");
     const ownedHeader = (await askCard(page, owned.id)).locator("[data-ask-header]").first();
@@ -428,25 +430,21 @@ test("an open ask's header line stands above the question, and the question take
     await expect(asked.locator("button[aria-expanded]")).toBeVisible();
     await expect(asked).toContainText(`${planner.title} (for alice)`);
     await expect(asked.locator('a[aria-label^="Open live conversation"]')).toBeVisible();
-    const long = await ownedHeader.evaluate(firstLineFailures, read);
-    expect.soft(long.words, "the Inbox card's question under its long header line").toEqual([]);
-    expect.soft(long.bullet, "the Inbox card's bullet beside its long header line").toEqual([]);
-    await holds(
+    await holdsFirstLine(
       ownedHeader,
       OWNED_CARD,
+      "its long header line",
       "the Inbox card, a long question asked by a long-named agent"
     );
 
     const personHeader = (await askCard(page, person.id)).locator("[data-ask-header]").first();
     await expect(personHeader.locator("[data-ask-asker-name]")).toHaveText("bob");
-    const short = await personHeader.evaluate(firstLineFailures, read);
-    expect
-      .soft(short.words, "the Inbox card's question under a person's short header line")
-      .toEqual([]);
-    expect
-      .soft(short.bullet, "the Inbox card's bullet beside a person's short header line")
-      .toEqual([]);
-    await holds(personHeader, PERSON_CARD, "the Inbox card, a long question asked by a person");
+    await holdsFirstLine(
+      personHeader,
+      PERSON_CARD,
+      "a person's short header line",
+      "the Inbox card, a long question asked by a person"
+    );
   } finally {
     await alice.close();
   }

@@ -65,8 +65,9 @@ export interface AskHeaderProps {
    *  provenance; the block's own header then draws neither it nor the state the card records. */
   carded?: boolean;
   /** What the host draws inside the header. On the ask body's first line, the question's words,
-   *  which the line's end stands beside; on a record, everything between its anchor and its
-   *  line. A block's header has none - the editor holds the question. */
+   *  which `CardAskHeader` draws under the line (the kind, who asked and when, the label and the
+   *  copy control) across the row's whole width; on a record, everything between its anchor and
+   *  its line. A block's header has none - the editor holds the question. */
   children?: ReactNode;
   /** A control the host keeps around the asker's name, drawn for a session asker alone:
    *  `AskCard`'s session-handles disclosure. */
@@ -544,7 +545,7 @@ const LED = {
  *  not name takes none of its own there. From 32rem of body the end stands alone at the row's
  *  right, as wide as what it holds and at most three quarters of the row, and under 32rem it
  *  takes the row's width from its left. */
-const UNLED: { readonly [part in keyof typeof LED]?: string } = {
+const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
   asker: "@max-[32rem]/ask-body:grow @max-[32rem]/ask-body:basis-[min-content]",
   end: "flex max-w-[75%] items-start justify-end gap-x-1 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:justify-start",
   left: "flex min-w-0 flex-wrap items-start gap-x-3",

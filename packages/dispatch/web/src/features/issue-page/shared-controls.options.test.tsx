@@ -2287,7 +2287,8 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard handed on": null,
     // The answer box is the shared field (features/conversation/MentionField.tsx): the label
     // around the box, whose name is its `aria-label` while it draws no words, then the box with
-    // the field's own classes and the card's weight.
+    // the field's own classes and the card's weight. The box differs from `main`'s by
+    // `growingField`'s minimum height, which the comment over this test describes.
     "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard answer box":
       "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh] max-[1280px]:min-h-[calc(2lh+1rem+2px)]!",
@@ -2305,7 +2306,7 @@ test("the default shapes keep their recorded class strings", async () => {
       "relative rounded-xl border-l-4 shadow-sm px-3 pt-4 pb-3 mt-3 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-l-amber-500 dark:border-l-amber-400",
     "AskCard compact urgency notch":
       "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300",
-    // An approval request's mark, beside the kind at the right end of the first line.
+    // An approval request's mark, before the kind on the first line.
     "AskCard approval requested": "shrink-0 font-semibold",
     "AskCard approval document":
       "mt-1 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",

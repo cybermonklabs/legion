@@ -302,8 +302,8 @@ async function expectRow(body: Locator, question: string, authorName: string): P
     parts,
     words: wordsBox,
   } = await readFirstLine(words, [kind, author, time, column, row]);
-  const boxes = parts.slice(0, 3);
   const [kindBox, authorBox, timeBox, columnBox, rowBox] = parts;
+  const boxes = [kindBox, authorBox, timeBox];
   expect(
     Math.abs(columnBox.width - rowBox.width),
     "the words under the first line take the whole row"

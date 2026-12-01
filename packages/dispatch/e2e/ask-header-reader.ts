@@ -20,7 +20,13 @@ export const NARROWEST = 216;
  *  `ASK_BLOCK_LINE`, `ask-header-rows.ts`), and the width of a tablet's widest header. A
  *  header its host draws wider is swept to its own width. */
 export const WIDEST = 960;
-export const STEP = 4;
+const STEP = 4;
+
+/** Every body width a sweep reads a header at: from `NARROWEST` to `WIDEST`, `STEP` px apart. */
+export const SWEPT_WIDTHS = Array.from(
+  { length: (WIDEST - NARROWEST) / STEP + 1 },
+  (_, index) => NARROWEST + index * STEP
+);
 
 /** How many lines a row draws, by the header's width: each band is `[from, least, most]`, read
  *  from the widest down, and the first whose `from` the width reaches decides. */

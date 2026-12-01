@@ -44,8 +44,9 @@ export const ASK_LINE_WORDS = Object.freeze({
   asked: "asked",
   /** Before the asker on a decision block's own header: "Asked by planner". */
   asked_by: "Asked by",
-  /** The kind of every ask, at the start of the first line: the new issue page's one word
-   *  for an ask (`NODE_TYPE_NAMES.ask` in `issue-page/page-words.ts`). */
+  /** The kind of every ask, on the first line, after an approval request's mark and the urgency
+   *  word where the body draws them: the new issue page's one word for an ask
+   *  (`NODE_TYPE_NAMES.ask` in `issue-page/page-words.ts`). */
   kind: "question",
   /** A decision block's urgency mark where the block cannot be answered as written. */
   malformed: "Malformed",
