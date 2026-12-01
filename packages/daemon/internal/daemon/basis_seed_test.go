@@ -78,7 +78,7 @@ func (d *basisDispatch) Reviews(_ context.Context, artifactID string) ([]dispatc
 	return d.reviews[artifactID], nil
 }
 
-func (d *basisDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *basisDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	issue, ok := d.issues[key]
 	if !ok {
 		return dispatch.Issue{}, fmt.Errorf("Dispatch has no issue %s", key)
@@ -564,12 +564,12 @@ func (d *countedBasisDispatch) Approval(ctx context.Context, artifactID string) 
 	return d.basisDispatch.Approval(ctx, artifactID)
 }
 
-func (d *countedBasisDispatch) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *countedBasisDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	d.issueReads[key]++
 	if key == d.failing {
 		return dispatch.Issue{}, d.failure
 	}
-	return d.basisDispatch.GetIssue(ctx, key)
+	return d.basisDispatch.IssueRow(ctx, key)
 }
 
 func (d *countedBasisDispatch) Ask(ctx context.Context, id string) (dispatch.Ask, error) {

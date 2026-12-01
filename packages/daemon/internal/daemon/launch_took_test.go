@@ -60,7 +60,7 @@ func TestALaunchsOwnReplacementTellsTheArchitectWhatItTook(t *testing.T) {
 			}
 			if tc.notes == 1 {
 				notice := told[0]
-				if notice.TakenBy != texts.TakenByLaunch || notice.Pod != podUpdatePod || notice.Role != claim.RoleImplementer {
+				if notice.TakenBy != texts.TakenByLaunch || notice.Pod != podUpdatePod || notice.Agent != claim.Agent(claim.RoleImplementer) {
 					t.Fatalf("the architect was told %+v, want a launch of the implementer that replaced pod %s", notice, podUpdatePod)
 				}
 				if tc.commit != "" && !slices.Contains(notice.CommitIDs, tc.commit) {
@@ -122,7 +122,7 @@ func TestALaunchsNoticeNamesWhatItsActTook(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			notice := launchTakenNotice(tc.taken)
-			if notice.Issue != podUpdateIssue || notice.TakenBy != texts.TakenByLaunch || notice.Role != claim.RoleImplementer || notice.Sandbox != tc.sandbox || notice.Pod != tc.pod || notice.WithPod {
+			if notice.Issue != podUpdateIssue || notice.TakenBy != texts.TakenByLaunch || notice.Agent != claim.Agent(claim.RoleImplementer) || notice.Sandbox != tc.sandbox || notice.Pod != tc.pod || notice.WithPod {
 				t.Fatalf("the notice = %+v, want a launch of the implementer, of %s, that names the Sandbox %q and the pod %q", notice, podUpdateIssue, tc.sandbox, tc.pod)
 			}
 		})

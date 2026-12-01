@@ -210,10 +210,11 @@ func (i DispatchIssue) LabelSetByPerson() bool {
 	return dispatch.Actor{Kind: i.LabelSetter}.Person()
 }
 
-// ObservedIssue is issue as Dispatch's detail shows it now, as an Observed fact at the sequence
-// Dispatch has run to: its status, title, parent, rank, priority, labels, hand-over, blockers and
-// repository, with no event's type or actor, since no one event wrote that state.
-// release_children's todo child and an unrecorded issue's admission event are applied from it.
+// ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an
+// Observed fact at the sequence Dispatch has run to: its status, title, parent, rank, priority,
+// labels, hand-over, blockers and repository, with no event's type or actor, since no one event
+// wrote that state. release_children's todo child and an unrecorded issue's admission event are
+// applied from it.
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {

@@ -917,8 +917,8 @@ type Notice struct {
 	MessagePosts time.Time `json:"message_posts,omitzero"`
 	// A pod kept for its disk or taken with it (workspace-kept, workspace-taken:
 	// texts.WorkspaceKeptRecord, texts.WorkspaceTakenRecord): what kept it or took it, the pod, the
-	// update round and its drift, the work the read of its workspace found or the read's error,
-	// the state of each claim, and where the work went.
+	// update round and its drift, the agent whose launch took it, the work the read of its
+	// workspace found or the read's error, the state of each claim, and where the work went.
 	Keep          string             `json:"keep,omitempty"`
 	TakenBy       string             `json:"taken_by,omitempty"`
 	Pod           string             `json:"pod,omitempty"`
@@ -927,6 +927,7 @@ type Notice struct {
 	BreaksPod     bool               `json:"breaks_pod,omitempty"`
 	VolumeKept    bool               `json:"volume_kept,omitempty"`
 	NotAnswered   []texts.ClaimState `json:"not_answered,omitempty"`
+	Agent         claim.Agent        `json:"agent,omitempty"`
 	Sandbox       string             `json:"sandbox,omitempty"`
 	WithPod       bool               `json:"with_pod,omitempty"`
 	Changed       bool               `json:"changed,omitempty"`
@@ -2337,12 +2338,12 @@ type ConflictDelivery struct {
 }
 
 // validConflictDelivery is the check validateOutboxPayload makes of the delivery a conflict
-// notice's row carries, of a kind or of an earlier release's: it names a role token, the issue
+// notice's row carries, of a kind or of an earlier release's: it names a claim token, the issue
 // generation, the phase, the pull request by repository and number, and the head.
 func validConflictDelivery(role string, c ConflictDelivery) error {
-	if _, valid := claim.Token(role).Role(); !valid || c.Generation == 0 ||
+	if _, _, valid := claim.Token(role).Cut(); !valid || c.Generation == 0 ||
 		c.Phase == "" || c.Repo == "" || c.Number <= 0 || c.Head == "" {
-		return fmt.Errorf("conflict notice requires a role token, generation, phase, repository, pull request and head")
+		return fmt.Errorf("conflict notice requires a claim token, generation, phase, repository, pull request and head")
 	}
 	return nil
 }
@@ -3151,7 +3152,8 @@ func ConflictNotice(issue string, pr *PullRequest) texts.ConflictNoticeRecord {
 // (RoleMessage's note on a conflict notice). It is published at the urgency the list gives the
 // kind for owner's role.
 func NewConflictNotice(owner claim.Token, issue string, pr *PullRequest, delivery ConflictDelivery) (RoleMessage, error) {
-	role, _ := owner.Role() // validateOutboxPayload refuses a row whose token names no role.
+	slot, _ := owner.Slot() // validateOutboxPayload refuses a row whose token names no agent.
+	role := claim.Role(slot)
 	message, err := NewRoleMessage(string(owner), ConflictNotice(issue, pr), texts.UrgencyOf(texts.ConflictNotice, role, texts.Variant{}))
 	if err != nil {
 		return RoleMessage{}, err

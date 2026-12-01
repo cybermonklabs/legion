@@ -2134,7 +2134,8 @@ func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.Mem
 	case texts.KillKernelProtected:
 		told = "workflow: the role whose session's own process the pod's kernel stopped is told why"
 	}
-	reader, _ := fact.Token.Role()
+	slot, _ := fact.Token.Slot()
+	reader := claim.Role(slot)
 	if err := e.roleMessage(ctx, tx, issue.Key, fact.Token, rec, texts.UrgencyOf(texts.MemoryKill, reader, texts.Variant{})); err != nil {
 		return intake.Result{}, err
 	}

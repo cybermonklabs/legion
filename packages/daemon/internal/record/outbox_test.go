@@ -712,7 +712,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a role message of no kind with an urgency", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect", Body: "CI settled.", Urgency: texts.Low}, reason: "carries its body alone"},
 		{name: "a role message of no kind with fields", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect", Body: "CI settled.", Fields: ci.Fields}, reason: "carries its body alone"},
 		{name: "a role message of no kind with a conflict delivery naming no head", payload: RoleMessage{Role: "legion-legion-legion-208-tester", Body: "A conflict.",
-			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "sjawhar/legion", Number: 42}}, reason: "conflict notice requires a role token, generation, phase, repository, pull request and head"},
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "sjawhar/legion", Number: 42}}, reason: "conflict notice requires a claim token, generation, phase, repository, pull request and head"},
 		{name: "a role message of no kind with a conflict delivery and an urgency", payload: RoleMessage{Role: "legion-legion-legion-208-tester", Body: "A conflict.", Urgency: texts.Med,
 			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "sjawhar/legion", Number: 42, Head: "c0de"}}, reason: "carries its body alone"},
 		{name: "a role message of a kind but the conflict notice's with a conflict delivery", payload: roleMessage(func(m *RoleMessage) {

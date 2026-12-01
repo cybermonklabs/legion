@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -602,7 +603,7 @@ func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) tim
 	t.Helper()
 	at := time.Now().Add(ahead).UTC()
 	runner.now = func() time.Time { return at }
-	if err := runner.RunOnce(context.Background()); err != nil {
+	if err := runner.RunOnce(testwait.Context(t)); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
 	return at

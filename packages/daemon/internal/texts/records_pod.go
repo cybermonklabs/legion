@@ -139,7 +139,8 @@ const (
 // found (WorkFound). An update round's replacement names the round and its drift, whether that
 // drift breaks the pod (BreaksPod), whether the disk is a kept volume that is still there
 // (VolumeKept), and each role that had not answered the round and whose process did not run in the
-// pod (NotAnswered). A launch's names the role whose launch made it and why (Why), and, for an act
+// pod (NotAnswered). A launch's names the agent whose launch made it (Agent, the slot its claim
+// token ends in, which is its role's name for the role's own claim) and why (Why), and, for an act
 // that took the issue's kept volume, the Sandbox it deleted (Sandbox) and whether the pod went with
 // it (WithPod); the pod is then the last pod known to have used the volume. Repo is the repository
 // whose branches and tags the read checked, where it is not the issue's origin now or the daemon
@@ -157,7 +158,7 @@ type WorkspaceTakenRecord struct {
 	BreaksPod   bool         `json:"breaks_pod,omitempty"`
 	VolumeKept  bool         `json:"volume_kept,omitempty"`
 	NotAnswered []ClaimState `json:"not_answered,omitempty"`
-	Role        claim.Role   `json:"role,omitempty"`
+	Agent       claim.Agent  `json:"agent,omitempty"`
 	Why         string       `json:"why,omitempty"`
 	Sandbox     string       `json:"sandbox,omitempty"`
 	WithPod     bool         `json:"with_pod,omitempty"`

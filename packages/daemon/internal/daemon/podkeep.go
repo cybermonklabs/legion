@@ -249,7 +249,7 @@ func workspaceTakenNotice(issue, round, pod, reasons string, named []supervise.C
 }
 
 // launchTakenNotice is the issue's architect's workspace-taken notice for a launch's own
-// replacement of an issue pod (runtime.TakenPod): the role whose launch made it and why (the
+// replacement of an issue pod (runtime.TakenPod): the agent whose launch made it and why (the
 // launch could not start the role in the pod where the launch says no more), the pod and its disk,
 // or, for an act that takes the volume (runtime.TakesVolume), the issue's Sandbox, named by its
 // uid, and the kept volume it owned, with whether the live pod of that Sandbox went with them
@@ -258,12 +258,14 @@ func workspaceTakenNotice(issue, round, pod, reasons string, named []supervise.C
 // why no read could be made. Repo is the replaced pod's repository, which the notice directs roles
 // to rather than to the origin of a later workspace, absent where the daemon cannot name it.
 func launchTakenNotice(taken runtime.TakenPod) texts.WorkspaceTakenRecord {
-	role, ok := taken.Claim.Role()
-	if !ok {
-		role = claim.Role(taken.Claim)
+	// The claim is named by its slot, its agent's name, which is its role's name for the role's own
+	// claim (claim.Token.Slot); a token that names no slot is named by the token itself.
+	agent := claim.Agent(taken.Claim)
+	if slot, ok := taken.Claim.Slot(); ok {
+		agent = slot
 	}
 	notice := texts.WorkspaceTakenRecord{NoticeHead: texts.NoticeHead{Kind: texts.WorkspaceTaken, Issue: taken.Issue}, TakenBy: texts.TakenByLaunch,
-		Pod: taken.PodUID, Role: role, Why: cmp.Or(taken.Why, "the launch could not start the role in that pod"), WorkFound: workFoundOf(taken.Work, taken.Err)}
+		Pod: taken.PodUID, Agent: agent, Why: cmp.Or(taken.Why, "the launch could not start the role in that pod"), WorkFound: workFoundOf(taken.Work, taken.Err)}
 	if taken.Act.Takes == runtime.TakesVolume {
 		notice.Sandbox, notice.WithPod = taken.Act.Target, taken.WithPod
 	}

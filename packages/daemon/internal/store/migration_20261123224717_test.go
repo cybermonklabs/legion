@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,15 +19,12 @@ import (
 // through everything before it whatever lands beside it.
 const membersOwedVersion = 20261123224717
 
-// issuePriorityVersion is the migration that adds issues.priority, p0StartVersion the one that
-// adds issues.resolved_known, resolved_priority and priority_from (dispatch://INFRA-5636), and
-// childrenWaitWordsVersion the one that adds issues.children_wait_words, each of which PutIssue
-// writes.
-const (
-	issuePriorityVersion     = 20261124060500
-	p0StartVersion           = 20261125181828
-	childrenWaitWordsVersion = 20261130180000
-)
+// putIssueVersions are the migrations above this one that add a column PutIssue writes, each
+// applied before the seed: the waiting line's issue priority (issues.priority), the P0 start's
+// resolved priority (issues.resolved_known, resolved_priority and priority_from,
+// dispatch://INFRA-5636), the observed step role (issues.observed_step_role,
+// migration_20261130141611_test.go) and the held start's words (issues.children_wait_words).
+var putIssueVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, 20261130180000}
 
 // membersOwedRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -49,18 +47,16 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, membersOwedVersion-1)
-	// The seed goes through this release's PutIssue, which writes issues.priority, the resolved
-	// priority's three columns and the held start's words, which the waiting line's issue priority
-	// (20261124060500_issue_priority), the P0 start (20261125181828_p0_bound) and the held start's
-	// words (20261130180000_children_wait_words) add above this migration. Those are applied with the
-	// seed's schema, and Migrate, which decides each
-	// migration on its own row, then applies this one; none reads or writes another's column.
+	// The seed goes through this release's PutIssue, which writes a column each of
+	// putIssueVersions adds above this migration. Those are applied with the seed's schema, and
+	// Migrate, which decides each migration on its own row, then applies this one; none reads or
+	// writes another's column.
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if migration.Version != issuePriorityVersion && migration.Version != p0StartVersion && migration.Version != childrenWaitWordsVersion {
+		if !slices.Contains(putIssueVersions, migration.Version) {
 			continue
 		}
 		if _, err := store.apply(ctx, migration); err != nil {

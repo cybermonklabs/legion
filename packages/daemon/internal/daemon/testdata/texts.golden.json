@@ -8301,12 +8301,12 @@
       "summary": "workspace-taken on ALPHA-1320",
       "payload": {
         "kind": "workspace-taken",
-        "role": "reviewer",
         "issue": "ALPHA-1320",
         "repo": "alpha-works/alpha-tower",
         "why": "the stream moved svu f",
         "taken_by": "launch",
         "pod": "pod-53f8a3f7-a5c7-fc87-32ff-d5115f81d913",
+        "agent": "reviewer",
         "sandbox": "sandbox-48996a4f-ff6e-1104-e4ea-953d1436b357",
         "with_pod": true,
         "read_error": "\"iznlva ksbkd eodwwbw\""
@@ -8323,12 +8323,12 @@
       "summary": "workspace-taken on BRAVO-2320",
       "payload": {
         "kind": "workspace-taken",
-        "role": "reviewer",
         "issue": "BRAVO-2320",
         "repo": "bravo-labs/bravo-yard",
         "why": "the stream moved rqurj",
         "taken_by": "launch",
         "pod": "pod-73c7c08a-5d58-3b92-f779-b7040871dcec",
+        "agent": "reviewer",
         "sandbox": "sandbox-3fc37873-3194-a358-5383-3936f6a0830e",
         "with_pod": true,
         "read_error": "\"jrtsb iasg tctgew gl\""

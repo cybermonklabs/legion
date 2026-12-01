@@ -611,7 +611,7 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return dispatch.Issue{}, false
 	}
-	current, err := s.dispatch.GetIssue(r.Context(), issue)
+	current, err := s.dispatch.IssueRow(r.Context(), issue)
 	if err != nil {
 		s.refuseFailedRead(w, r, &readFailure{what: issue, err: err})
 		return dispatch.Issue{}, false
@@ -1049,14 +1049,13 @@ type issueReader func(w http.ResponseWriter, r *http.Request, key string) (dispa
 // ancestors between them and the tree root, and the membership walk read every one of them again
 // for every child.
 //
-// An issue whose detail read fails, other than one Dispatch says does not exist, is read from the
-// project's listing instead, once per request (listedIssues). Dispatch's detail read loads the
-// issue's documents, asks, children and references beside it; in a deployment it failed for some
-// children again and again while the listing, which the daemon's boot reads in full, still carried
-// them, so every release_children naming one of them answered 502 and the child, already todo,
-// was never recorded. A release needs only what the listing carries: the status, the parent chain,
-// the blockers and the issue's sequence. An issue the listing does not carry either is a failed
-// read, answered 502 with both errors and the operation, which retries.
+// An issue whose read fails (dispatch.Client.IssueRow), other than one Dispatch says does not
+// exist, is read from the project's listing instead, once per request (listedIssues). The read of
+// one issue can fail while the listing, which the daemon's boot reads in full, still carries the
+// issue; reading it from the listing keeps release_children from answering 502 for such a child
+// and leaving it, already todo, unrecorded. A release needs only what the listing carries: the
+// status, the parent chain, the blockers and the issue's sequence. An issue the listing does not
+// carry either is a failed read, answered 502 with both errors and the operation, which retries.
 func (s *server) cachedIssueReader(operation string) issueReader {
 	seen := map[string]dispatch.Issue{}
 	var listed map[string]dispatch.IssueSummary
@@ -1065,7 +1064,7 @@ func (s *server) cachedIssueReader(operation string) issueReader {
 		if issue, read := seen[key]; read {
 			return issue, true
 		}
-		issue, err := s.dispatch.GetIssue(r.Context(), key)
+		issue, err := s.dispatch.IssueRow(r.Context(), key)
 		switch {
 		case dispatch.Missing(err):
 			s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", fmt.Sprintf("%s is not a Dispatch issue", key))
@@ -1083,7 +1082,7 @@ func (s *server) cachedIssueReader(operation string) issueReader {
 				s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed (%v), and the project listing %s; retry %s", key, err, listing, operation))
 				return dispatch.Issue{}, false
 			}
-			s.log.Warn("api: Dispatch's detail read of an issue failed, so the architect's operation read it from the project listing", "issue", key, "operation", operation, "error", err)
+			s.log.Warn("api: Dispatch's read of an issue failed, so the architect's operation read it from the project listing", "issue", key, "operation", operation, "error", err)
 			issue = summary.Issue()
 		}
 		seen[key] = issue
@@ -1899,7 +1898,7 @@ func rerunUntaken(child record.Issue, reading dispatch.Issue) string {
 // reading it writes at (rerunChild).
 func (s *server) childRunning(ctx context.Context, child record.Issue) string {
 	if s.dispatch != nil {
-		shown, err := s.dispatch.GetIssue(ctx, child.Key)
+		shown, err := s.dispatch.IssueRow(ctx, child.Key)
 		if err == nil && record.OutOfWorkflow(shown.Status) {
 			return fmt.Sprintf("Dispatch shows %s for %s, but the daemon has not taken that move yet. The record still shows %s in phase %s. "+
 				"Call rerun_child again when read_record shows %s at phase done. "+

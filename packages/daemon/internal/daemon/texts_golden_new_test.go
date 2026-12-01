@@ -153,7 +153,7 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 	launch := launchTakenNotice(runtime.TakenPod{Claim: r.token(b.t, parent, claim.RoleReviewer), Issue: parent, PodUID: taken.Pod, Repository: r.repo,
 		Why: "the stream moved " + r.words("taken/why", 5), Act: runtime.VolumeAct("sandbox-" + r.id("taken/sandbox")), WithPod: true,
 		Err: errors.New(r.words("taken/read-error", 20))})
-	b.notice(r, "launch", arch, launch, goldenWant("issue", parent, "taken_by", texts.TakenByLaunch, "role", claim.RoleReviewer, "why", launch.Why,
+	b.notice(r, "launch", arch, launch, goldenWant("issue", parent, "taken_by", texts.TakenByLaunch, "agent", string(claim.RoleReviewer), "why", launch.Why,
 		"sandbox", launch.Sandbox, "with_pod", true, "read_error", launch.ReadError, "repo", r.repo))
 
 	// claim-write-refused: the server's refusal of a phase worker's claim write, and the store's own
