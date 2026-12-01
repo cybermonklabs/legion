@@ -55,15 +55,14 @@ var taskHeldAddedFields = []string{"PlanTask"}
 //
 // The fault it catches is an upgrade that leaves the running task of a held issue running (its
 // control: the migration without its update, where the task of each held issue reads running), a
-// way back that leaves a column of a task's held start standing (its control,
-// p4-children-wayback.patch: the way back without the drop of those columns, where a write of
-// children_wait_start after it finds the column), a way back that leaves planTask on a queued
-// start (its control: the way back without its update of the outbox, where the release before's
-// decode of that start refuses the key), a plan task's column that a pending task the release
-// before wrote reads as null (its control: the column added with no default and no not null, where
-// the plan_task of LEGION-211's implementer reads null), and one the release before's write of a
-// pending task cannot fill (its control: the column's default dropped once it is added, where that
-// write of the tester's is refused with 23502).
+// way back that leaves a column of a task's held start standing (its control: the way back without
+// the drop of those columns, where a write of children_wait_start after it finds the column), a way
+// back that leaves planTask on a queued start (its control: the way back without its update of the
+// outbox, where the release before's decode of that start refuses the key), a plan task's column
+// that a pending task the release before wrote reads as null (its control: the column added with no
+// default and no not null, where the plan_task of LEGION-211's implementer reads null), and one the
+// release before's write of a pending task cannot fill (its control: the column's default dropped
+// once it is added, where that write of the tester's is refused with 23502).
 func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
