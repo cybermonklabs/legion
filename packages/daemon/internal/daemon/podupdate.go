@@ -1957,7 +1957,8 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 	defer done()
 	if process != (runtime.Known{}) {
 		reader, ok := s.runtime.(runtime.WorkspaceWorkReader)
-		role, named := process.Claim.Role()
+		slot, named := process.Claim.Slot()
+		role := claim.Role(slot)
 		switch {
 		case !ok:
 			read.err = errNoRoleReader

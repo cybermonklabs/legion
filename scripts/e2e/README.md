@@ -300,6 +300,12 @@ Each item below names a script, then what it proves.
   build hold one clone of `tmux/tmux`, with no legacy repository directory or mount, narrow refs,
   no tags and a default-branch-only repository cache
 
+- `cache-remake-kind.sh`
+
+  on two throwaway kind clusters under gVisor, the restarted daemon updates two issue pods' boot Secrets after their shared cache is remade.
+  The head recovers an issue pod that already loops on the old token.
+  The base leaves that pod and a second replacement pod on the cache's 401.
+
 - `issue-pod-start-kind.sh`
 
   on two throwaway kind clusters with Agent Sandbox v1.0.3 and gVisor, made one after the other on one GitHub-hosted runner at a branch's head alone, the second of two issue pods of `rust-lang/crates.io-index` that Legion's own loader, `sandboxOptions` and Sandbox runtime build runs its `workspace-init` in at most half the time at the head that it takes at the base, the head's merge base with `main`, each arm on its own commit's worker image;
@@ -4314,6 +4320,46 @@ the agent is a sleep stub, the store answers for an issue's first launch, the re
 The loader, the runtime, Agent Sandbox's pod, the repository cache, the init containers, git, jj and gVisor are the real ones.
 `SHARED_CLONE_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, the `legion.yaml` and both issue pods' manifests.
 
+## cache-remake-kind.sh
+
+```sh
+bash scripts/e2e/cache-remake-kind.sh     # → "cache remake kind e2e: PASS in <n>s", exit 0
+gh workflow run e2e.yaml --ref <branch> -f script=cache-remake-kind
+```
+
+Run it on amd64 Linux with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`.
+The checkout's `HEAD` must be on `cybermonklabs/legion`.
+The script installs kind and uses the pinned node image as `shared-clone-kind.sh` does.
+The `base` and `head` arms run in that order, each in a separate kind cluster.
+Both run the head's worker image by digest, unless `LEGION_E2E_IMAGE` names another image by digest.
+The hosted proof is `dispatch_only` because the image is built for the branch's head.
+
+The head driver builds from the checkout.
+The base driver builds from the checkout with `go test -overlay`, using merge-base versions of changed non-test files in `internal/runtime/sandbox`.
+The script reads the merge-base SHA from GitHub's anonymous compare and fetches it from `origin` only if the checkout lacks it.
+The script refuses an empty change list.
+A 403 or 429 from the compare ends the run void with exit 2.
+Both drivers launch two issues on `octocat/Hello-World` (`master`) once, under `runtimeClassName: gvisor`.
+The runtime before the restart uses a one-hour refresh interval, so it never ticks.
+The runtime after the restart uses the default one-minute interval and keeps the same worker stream.
+
+| Phase | Check | Event | Head | Base |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | `launch` | Launch issue pods A and B, with the first launch making cache C1 | Both pods are Ready and both boot Secrets hold C1's token | Same |
+| 1 | `remake` | Delete C1's Sandbox with foreground propagation, wait for it and its token Secret to disappear, and make C2 | C2 is Ready and has a new Sandbox UID and a different token | Same |
+| 1 | `stuck-a` | Delete A's pod so Agent Sandbox replaces it without a launch | Within 8 minutes the new pod has the same Sandbox owner and two distinct `workspace-init` exits of 3 with the cache's 401 line | Same |
+| 2 | `restart` | Cancel the first runtime, start the second, and sample both boot Secrets every 5 seconds through `secret-b` | No sample finds an empty cache token | Same |
+| 2 | `recover-a` | Watch the same replacement pod for 15 minutes from the restart. | `workspace-init` exits 0 on that UID within the wait. | It never exits 0 during the wait, and its latest termination logs the 401. |
+| 2 | `secret-b` | Check B's boot Secret against the three-minute deadline from the restart. | B holds C2's token by the deadline. | B still holds C1's token at the deadline. |
+| 2 | `pod-b` | Delete B's pod so Agent Sandbox replaces it without a launch | The replacement exits `workspace-init` with 0 and no restart | It exits `workspace-init` with 3 and the 401 line within 8 minutes, with no exit 0 during that window |
+| 2 | `log` | Read the second runtime's output. | One cache token refresh line for A and one for B, both naming the cache Sandbox and dated after the restart. | No cache token refresh line. |
+| | `verdict` | Print both arms' commits and shared image, and the base's two 401 observations. | `ARM head ... pass` | `ARM base ... 401` |
+
+The proof prints token comparisons, not token values.
+The untagged test in `internal/daemon/cache_remake_kind_test.go` checks the configuration and the one-hour `GitHubRefreshInterval` override without a cluster.
+`CACHE_REMAKE_EVIDENCE_DIR` defaults to a fresh `/tmp` directory.
+It keeps the transcript, each arm's `legion.yaml` and driver log, and cluster diagnostics on failure.
+
 ## issue-pod-start-kind.sh
 
 ```sh
@@ -7373,7 +7419,7 @@ A port a person sets explicitly is used as given, and an occupied one fails with
 
 ## lib/port-file.sh
 
-The wait for the port file [`lib/held-port.py`](#libheld-portpy) writes, which `lib/rig.sh`'s `start_held` and `keep_port`, `envoy-session-delivery.sh`, and `packages/envoy/scripts/search-smoke.sh` and `searchbench.sh` share.
+The wait for the port file [`lib/held-port.py`](#libheld-portpy) writes, which `lib/rig.sh`'s `start_held` and `keep_port`, `envoy-session-delivery.sh`, and `packages/envoy/scripts/search-smoke.sh` share.
 Sourced, never run; it needs nothing of its caller's.
 
 ```sh
@@ -7908,6 +7954,7 @@ An argument refusal exits 2.
 
 The stage proof's transcript.
 Stage 2, Stage 3, Stage 4a, Stage 4b, `stage3-4b13b-acceptance.sh` and `controller-start-tmux.sh` source it before their first output.
+`shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` also use it for their transcripts.
 
 ```sh
 . "$root/scripts/e2e/lib/transcript.sh"     # sourced, never run
@@ -7941,7 +7988,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -8977,7 +9024,7 @@ The watchdog runs under the caller's `errexit`, so every command on that path th
 ## lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh` and `issue-pod-start-kind.sh` source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -8991,7 +9038,7 @@ Each item below names a function, then what it does.
 - `kind_sandbox_install_kind WORK`
 
   downloads kind v0.33.0 into `WORK`, checks it against its sha256 and makes it the kind the lib runs (`kind_bin`), with that release's default node image, `kindest/node:v1.37.0`, as `.github/ci-images.yaml` copies it by digest (`kind_node_image`), which `kind_sandbox_create` then names;
-  `shared-clone-kind.sh` and `issue-pod-start-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
+  `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
 
 - `kind_sandbox_create NAME WORK [VOLUMES]`
 
@@ -9026,13 +9073,13 @@ Each item below names a function, then what it does.
   runs `COMMAND`, a static binary of `WORK`, in a busybox container named `<the cluster>-NAME` on the kind network beside the node, with `--cpus 2 --memory 2g`, `WORK` mounted at its own path, the caller's user and each `docker run` `OPTION`:
   the pods reach the kind network's containers, while a host firewall can drop what they send the host at the network's gateway.
   The container is busybox as `.github/ci-images.yaml` copies it by digest (`kind_busybox`), and the caller's `EXIT` trap removes it by its name;
-  `shared-clone-kind.sh` and `issue-pod-start-kind.sh` run their launch drivers in it
+  `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` run their launch drivers in it
 
 - `kind_sandbox_worker_image COMMIT`
 
   prints the worker image of `COMMIT` by digest: the digest the registry gives `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of COMMIT>`, which `worker-image.yaml` publishes, read with an anonymous pull token that reaches `curl` on its standard input, never on an argv.
   It fails where ghcr.io gives no token, and returns 1, printing nothing, where the registry has no such tag, so the caller fails naming the tag and what publishes it:
-  `shared-clone-kind.sh` asks it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit
+  `shared-clone-kind.sh` and `cache-remake-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit
 
 - `kind_sandbox_teardown STATUS EVIDENCE`
 

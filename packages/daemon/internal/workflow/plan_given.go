@@ -271,9 +271,16 @@ type writtenVersion struct {
 // writeVersion stores fact's version as the version in force (givenRows): each task it leaves as
 // it was, and each running task whose text alone it changes, keeps its steps and where it stands,
 // each other task it changes takes the steps its block now names, and each task it removes is
-// deleted. It answers what it read of the version before.
+// deleted. Each step is named before the write from every plan_steps row of the issue
+// (record.NameAgents), so a step keeps the name its place had; while no plan names a key but the
+// owner's, each step is named for its role. It answers what it read of the version before.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
+	if err != nil {
+		return writtenVersion{}, err
+	}
+	steps = record.NameAgents(earlier, steps, nil)
 	var removed []string
 	var written writtenVersion
 	if given.stored != nil {

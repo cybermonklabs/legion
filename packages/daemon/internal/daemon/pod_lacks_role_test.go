@@ -206,7 +206,7 @@ func (r *lacksRoleRuntime) Resume(ctx context.Context, prev *runtime.Locator, sp
 // PodDrift reads a pod built before the checker drifted for the checker alone, as the Sandbox
 // runtime reads a pod against the role it is read for; every other read is the fake's.
 func (r *lacksRoleRuntime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
-	if role, named := k.Claim.Role(); named && role == checkerRole && k.Locator != nil && k.Locator.Sandbox != nil {
+	if slot, named := k.Claim.Slot(); named && claim.Role(slot) == checkerRole && k.Locator != nil && k.Locator.Sandbox != nil {
 		r.mu.Lock()
 		lacking := false
 		for _, p := range r.pods {

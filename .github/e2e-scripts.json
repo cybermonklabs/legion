@@ -393,6 +393,18 @@
       "dispatch_only": true
     },
     {
+      "script": "cache-remake-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CACHE_REMAKE_EVIDENCE_DIR",
+      "timeout_minutes": 120,
+      "why_hosted": "Run it from an amd64 Linux checkout with docker, go, git, kubectl, curl, jq, zstd and tar with --zstd, all on a GitHub-hosted ubuntu-24.04 runner. As shared-clone-kind.sh does, it installs pinned kind and runs Agent Sandbox and gVisor. It runs two arms in turn, each on its own kind cluster. Both use the checkout head's worker image. The base driver restores the Sandbox runtime from the merge base that GitHub's anonymous compare gives. It needs no secret and is dispatch_only because the worker image is published for the branch's head, not the label run's merge commit.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "issue-pod-start-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

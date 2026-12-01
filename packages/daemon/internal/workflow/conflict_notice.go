@@ -53,8 +53,8 @@ func conflictStepLeft(issue record.Issue, at phase.Phase, owner claim.Token) boo
 	if at != phase.Step {
 		return false
 	}
-	role, _ := owner.Role()
-	return role != conflictNoticeRole(issue, at)
+	slot, _ := owner.Slot()
+	return claim.Role(slot) != conflictNoticeRole(issue, at)
 }
 
 // tellConfirmedConflict assigns the notice and queues its first row in one transaction.
