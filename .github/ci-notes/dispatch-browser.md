@@ -1286,7 +1286,11 @@ going-agent-list-total.e2e.ts. ba54d858 then added eight rows: going-agent-answe
 short-answer row became two, a brief reply and a longer one, beside a new row for a long reply
 in the panel, and going-agent-place went from five rows to eleven. With five rows more than at
 that reading, the step read 129 s at 6660cfff (job 140266025645, 02:09:13Z to 02:11:22Z) and
-128 s at 92209719 (job 140278869851). So 129 s x 1.15 = 149 s -> 3 min. The
+128 s at 92209719 (job 140278869851). So 129 s x 1.15 = 149 s -> 3 min. The bar's later
+rounds took the step to 85 rows, which read 175 s at b8058aa5 (job 142153171209), and to 87,
+of which 83 had ended 181 s after the rows began at f0380303 (job 142280024844, 00:08:54Z to
+00:11:55Z) when the 3 minutes ended the step: 87 rows at that pace, with the step's 12 s before
+its first row, read 202 s. So 202 s x 1.15 = 232 s -> 4 min. The
 Firefox install is the Chromium install's figure, 4 min: one browser's archives, with no apt,
 for the reason
 .github/ci-notes/dispatch-browser.md#why-the-chromium-install-takes-no-apt-and-no-cache-and-what-its-budget-is
@@ -1296,8 +1300,8 @@ that tag (e2e/playwright.config.ts), so the file's ten other rows are not run ag
 models step runs all eleven, the `@firefox` row among them, since the `chromium` project drops
 no engine tag. When the file had five rows they ran in 3.5 s of row time on Chromium, so the
 step takes the 4 min of the step before the models step, whose two rows are as short, until
-its first runs give it a reading. 4 + 4 + 3 + 2 + 4 + 4 min plus 135 s and 120 s = 25 min 15 s
--> 26 min.
+its first runs give it a reading. 4 + 4 + 4 + 2 + 4 + 4 min plus 135 s and 120 s = 26 min 15 s
+-> 27 min.
 
 ## Why the embedder job builds contracts
 
