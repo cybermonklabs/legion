@@ -304,7 +304,7 @@ func TestWithARunnerSocketTheEngineDirIsBesideItAndTheStarterIsTheRelay(t *testi
 	}
 	reply, err := w.answers.engine.Answer(t.Context(), answer.Request{
 		Agent: answer.Agent{Session: "session", GHUsage: ghtool.Usage{Repository: ghrepo.MustParse("acme/widgets")}},
-		Store: answer.Store{DSNFile: filepath.Join(state, "dsn")}, GH: answer.GHTool{},
+		Store: answer.Store{DSNFile: filepath.Join(state, "dsn"), SessionFile: "/sessions/--work--/2026-12-01T00-00-00-000Z_session.jsonl"}, GH: answer.GHTool{},
 		Question: answer.Question{ID: "test", Text: "What changed?"},
 	})
 	if err != nil || reply.Kind != answer.NotAnswered || reply.Fault != answer.OmpFailed || !strings.Contains(reply.Detail, "exit status 92") {
