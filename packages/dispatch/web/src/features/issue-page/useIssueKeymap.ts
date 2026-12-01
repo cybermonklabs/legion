@@ -2,6 +2,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { type IssueTab, parseIssuePath } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { OUTLINE_CONTROL, WORDS_BOX, WORDS_CONTROL } from "./IssuePresets";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
@@ -12,6 +13,10 @@ import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
  * checks look for the same element and neither has a name of its own for a part of the page.
  */
 const PARTS = {
+  // The filter by words: its small control, which a press opens into the box, or the box
+  // (`IssuePresets.tsx`), which the element carrying the mark holds; below 1024 px both are in
+  // the Outline sheet (part N's R4).
+  filter: `${WORDS_CONTROL}, ${WORDS_BOX}`,
   // The outline, by its name: the Contents pane's list is a tree too, and it stands before the
   // outline in the page.
   tree: `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`,
@@ -20,6 +25,8 @@ const PARTS = {
 /** What takes the focus inside each part, where the part itself does not: the tree's one tab
  *  stop. */
 const TAKES_FOCUS: Readonly<Record<keyof typeof PARTS, string | undefined>> = {
+  // The words box is its own focus.
+  filter: undefined,
   tree: '[data-node-row][tabindex="0"]',
 };
 
@@ -57,6 +64,17 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
 function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
   const found = document.querySelector<HTMLElement>(PARTS[part]);
   if (found === null || found.closest("[hidden]") !== null) {
+    // The words are in the Outline sheet where the row has no room for them: the chord opens
+    // the sheet, as the reader's press would, and goes on to the words once it is drawn.
+    if (part === "filter" && left === DRAWING_FRAMES) {
+      document.querySelector<HTMLElement>(OUTLINE_CONTROL)?.click();
+    }
+    if (left > 0) requestAnimationFrame(() => reachPart(part, left - 1));
+    return;
+  }
+  // The words' small control opens into the box, which is what takes the caret.
+  if (part === "filter" && found instanceof HTMLButtonElement) {
+    found.click();
     if (left > 0) requestAnimationFrame(() => reachPart(part, left - 1));
     return;
   }
@@ -197,4 +215,31 @@ export function useIssueKeymap(issueKey: string): void {
       },
     }))
   );
+  // The filter by words narrows the view the reader is already on, so it opens no address of
+  // its own: what it types is `?q=`, which the box itself writes (part N's R4).
+  useKeymap("issue", [
+    {
+      id: "tab-filter",
+      keys: "t f",
+      label: "Filter by words",
+      run: () => {
+        // Where the row draws no Filter, in the row or in its Outline sheet - on Dashboard and on
+        // Threads, which draw no outline - the chord turns Conversation on with the words kept,
+        // and opens its box there (part N's R4, ST-1).
+        if (
+          document.querySelector(PARTS.filter) === null &&
+          document.querySelector(OUTLINE_CONTROL) === null
+        ) {
+          const words = new URLSearchParams(search).get("q") ?? "";
+          const conversation = presetPath(issueKey, "conversation");
+          navigate(
+            words === "" ? conversation : `${conversation}?${new URLSearchParams({ q: words })}`
+          );
+          requestAnimationFrame(() => reachPart("filter"));
+          return;
+        }
+        reachPart("filter");
+      },
+    },
+  ]);
 }

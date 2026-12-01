@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
+import { pageColumn } from "../../../theme/classes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
@@ -22,11 +23,10 @@ import type { ViewSlotProps } from "./stage";
 /**
  * The Spec view's slot: what the stage draws in place of the outline
  * with Spec on (`slots/stage.tsx`). It is `SpecFilterBody` over the issue's one tree as the Spec
- * view leaves it (`presetView`), at the width the approved picture draws it (the prototype's
- * `.spec`, 1080 px), and reads everything else itself: the tree and the outline's reads
- * (`useOutlineReads`), who is reading, the Contents list's last request (`useOutlineRequest`),
- * and the node the address names, which the view keeps whatever the words filter leaves and puts
- * the focus on.
+ * view leaves it (`presetView`), at the width every view draws its content at (`pageColumn`),
+ * and reads everything else itself: the tree and the outline's reads (`useOutlineReads`), who is
+ * reading, the Contents list's last request (`useOutlineRequest`), and the node the address
+ * names, which the view keeps whatever the words filter leaves and puts the focus on.
  */
 export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   const { hash, search } = useLocation();
@@ -90,9 +90,11 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   const { onEditing, panels } = useOutlineEditing(issue);
   return (
     <NoTooltips>
-      {/* The view's measure, the prototype's `.spec`: at most 1080 px, in the middle of the
-          column; on a phone 4 px from the left edge and 10 px from the right, as the outline. */}
-      <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto">
+      {/* The view's measure, the width every view draws its content at (`pageColumn`); on a
+          phone 4 px from the left edge and 10 px from the right, as the outline. */}
+      <div
+        className={`${pageColumn} flex min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto`}
+      >
         <SpecFilterBody
           // The reader's acts since the address was followed, which the stage watches and the
           // body's landing reads: a reader who acted keeps the page as they left it.

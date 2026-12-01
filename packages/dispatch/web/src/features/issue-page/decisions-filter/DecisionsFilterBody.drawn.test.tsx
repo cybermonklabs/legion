@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
+import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { ApiError, api } from "../../../api/client";
 import type {
   Actor,
@@ -28,6 +29,7 @@ import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
+import { measureNearWords } from "../clamp-fixtures";
 import type { OutlineRequest } from "../IssueTree";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
@@ -79,9 +81,8 @@ import type { DecisionsAsk } from "./decisions-parts";
  * part is the model's, read in `decisions-parts.test.ts`; these rows read the drawing: the four
  * parts under their headings, the words each state reads, Keep and Change on the review list
  * alone, the person's answer paragraph by paragraph as the store holds it, and where the focus
- * goes. How a row is laid out and where a long question is cut are the browser's to say, which
- * no DOM of a unit test lays out, so the browser suite's c-row, c-decisions and c-review-list
- * read them.
+ * goes. How a row is laid out is the browser's to say, which no DOM of a unit test lays out, so
+ * the browser suite's c-row, c-decisions and c-review-list read it.
  */
 
 /** The page's line for an issue the view draws nothing for, which the slot hands the body. */
@@ -2631,4 +2632,73 @@ test("nothing the body draws is hidden at a width", async () => {
       .map((element) => element.getAttribute("class"))
   ).toEqual([]);
   expect(view.container.querySelectorAll("[data-decisions-body] [hidden]").length).toBe(0);
+});
+
+/** Lays every element out `height` px tall, and every element's words `height` px long, until
+ *  the answer is called: no DOM of a unit test lays anything out, and the page's one measurer
+ *  reads the words' own boxes (`clamp-measurer.ts`'s `measureClamp`). */
+function layOut(height: number): () => void {
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => height,
+  });
+  // On Element, which owns the method (`docs/testing.md`).
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 600, height)
+  );
+  return () => {
+    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
+    box.mockRestore();
+  };
+}
+
+// R2, root R6, decision 424: each entry draws its words whole, with no cut and no control that
+// opens the rest. An answered question and an agent's decision at the foot, the two the six-line
+// cut reached, draw every word of their 400 lines, even once the page has measured them, and no
+// "more" stands under either.
+test("an entry's words are drawn whole, with no cut", async () => {
+  const user = userEvent.setup();
+  // The rows draw the reading of their words, which is the page's engine's.
+  await warmMarkdownRenderer();
+  const text = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
+  // 3,000 words over 400 lines of 24 px, of which the cut drew six.
+  const restore = layOut(9600);
+  const near = installIntersectionObserver();
+  try {
+    const view = renderBody({
+      children: [
+        answeredAsk("a-long", { at: "2026-11-14T09:00:00Z", text: "Yes." }, { text }),
+        decisionNode("long", { text }),
+      ],
+      made: [decision("long", { text })],
+    });
+    // The foot opens folded; its control unfolds it.
+    await user.click(footControlOf(view) as HTMLElement);
+    expect(rowsOfPart(view, "yours")).toEqual(["a-long"]);
+    expect(rowsOfPart(view, "agents")).toEqual([D("long")]);
+    await measureNearWords(near);
+    for (const id of ["a-long", D("long")]) {
+      const row = rowOf(view, id);
+      const drawn = row.querySelector<HTMLElement>("[data-node-words]");
+      expect({ id, maxHeight: drawn?.style.maxHeight, words: words(drawn) }).toEqual({
+        id,
+        maxHeight: "",
+        words: text,
+      });
+      expect({
+        id,
+        more: [...row.querySelectorAll("[data-node-more], button")].filter(
+          (control) =>
+            control.hasAttribute("data-node-more") ||
+            control.textContent?.startsWith(CONTROL_LABELS.read_more) === true
+        ).length,
+      }).toEqual({ id, more: 0 });
+    }
+    view.unmount();
+  } finally {
+    near.restore();
+    restore();
+  }
 });

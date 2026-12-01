@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { SearchBox } from "../../components/SearchBox";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   borderTransparent,
@@ -72,16 +73,24 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  */
 export function IssuePresets({
   active,
+  filter,
   issueKey,
-  outline,
+  onFilterChange,
+  sheet,
   signals,
   threads,
 }: {
+  /** What the filter by words holds, which is `?q=`. No words control is drawn without it and
+   *  `onFilterChange`. */
+  filter?: string;
   active: Preset;
   issueKey: string;
-  /** The Outline control, beside the one control below 1024 px where the Contents pane is not
-   *  drawn (R14), and undefined wherever no Outline control is drawn. */
-  outline?: ReactNode;
+  onFilterChange?: (next: string) => void;
+  /** The Outline sheet below 1024 px, where the Contents pane is not drawn (R14), handed the
+   *  filter by words this row moves into it there (part N's R4), with a view on too. Where it is
+   *  not given no Outline control is drawn, and the filter by words stands at the row's right
+   *  end (`slots/view-row.tsx`). */
+  sheet?: (tools: ReactNode) => ReactNode;
   /** What each filter control draws after its name (`presets.ts`'s `filterSignals`). Dashboard
    *  draws no signal, since what waits on the reader is counted in the header
    *  (dispatch://INFRA-5702/spec#b-r-header-count), and nor does Conversation.
@@ -197,6 +206,15 @@ export function IssuePresets({
     ) {
       return;
     }
+    // Part N's words (its R4) go with the reader, as `?q=`, to the control they press.
+    const words =
+      filter === undefined || filter === "" ? "" : `?${new URLSearchParams({ q: filter })}`;
+    // The view pressed draws with the words, and the box keeps them.
+    if (words !== "") {
+      const to = preset === active && preset !== "conversation" ? "conversation" : preset;
+      navigate(`${presetPath(issueKey, to)}${words}`);
+      return;
+    }
     navigate(
       presetPath(issueKey, preset === active && preset !== "conversation" ? "conversation" : preset)
     );
@@ -249,6 +267,21 @@ export function IssuePresets({
     );
   // The small controls, at the row's right end from 761 px up.
   const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
+  // Part N's filter by words (its R4). It stands at the row's right end before Keys, and below
+  // 1024 px in the Outline sheet (`sheet`); where no sheet is drawn, at the row's end.
+  const tools = (
+    <div className="flex shrink-0 items-center gap-2">
+      {filter === undefined || onFilterChange === undefined ? null : (
+        <WordsFilter filter={filter} onFilterChange={onFilterChange} />
+      )}
+    </div>
+  );
+  // The same in the Outline sheet below 1024 px, drawn open: the sheet is where the reader went
+  // to find it.
+  const inTheSheet =
+    filter === undefined || onFilterChange === undefined ? null : (
+      <WordsFilter filter={filter} inSheet onFilterChange={onFilterChange} />
+    );
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
 
   if (!row) {
@@ -329,10 +362,11 @@ export function IssuePresets({
           ) : null}
         </div>
         {/* After the one control, as the 390 px picture draws it. */}
-        {outline}
+        {sheet === undefined ? null : sheet(inTheSheet)}
         {phone ? null : (
           <>
             <span className="flex-1" />
+            {sheet === undefined ? tools : null}
             {atTheEnd}
           </>
         )}
@@ -412,6 +446,7 @@ export function IssuePresets({
         })}
       </div>
       <span className="flex-1" />
+      <div className="mb-[7px]">{tools}</div>
       <div className="mb-[7px]">{atTheEnd}</div>
     </div>
   );
@@ -441,6 +476,78 @@ type OpenMenu = "presets" | undefined;
 /** The widths the row is one control at: below 1280 px, from which R2 has the views one row.
  *  1279 px, not `80rem`: the row's widths are the reader's pixels, as the header's are. */
 const ONE_CONTROL_QUERY = "(max-width: 1279px)";
+
+/**
+ * The filter by words (R2's `?q=`, `t f`, part N's R4 and its ST-1): one small control while it
+ * holds no words, which opens the box with the caret in it, and the box itself while it holds
+ * words or the caret: emptied with the caret in it, it stays open, and left empty it shuts back
+ * into its control. In the Outline sheet the box is drawn open. The box is `main`'s one search box
+ * (`SearchBox`), which shows its name as its placeholder, so a reader sees what it is for before
+ * typing (WCAG 3.3.2), and is at least 24 px tall at every width, as the row's controls are.
+ * `SearchBox` takes no mark and no `onFocus` of a page's own, so the element around it carries
+ * the mark and the caret's `onFocus` and draws no box (`contents`): the box's focus reaches it, as
+ * React's `onFocus` bubbles.
+ */
+function WordsFilter({
+  filter,
+  inSheet = false,
+  onFilterChange,
+}: {
+  filter: string;
+  inSheet?: boolean;
+  onFilterChange: (next: string) => void;
+}): ReactNode {
+  // Whether the box holds the caret, or was opened to take it.
+  const [caret, setCaret] = useState(false);
+  const box = useRef<HTMLInputElement>(null);
+  // The control's press opens the box with the caret in it, once the box is drawn.
+  useEffect(() => {
+    if (caret) box.current?.focus();
+  }, [caret]);
+  if (!inSheet && !caret && filter === "") {
+    return (
+      <button
+        className={pageHeaderControl}
+        {...{ [WORDS_FILTER_ATTRIBUTE]: "" }}
+        onClick={() => setCaret(true)}
+        type="button"
+        {...pageChrome}
+      >
+        {CONTROL_LABELS.filter}
+      </button>
+    );
+  }
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: it draws no box and takes no focus - the focus it hears is its search box's, the control inside it.
+    <span className="contents" {...{ [WORDS_FILTER_ATTRIBUTE]: "" }} onFocus={() => setCaret(true)}>
+      <SearchBox
+        className={inSheet ? "w-full basis-full" : "w-40"}
+        data-testid="issue-filter"
+        label={CONTROL_LABELS.filter}
+        onBlur={() => setCaret(false)}
+        onChange={onFilterChange}
+        placeholder={CONTROL_LABELS.filter}
+        ref={box}
+        size="compact"
+        value={filter}
+      />
+    </span>
+  );
+}
+
+/** The mark the filter by words carries, on its small control and on the element that holds its
+ *  box, by which `t f` finds it (`useIssueKeymap.ts`). */
+export const WORDS_FILTER_ATTRIBUTE = "data-words-filter";
+
+/** The filter by words open as its box: the one input inside the element that carries the mark. */
+export const WORDS_BOX = `[${WORDS_FILTER_ATTRIBUTE}] input`;
+
+/** The filter by words' small control, which carries the mark itself and opens into the box. */
+export const WORDS_CONTROL = `button[${WORDS_FILTER_ATTRIBUTE}]`;
+
+/** The view row's Outline control, whose sheet holds the filter by words below 1024 px: `t f`
+ *  opens it where the words control is not drawn (`useIssueKeymap.ts`). */
+export const OUTLINE_CONTROL = `[${FILTER_ROW_ATTRIBUTE}] button[aria-haspopup="dialog"]`;
 
 /** Where a roving focus goes from `at` of `count` controls on `key`: `back` and `forward` step
  *  one, wrapping, and Home and End go to the ends; undefined for any other key. */

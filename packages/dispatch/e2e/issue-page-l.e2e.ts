@@ -224,7 +224,8 @@ async function expectFormAtFoot(page: Page, when: string): Promise<void> {
 }
 
 /** Fails unless the line stands where the outline does: its left edge and width are the
- *  outline's, at most 1,000 px (R1). */
+ *  outline's (R1), at most the width inside the page's inset, read off the view row, the widest
+ *  any view draws its content (R24). */
 async function expectFormOnOutline(page: Page, when: string): Promise<void> {
   const box = await formBox(page, when);
   // The outline is measured once, at the instant the form above was, because the row compares
@@ -239,7 +240,19 @@ async function expectFormOnOutline(page: Page, when: string): Promise<void> {
     Math.abs(box.width - (outline?.width ?? 0)),
     `the form is ${box.width.toFixed(1)} px wide and the outline ${outline?.width.toFixed(1)} px ${when}`
   ).toBeLessThanOrEqual(1);
-  expect(box.width, `the form is wider than 1,000 px ${when}`).toBeLessThanOrEqual(1000);
+  // The view row runs across the page inside the inset, so its content box is that width.
+  const inside = await page.locator("[data-filter-row]").evaluate((row) => {
+    const style = getComputedStyle(row);
+    const sides = ["borderLeftWidth", "borderRightWidth", "paddingLeft", "paddingRight"] as const;
+    return sides.reduce(
+      (width, side) => width - Number.parseFloat(style[side]),
+      row.getBoundingClientRect().width
+    );
+  });
+  expect(
+    box.width,
+    `the form is wider than the width inside the page's inset, ${inside.toFixed(1)} px, ${when}`
+  ).toBeLessThanOrEqual(inside + 1);
 }
 
 /** Fails unless the line is 10 px from each side of the viewport (R1, at 760 px and below). */

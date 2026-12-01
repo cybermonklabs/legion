@@ -554,10 +554,11 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       "a line of the axis stands outside the head row's middle cell"
     ).toEqual([]);
 
-    // The box: 1300 px wide, 22 px under the view row, and 120 px above the page's foot.
+    // The box: the width every view draws its content at (R24), the width inside the page's
+    // inset, so 1328 px at 1440 px; 22 px under the view row, and 120 px above the page's foot.
     const column = page.getByTestId("issue-column");
     const box = await boxOf(planBody(page), "the view's box at 1440 px");
-    expect(box.width, "the view's box is not 1300 px wide at 1440 px").toBeCloseTo(1300, 0);
+    expect(box.width, "the view's box is not 1328 px wide at 1440 px").toBeCloseTo(1328, 0);
     expect(
       Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 22),
       "the view's box is not 22 px under the view row at 1440 px"

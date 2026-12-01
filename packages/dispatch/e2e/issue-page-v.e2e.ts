@@ -210,17 +210,18 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       ).toEqual([]);
 
       // The view's measure. The document is no wider than the screen. From 761 px up the body is
-      // 1180 px wide, or its column less 48 px where that is less, with 22 px above it and 120 px
-      // under it, and the table's three columns stand at 38, 36 and 26 per cent of its width; at
-      // 760 px and below the body is its column less 20 px with 10 px above it, no heading is
-      // drawn, and each statement is a card with a 4 px left edge and 8 px corners, 8 px from the
-      // next.
+      // the width every view draws its content at (R24), the width inside the page's inset: 1328 px
+      // at 1440 px and 912 px at 1024 px,
+      // with 22 px above it and 120 px under it, and the table's three columns stand at 38, 36 and
+      // 26 per cent of its width; at 760 px and below the body is its column less 20 px with 10 px
+      // above it, no heading is drawn, and each statement is a card with a 4 px left edge and 8 px
+      // corners, 8 px from the next.
       const frame = await verificationFrame(page);
       expect(frame.page.scroll, `the page scrolls sideways at ${width} px`).toBeLessThanOrEqual(
         frame.page.viewport
       );
       if (width === 1440 || width === 1024) {
-        const measure = width === 1440 ? 1180 : frame.body.parent - 48;
+        const measure = width === 1440 ? 1328 : 912;
         expect(
           Math.abs(frame.body.width - measure),
           `the body is ${frame.body.width} px wide, not ${measure} px, at ${width} px`

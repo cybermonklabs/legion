@@ -9,6 +9,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import {
   linkHoverText,
   linkText,
+  pageColumn,
   textMutedOnCanvas,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -97,13 +98,17 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     return <p className={`pt-2 ${PAGE_INSET} ${textMutedOnCanvas}`}>Loading issue…</p>;
   }
 
-  // The slots, each given the same props: the header and the view row across the page; then the
-  // Contents pane against the rail with no view on (`contents-frame.tsx`), beside the one column
-  // that holds the stage and the foot, 10 px under the row and inset 28 px each side (14 px
-  // below 768 px), at least the screen's height so the foot stands at the screen's foot however
-  // short the stage is; then Details' slot, whose fill the shell draws in its drawer
-  // (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide:
-  // under a view the stage has 1328 px inside its insets, and beside the 260 px pane 1068 px.
+  // The slots, each given the same props: the header and the view row across the page; then a
+  // frame that takes the page's inset, 28 px each side (14 px below 768 px), around the box every
+  // view draws its content in, the whole width inside that inset at every window width
+  // (`pageColumn`, R24). The box holds the Contents pane at its left edge with no view on
+  // (`contents-frame.tsx`), 28 px from the one column that holds the stage and the foot, and that
+  // column ends at the box's right edge, so the outline ends where every view's content ends.
+  // The column stands 10 px under the row, at least the screen's height so the foot stands at
+  // the screen's foot however short the stage is; then Details' slot, whose fill the shell draws
+  // in its drawer (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide and the
+  // box 1328 px: under a view the stage has all of it, and beside the 260 px pane and its 28 px
+  // of room 1040 px.
   // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
   // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
   const props: SlotProps = { issue: issue.data, route };
@@ -111,15 +116,17 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     <ProvidersSlot {...props}>
       <HeaderSlot {...props} />
       <ViewRowSlot {...props} />
-      <div className="flex min-w-0 items-start">
-        <IssueContentsPane {...props} />
-        <div
-          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
-          data-testid="issue-column"
-          {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-        >
-          <StageSlot {...props} />
-          <FootSlot {...props} />
+      <div className={PAGE_INSET}>
+        <div className={`flex min-w-0 items-start ${pageColumn}`}>
+          <IssueContentsPane {...props} />
+          <div
+            className="flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5"
+            data-testid="issue-column"
+            {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+          >
+            <StageSlot {...props} />
+            <FootSlot {...props} />
+          </div>
         </div>
       </div>
       <DetailsSlot {...props} />

@@ -155,6 +155,11 @@ export function StagedDocument({
  * closed issue's, or one this build's schema is out of date for, its article marked so
  * (`ProofDocument.tsx`'s `data-read-only`) - draws none of it.
  *
+ * The box draws its words 12 px in from its left and right edges, at every width (`px-3`): with
+ * none, the editor's first letter stood on the box's edge, where the cue draws its rule, at 1440
+ * and at 390 px. The inset is across the box alone, so the height the row holds the box to and
+ * the block it scrolls to the box's top (`holdEditorAtBlock`) are measured as they were.
+ *
  * `ref` takes the box itself, where `StagedDocument` reads the article's mark.
  */
 export function EditorBox({
@@ -167,7 +172,7 @@ export function EditorBox({
   return (
     <div className="min-w-0 [overflow-anchor:none]">
       <div
-        className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
+        className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain px-3 [&_.ProseMirror]:[overflow-wrap:anywhere]!"
         ref={ref}
         {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}
       >

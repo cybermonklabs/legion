@@ -11,10 +11,11 @@ import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
-import { filterSignals, type PresetSignal } from "../presets";
+import { filterSignals, isFilter, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
+import { useWriteWords } from "../view-row-tools";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -41,6 +42,11 @@ import { useIssueKeymap } from "../useIssueKeymap";
  * page scrolls; above, it scrolls away with the header. While it stays it stands over the page
  * and under the navigation's backdrop (`z-20`), so an open navigation dims it as it dims the
  * page, and its height is published (`VIEW_ROW_HEIGHT_PROPERTY`).
+ *
+ * Part N adds the row's filter by words before Keys (`IssuePresets.tsx`'s `WordsFilter`, which
+ * writes `?q=` by `view-row-tools.tsx`'s `useWriteWords`), and below 1024 px the Outline sheet
+ * that holds it, with a view on too, in place of D's Outline control. Dashboard and Threads draw
+ * no outline and so no sheet (root R14), and no filter by words.
  */
 export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
@@ -64,18 +70,24 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
   useIssueKeymap(issue.key);
+  const onFilterChange = useWriteWords();
+  // Below 1024 px, where root R14 opens the Contents list as the Outline sheet, the sheet holds
+  // the row's filter by words, with a view on too (part N's R4). Dashboard and Threads draw no
+  // outline, so no sheet.
+  const on = address.preset;
+  const drawsOutline = !paned && (on === "conversation" || isFilter(on));
   return (
     <div
       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
       ref={row}
     >
       <IssuePresets
-        active={address.preset}
+        active={on}
+        filter={address.filter}
         issueKey={issue.key}
-        // The Outline control stands only beside the outline: every filter draws its own view, and
-        // Dashboard draws none.
-        outline={
-          paned || address.preset !== "conversation" ? undefined : <OutlineSheet slot={props} />
+        {...(on === "dashboard" || on === "threads" ? {} : { onFilterChange })}
+        sheet={
+          drawsOutline ? (inSheet) => <OutlineSheet slot={props} tools={inSheet} /> : undefined
         }
         signals={signals}
         threads={threads}

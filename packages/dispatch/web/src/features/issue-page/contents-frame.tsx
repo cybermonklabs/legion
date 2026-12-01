@@ -25,20 +25,24 @@ import { ContentsSlot } from "./slots/contents";
 export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 
 /** The page's inset from the edges of its column, the prototype's: 28 px from the phone's width
- *  up, 14 px below it. The Contents pane takes none, and stands against the rail. */
+ *  up, 14 px below it. The view row takes it, and so does the frame around the box every view
+ *  draws its content in (`IssueOutlinePage.tsx`), so the Contents pane stands inside it too. */
 export const PAGE_INSET = "px-3.5 md:px-7";
 
 /**
  * The Contents pane at the left of the issue page (R14, R8, the
  * prototype's `#left`), which draws `slots/contents.tsx`. It is drawn from 1024 px up with no
- * view on, beside the outline; under a view it is not drawn, and the view's body has the whole
- * width (the architect's ruling 5), and neither is it on Dashboard, which draws no outline
+ * view on, beside the outline; under a view it is not drawn, and the view has the whole of the
+ * box below (the architect's ruling 5), and neither is it on Dashboard, which draws no outline
  * (dispatch://INFRA-5702/spec#b-r-new-page). Below 1024 px the same slot is in the sheet the
  * Outline control opens (`OutlineSheet`).
  *
- * It stands under the band that stays at the top of the screen (`identity-block.ts`'s
- * `--issue-identity-height`), as tall as the window less that band, and scrolls what it holds
- * inside itself.
+ * It stands at the left edge of the box every view draws its content in, the whole width inside
+ * the page's inset (`pageColumn`, R24, which `IssueOutlinePage.tsx` draws), and
+ * keeps 28 px of room at its right before the column of the outline, which ends at the box's
+ * right edge, where every view's content ends. It stands under the band that stays at the top of
+ * the screen (`identity-block.ts`'s `--issue-identity-height`), as tall as the window less that
+ * band, and scrolls what it holds inside itself.
  */
 export function IssueContentsPane(props: SlotProps): ReactNode {
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
@@ -50,7 +54,7 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r min-[1241px]:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
+      className={`sticky top-[var(--issue-identity-height,0px)] mr-7 flex h-[calc(100dvh-var(--issue-identity-height,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r min-[1241px]:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
       data-testid="issue-contents"
     >
       <ContentsSlot {...props} />

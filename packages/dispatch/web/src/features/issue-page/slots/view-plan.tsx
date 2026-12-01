@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
+import { pageColumn } from "../../../theme/classes";
 import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
@@ -150,10 +151,10 @@ export function ViewPlanSlot({
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
-      {/* The view's box, the prototype's `.plan`: at most 1300 px, in the middle of the column,
-          and at 760 px and below the column less 10 px at each side. That is `max-[761px]:`,
-          since Tailwind writes `max-[N]:` as `(width < N)` and 760 px itself is a phone. */}
-      <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
+      {/* The view's box: the width every view draws its content at (`pageColumn`), and at 760 px
+          and below the column less 10 px at each side. That is `max-[761px]:`, since Tailwind
+          writes `max-[N]:` as `(width < N)` and 760 px itself is a phone. */}
+      <div className={`${pageColumn} flex min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]`}>
         <PlanFilterBody
           artifacts={artifacts}
           context={view.context}

@@ -48,6 +48,7 @@ import type { FailedRead, OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import { useOpeningFocus } from "../tree-focus";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
 import {
   needsChip,
@@ -972,7 +973,9 @@ function CycleRow({
   task: TreeNode;
 }): ReactNode {
   const ref = useRef<HTMLDivElement | null>(null);
-  const press = useRowOnScreen(ref, focused);
+  // Not placed while it holds the view's opening focus, so the view opens at the page's top.
+  const opening = useOpeningFocus(ref);
+  const press = useRowOnScreen(ref, focused, undefined, !opening);
   return (
     <div
       aria-level={1}
@@ -1073,7 +1076,9 @@ function BarRow({
   // How wide one unit of the chart is, as a percentage of its column.
   const unit = 100 / end;
   const ref = useRef<HTMLDivElement | null>(null);
-  const press = useRowOnScreen(ref, focused);
+  // Not placed while it holds the view's opening focus, so the view opens at the page's top.
+  const opening = useOpeningFocus(ref);
+  const press = useRowOnScreen(ref, focused, undefined, !opening);
   // The statements the task serves, each a chip: the parent the filter draws as no row, where it
   // is a statement, and each statement the task is also under. The parent is drawn as a chip
   // beside those, not as a row's text line, so it is named as they are and not through

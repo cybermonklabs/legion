@@ -8,7 +8,7 @@ import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
 import type { SlotProps } from "../slot-props";
-import { focusIsLoose, TAB_STOP_ROW } from "../tree-focus";
+import { focusAsOpening, focusIsLoose, TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot, ReaderActsWatch } from "./body";
 import { FAILED_READ_RETRY, FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";
@@ -202,6 +202,11 @@ const SLOT_TREE = '[role="tree"]';
  * A failed read's line that leaves the page with the focus in it gives the focus back as every
  * stage's box does (`StageBox`), and the view draws its own measure. The stage draws one for each
  * view, keyed on it, so a view turned on is a new one, which takes the focus once.
+ *
+ * The focus the take places is the view's opening focus (`focusAsOpening`): the row takes it
+ * without placing itself on screen, so the page stands where it stood as the view opens, at the
+ * top on a cold load of a view's address, as the outline's first row the page opens on does not
+ * place itself (`IssueTree.tsx`); a row the reader moves to later places itself as before.
  */
 export function ViewStage({
   box: given,
@@ -230,9 +235,10 @@ export function ViewStage({
     // gone would focus what the take placed the focus on, off the page.
     const ending = new Set<number>();
     // Puts the focus on `to`, and brings it on screen too once `bring`.
+    // Without `bring` the focus is the view's opening focus, which places no row on screen.
     const place = (to: HTMLElement): void => {
       if (bring) focusOn(to);
-      else to.focus({ preventScroll: true });
+      else focusAsOpening(to);
     };
     // True once the focus is placed, or once something other than the view's tree holds it.
     // Nothing holds it on the page itself, or on an element that holds the stage

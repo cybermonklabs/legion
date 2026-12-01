@@ -88,6 +88,7 @@ import {
   nearestRowIn,
   nodeRowSelectorOf,
   TAB_STOP_ROW,
+  useOpeningFocus,
 } from "../tree-focus";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { issueAsksQuery } from "../useIssueTree";
@@ -943,52 +944,23 @@ const CELL_STEPS: Readonly<Partial<Record<string, 1 | -1>>> = {
  * page's `scroll-padding-top`: it moves only a row whose top lies above that padding, and the
  * heads stand under the band, outside it, so on the tester's build a statement the arrows moved
  * up to stood with its top 27 px down, under heads 31 px tall. Where the item stands under the
- * heads it is scrolled down by the rest, by the rule's own clearance (`CLEARANCE`), again
- * whenever it grows - after the rule has placed it, since its observer is made first - and never
- * while a press inside it is held, as the rule holds its own placing. At 901 px and below the
- * heads are not drawn, and the rule alone places it.
+ * heads it is scrolled down by the rest, by the rule's own clearance (`CLEARANCE`): the rule's
+ * own placing step (`clearOfHeads`), which it runs after placing the item, again whenever the
+ * item grows, and never while a press inside it is held. At 901 px and below the heads are not
+ * drawn, and the rule alone places it.
  *
- * Answers the item's own `onPointerDown`, as `useRowOnScreen` does, which marks the press for
- * the rule's step and for this one.
+ * Not while the item holds its view's opening focus (`useOpeningFocus`), so the view opens at the
+ * top of the page; an item the reader moves to later is placed as before.
  *
- * It is a copy of `useRowOnScreen`'s own press tracking and of its layout effect with a resize
- * observer (`NodeRow.tsx`), so a focused statement runs both: two observers, and two pairs of
- * window listeners for each press. It goes once `useRowOnScreen` takes an optional placing
- * step, which this view then passes.
+ * Answers the item's own `onPointerDown`, as `useRowOnScreen` does, which marks the press.
  */
 function useOnScreenUnderHeads(
   item: RefObject<HTMLElement | null>,
   focused: boolean,
   placesItself = true
 ): () => void {
-  const placeByRule = useRowOnScreen(item, focused, undefined, placesItself);
-  const pressed = useRef(false);
-  // As in `useRowOnScreen`, a change in who places the row does not itself move the page.
-  const placing = useRef(placesItself);
-  placing.current = placesItself;
-  useLayoutEffect(() => {
-    const element = item.current;
-    if (!focused || element === null) return;
-    const place = () => {
-      if (placing.current && !pressed.current) clearOfHeads(element);
-    };
-    place();
-    if (typeof ResizeObserver === "undefined") return;
-    const grown = new ResizeObserver(place);
-    grown.observe(element);
-    return () => grown.disconnect();
-  }, [focused, item]);
-  return () => {
-    placeByRule();
-    pressed.current = true;
-    const ended = new AbortController();
-    const release = () => {
-      pressed.current = false;
-      ended.abort();
-    };
-    window.addEventListener("pointerup", release, { capture: true, signal: ended.signal });
-    window.addEventListener("pointercancel", release, { capture: true, signal: ended.signal });
-  };
+  const opening = useOpeningFocus(item);
+  return useRowOnScreen(item, focused, undefined, placesItself && !opening, clearOfHeads);
 }
 
 /** Scrolls the page until `element` stands below its view's column heads, where its top is
