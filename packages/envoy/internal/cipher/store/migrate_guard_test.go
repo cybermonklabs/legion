@@ -197,15 +197,15 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 // Postgres counts as it counts production's 5 s: 100 ms, and 500 ms for this runner's table, whose
 // wait the row must read in pg_stat_activity while it lasts. Its Clock is a fake, on which the
 // runner pauses between attempts: the test moves the fake past each pause once the runner has
-// armed it LockTimeoutRetryPause past the fake's moment, so no row waits out a real pause.
+// armed it LockTimeoutRetryPause << (n-1) past the fake's moment, so no row waits out a real pause.
 // TestTheBrokersMigrationsRunUnderProductionsLockTimeout holds production's lock_timeout.
 //
 // Control: remove the Pin call from lockAndPin, and nothing bounds the wait, so each row fails
 // when the shared wait gives up, waiting for a WARN or for migrate to return. Remove the retry,
 // and the two rows on an earlier runner's table fail waiting for the WARN of the first attempt,
 // since that attempt's timeout then ends migrate. Pause for another span than
-// LockTimeoutRetryPause, on the wall clock, or not at all, and the same two rows fail waiting for
-// the pause armed at its moment on the fake.
+// LockTimeoutRetryPause << (n-1), on the wall clock, or not at all, and the same two rows fail
+// waiting for the pause armed at its moment on the fake.
 func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 	earlier := "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now())"
 	for name, tc := range map[string]struct {
@@ -229,7 +229,6 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 			ctx := context.Background()
 			s := emptySchemaStore(t)
 			fake := clocktest.New(time.Unix(0, 0).UTC())
-			start := fake.Now()
 			s.locking = pgmigrate.Locking{Timeout: tc.timeout, Clock: fake}
 			// pinned is how the runner's WARN for a lock attempt that timed out names the
 			// lock_timeout it set for that attempt, as Pin sets it from the Store's Locking: the
@@ -270,11 +269,12 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 				})
 			}
 			// movePastPause waits for the pause the runner arms on the fake after attempt n, which
-			// ends LockTimeoutRetryPause past the moment the last move left the fake at, and moves
-			// the fake there, so the runner makes its next attempt. The pause is the one timer the
-			// runner arms on the fake before it applies a migration.
+			// ends LockTimeoutRetryPause << (n-1) past the moment the last move left the fake at (2 s
+			// after the first attempt, 4 s after the second), and moves the fake there, so the runner
+			// makes its next attempt. The pause is the one timer the runner arms on the fake before it
+			// applies a migration.
 			movePastPause := func(n int) {
-				pause := start.Add(time.Duration(n) * pgmigrate.LockTimeoutRetryPause)
+				pause := fake.Now().Add(pgmigrate.LockTimeoutRetryPause << (n - 1))
 				fake.AwaitArmedAt(t, "the runner's pause after attempt "+strconv.Itoa(n), pause)
 				fake.Set(pause)
 			}
@@ -350,9 +350,10 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 			for i, line := range warned {
 				attempt := " attempt=" + strconv.Itoa(i+1) + " "
 				last := i == len(warned)-1
+				pause := pgmigrate.LockTimeoutRetryPause << i
 				if !strings.Contains(line, attempt) || !strings.Contains(line, pinned) || last != strings.Contains(line, "on its last attempt") ||
-					!last && !strings.Contains(line, " pause="+pgmigrate.LockTimeoutRetryPause.String()+" ") {
-					t.Errorf("the runner's WARN %d is %q; want%sand%s%s", i+1, line, attempt, pinned, map[bool]string{true: ", saying the runner fails", false: ", naming its pause " + pgmigrate.LockTimeoutRetryPause.String()}[last])
+					!last && !strings.Contains(line, " pause="+pause.String()+" ") {
+					t.Errorf("the runner's WARN %d is %q; want%sand%s%s", i+1, line, attempt, pinned, map[bool]string{true: ", saying the runner fails", false: ", naming its pause " + pause.String()}[last])
 				}
 			}
 			if tc.attempts == 0 {
