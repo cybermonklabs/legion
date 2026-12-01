@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // arrivals runs openLoop over times in the past, so it never sleeps, and records each arrival:
@@ -524,7 +525,22 @@ func TestMetaRecordsTheGOMAXPROCSDispatchRunsWith(t *testing.T) {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
 		})
-		return cmd.Process.Pid
+		// Start returns once the exec closes the child's close-on-exec pipe (syscall.forkExec,
+		// src/syscall/exec_unix.go). Linux closes that pipe in begin_new_exec (fs/exec.c), before
+		// create_elf_tables (fs/binfmt_elf.c) records where the new process's environment lies.
+		// Until it does, environ_read (fs/proc/base.c) reads /proc/<pid>/environ as empty. So the
+		// helper waits until the process holds the environment it was given, and collectMeta
+		// reads that environment only then.
+		pid := cmd.Process.Pid
+		want := strings.Join(cmd.Environ(), "\x00") + "\x00"
+		testwait.Until(t, fmt.Sprintf("/proc/%d/environ to hold %q, the environment the process was given", pid, want), func() (string, bool) {
+			b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprintf("%q", b), string(b) == want
+		})
+		return pid
 	}
 	meta := func(serverCPUs string, count, pid int) metaFile {
 		cfg := runConfig{boxBusyBefore: 0, serverCPUs: serverCPUs, serverCPUCount: count,
