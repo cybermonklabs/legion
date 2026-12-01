@@ -499,6 +499,15 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the switch: %v", err)
 	}
+	// Under the Job's sudo the rows leave clones, workspaces and indexes of the pane user's own
+	// in this test's directory, which t.TempDir's removal, run as this test's user, cannot take
+	// apart. This runs after every row and before that removal (cleanups run last first), and
+	// opens each file the pane user owns to every user; a file it does not own it leaves alone.
+	if sudo != "" {
+		t.Cleanup(func() {
+			asThePaneUser(t, context.Background(), host, "sh", "-c", `chmod -R a+rwX "$1" 2>/dev/null; exit 0`, "sh", under)
+		})
+	}
 
 	// lines is every answer line of one op, read as the switch hands them over.
 	lines := func(got *[][]byte) func([]byte) error {
