@@ -3,13 +3,13 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
+import { firstGrapheme, StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
 import { TruncatedText } from "../../components/TruncatedText";
 import { linkHoverText, linkText, textMutedOnCanvas } from "../../theme/classes";
 import { referenceTriggerProps } from "../refs/RefPreview";
 import { buildIssuePath, buildProjectPath } from "../refs/routes";
 import { askIssueKey } from "./ask-name";
 import { threadOwner } from "./list-row";
-import { firstGrapheme, StripMeasure, StripText, stripTextLine } from "./strip-text";
 
 // A zero width keeps the full label out of the grid's min-content width.
 // The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.

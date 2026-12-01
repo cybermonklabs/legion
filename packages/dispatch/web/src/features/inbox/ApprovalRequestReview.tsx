@@ -5,6 +5,11 @@ import { ApiError, api, isSpecFormRefusal } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
+import {
+  formatVersionedLabel,
+  StripVersionedText,
+  type VersionedLabel,
+} from "../../components/strip-text";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   dangerText,
@@ -31,7 +36,6 @@ import { answerAskInput } from "./answer-ask";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { askArtifactId, invalidateOwnerReads } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
-import { StripVersionedText } from "./strip-text";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 /** The words of the request's documents and of its Approve. */
@@ -122,18 +126,18 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
   const waiting = documents.filter(({ state }) => state === "awaiting");
   if (waiting.length === 0) return null;
   const only = waiting.length === 1 ? waiting[0] : undefined;
-  const label =
+  const parts: VersionedLabel =
     only === undefined
-      ? `${waiting.length} ${APPROVAL_REQUEST_WORDS.await_you}`
-      : stripName(only.document.name);
-  const version = only === undefined ? "" : ` v${only.document.version}`;
+      ? { before: `${waiting.length} ${APPROVAL_REQUEST_WORDS.await_you}` }
+      : { before: stripName(only.document.name), version: only.document.version };
+  const label = formatVersionedLabel(parts);
   return (
     <span
       className={approvalPillClassName("awaiting", "strip")}
       data-request-awaits=""
-      title={only === undefined ? label : `${label}${version} ${APPROVAL_REQUEST_WORDS.awaits_you}`}
+      title={only === undefined ? label : `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}`}
     >
-      <StripVersionedText version={version}>{label}</StripVersionedText>
+      <StripVersionedText {...parts} />
       {only === undefined ? null : (
         <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span>
       )}

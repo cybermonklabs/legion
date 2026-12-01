@@ -904,11 +904,17 @@ test("the strip names the one document of an approval that waits", () => {
     expect(within(pill).getByText("Verification")).toHaveClass("truncate");
     expect(within(pill).getByText("v2")).toHaveClass("shrink-0");
     expect(pill.querySelector('[data-strip-size="V…"]')).toHaveAttribute("aria-hidden", "true");
+    expect(pill.querySelector('[data-strip-size="v2"]')).toHaveClass("whitespace-pre", "pe-px");
+    expect(pill.querySelector('[data-strip-size="Verification v2"]')).toHaveClass(
+      "whitespace-normal",
+      "pe-px"
+    );
     const words = pill.ownerDocument.createTreeWalker(pill, NodeFilter.SHOW_TEXT);
     expect(words.nextNode()?.textContent).toBe("Verification");
     expect(words.nextNode()?.textContent).toBe(" ");
     expect(words.nextNode()?.textContent).toBe("v2");
     expect(words.nextNode()?.textContent).toBe(" awaits you");
+    expect(words.nextNode()).toBeNull();
     expectMore(menu, { approve: true, earlier: false });
     expectApprovedSpecChip(menu);
   } finally {

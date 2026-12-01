@@ -12,6 +12,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -45,14 +46,20 @@ function artifact(approval: ArtifactApproval | undefined): Artifact {
 function renderChip(
   target: Artifact,
   variant?: "header" | "list",
-  options?: Pick<ApprovalChipProps, "fitStrip" | "onReviewed" | "size">
+  {
+    page = false,
+    ...options
+  }: Pick<ApprovalChipProps, "fitStrip" | "onReviewed" | "size"> & {
+    page?: boolean;
+  } = {}
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  const chip = <ApprovalChip artifact={target} variant={variant} {...options} />;
   return render(
     <QueryClientProvider client={queryClient}>
-      <ApprovalChip artifact={target} variant={variant} {...options} />
+      {page ? <NoTooltips>{chip}</NoTooltips> : chip}
     </QueryClientProvider>
   );
 }
@@ -180,7 +187,31 @@ test("the phone strip chip of a stale approval still names the latest version in
     const chip = screen.getByRole("button", { name: "Approved v3 · changed since" });
     expect(chip.textContent).toBe("Approved v3 · changed since");
     expect(chip.querySelector('[data-strip-size="· c…"]')).toHaveAttribute("aria-hidden", "true");
+    expect(chip.querySelector('[data-strip-size="Approved v3 · changed since"]')).toHaveAttribute(
+      "aria-hidden",
+      "true"
+    );
+    const text = chip.ownerDocument.createTreeWalker(chip, NodeFilter.SHOW_TEXT);
+    expect(text.nextNode()?.textContent).toBe("Approved");
+    expect(text.nextNode()?.textContent).toBe(" ");
+    expect(text.nextNode()?.textContent).toBe("v3");
+    expect(text.nextNode()?.textContent).toBe(" · changed since");
+    expect(text.nextNode()).toBeNull();
     expect(chip).toHaveAttribute("title", "Approved at version 3; the latest version is 4");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the issue page names the latest version in a stale chip's label without a title", () => {
+  const view = renderChip(artifact({ latest_version: 4, state: "stale", version: 3 }), "list", {
+    page: true,
+  });
+  try {
+    const label = "Approved v3 · latest v4";
+    const chip = screen.getByRole("button", { name: label });
+    expect(chip.textContent).toBe(label);
+    expect(chip).not.toHaveAttribute("title");
   } finally {
     view.unmount();
   }
