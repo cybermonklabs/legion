@@ -2,7 +2,9 @@ kind: Fixed
 body: |-
   When a worker stream begins inside an `rpc_chunk` sequence, the daemon drops that sequence,
   logs one `dropped an rpc_chunk sequence` line, and reads the next frame as usual. Chunk 0
-  starts a new sequence even if the previous sequence is incomplete.
+  starts a new sequence even if the previous sequence is incomplete. A sequence that breaks
+  partway, at a missing chunk or at a chunk the daemon refuses, is also dropped with one line,
+  and the rest of its chunks pass over quietly.
 time: 2026-11-29T17:58:50Z
 custom:
   Issue: INFRA-6219

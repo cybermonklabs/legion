@@ -90,8 +90,9 @@ type Reassembler struct {
 // An older shim could replay the rest of a sequence whose start went to a broken connection.
 // If a chunk arrives after index 0 and its sequence is not in progress, Push reports it once.
 // If this also interrupts a sequence in progress, the same error names both. Push then skips the
-// rest of the dropped sequence with (nil, nil). It also skips the rest after a chunk breaks its
-// own sequence. A chunk 0, a different id or Interrupt ends the skip.
+// rest of the dropped sequence with (nil, nil). It also skips the rest when a chunk breaks its
+// own sequence, including when it fails validation or payload decoding and its id matches the
+// sequence in progress. A chunk 0, a different id or Interrupt ends the skip.
 //
 // The frame is returned as bytes rather than a decoded Frame so nothing is lost on the way
 // through: Decode reads it exactly as it reads a plain line.
@@ -103,12 +104,12 @@ func (r *Reassembler) Push(chunk RPCChunk) ([]byte, error) {
 		r.skipping = ""
 	}
 	if err := chunk.validate(); err != nil {
-		r.drop()
+		r.breakSequence(chunk.ChunkID)
 		return nil, err
 	}
 	payload, err := decodeChunkData(chunk.Data)
 	if err != nil {
-		r.drop()
+		r.breakSequence(chunk.ChunkID)
 		return nil, err
 	}
 	var abandoned error
@@ -129,8 +130,7 @@ func (r *Reassembler) Push(chunk RPCChunk) ([]byte, error) {
 		return nil, fmt.Errorf("%w, and %s", abandoned, r.skip(chunk))
 	}
 	if r.count != chunk.Count || r.byteLength != chunk.ByteLength || r.nextIndex != chunk.Index {
-		r.drop()
-		r.skipping = chunk.ChunkID
+		r.breakSequence(chunk.ChunkID)
 		return nil, fmt.Errorf(
 			"%w: expected chunk %d of %q (%d chunks, %d bytes), got chunk %d of %q (%d chunks, %d bytes)",
 			ErrChunkSequence, r.nextIndex, r.chunkID, r.count, r.byteLength,
@@ -141,8 +141,7 @@ func (r *Reassembler) Push(chunk RPCChunk) ([]byte, error) {
 	r.nextIndex++
 	if len(r.payload) > r.byteLength {
 		declared := r.byteLength
-		r.drop()
-		r.skipping = chunk.ChunkID
+		r.breakSequence(chunk.ChunkID)
 		return nil, fmt.Errorf("%w: more bytes than the declared %d", ErrChunkSequence, declared)
 	}
 	if r.nextIndex < r.count {
@@ -187,6 +186,15 @@ func (r *Reassembler) Interrupt() error {
 func (r *Reassembler) skip(chunk RPCChunk) string {
 	r.skipping = chunk.ChunkID
 	return fmt.Sprintf("%q dropped: its start was not on this stream (chunk %d of %d came first)", chunk.ChunkID, chunk.Index, chunk.Count)
+}
+
+// breakSequence drops the sequence being built. When chunkID is that sequence's id, its own chunk
+// broke it, so Push passes over the rest of its chunks.
+func (r *Reassembler) breakSequence(chunkID string) {
+	if r.active && chunkID == r.chunkID {
+		r.skipping = chunkID
+	}
+	r.drop()
 }
 
 func (r *Reassembler) drop() {
