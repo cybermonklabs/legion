@@ -10,7 +10,7 @@ import (
 // GraphQLWait is the wait that keeps a reader inside its share of GitHub's 60 seconds of GraphQL
 // processing a minute: a query of d under a budget of B a minute is followed by d × (60 s − B) / B,
 // rounded down to the nanosecond. The rows hold budgets whose ratio to the rest of the minute is
-// whole (20 s and 30 s, the window's and the CI reconcile's) and budgets whose ratio is not (25 s,
+// whole (20 s, the window's, and 30 s) and budgets whose ratio is not (25 s,
 // 45 s, 7 s), the full minute, which leaves no wait, and queries long enough that the product of a
 // nanosecond duration and a budget overflows 64 bits, which saturate.
 func TestGraphQLWaitIsExactForEveryBudget(t *testing.T) {

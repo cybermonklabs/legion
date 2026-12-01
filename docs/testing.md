@@ -21,6 +21,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The daemon module's `Eventually` and `Until` have no cap, and that has a cost: a wait whose fact never comes holds its test binary until 30 s before the deadline (in `daemon-go-race`, `-timeout 30m`, about 29.5 minutes), and every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails. Such a give-up line adds ", a moment that had passed before this wait began: the first give-up line in time order is the cause", so read a red package run from its first give-up line in time order: that one names the wait that never held, and the lines of tests that failed after it in 0.00 s are its side effects.
   A loop that is not a wait-for keeps its body: one that runs its check for a whole span rather than stopping at the first success, one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
 
+- A test that holds a guide to the facts it must state reads it through `packages/daemon/internal/testdoc`, out of its package's committed extract: a copy of the regions it checks, in the guide's own bytes, beside the test.
+  `Region` reads the region the extract names by two markers, from the test's own package directory, and fails naming what it cannot find once; `RequireDocFacts` fails naming each fact whose phrase that region does not carry; `RegionBullets` and `BulletNaming` read its list items.
+  A test in `packages/daemon/internal/textcheck` holds each region of the extract to the guide's lines between the same two markers, so the product test reads no guide and an edit of the guide alone still fails a test CI runs.
+  It does not decide which facts a region must state, which stays each test's own, and it does not read a list whose shape is its own, such as the reclaim paragraph's two lists under their headings, which `packages/daemon/internal/textcheck/reclaim_doc_test.go` reads itself.
+
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.
   `Plant` first proves, on a scratch fifo of its own, that a held reader sees a writer's open and nothing before it, and fails the test by name on a kernel where it does not.
@@ -317,11 +322,14 @@ itself, whose tests import its sources by relative path.
   (`.github/workflows/ci-job-pi-legion.yaml`). Those of `scripts/e2e/lib/held-port.test.ts` stay
   there too, although the `test` job that runs it restores no Go cache now that the daemon's Go
   suite is `daemon-go`'s. The condition is the rename: `fillNativesCache` in
-  `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root, and a
-  directory rename under `$HOME` panics the gVisor sandbox of a Legion pod and kills every role in
-  it. So the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its
-  own volume, which Legion's runtime does for every role (`/legion/scratch/cache`). With
-  `XDG_CACHE_HOME` unset in a pod, that cache is no longer a tool's cache but the pod's death.
+  `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root. A directory
+  rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
+  Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no
+  longer does (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`). So
+  under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the
+  pod points it at its own volume. Legion's runtime does that for every role
+  (`/legion/scratch/cache`). With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is
+  no longer a tool's cache but the pod's death.
 
 - The real-binary harness's stand-in server (`serveStandin` in
   `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of
@@ -724,8 +732,9 @@ the limit, as on a dev box whose `TMPDIR` is on a data disk.
   directories a package's `TestMain` owns (the build directories of `internal/daemon`,
   `internal/stream` and `internal/runtime/tmux`, the jj configuration directory of
   `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon
-  module; the sign-in secret directory of `internal/cipher/config` and the certificate directory
-  of `infra/seed/main_test.go` in the envoy module) bind no socket, so they need no byte budget,
+  module; the sign-in secret directory of `internal/cipher/config`, the certificate directory
+  of `infra/seed/main_test.go` and the counted build directory of
+  `internal/dispatch/pmdoc/heavy_bodies_test.go` in the envoy module) bind no socket, so they need no byte budget,
   and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a removal in that
   `TestMain`.
 - A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test
@@ -749,10 +758,10 @@ Every top-level test of these packages, in every build (a file behind `e2e`, `mu
 another tag included, since it runs in some lane), calls `t.Parallel()` as its first statement, or
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
-- in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `cmd/listener`, the
-  broker's `internal/cipher/requests`, `internal/cipher/api` and `cmd/cipherd`, and the 20 smaller
-  packages of "A test in Dispatch's smaller packages runs beside the others" below, with
-  `internal/dispatch/refs`;
+- in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
+  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
+  `cmd/cipherd`, and the 20 smaller packages of "A test in Dispatch's smaller packages runs beside
+  the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -1478,12 +1487,12 @@ A test that needs a live socket's writer held, so that frames queue behind it wh
 sends the socket more frames, holds the writer itself: it builds its rig on a `heldWrites`
 listener (`packages/envoy/internal/dispatch/api/live_socket_test.go`), calls `hold`, and waits
 with `waitHeld` until a write waits at the gate. Small TCP buffers and a page that reads nothing
-(`smallSendBuffers`, `smallReadDialer`) stall the writer only until the transport lets its write
-through, and the transport decides when that is. Under gVisor, the runtime of Legion's worker
-pods, a write blocked for a third of a second completed the moment the page sent its next frame.
-`TestARepeatedSubReplacesAnotherKind` then waited for a queued frame the writer had already
-written, and failed 8 of 300 runs. Those two helpers are for tests of a slow page itself, such as
-one whose queue overflows.
+stall the writer only until the transport lets its write through, and the transport decides when
+that is. Under gVisor, the runtime of Legion's worker pods, a write blocked for a third of a
+second completed the moment the page sent its next frame. `TestARepeatedSubReplacesAnotherKind`
+then waited for a queued frame the writer had already written, and failed 8 of 300 runs. Every
+slow-page row of the API package, the queue-overflow and slow-stream rows among them, holds the
+writer with `heldWrites`.
 
 A test that needs a close or a ping (gorilla/websocket's `WriteControl`) to wait for the
 connection's write lock holds the writer the same way, before the close or the ping comes. gorilla
