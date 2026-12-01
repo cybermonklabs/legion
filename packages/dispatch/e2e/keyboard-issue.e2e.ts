@@ -438,12 +438,18 @@ test.describe("issue page", () => {
       await page.keyboard.press("c");
       const dialog = page.getByRole("dialog", { name: "Create issue" });
       await expect(dialog.getByRole("textbox", { name: "Title" })).toBeFocused();
-      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-      // What makes a focus on the opener scroll the page: the scroll took it out of view.
+      // What makes a focus on the opener scroll the page: a scroll took it out of view. The page
+      // can still be growing to its full height as the dialog opens, so each read scrolls to the
+      // foot it has then.
       await expect
-        .poll(() => opener.evaluate((element) => element.getBoundingClientRect().bottom), {
-          message: "the page did not scroll the opener out of view",
-        })
+        .poll(
+          () =>
+            opener.evaluate((element) => {
+              window.scrollTo(0, document.documentElement.scrollHeight);
+              return element.getBoundingClientRect().bottom;
+            }),
+          { message: "the page did not scroll the opener out of view" }
+        )
         .toBeLessThan(0);
       const from = await page.evaluate(() => window.scrollY);
 
