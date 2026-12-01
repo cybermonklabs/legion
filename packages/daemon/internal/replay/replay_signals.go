@@ -183,14 +183,15 @@ type standingDeadline struct {
 // no minute modelled against it. Where the run admits by signals or limits the approvals, the
 // replay's copy of Dispatch reads every ask, assignee and default assignee. A run that admits by
 // signals reads all five series, with a limit or without one, as its gate and its slot holders'
-// turn edges read them (readings). A line of the kills' or the queue's record, or a settings event,
-// that its reader refuses refuses the run where the run needs that signal (needs); otherwise the
+// turn edges read them (readings). A memory guard line of the launcher's log that the kills' reader
+// refuses, whether it records a kill or not, or a line of the queue's record or a settings event
+// that its reader refuses, refuses the run where the run needs that signal (needs); otherwise the
 // run reads that signal unrecorded, as the daemon's signal that it cannot compute holds nothing,
 // and, where it admits by signals and so reads the signal, names the refusal under unreadable. An
 // event the copy of Dispatch cannot read for the approvals does the same from the event on
 // (shadow.unreadApprovals). ReadWindow refuses a queue line or a settings event it cannot read when
-// it loads the window, so of a window on disk only a kills' line and an event of the copy of
-// Dispatch reach this rule; the other two reach it only from a window built in memory.
+// it loads the window, so of a window on disk only such a memory guard line and an event of the
+// copy of Dispatch reach this rule; the other two reach it only from a window built in memory.
 func (d *driver) setupSignals() error {
 	cfg, w := d.cfg, d.window
 	s := &runSignals{mode: d.rule.Signals, limits: maps.Clone(cfg.Limits), inForce: map[string]float64{}, unlimited: map[string]string{},

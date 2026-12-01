@@ -973,7 +973,7 @@ Under `signals` or `signals-backoff` it counts the deadlines that the run set, m
   Under `--token-limit`, the tokens model gives a limit also where it gives no daily test only because the window records no limit of the project's own ([`signals` and `signals-backoff`](#signals-and-signals-backoff)).
 
 - `unreadable` is each signal that the run read unrecorded because it could not read an input of it, with the reader's refusal, and `{}` for none ([`signals` and `signals-backoff`](#signals-and-signals-backoff)).
-  A limit on such a signal, or a line of the kills under `signals-backoff`, refuses the run instead, and a `run.json` written before this field holds none.
+  A limit on such a signal, or, under `signals-backoff`, a memory guard line that the kills' reader refuses, refuses the run instead, and a `run.json` written before this field holds none.
 
 - `ceiling` is the cap that the run serves under as a ceiling: `--cap` where it gives one, else the one cap that the window's record serves over its span, and `null` where that cap changes in the span, which `caps` of `window.json` then gives.
 
@@ -2249,10 +2249,10 @@ The models take the token limit only where the run limits the headroom, so a run
 A model that fails its daily test gives no limit, with the token limit or without it.
 A signal with no record at a moment holds no start there (assumption 47).
 `replay.ReadWindow` refuses a line of a queue file or a settings event that does not read when it loads the window, so a run of a window on disk never meets either.
-An input that such a run cannot read is a kill line of the launcher's log that the kills' reader refuses, or an event of the copy of Dispatch whose ask or assignee the approvals cannot read.
-Where the run limits the signal that the input feeds, or the input is a line of the kills under `signals-backoff`, which folds them, the run is refused.
+An input that such a run cannot read is a memory guard line of the launcher's log that the kills' reader refuses, or an event of the copy of Dispatch whose ask or assignee the approvals cannot read.
+Where the run limits the signal that the input feeds, or the input is such a memory guard line under `signals-backoff`, which folds the kills, the run is refused.
 Otherwise the run goes on, reads that signal unrecorded, so that it holds no start, and names it in `run.json` under `unreadable` with the reader's refusal, which `legion replay run` also prints.
-Such a kill line leaves the kills unrecorded over the whole run, and an event of the copy of Dispatch leaves the approvals unrecorded from that event on.
+Such a memory guard line leaves the kills unrecorded over the whole run, and an event of the copy of Dispatch leaves the approvals unrecorded from that event on.
 Here the replay differs from the daemon, which reads these inputs as facts of its own: the replay takes a signal whose input it cannot read for a signal that the daemon cannot compute, which holds nothing.
 Under `signals-backoff` the pass also folds the setbacks: each kill, in time order, where the memory model limits its signal in the run.
 No refusal is a setback, and no signal reads one.
@@ -3536,7 +3536,7 @@ It enters each recorded `supervise: claim failed` line at its offset in the segm
 The trace also keeps the logged cause and time of each process death or refused start it can read.
 These observations do not apply a fact, spend a launch budget, or change the schedule.
 The replay leaves each memory kill's fact out under every rule, the rules that admit by signals among them.
-At the moment of each kill that the kill model gives, a run under such a rule computes the project's deadline again as a writer that runs no pass ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)), so a kill holds back a start only through the kills signal that a later pass reads, and never moves an issue.
+A kill runs no pass under such a rule, and the run computes the project's deadline again at a kill only where [`signals` and `signals-backoff`](#signals-and-signals-backoff) says, so a kill holds back a start only through the kills signal that a later pass reads, and never moves an issue.
 
 **If it is wrong.**
 If faults come more often when more issues run at once, the replay moves the measures so for a rule that runs more issues at once.

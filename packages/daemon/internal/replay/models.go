@@ -214,14 +214,15 @@ func FitLoadModels(w Window) (LoadModels, error) {
 	return models, nil
 }
 
-// fitLoadModels is FitLoadModels on w's trace t, save that a line of the kills' or the queue's
-// record that its reader refuses (launcherKills, queueEvents) refuses no fit: the models are fitted
+// fitLoadModels is FitLoadModels on w's trace t, save that a memory guard line of the launcher's
+// log that the kills' reader refuses (launcherKills), whether it records a kill or not, or a line
+// of the queue's record that its reader refuses (queueEvents) refuses no fit: the models are fitted
 // as though w held no record of that signal, so the reader reads it unrecorded everywhere
 // (ModelReader.Kills, ModelReader.Queue), and LoadModels.unread keeps the refusal by the signal.
 // FitLoadModels refuses it, and a run refuses it where its limits or its back-off need that signal
 // (setupSignals). ReadWindow refuses a queue line it cannot read when it loads the window, so of a
-// window on disk only a kills' line reaches this; a queue line reaches it only from a window built
-// in memory.
+// window on disk only such a memory guard line reaches this; a queue line reaches it only from a
+// window built in memory.
 func fitLoadModels(w Window, t Trace) (LoadModels, error) {
 	unread := map[string]error{}
 	kills, err := launcherKills(w.Launcher)

@@ -127,7 +127,7 @@ func newReplayCollectCommand(stdout, stderr io.Writer) *cobra.Command {
 	background := flags.Duration("worker-background", defaults.WorkerBackground, "the deployment's worker_background_hours")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		if defaultsErr != nil {
-			fmt.Fprintf(stderr, "legion replay collect: %v\n", defaultsErr)
+			fmt.Fprintf(stderr, "legion replay collect: %s\n", terminalText(defaultsErr.Error()))
 			return 1
 		}
 		if missing := missingFlag(cmd, "project", "from", "to", "before", "log", "out"); missing != "" {
@@ -139,13 +139,13 @@ func newReplayCollectCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		steps, err := parseDesignSteps(*gateSteps)
 		if err != nil {
-			return refuse(cmd, "--gate-steps: %v", err)
+			return refuse(cmd, "--gate-steps: %s", terminalText(err.Error()))
 		}
 		var windowParts []replay.Part
 		for _, text := range *parts {
 			part, err := parsePart(text)
 			if err != nil {
-				return refuse(cmd, "--part %q: %v", text, err)
+				return refuse(cmd, "--part %q: %s", text, terminalText(err.Error()))
 			}
 			windowParts = append(windowParts, part)
 		}
@@ -162,7 +162,7 @@ func newReplayCollectCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		token, err := dispatchToken(*tokenFile)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay collect: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay collect: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		collected, err := replay.Collect(ctx, replay.CollectConfig{
@@ -173,7 +173,7 @@ func newReplayCollectCommand(stdout, stderr io.Writer) *cobra.Command {
 				StalledTreeNotice: *stalled, WorkerSilence: *silence, WorkerBackground: *background},
 		})
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay collect: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay collect: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		w := collected.Window
@@ -240,7 +240,7 @@ each base branch the window's pull requests name.`,
 			return code
 		}
 		if err := replay.CheckGitHubShare(*reserve, *rate); err != nil {
-			return refuse(cmd, "--github-reserve %d, --github-rate %v: %v", *reserve, *rate, err)
+			return refuse(cmd, "--github-reserve %d, --github-rate %v: %s", *reserve, *rate, terminalText(err.Error()))
 		}
 		token := strings.TrimSpace(os.Getenv(*tokenEnv))
 		if token == "" {
@@ -250,7 +250,7 @@ each base branch the window's pull requests name.`,
 		collected, err := replay.CollectMerges(ctx, replay.MergesConfig{Repo: *repo, Branch: *branch, From: span[0], To: span[1],
 			Token: token, API: *api, Window: *out, Reserve: *reserve, Rate: *rate})
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay collect-merges: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay collect-merges: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		fmt.Fprintf(stdout, "legion replay collect-merges: wrote %d first-parent commits of %s %s into %s; "+
@@ -308,7 +308,7 @@ once for each repository of the project's issues.`,
 			return refuse(cmd, "--%s is required", missing)
 		}
 		if err := replay.CheckGitHubShare(*reserve, *rate); err != nil {
-			return refuse(cmd, "--github-reserve %d, --github-rate %v: %v", *reserve, *rate, err)
+			return refuse(cmd, "--github-reserve %d, --github-rate %v: %s", *reserve, *rate, terminalText(err.Error()))
 		}
 		token := strings.TrimSpace(os.Getenv(*tokenEnv))
 		if token == "" {
@@ -317,7 +317,7 @@ once for each repository of the project's issues.`,
 		}
 		queued, err := replay.CollectQueue(ctx, replay.QueueConfig{Repo: *repo, Token: token, API: *api, Window: *out, Reserve: *reserve, Rate: *rate})
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay collect-queue: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay collect-queue: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		fmt.Fprintf(stdout, "legion replay collect-queue: wrote %d merge queue events of %d pull requests of %s into %s\n",
@@ -443,7 +443,7 @@ the file --git-only writes.
 			return refuse(cmd, "%s runs none of the git phase's reads and merges, so it takes no --parallel above 1", alone[0])
 		}
 		if err := replay.CheckGitHubShare(*reserve, *rate); err != nil {
-			return refuse(cmd, "--github-reserve %d, --github-rate %v: %v", *reserve, *rate, err)
+			return refuse(cmd, "--github-reserve %d, --github-rate %v: %s", *reserve, *rate, terminalText(err.Error()))
 		}
 		config := replay.GitConfig{Repo: *repo, Branch: *branch, Window: *out, Clones: *clones, MemoryCap: *memoryCap, Parallel: *parallel,
 			GitHubOnly: *githubOnly, GitOnly: *gitOnly, FetchOnly: *fetchOnly, MergeOnly: *mergeOnly, Finished: func(done replay.GitPullFinished) {
@@ -463,7 +463,7 @@ the file --git-only writes.
 		}
 		collected, err := replay.CollectGit(ctx, config)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay collect-git: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay collect-git: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		if *fetchOnly {
@@ -531,7 +531,7 @@ replacement would hold it again.`,
 		}
 		names, err := replay.Neutralize(replay.NeutralizeConfig{In: *in, Out: *out, Project: *project, Map: *mapFile, Deny: *deny})
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay neutralize: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay neutralize: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		fmt.Fprintf(stdout, "legion replay neutralize: wrote %s, with %d issue keys and %d people renamed; the map is %s\n",
@@ -624,7 +624,7 @@ func newReplayRunCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		branch, err := replay.BranchNamed(*branchName)
 		if err != nil {
-			return refuse(cmd, "--branch: %v", err)
+			return refuse(cmd, "--branch: %s", terminalText(err.Error()))
 		}
 		if *slowdown <= 0 {
 			return refuse(cmd, "--slowdown %v: the factor must be above zero", *slowdown)
@@ -645,7 +645,7 @@ func newReplayRunCommand(stdout, stderr io.Writer) *cobra.Command {
 				return refuse(cmd, "--limit %q: the signal %s has a limit already; give each signal one", text, name)
 			}
 			if err := signals.CheckLimit(name, limit); err != nil {
-				return refuse(cmd, "--limit %q: %v", text, err)
+				return refuse(cmd, "--limit %q: %s", text, terminalText(err.Error()))
 			}
 			limits[name] = limit
 		}
@@ -665,14 +665,14 @@ func newReplayRunCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		window, err := replay.ReadWindow(*windowDir)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay run: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay run: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		result, err := replay.Run(ctx, replay.RunConfig{Window: window, Rule: rule, Branch: branch, Seed: *seed, Slowdown: *slowdown,
 			PGDSN: *dsn, Out: *out, KeepDB: *keepDB, TraceSegments: *traceSegments, BuildCommit: binaryCommit(), Cap: *capOverride,
 			Limits: limits, IdleAfter: *idleAfter, Probes: probes, TokenLimit: *tokenLimit})
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay run: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay run: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		kept := "dropped"
@@ -712,8 +712,8 @@ func newReplayRunCommand(stdout, stderr io.Writer) *cobra.Command {
 				byAction["set"], byAction["moved"], byAction["dropped"], byAction["fired"])
 		}
 		for _, refused := range counted.Refused {
-			fmt.Fprintf(stdout, "legion replay run: refused %s %s→%s by %s at %s: %s\n", refused.Issue, refused.From, refused.To, refused.Trigger,
-				refused.At.Format(time.RFC3339), refused.Reason)
+			fmt.Fprintf(stdout, "legion replay run: refused %s %s→%s by %s at %s: %s\n", terminalText(refused.Issue), refused.From, refused.To,
+				terminalText(string(refused.Trigger)), refused.At.Format(time.RFC3339), terminalText(refused.Reason))
 		}
 		fmt.Fprintf(stdout, "legion replay run: the scenario of the work of an issue that never started: %s\n", result.Scorecard.Scenario)
 		fmt.Fprintf(stdout, "legion replay run: the conflict model each stretch drew by: %s\n", result.Conflicts)
@@ -771,18 +771,18 @@ func newReplayScorecardCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		window, err := replay.ReadWindow(*windowDir)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay scorecard: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay scorecard: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		card, missing, err := replay.ScoreRecord(window)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay scorecard: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay scorecard: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		if *asJSON {
 			return printReplayJSON(stdout, card)
 		}
-		fmt.Fprintf(stdout, "the record of %s from %s to %s\n", window.Project, card.From.Format(time.RFC3339), card.To.Format(time.RFC3339))
+		fmt.Fprintf(stdout, "the record of %s from %s to %s\n", terminalText(window.Project), card.From.Format(time.RFC3339), card.To.Format(time.RFC3339))
 		if len(missing) > 0 {
 			fmt.Fprintf(stdout, "%s\n", replay.MissingAncestorsLine(*windowDir, missing))
 		}
@@ -878,20 +878,20 @@ func newReplaySignalsCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		window, err := replay.ReadWindow(*windowDir)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay signals: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay signals: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		signalRecord, err := replay.ReadSignalRecord(window, *idleAfter, *tokenLimit)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay signals: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay signals: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		inFlight, err := replay.ReadInFlight(window)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay signals: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay signals: %s\n", terminalText(err.Error()))
 			return 1
 		}
-		fmt.Fprintf(stdout, "the signals of %s, idle after %s\n", window.Project, *idleAfter)
+		fmt.Fprintf(stdout, "the signals of %s, idle after %s\n", terminalText(window.Project), *idleAfter)
 		for _, at := range moments {
 			fmt.Fprintf(stdout, "at %s\n", at.Format(time.RFC3339))
 			for _, def := range replay.SignalDefinitions() {
@@ -912,7 +912,7 @@ func newReplaySignalsCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		match, err := replay.MatchKills(window)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay signals: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay signals: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		fmt.Fprintf(stdout, "the memory guard's kills: %d in both the launcher's lines and the daemon's\n", match.Both)
@@ -921,7 +921,7 @@ func newReplaySignalsCommand(stdout, stderr io.Writer) *cobra.Command {
 			kills []replay.GuardKill
 		}{{"the launcher's lines", match.LauncherOnly}, {"the daemon's lines", match.DaemonOnly}} {
 			for _, kill := range side.kills {
-				fmt.Fprintf(stdout, "  only in %s: %s %s %s pid %d\n", side.name, kill.At.Format(time.RFC3339Nano), kill.Pod, kill.Role, kill.PID)
+				fmt.Fprintf(stdout, "  only in %s: %s %s %s pid %d\n", side.name, kill.At.Format(time.RFC3339Nano), terminalText(kill.Pod), terminalText(kill.Role), kill.PID)
 			}
 		}
 		return 0
@@ -1029,14 +1029,14 @@ func newReplayModelsCommand(stdout, stderr io.Writer) *cobra.Command {
 			}
 		}
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay models: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay models: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		if *asJSON {
 			return printReplayJSON(stdout, models)
 		}
 		if err := models.Write(stdout); err != nil {
-			fmt.Fprintf(stderr, "legion replay models: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay models: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		return 0
@@ -1121,7 +1121,7 @@ func newReplayValidateCommand(stdout, stderr io.Writer) *cobra.Command {
 			}
 			read, err := replay.ReadRuns(*fromRuns...)
 			if err != nil {
-				fmt.Fprintf(stderr, "legion replay validate: %v\n", err)
+				fmt.Fprintf(stderr, "legion replay validate: %s\n", terminalText(err.Error()))
 				return 1
 			}
 			name := *windowDir
@@ -1135,12 +1135,12 @@ func newReplayValidateCommand(stdout, stderr io.Writer) *cobra.Command {
 			rule := *ruleName
 			if rule == "" {
 				if rule, err = read.Rule(name); err != nil {
-					fmt.Fprintf(stderr, "legion replay validate: %v\n", err)
+					fmt.Fprintf(stderr, "legion replay validate: %s\n", terminalText(err.Error()))
 					return 1
 				}
 			}
 			if validation, err = read.Validation(name, rule); err != nil {
-				fmt.Fprintf(stderr, "legion replay validate: %v\n", err)
+				fmt.Fprintf(stderr, "legion replay validate: %s\n", terminalText(err.Error()))
 				return 1
 			}
 		} else {
@@ -1170,7 +1170,7 @@ func newReplayValidateCommand(stdout, stderr io.Writer) *cobra.Command {
 				Out: *out, KeepLogs: *keepLogs, MainOnly: *mainOnly, CapBacktest: *capBacktest, Cap: *capFlat, Progress: replayProgress(stderr, "validate"),
 				BuildCommit: binaryCommit(), TokenLimit: *tokenLimit})
 			if err != nil {
-				fmt.Fprintf(stderr, "legion replay validate: %v\n", err)
+				fmt.Fprintf(stderr, "legion replay validate: %s\n", terminalText(err.Error()))
 				return 1
 			}
 		}
@@ -1250,18 +1250,18 @@ func newReplayForecastCommand(stdout, stderr io.Writer) *cobra.Command {
 			}
 			read, err := replay.ReadRuns(*fromRuns...)
 			if err != nil {
-				fmt.Fprintf(stderr, "legion replay forecast: %v\n", err)
+				fmt.Fprintf(stderr, "legion replay forecast: %s\n", terminalText(err.Error()))
 				return 1
 			}
 			rule := *ruleName
 			if rule == "" {
 				if rule, err = read.Rule(*after); err != nil {
-					fmt.Fprintf(stderr, "legion replay forecast: %v\n", err)
+					fmt.Fprintf(stderr, "legion replay forecast: %s\n", terminalText(err.Error()))
 					return 1
 				}
 			}
 			if forecast, err = read.Forecast(*before, *after, rule); err != nil {
-				fmt.Fprintf(stderr, "legion replay forecast: %v\n", err)
+				fmt.Fprintf(stderr, "legion replay forecast: %s\n", terminalText(err.Error()))
 				return 1
 			}
 		} else {
@@ -1283,7 +1283,7 @@ func newReplayForecastCommand(stdout, stderr io.Writer) *cobra.Command {
 				Parallel: *parallel, Out: *out, KeepLogs: *keepLogs, Progress: replayProgress(stderr, "forecast"), BuildCommit: binaryCommit(),
 				TokenLimit: *tokenLimit})
 			if err != nil {
-				fmt.Fprintf(stderr, "legion replay forecast: %v\n", err)
+				fmt.Fprintf(stderr, "legion replay forecast: %s\n", terminalText(err.Error()))
 				return 1
 			}
 		}
@@ -1400,7 +1400,7 @@ func newReplayCompareCommand(stdout, stderr io.Writer) *cobra.Command {
 			if err := replay.RunCompare(ctx, replay.CompareConfig{Windows: *windows, Rules: rules, PGDSN: *dsn, Parallel: *parallel, Runs: *runsDir,
 				OnlyWindow: *onlyWindow, OnlyRule: *onlyRule, KeepLogs: *keepLogs, Progress: replayProgress(stderr, "compare"),
 				BuildCommit: binaryCommit(), TokenLimit: *tokenLimit}); err != nil {
-				fmt.Fprintf(stderr, "legion replay compare: %v\n", err)
+				fmt.Fprintf(stderr, "legion replay compare: %s\n", terminalText(err.Error()))
 				return 1
 			}
 			if part {
@@ -1411,21 +1411,21 @@ func newReplayCompareCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		read, err := replay.ReadRuns(dirs...)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay compare: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay compare: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		issuesFile := replay.IssuesFile(*out)
 		document, issues, err := read.Comparison(issuesFile)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay compare: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay compare: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		if err := os.WriteFile(*out, []byte(document), 0o644); err != nil {
-			fmt.Fprintf(stderr, "legion replay compare: write the document: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay compare: write the document: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		if err := os.WriteFile(issuesFile, []byte(issues), 0o644); err != nil {
-			fmt.Fprintf(stderr, "legion replay compare: write the issues file: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay compare: write the issues file: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		fmt.Fprintf(stdout, "legion replay compare: wrote %s and %s from the runs in %s\n", *out, issuesFile, strings.Join(dirs, ", "))
@@ -1509,12 +1509,12 @@ func newReplayLimitsCommand(stdout, stderr io.Writer) *cobra.Command {
 		in, err := replay.ReadLimitsInput(replay.LimitsConfig{WindowOne: *windowOne, WindowTwo: *windowTwo, Models: *models, ModelsReverse: *reverse,
 			Baseline: *baseline, Runs: *runsDir, TokenLimit: *tokenLimit, Ceiling: *ceiling})
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay limits: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay limits: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		result, err := replay.PlanLimits(in)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion replay limits: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay limits: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		if *plan != "" {
@@ -1527,7 +1527,7 @@ func newReplayLimitsCommand(stdout, stderr io.Writer) *cobra.Command {
 				err = os.WriteFile(*plan, append(data, '\n'), 0o644)
 			}
 			if err != nil {
-				fmt.Fprintf(stderr, "legion replay limits: write the plan: %v\n", err)
+				fmt.Fprintf(stderr, "legion replay limits: write the plan: %s\n", terminalText(err.Error()))
 				return 1
 			}
 		}
@@ -1535,7 +1535,7 @@ func newReplayLimitsCommand(stdout, stderr io.Writer) *cobra.Command {
 			return printReplayJSON(stdout, result)
 		}
 		if err := result.Write(stdout); err != nil {
-			fmt.Fprintf(stderr, "legion replay limits: %v\n", err)
+			fmt.Fprintf(stderr, "legion replay limits: %s\n", terminalText(err.Error()))
 			return 1
 		}
 		if *plan != "" {

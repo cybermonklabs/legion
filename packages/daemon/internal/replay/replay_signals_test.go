@@ -839,16 +839,17 @@ func TestASignalWhoseModelGivesNoLimitHasNone(t *testing.T) {
 // (setupSignals, shadow.unreadApprovals). Where a limit or the back-off needs the input, the run is
 // refused. On killsBuilder's window with kills at 09:40 and 09:50 and the approvals recorded over
 // the whole span beside the kills, one input at a time cannot be read: a launcher line at 10:00 of
-// a kill that names no pid; the one line of a queue file, which is no JSON object, the queue
-// recorded over the span; a settings event that is no JSON object; and an ask event at 09:20 on
-// ACME-1, a person's issue filed at 08:30, whose asked_of is no person. Under signals with no
-// limit, each pass reads that signal unrecorded — the approvals of the ask event from its moment
-// on, and recorded before it — and every pass reads the kills recorded where their line is not the
-// one refused, so the models still read the rest. Under signals with a limit on that signal, and
-// for the launcher line under signals-backoff with no limit, the same window is refused. The queue
-// line and the settings event go into the window built in memory, since ReadWindow refuses either
-// when it loads a window from disk: those rows hold Run's rule for a caller that hands it a window
-// not read from disk.
+// a kill that names no pid; a memory guard line at 10:00 that records no kill and names a field
+// twice, which the kills' reader refuses before it asks whether the line is a kill; the one line
+// of a queue file, which is no JSON object, the queue recorded over the span; a settings event
+// that is no JSON object; and an ask event at 09:20 on ACME-1, a person's issue filed at 08:30,
+// whose asked_of is no person. Under signals with no limit, each pass reads that signal
+// unrecorded — the approvals of the ask event from its moment on, and recorded before it — and
+// every pass reads the kills recorded where their line is not the one refused, so the models still
+// read the rest. Under signals with a limit on that signal, and for either launcher line under
+// signals-backoff with no limit, the same window is refused. The queue line and the settings event
+// go into the window built in memory, since ReadWindow refuses either when it loads a window from
+// disk: those rows hold Run's rule for a caller that hands it a window not read from disk.
 func TestAnInputTheRunCannotReadLeavesItsSignalUnrecordedWhereNoLimitNeedsIt(t *testing.T) {
 	t.Parallel()
 	whole := []Span{{From: clock(9, 0), To: clock(12, 0)}}
@@ -867,6 +868,12 @@ func TestAnInputTheRunCannotReadLeavesItsSignalUnrecordedWhereNoLimitNeedsIt(t *
 			before: func(b *windowBuilder) {
 				b.window.Launcher = append(b.window.Launcher, LauncherLine{Time: clock(10, 0), Pod: "legion-acme-acme-1",
 					Text: "launcher: memory guard: ended role=architect size=9000000000"})
+			},
+			refused: []refusal{{"signals", map[string]float64{SignalKills: 2}}, {"signals-backoff", nil}}},
+		{name: "a launcher line of no kill", signal: SignalKills, reason: "line 3 of " + launcherFile,
+			before: func(b *windowBuilder) {
+				b.window.Launcher = append(b.window.Launcher, LauncherLine{Time: clock(10, 0), Pod: "legion-acme-acme-1",
+					Text: "launcher: memory guard: started act_percent=85 act_percent=90 floor_percent=10 limit=8589934592"})
 			},
 			refused: []refusal{{"signals", map[string]float64{SignalKills: 2}}, {"signals-backoff", nil}}},
 		{name: "a queue line", signal: SignalQueue, reason: "line 1 of the merge queue of " + builtRepository,
