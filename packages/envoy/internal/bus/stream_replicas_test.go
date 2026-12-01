@@ -50,16 +50,64 @@ func clusterConn(t *testing.T, cluster *testnats.Cluster) *nats.Conn {
 }
 
 // startOnCluster runs a start of a deployed program on cluster: ConnectOwningStream with options,
-// whose JetStream requests wait to the test's give-up (answered) unless options set a wait of
-// their own.
+// each of whose JetStream requests waits the bus's RequestTimeout (clusterStart) unless options set
+// a wait of their own.
 func startOnCluster(t *testing.T, cluster *testnats.Cluster, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := ConnectOwningStream(cluster.URLs(), answered(t, options...)...)
+	client, err := ConnectOwningStream(cluster.URLs(), clusterStart(t, options...)...)
 	if err != nil {
 		t.Fatalf("start with %d options: %v", len(options), err)
 	}
 	t.Cleanup(client.Close)
 	return client
+}
+
+// clusterStart is the options of a start that owns the stream on a three-server cluster
+// (ConnectOwningStream, ConnectWithContext): answered of options with a wait of the bus's
+// RequestTimeout for each send (WithRequestWait) put before them. parseConnectOptions applies the
+// options in order, so that wait wins over answered's wait to the test's give-up, a row that names
+// a wait of its own in options still wins over it, and under -timeout 0, where answered puts no
+// wait first, the wait stays RequestTimeout.
+//
+// Such a start, and its keeper, send writes that nats-server can apply and then leave unanswered:
+// a create, a raise or an update of a stream. In nats-server v2.15.1 a raise applied on a member
+// that is not yet the new group's leader returns with no answer
+// (server/jetstream_cluster.go:6873-6881), and an update whose meta proposal fails gets none
+// (server/jetstream_cluster.go:11498-11499, after server/raft.go:1055-1060). The start sends such a
+// write again only after a send whose wait drew no answer, and only when the read after it does
+// not hold what it asks for (updateStream, sentAgain in start_wait.go). A client that waited to the
+// test's give-up would hold a send whose answer was dropped until the start's 36 s hang guard
+// (startHangGuard), and the start would fail. So each send waits the bus's RequestTimeout
+// (INFRA-3149's condition 2, dispatch://INFRA-3149/comment/49dd1110-1ce1-4d25-9b15-b8187fa7ea11:
+// "A write the server may apply keeps the bus's 10 s"; its answer for this round,
+// dispatch://INFRA-3149/comment/f1fe2ebc-40ab-4f83-bd2c-5b3f18ba4f7d). The short wait ends a try,
+// not the row. INFRA-6398's #6188 puts that wait inside internal/bus, and these clients go back to
+// plain answered once it is on main.
+//
+// The rule covers starts on a cluster only. A client that only reads, a Connect client that owns
+// no stream and every start on a single server keep answered: the drops above happen only on a
+// cluster.
+func clusterStart(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return answered(t, append([]ConnectOption{WithRequestWait(RequestTimeout)}, options...)...)
+}
+
+// clusterStartJetStream is a connection to url, closed when the test ends, and a JetStream context
+// on it whose requests wait the bus's RequestTimeout (nats.MaxWait), for a row that hands the
+// context to code under test that creates, raises or updates a stream on a cluster
+// (EnsureKeyValue, raiseReplicas, ensureStreamWithConfig, updateStream): such a write can be
+// applied and left unanswered, and is sent again only after a send whose wait drew no answer
+// (clusterStart gives the rule and its citations). It is setUpJetStream with that wait in place of
+// the test's give-up (untilGiveUp). The row keeps a context of its own, whose requests wait to the
+// give-up, for its reads and its checks.
+func clusterStartJetStream(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext) {
+	t.Helper()
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatalf("open the start's JetStream on %s: %v", url, err)
+	}
+	return conn, js
 }
 
 // deployedClusterStream is the stream as a deployment with three copies and a byte limit holds it,
@@ -217,10 +265,11 @@ func TestEnsureKeyValueRaisesAnR1BucketToThreeCopiesChangingNothingElse(t *testi
 	cluster, js := startClusterJetStream(t)
 	conn := clusterConn(t, cluster)
 	const bucket = "envoy_raise_test"
-	// The put below writes to the bucket through conn, and the rebuild and the raise after it look
-	// the bucket up through js and open its jetstream handle on conn: three reaches, two
-	// connections, so two members. Created through the cluster, which comes back only once every
-	// member answers for the bucket and can route a write to it.
+	// The put below writes to the bucket through conn, the rebuild after it looks the bucket up
+	// through js and opens its jetstream handle on conn, and the raise does both on a connection of
+	// its own (clusterStartJetStream): three connections, so up to three members. Created through
+	// the cluster, which comes back only once every member answers for the bucket and can route a
+	// write to it.
 	created := cluster.CreateKeyValue(t, conn, &nats.KeyValueConfig{
 		Bucket:      bucket,
 		Description: "deployed by operations",
@@ -243,7 +292,8 @@ func TestEnsureKeyValueRaisesAnR1BucketToThreeCopiesChangingNothingElse(t *testi
 		t.Fatalf("OpenKeyValue wrote %v, want nothing", writes)
 	}
 
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, TTL: 7 * 24 * time.Hour, Storage: nats.FileStorage, Replicas: 3})
+	startConn, startJS := clusterStartJetStream(t, cluster.URL())
+	kv, err := EnsureKeyValue(t.Context(), startConn, startJS, &nats.KeyValueConfig{Bucket: bucket, TTL: 7 * 24 * time.Hour, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("ensure the bucket at three copies: %v", err)
 	}
@@ -485,7 +535,8 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 	cluster, js := startClusterJetStream(t)
 	startOnCluster(t, cluster, WithReplicas(1))
 	const bucket = "envoy_race_test"
-	if _, err := EnsureKeyValue(t.Context(), clusterConn(t, cluster), js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	startConn, startJS := clusterStartJetStream(t, cluster.URL())
+	if _, err := EnsureKeyValue(t.Context(), startConn, startJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the R1 bucket: %v", err)
 	}
 
@@ -495,15 +546,9 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			// Each start waits the bus's RequestTimeout per send, which it names after answered's
-			// wait to the give-up and which wins over it, so the start's raise of the stream and
-			// its raise of the bucket through client.JS() below wait that per send. nats-server
-			// v2.15.1 can leave a raise unanswered: a raise applied on a member that is not yet the
-			// new group's leader returns with no answer (server/jetstream_cluster.go:6873-6881).
-			// updateStream sends a raise again only after a send that drew no answer, and only
-			// when the read after it does not hold three copies. A wait to the give-up would hold
-			// such a send until the start's hang guard and fail a correct start.
-			client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3), WithRequestWait(RequestTimeout))...)
+			// Each start waits the bus's RequestTimeout per send (clusterStart), its raise of the
+			// bucket through client.JS() below included.
+			client, err := ConnectOwningStream(cluster.URLs(), clusterStart(t, WithReplicas(3))...)
 			if err != nil {
 				errs[i] = err
 				return
@@ -533,11 +578,12 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 	cluster, js := startClusterJetStream(t)
 	startOnCluster(t, cluster, WithReplicas(1))
 	const bucket = "envoy_refused_test"
-	// The refused raise below looks the bucket up through js, a connection of its own: created
-	// through the cluster, which comes back only once every member answers for the bucket.
+	// The refused raise below looks the bucket up through a connection of its own
+	// (clusterStartJetStream): created through the cluster, which comes back only once every member
+	// answers for the bucket.
 	cluster.CreateKeyValue(t, clusterConn(t, cluster), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 
-	client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(5))...)
+	client, err := ConnectOwningStream(cluster.URLs(), clusterStart(t, WithReplicas(5))...)
 	if err == nil {
 		client.Close()
 		t.Fatal("a start raised the stream to five copies on three servers")
@@ -546,7 +592,8 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 	if !strings.HasPrefix(err.Error(), ReplicasEnvVar+"=5: ") || !errors.As(err, &apiErr) {
 		t.Fatalf("start error = %q, want the server's refusal naming %s=5", err, ReplicasEnvVar)
 	}
-	_, err = EnsureKeyValue(t.Context(), clusterConn(t, cluster), js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 5})
+	startConn, startJS := clusterStartJetStream(t, cluster.URL())
+	_, err = EnsureKeyValue(t.Context(), startConn, startJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 5})
 	if want := "raise KV_" + bucket + ": " + ReplicasEnvVar + "=5: "; err == nil || !strings.HasPrefix(err.Error(), want) || !errors.As(err, &apiErr) {
 		t.Fatalf("raise the bucket to five copies = %v, want the server's refusal starting %q", err, want)
 	}
@@ -635,7 +682,8 @@ func TestOneServerStoppedAStartOfAThreeCopyDeploymentWritesNothing(t *testing.T)
 	cluster, js := startClusterJetStream(t)
 	startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(testStreamMaxBytes))
 	const bucket = "envoy_stopped_test"
-	if _, err := EnsureKeyValue(t.Context(), clusterConn(t, cluster), js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
+	startConn, startJS := clusterStartJetStream(t, cluster.URL())
+	if _, err := EnsureKeyValue(t.Context(), startConn, startJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
 	testnats.AwaitSettledStream(t, js, Stream)
@@ -664,7 +712,8 @@ func TestOneServerStoppedAStartOfAThreeCopyDeploymentWritesNothing(t *testing.T)
 	// offline peer assigned, and the create lands rather than being refused. Our own refusal of a
 	// count the cluster cannot hold at all is TestARefusedRaiseNamesTheReplicaSetting's.
 	const made = "envoy_new_test"
-	if _, err := EnsureKeyValue(t.Context(), clusterConn(t, cluster), js, &nats.KeyValueConfig{Bucket: made, Storage: nats.FileStorage, Replicas: 3}); err != nil {
+	startConn, startJS = clusterStartJetStream(t, cluster.URL())
+	if _, err := EnsureKeyValue(t.Context(), startConn, startJS, &nats.KeyValueConfig{Bucket: made, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 		t.Fatalf("create a three-copy bucket with one server stopped: %v", err)
 	}
 	info, err := js.StreamInfo("KV_" + made)
@@ -685,7 +734,7 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	stopped := stopAFollower(t, cluster)
-	client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3))...)
+	client, err := ConnectOwningStream(cluster.URLs(), clusterStart(t, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("start at three copies with %s, a follower in the JetStream meta group, stopped: %v", cluster.Name(stopped), err)
 	}

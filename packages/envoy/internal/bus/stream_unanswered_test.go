@@ -208,8 +208,9 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
+	startConn, startJS := clusterStartJetStream(t, cluster.Servers[0].URL())
 	config := &nats.KeyValueConfig{Bucket: "envoy_found_read_test", Storage: nats.FileStorage, Replicas: 3}
-	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
+	if _, err := EnsureKeyValue(t.Context(), startConn, startJS, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1}

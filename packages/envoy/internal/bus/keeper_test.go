@@ -218,7 +218,7 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	defaultStart := &interleavedJetStream{JetStreamContext: defaultJS, beforeUpdate: func() {
 		close(hookBegan)
 		var started settingStart
-		started.client, started.err = ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))...)
+		started.client, started.err = ConnectOwningStream(cluster.URLs(), clusterStart(t, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))...)
 		if started.err == nil {
 			started.left = readOf(js, Stream)
 		}

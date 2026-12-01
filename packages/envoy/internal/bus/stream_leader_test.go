@@ -172,11 +172,15 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
+	// The create and the other program's raise are writes, sent on a context of their own
+	// (clusterStartJetStream). The start under test finds the copies there and writes nothing, so
+	// it runs on the row's context, and so does the put through the handle it returns.
+	startConn, startJS := clusterStartJetStream(t, cluster.Servers[0].URL())
 	const bucket = "envoy_found_raised_test"
-	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	if _, err := EnsureKeyValue(t.Context(), startConn, startJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	if _, err := raiseReplicas(t.Context(), slog.Default(), js, bucket, 3); err != nil {
+	if _, err := raiseReplicas(t.Context(), slog.Default(), startJS, bucket, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
 	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
@@ -199,11 +203,15 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
+	// The create and the other program's raise are writes, sent on a context of their own
+	// (clusterStartJetStream). The start under test, at one copy, raises nothing, so it runs on the
+	// row's context, and so does the put through the handle it returns.
+	startConn, startJS := clusterStartJetStream(t, cluster.Servers[0].URL())
 	const bucket = "envoy_found_raised_one_copy_test"
-	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	if _, err := EnsureKeyValue(t.Context(), startConn, startJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	if _, err := raiseReplicas(t.Context(), slog.Default(), js, bucket, 3); err != nil {
+	if _, err := raiseReplicas(t.Context(), slog.Default(), startJS, bucket, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
 	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
@@ -407,13 +415,13 @@ func (js *earlyAnswerJetStream) AddStream(cfg *nats.StreamConfig, opts ...nats.J
 func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	conn := clusterConn(t, cluster)
+	conn, startJS := clusterStartJetStream(t, cluster.URL())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
-	early := &earlyAnswerJetStream{JetStreamContext: js, conn: conn, flush: testnats.Context(t)}
+	early := &earlyAnswerJetStream{JetStreamContext: startJS, conn: conn, flush: testnats.Context(t)}
 	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create's first answer was lost: %v", err)
 	}
@@ -444,7 +452,7 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3))...)
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, clusterStart(t, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("connect owning the stream at three copies: %v", err)
 	}
