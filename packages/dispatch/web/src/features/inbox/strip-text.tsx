@@ -47,9 +47,10 @@ export function StripText({ children }: { children: string }): ReactNode {
   );
 }
 
-/** The version stays on the first line. The reverse row draws the words to its left without
- *  reversing the reading order. The outer grid sizes to the version alone at its minimum and
- *  to the whole label at its maximum. Optional words cannot increase the minimum. */
+/** The version stays on the first line, and its separator wraps with the name. The reverse
+ *  row draws the name to the left of the version without reversing the reading order.
+ *  The outer grid sizes to the version alone at its minimum and to the whole label at its
+ *  maximum. Optional words cannot increase the minimum. */
 export function StripVersionedText({
   after = "",
   children,
@@ -60,12 +61,17 @@ export function StripVersionedText({
   version: string;
 }): ReactNode {
   if (version === "") return <StripText>{`${children}${after}`}</StripText>;
+  const versionText = version.trimStart();
+  const separator = version.slice(0, version.length - versionText.length);
   const leading = (
     <span
       className={`${stripTextLine} flex-row-reverse ${after === "" ? "w-0 min-w-full" : "min-w-0 basis-[max-content]"}`}
     >
-      <StripText>{children}</StripText>
-      <span className="order-first shrink-0 whitespace-pre">{version}</span>
+      <span className="flex max-w-max grow basis-[min-content]">
+        <StripText>{children}</StripText>
+        <span className="shrink-0 whitespace-pre">{separator}</span>
+      </span>
+      <span className="order-first shrink-0 whitespace-pre">{versionText}</span>
     </span>
   );
   return (
@@ -78,7 +84,7 @@ export function StripVersionedText({
           <StripText>{after}</StripText>
         </span>
       )}
-      <StripMeasure className="whitespace-pre pe-px" text={version} />
+      <StripMeasure className="whitespace-pre pe-px" text={versionText} />
       <StripMeasure
         className="whitespace-normal pe-px [overflow-wrap:anywhere]"
         text={`${children}${version}${after}`}

@@ -618,10 +618,11 @@ export function ApprovalChip({
     >
       <button
         aria-haspopup="dialog"
-        // At 320 px, the 40 px shell inset, 176 px of controls and 20 px of gaps leave
-        // 84 px for the key and chip. Use the content minimum instead of the 44 px touch
-        // floor. A key's minimum ("PRE…") takes about 42 px, leaving room for a padded version
-        // or "A…", but not both. The first words wrap out of sight when a version takes that room.
+        // At 320 px, the 40 px shell inset, 176 px of controls and 20 px of gaps leave 84 px
+        // for the key and the chip. Use the content minimum instead of the 44 px touch floor,
+        // so a key's three characters ("INF…", 41.5 px) and a padded two-digit version, whose
+        // separator wraps away with the words (`StripVersionedText`), fit side by side; a wider
+        // key gives way below three characters (`PhoneReadingView`'s `ReadingViewTitle`).
         className={`${approvalPillClassName(approval.state, size, page !== null)}${fitStrip ? " min-w-min!" : ""}`}
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.

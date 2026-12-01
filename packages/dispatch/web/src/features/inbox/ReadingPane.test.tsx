@@ -895,7 +895,8 @@ test("the strip names the one document of an approval that waits", () => {
     expect(pill.querySelector('[data-strip-size="V…"]')).toHaveAttribute("aria-hidden", "true");
     const words = pill.ownerDocument.createTreeWalker(pill, NodeFilter.SHOW_TEXT);
     expect(words.nextNode()?.textContent).toBe("Verification");
-    expect(words.nextNode()?.textContent).toBe(" v2");
+    expect(words.nextNode()?.textContent).toBe(" ");
+    expect(words.nextNode()?.textContent).toBe("v2");
     expect(words.nextNode()?.textContent).toBe(" awaits you");
     expectMore(menu, { approve: true, earlier: false });
     expectApprovedSpecChip(menu);
