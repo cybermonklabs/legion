@@ -5,7 +5,7 @@ import {
   NO_LIVE_SESSION,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
 
 import {
   broadcastDelivery,

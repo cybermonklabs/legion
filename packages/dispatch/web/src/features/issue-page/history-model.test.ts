@@ -14,7 +14,8 @@ import type {
 } from "../../api/types";
 import { dayLabel } from "../activity/activity-model";
 import { keptForRoleWait, queuedWait } from "../conversation/delivery";
-import { buildIssuePath, parseNodeReference, referenceHref } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { parseNodeReference, referenceHref } from "../refs/routes";
 import { stepRecord } from "../steps/step-record-fixture";
 import * as stepsModel from "../steps/steps-model";
 import { stepTasks } from "../steps/steps-model";

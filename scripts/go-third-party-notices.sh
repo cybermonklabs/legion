@@ -97,9 +97,6 @@ fi
 "$go_cmd" list -deps -f '{{with .Module}}{{with .Replace}}{{$.Module.Path}}{{"\t"}}{{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}{{end}}' $packages |
   awk 'NF' | LC_ALL=C sort -u >"$scratch/replacements.tsv"
 
-# One row per module, the licenses its license file holds joined, and the replacement of the
-# module it belongs to (the longest replaced module path that is it or a parent of it), sorted by
-# module.
 awk -F "$tab" -v OFS="$tab" '
   FILENAME == ARGV[1] { replacement[$1] = $2; next }
   !($1 in path) { order[++n] = $1; version[$1] = $2; path[$1] = $4; licenses[$1] = $3; next }

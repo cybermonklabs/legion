@@ -1,15 +1,3 @@
--- Every person's comment created from the from variable (inclusive) to the to variable (exclusive)
--- with each agent session or role it was owed or addressed to, one row per (comment, target).
--- Read-only: one select, no temporary tables.
--- README.md holds the column contract and how to run it (psql --csv -v from=... -v to=...).
---
--- A target is session:<id> or role:<token>. A comment's targets are the union of the ones it was
--- owed and every notifications.agent.* or notifications.role.* subject its comment.created event's
--- published_destinations records. Owed is: the issue's route when it has one, else its claimant
--- when that is a session; for a reply on an ask thread the ask's asker and every session that
--- followed the ask then; and every target a mention named (comment_mentions.target, session:<id>
--- or role:<token>). Route, claim and followers are read as they stood when the outbox published
--- the event (its published_at, or its created_at while it is unpublished).
 with window_comments as (
     select c.id, c.author, c.anchor, c.reply_to, c.ask_id, c.created_at,
            coalesce(c.issue_key, ar.issue_key) as owner_issue,
@@ -21,8 +9,6 @@ with window_comments as (
       and c.created_at >= :'from'::timestamptz
       and c.created_at < :'to'::timestamptz
 ),
--- The comment.created event each comment's write appended (comment_create.go), found by the
--- comment id its payload carries.
 created_events as (
     select distinct on (e.payload ->> 'id')
            e.payload ->> 'id' as comment_id, e.id, e.seq, e.issue_key, e.artifact_id, e.project_key,
@@ -122,7 +108,6 @@ followers as (
     order by comment_id, session_id, at desc, event_id desc
 ),
 owed as (
-    -- The route as Dispatch stores it, when it names a session or a role.
     select s.id as comment_id, s.route_value as target, 'route' as reason
     from state s
     where s.route_value ~ '^role:[a-z0-9-]+$' or s.route_value ~ '^session:[A-Za-z0-9_-]+$'
@@ -142,7 +127,6 @@ owed as (
     from followers f
     where f.joined
     union all
-    -- Every mention, resolved or not: its target is already session:<id> or role:<token>.
     select b.id, m.target, 'mention'
     from base b
     join comment_mentions m on m.comment_id = b.id

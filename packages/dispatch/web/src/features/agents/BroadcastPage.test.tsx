@@ -1,5 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { DELIVERY_DUPLICATE_WINDOW_MS, NO_LIVE_SESSION } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
