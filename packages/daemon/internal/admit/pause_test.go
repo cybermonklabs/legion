@@ -109,7 +109,7 @@ func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
 	}
 
 	endTestPause(t, pool, pause, fixedNow)
-	if _, err := intake.ApplyFact(context.Background(), pool, "pause", "project-resumed", intake.ProjectResumed{},
+	if _, err := applyRankedFact(t, context.Background(), pool, "pause", "project-resumed", intake.ProjectResumed{},
 		engineStub{}, admission); err != nil {
 		t.Fatalf("apply the resume's pass: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 
 	endTestPause(t, pool, pause, ended)
 	now = ended
-	if _, err := intake.ApplyFact(ctx, pool, "pause", "project-resumed", intake.ProjectResumed{}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, ctx, pool, "pause", "project-resumed", intake.ProjectResumed{}, engineStub{}, admission); err != nil {
 		t.Fatalf("apply the resume's pass: %v", err)
 	}
 	for _, root := range roots {

@@ -39,6 +39,7 @@ type Admission struct {
 	project string
 	log     *slog.Logger
 	now     func() time.Time
+	rank    rankReads
 	// experiments are the project's declared experiments (UseExperiments,
 	// config.Project.ExperimentsDeclared), drawn for each unit this admission records: every
 	// tree-unit experiment when it opens a tree for the first time, and every issue-unit
@@ -319,6 +320,14 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // against (queueAdmissionBlock).
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	a.last = nil
+	if read, ok := fact.(intake.RankDecisionRead); ok {
+		matched, err := a.applyRankRead(ctx, tx, read)
+		if err != nil || !matched {
+			return intake.Result{}, err
+		}
+	} else if err := a.observeRankFact(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
 	released, refusal, err := a.applyFact(ctx, tx, fact)
 	if err != nil {
 		return intake.Result{}, err
@@ -332,9 +341,8 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	return intake.Result{Refusal: refusal}, a.endPass(ctx, tx, released, tick, block)
 }
 
-// endPass ends every fact Apply applies and each Reconcile, at boot and at each repository recovery
-// (internal/daemon's recoverRepositories), with the readers of the final judgement
-// (finalJudgement), which it takes at most once and only where one of them reads it: the admission
+// endPass ends each applied fact, boot reconciliation or repository recovery with its readers of
+// the final judgement (finalJudgement), which it takes once and only if a reader needs it:
 // block where block says so (queueAdmissionBlock), which Apply sets by its block rule and
 // Reconcile, itself a pass, always sets, and nothing of the block where block is false, the linger
 // wake's report included; the free-slot wake for the slots the pass released (wakeForFreeSlot);
@@ -650,9 +658,11 @@ func (a *Admission) passCatchUpReleases(ctx context.Context) {
 // is a pass of the boot; a role's agent taking its task (intake.TaskConfirmed) stands for the
 // confirmation the supervisor wrote outside the fact, which decides whether a root whose
 // architect owed that task now waits on a person (workflow's ReconcileAwaiting).
+// Project and foreign issue updates, rank answers and expiries also run the pass.
 func passFact(fact intake.Fact) bool {
 	switch fact.(type) {
-	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted, intake.TaskConfirmed:
+	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted, intake.TaskConfirmed,
+		intake.ProjectUpdated, intake.ForeignIssue, intake.RankDecisionRead, intake.RankExpired:
 		return true
 	}
 	return false
@@ -1122,9 +1132,8 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 	return silent, nil
 }
 
-// Reconcile applies the bounded Dispatch boot read to existing records, then fills newly available
-// capacity using the same promotion effects Apply emits, and ends as Apply does, with the admission
-// block written where it moved (queueAdmissionBlock). It performs no Dispatch I/O itself.
+// Reconcile applies the Dispatch boot listing and retires the previous boot's rank decision
+// before the first pass. It performs no Dispatch I/O itself.
 //
 // The read is a snapshot with no actor on it: in it, a session's own status write during a restart
 // looks exactly like a human's move. Dispatch says how far each issue's event log has run, so a
@@ -1154,7 +1163,27 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 // applied after it was deferred, newer than it, that records nothing refreshes it
 // (refreshHeldSummary) or leaves its own trace — a note, or its repository's recovery.
 func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition) ([]string, error) {
+	return a.reconcile(ctx, tx, summaries, target, position, true)
+}
+
+// Recover reconciles a repository's listing without the boot's unconditional rank reset.
+func (a *Admission) Recover(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition) ([]string, error) {
+	return a.reconcile(ctx, tx, summaries, target, position, false)
+}
+
+func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target int64, position intake.DispatchConsumerPosition, boot bool) ([]string, error) {
 	a.last = nil
+	var rankInputs []rankInput
+	if boot {
+		rankInputs = []rankInput{{}}
+	} else {
+		for _, s := range summaries {
+			rankInputs = append(rankInputs, rankInput{issue: s.Key, seq: s.Seq, status: s.Status, blockers: s.Blockers})
+		}
+	}
+	if err := a.observeRank(ctx, tx, rankInputs...); err != nil {
+		return nil, err
+	}
 	summaries = storetext.Strings(summaries)
 	issues, err := a.store.LiveIssues(ctx, tx, a.project)
 	if err != nil {
@@ -2494,6 +2523,7 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 // promote gives each issue of the waiting line what its promotion needs — a slot, a tree opened,
 // a first phase started, an architect resumed — in the line's own order, until the cap is full
 // or the line empties, and reports how many candidates it promoted and the slots it released.
+// It grants nothing from the line until a current Dispatch decision orders it.
 // Before it promotes any, every admitted root that now waits only on a person enters that wait
 // (workflow's ReconcileAwaiting), every issue that no longer needs its slot gives it back
 // (releaseSlots), and every root left in the workflow that nothing will ever start leaves it
@@ -2543,6 +2573,8 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// readings, which is handed to the stalled-tree notice and to the architect-stalled arms
 	// (tellStalledTrees, resumeSlottedWorkers), so the pass reads the pause once.
 	floor, paused, err := a.readStallFloor(ctx, tx)
+	// A paused project asks for no rank read either: the resume's own pass finds the line with no
+	// current decision and asks then, and a pass the pause stops reads nothing of the project.
 	if err != nil || paused {
 		return 0, nil, err
 	}
@@ -2698,8 +2730,18 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// holds now. It runs before the cap check below, because a deployment whose cap admits
 	// nothing still runs the trees it opened before and still owes its controller the news that
 	// one has stopped.
-	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, bound); err != nil {
-		return 0, released, err
+	// Where a rank read defers a nonempty line, this pass cannot judge the grant term
+	// of the stall rule. The answer's pass judges it before telling a stall.
+	if facts.RankCurrent || len(line) == 0 {
+		if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, bound); err != nil {
+			return 0, released, err
+		}
+	}
+	if !facts.RankCurrent {
+		if err := a.needRank(ctx, tx, facts, line); err != nil {
+			return 0, released, err
+		}
+		line = nil
 	}
 	if a.cap <= 0 {
 		return 0, released, nil
@@ -3016,6 +3058,12 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			return admitted, released, err
 		}
 		a.judged(read, rows, facts, line, dropped)
+		if !facts.RankCurrent {
+			if err := a.needRank(ctx, tx, facts, line); err != nil {
+				return admitted, released, err
+			}
+			break
+		}
 	}
 	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
 		return admitted, released, err

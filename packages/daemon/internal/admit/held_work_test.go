@@ -63,7 +63,7 @@ func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.Task
 func stopByOwner(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
 	t.Helper()
 	stop := intake.TaskStopped{Issue: key, Task: "a", By: ownersArchitect(t, finishedRoot), Generation: issue(t, pool, key).Generation}
-	result, err := intake.ApplyFact(context.Background(), pool, "api", "stop-"+key, stop, engine, admission)
+	result, err := applyRankedFact(t, context.Background(), pool, "api", "stop-"+key, stop, engine, admission)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("the owner's stop of task a of %s = %+v, %v; want it taken", key, result.Refusal, err)
 	}

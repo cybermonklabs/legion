@@ -229,8 +229,8 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // person's handover by approval embeds it.
 type noArtifacts struct{}
 
-func (noArtifacts) DeliveryRank(context.Context, string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
-	return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
+func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting []string) (dispatch.DeliveryRankAnswer, error) {
+	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, nil)}, nil
 }
 
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
@@ -419,6 +419,7 @@ func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
 	if err := (&outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission}, log: quietLogger()}).execute(context.Background(), row); err != nil {
 		t.Fatalf("consume already-todo hand-over: %v", err)
 	}
+	drainFixtureRank(t, pool, admission, client, engine)
 	var got *record.Issue
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -476,6 +477,7 @@ func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
 			if err := (&outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission}, log: quietLogger()}).execute(context.Background(), row); err != nil {
 				t.Fatalf("write the hand-over: %v", err)
 			}
+			drainFixtureRank(t, pool, admission, client, engine)
 			if len(client.handOvers) != tc.handOvers || len(client.statuses) != tc.statuses {
 				t.Fatalf("hand-over PATCHes %v and status writes %v, want %d and %d", client.handOvers, client.statuses, tc.handOvers, tc.statuses)
 			}
@@ -500,6 +502,7 @@ func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
 			}, engine, admission); err != nil {
 				t.Fatalf("apply the hand-over's event: %v", err)
 			}
+			drainFixtureRank(t, pool, admission, client, engine)
 			if got := read(); got.Tree != child || got.Generation != 2 || got.Phase != phase.Planning || got.Status != "in_progress" {
 				t.Fatalf("child after the hand-over's event = %#v, want it unchanged", got)
 			}
@@ -3307,6 +3310,7 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
 		t.Fatalf("apply the todo: %v", err)
 	}
+	drainFixtureRank(t, pool, admission, runner.dispatch, engine)
 	// The first run creates the re-admitted root's branch, which its architect's start waits for;
 	// the second runs that start.
 	for range 2 {

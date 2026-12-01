@@ -394,7 +394,7 @@ func TestAClosedRegisteredGateKeepsItsRootsRowWhileTheNextRootWaits(t *testing.T
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	seedArchitectSession(t, pool, "LEGION-100", "session-architect")
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "registered-closed-gate",
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "registered-closed-gate",
 		intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 3, RequestAsk: "ask-approval", Since: record.EventMark{Seq: 5}},
 		admission.engine, admission); err != nil {
 		t.Fatalf("register closed gate: %v", err)
@@ -445,7 +445,7 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 		}
 	})
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "approved-gate",
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved-gate",
 		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3}, admission.engine, admission); err != nil {
 		t.Fatalf("approve gate: %v", err)
 	}
@@ -496,7 +496,7 @@ func TestANewerSpecVersionWakesARootAwaitingAGate(t *testing.T) {
 		}
 	})
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "spec-version-moved",
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "spec-version-moved",
 		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactVersion, Version: 4}, admission.engine, admission); err != nil {
 		t.Fatalf("apply new spec version: %v", err)
 	}
@@ -517,7 +517,7 @@ func TestAClosedGateDoesNotReleaseASlotWhileATreeMemberIsMidPhase(t *testing.T) 
 		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 	})
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "closed-gate-with-child",
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "closed-gate-with-child",
 		intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 3, RequestAsk: "ask-approval", Since: record.EventMark{Seq: 5}},
 		admission.engine, admission); err != nil {
 		t.Fatalf("register closed gate: %v", err)
@@ -539,7 +539,7 @@ func TestAResumedRootThatRegistersANewClosedVersionKeepsItsRow(t *testing.T) {
 	seedArchitectSession(t, pool, "LEGION-100", "session-architect")
 	register := func(id string, version int, read int64) {
 		t.Helper()
-		if _, err := intake.ApplyFact(context.Background(), pool, "api", id,
+		if _, err := applyRankedFact(t, context.Background(), pool, "api", id,
 			intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: version, RequestAsk: "ask-approval",
 				Since: record.EventMark{Seq: read}}, admission.engine, admission); err != nil {
 			t.Fatalf("register gate version %d: %v", version, err)
@@ -552,7 +552,7 @@ func TestAResumedRootThatRegistersANewClosedVersionKeepsItsRow(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "changes-v3",
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "changes-v3",
 		intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 3, Reason: "name the rollback path",
 			Mark: record.EventMark{Seq: 6}},
 		admission.engine, admission); err != nil {
@@ -603,7 +603,7 @@ func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 		}
 	})
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "approved-gate",
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved-gate",
 		intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3}, admission.engine, admission); err != nil {
 		t.Fatalf("approve gate: %v", err)
 	}
@@ -885,7 +885,7 @@ func TestAQuestionAndARegistrationAtOneSequenceAreBothKept(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	runningRoot(t, pool)
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v4", intake.GateRegistered{Issue: "LEGION-100",
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "register-v4", intake.GateRegistered{Issue: "LEGION-100",
 		ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4, RequestAsk: "ask-approval", Since: seqMark(50)}, admission.engine, admission); err != nil {
 		t.Fatalf("register gate v4: %v", err)
 	}
@@ -1079,7 +1079,7 @@ func TestAnUnsequencedChangesReadNeitherTellsNorRecords(t *testing.T) {
 			if _, ok := tc.read.(intake.GateRegistered); ok {
 				source = "api"
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, source, "read", tc.read, admission.engine, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, source, "read", tc.read, admission.engine, admission); err != nil {
 				t.Fatalf("apply %s: %v", tc.name, err)
 			}
 			if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 0 {
@@ -1187,7 +1187,7 @@ func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 			admission := newAdmission(t, 1, nil)
 			handBackOnAClosedGate(t, pool, admission)
 
-			if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v4", tc.fact, admission.engine, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "api", "register-v4", tc.fact, admission.engine, admission); err != nil {
 				t.Fatalf("register gate v4: %v", err)
 			}
 			assertResumed(t, pool)
@@ -1225,7 +1225,7 @@ func TestARegistrationReadOutranksAnOlderHandBackOfItsRequest(t *testing.T) {
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 	read := record.EventMark{Seq: 10, At: handedBackAt.Add(time.Minute)}
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v4", intake.GateRegistered{
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "register-v4", intake.GateRegistered{
 		Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4, RequestAsk: "ask-approval", RequestWaitsOnAgent: true, Since: read,
 	}, admission.engine, admission); err != nil {
 		t.Fatalf("register gate v4: %v", err)
@@ -1252,7 +1252,7 @@ func TestARegistrationWhoseRequestWaitsOnTheArchitectAnswersNothing(t *testing.T
 	applyFact(t, pool, admission, "session-note", intake.DispatchAskReply{
 		Key: "LEGION-100", Ask: "ask-approval", WaitingOn: "agent", Actor: outsider})
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v4", intake.GateRegistered{
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "register-v4", intake.GateRegistered{
 		Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, RequestWaitsOnAgent: true,
 	}, admission.engine, admission); err != nil {
 		t.Fatalf("register gate v4: %v", err)
@@ -1284,7 +1284,7 @@ func TestARegistrationOfANewerVersionAnswersTheWaitWhenItsEventIsLost(t *testing
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
 			handBackOnAClosedGate(t, pool, admission)
-			if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v5", tc.fact, admission.engine, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "api", "register-v5", tc.fact, admission.engine, admission); err != nil {
 				t.Fatalf("register gate v5: %v", err)
 			}
 			if tc.answered {
@@ -1319,7 +1319,7 @@ func TestTheArchitectsOwnEarlierVersionNeverAnswersItsWait(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
 			handBackOnAClosedGateAt(t, pool, admission, handBack)
-			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "first", tc.first, admission.engine, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "first", tc.first, admission.engine, admission); err != nil {
 				t.Fatalf("apply %s: %v", tc.name, err)
 			}
 			got := issue(t, pool, "LEGION-100")
@@ -1442,7 +1442,7 @@ func TestAChangesRequestARegistrationCarriesAnswersOnlyAWaitItFollows(t *testing
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
 			handBackOnAClosedGateAt(t, pool, admission, handBack)
-			if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v4", intake.GateRegistered{
+			if _, err := applyRankedFact(t, context.Background(), pool, "api", "register-v4", intake.GateRegistered{
 				Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
 				ChangesRequestedVersion: 4, ChangesReason: "name the rollback path", ChangesRequestedMark: tc.mark,
 			}, admission.engine, admission); err != nil {
@@ -1476,7 +1476,7 @@ func TestAChangesRequestBetweenARegistrationsReadAndItsApplyAnswersTheWait(t *te
 			seedSlotted(t, pool, "LEGION-100", "A")
 			seedWaiting(t, pool, "LEGION-NEXT", "B")
 			seedArchitectSession(t, pool, "LEGION-100", architect.ID)
-			if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v4", registered, admission.engine, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "api", "register-v4", registered, admission.engine, admission); err != nil {
 				t.Fatalf("register gate v4: %v", err)
 			}
 			waiting := issue(t, pool, "LEGION-100")
@@ -1696,7 +1696,7 @@ func TestAPersonsReviewOfTheSpecAnswersARootWaitingOnItsQuestion(t *testing.T) {
 			if source == "" {
 				source = "dispatch"
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, source, "review", tc.fact, admission.engine, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, source, "review", tc.fact, admission.engine, admission); err != nil {
 				t.Fatalf("apply %s: %v", tc.name, err)
 			}
 			if tc.answered {
@@ -1855,7 +1855,7 @@ func TestARegistrationFencesNoQuestion(t *testing.T) {
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 	read := record.EventMark{Seq: 20, At: handedBackAt}
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-v4", intake.GateRegistered{
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "register-v4", intake.GateRegistered{
 		Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4, RequestAsk: "ask-approval", RequestWaitsOnAgent: true, Since: read,
 	}, admission.engine, admission); err != nil {
 		t.Fatalf("register gate v4: %v", err)
@@ -1913,7 +1913,7 @@ func TestARegistrationOfAnotherDocumentMovesTheWaitToIt(t *testing.T) {
 	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 	seedRequestedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
 	applyFact(t, pool, admission, "hand-back", intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-approval", WaitingOn: "human", Actor: architect, Mark: handBack})
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "register-other", intake.GateRegistered{
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "register-other", intake.GateRegistered{
 		Issue: "LEGION-100", ArtifactID: "artifact-second", Version: 1, DispatchVersion: 1, Since: record.EventMark{Seq: 11},
 	}, admission.engine, admission); err != nil {
 		t.Fatalf("register the second document: %v", err)

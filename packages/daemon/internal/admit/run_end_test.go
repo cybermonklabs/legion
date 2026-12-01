@@ -415,7 +415,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				if source == "" {
 					source = "api"
 				}
-				if _, err := intake.ApplyFact(context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, source, "the-way-out", tc.fact, engine, admission); err != nil {
 					t.Fatalf("apply %s: %v", kind, err)
 				}
 				if tc.leaves != "" {
@@ -453,7 +453,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	}
 	t.Run("a way out neither the workflow nor admission knows", func(t *testing.T) {
 		pool, admission, engine := runningFinishingTree(t)
-		if _, err := intake.ApplyFact(context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
+		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
 			t.Fatalf("apply the unknown way out: %v", err)
 		}
 		if got := issue(t, pool, planning); got.Phase != phase.Done {

@@ -130,7 +130,7 @@ func TestReconcileAnswersEachSummaryOlderThanAnAppliedFact(t *testing.T) {
 // Dispatch's issues (mirror), the workflow, then admission.
 func applyWith(t *testing.T, pool *pgxpool.Pool, id string, fact intake.Fact, mirror *blockers.Mirror, admission *Admission) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", id, fact, mirror, admission.engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", id, fact, mirror, admission.engine, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", id, err)
 	}
 }

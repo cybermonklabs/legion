@@ -240,7 +240,7 @@ func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, rout
 	event := intake.OwnStatusWrite(written)
 	fact := intake.ObservedIssue(written)
 	fact.Delivered = &event
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "status/own-write/"+route, fact, admission.engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "status/own-write/"+route, fact, admission.engine, admission); err != nil {
 		t.Fatalf("apply the %s of %s: %v", route, pathsChild, err)
 	}
 }
@@ -514,7 +514,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			if tc.given {
 				waiting = seedOwnersPlan(t, pool, pathsChild, pathsRoot, 0, record.PlanTask{State: record.TaskWaiting})
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, "timer", "linger-ends", intake.LingerExpired{Issue: pathsRoot, Generation: 1},
+			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "linger-ends", intake.LingerExpired{Issue: pathsRoot, Generation: 1},
 				admission.engine, admission); err != nil {
 				t.Fatalf("apply the end of the linger: %v", err)
 			}

@@ -43,7 +43,7 @@ func TestAChangesRequestKeptOnARootInTheBacklogIsNotNamedOnceThePersonsApprovalH
 		HandedOver: true, PrimaryArtifactID: "artifact-root"}
 	approval := intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
 		Version: 3, Mark: record.EventMark{Seq: 4, At: fixedNow}, Actor: alice, Issue: view}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
+	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
 		t.Fatalf("apply the person's approval: %v", err)
 	}
 	readmitRoot(t, pool, admission)

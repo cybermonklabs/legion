@@ -164,7 +164,7 @@ func TestAnAdmissionLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(
 				t.Error("the rolled-back fact cleared the hold, want it held until a release commits")
 			}
 
-			if _, err := intake.ApplyFact(context.Background(), pool, source, "committed-line", fact, handlers...); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, source, "committed-line", fact, handlers...); err != nil {
 				t.Fatalf("the same fact applied again: %v", err)
 			}
 			if !tc.wrote(t, pool) {

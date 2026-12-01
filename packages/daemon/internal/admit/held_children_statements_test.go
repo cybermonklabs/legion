@@ -99,7 +99,7 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 
 	admission := newAdmission(t, 4, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	fact := intake.DispatchArtifact{Key: open, ArtifactID: "spec-open", Kind: intake.DispatchArtifactVersion, Version: 2}
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "a document version", fact,
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "a document version", fact,
 		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
 		t.Fatalf("apply a fact with one open and one closed tree: %v", err)
 	}

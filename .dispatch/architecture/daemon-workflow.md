@@ -8,6 +8,14 @@ This component is the issue-cap admission line, durable Dispatch and GitHub even
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
 
 The Dispatch client reads a delivery rank decision for the exact set of returned and starting issues.
+An admission pass grants no slot or start from the line without a current decision.
+It records why the line is unread and asks for a read after the transaction commits, even for an empty line at boot.
+For a nonempty unread line, the pass defers stall notices until the reader applies a current decision.
+The reader calls Dispatch outside the transaction, then applies the answer as `RankDecisionRead`.
+Under the fact lock, admission checks the answer against the current line and every rank input it saw during the read.
+Dispatch places new starts by each issue's own effective rank, not by its tree root's rank.
+Returned work stays oldest first within each band, and only an issue's own resolved P0 can start outside the cap.
+The reader backs off when it cannot take a decision, and reads a decision with hidden inputs again after 60 seconds.
 The Dispatch durable also hears `project.updated` for its own project and projects watched for rank.
 It changes filters in place, so updates to that list keep its cursor.
 An issue event of another project reaches admission only when the rank watch accepts its key or blockers.

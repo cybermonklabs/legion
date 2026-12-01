@@ -53,7 +53,7 @@ func applyFact(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string
 	if _, ok := fact.(intake.GateRegistered); ok {
 		source = "api"
 	}
-	if _, err := intake.ApplyFact(context.Background(), pool, source, id, fact, admission.engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, source, id, fact, admission.engine, admission); err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
 }

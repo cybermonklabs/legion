@@ -288,6 +288,7 @@ func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Reconcile: %v", err)
 		}
+		drainRank(t, pool, admission)
 	}
 
 	boot()

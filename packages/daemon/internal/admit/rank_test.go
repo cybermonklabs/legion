@@ -1,0 +1,273 @@
+package admit
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+const rankFirst, rankSecond = "LEGION-1", "LEGION-2"
+
+func rankFact(t *testing.T, pool *pgxpool.Pool, a *Admission, id string, f intake.Fact, handlers ...intake.Handler) {
+	t.Helper()
+	if result, err := intake.ApplyFact(t.Context(), pool, "rank-test", id, f, append(handlers, a)...); err != nil || result.Refusal != nil {
+		t.Fatalf("apply %s: %+v, %v", id, result, err)
+	}
+}
+
+func rankAsk(t *testing.T, a *Admission) intake.RankAsk {
+	t.Helper()
+	ask, ok := a.TakeRankAsk()
+	if !ok {
+		t.Fatal("no delivery rank request")
+	}
+	return ask
+}
+
+func rankBoot(t *testing.T, pool *pgxpool.Pool, a *Admission) {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		_, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRankBootReadsBeforePromotingInDispatchOrder(t *testing.T) {
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedWaiting(t, pool, rankSecond, "B")
+	old := buildTestRank(t, pool, a, intake.RankAsk{Project: testProject, Starting: []string{rankFirst, rankSecond}}, record.PriorityFirst)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := a.store.PutRankState(t.Context(), tx, testProject, record.RankState{Decision: &old}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	rankBoot(t, pool, a)
+	if got := readTestRank(t, pool, a); got.Unread == nil || got.Unread.Reason != bootRankUnread {
+		t.Fatalf("rank on boot = %+v, want boot's unread", got)
+	}
+	assertSlots(t, pool, nil)
+	if treeOpen(t, pool, rankFirst) || treeOpen(t, pool, rankSecond) {
+		t.Fatal("the boot opened a tree before the read")
+	}
+	ask := rankAsk(t, a)
+	if !slices.Equal(ask.Starting, []string{rankFirst, rankSecond}) || len(ask.Returned) != 0 {
+		t.Fatalf("boot ask = %+v", ask)
+	}
+	old.Bands[0].Starting = []string{rankSecond, rankFirst}
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &old})
+	assertSlots(t, pool, []record.Slot{{Issue: rankSecond, Index: 0, AdmittedAt: fixedNow}})
+	rankFact(t, pool, a, "next-pass", intake.ControllerTick{})
+	if got := rankAsk(t, a); !slices.Equal(got.Starting, []string{rankFirst}) {
+		t.Fatalf("ask after granting %s = %+v, want just %s", rankSecond, got, rankFirst)
+	}
+}
+
+func TestRankUnreadIsProjectLocalAndCanBeRetried(t *testing.T) {
+	pool, a := migratedPool(t), quiet(t, 1)
+	const other = "OTHER-1"
+	b := newAdmissionForProject(t, "OTHER", 1, nil, nil)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedWaitingForProject(t, pool, "OTHER", other, "A")
+	rankBoot(t, pool, a)
+	rankBoot(t, pool, b)
+	first := rankAsk(t, a)
+	since := readTestRank(t, pool, a).Unread.Since
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: first, Unread: "Dispatch could not read the decision: TEST: test refusal"})
+	if got := readTestRank(t, pool, a).Unread; got == nil || !got.Since.Equal(since) || !strings.Contains(got.Reason, "test refusal") {
+		t.Fatalf("unread after refusal = %+v, want refusal and unchanged since %v", got, since)
+	}
+	assertSlots(t, pool, nil)
+	drainRank(t, pool, b)
+	assertSlots(t, pool, []record.Slot{{Issue: other, Index: 0, AdmittedAt: fixedNow}})
+	// The daemon's reader waits before taking this retry (tested by the daemon loop test).
+	drainRank(t, pool, a)
+	if !holdsSlot(t, pool, rankFirst) || !holdsSlot(t, pool, other) {
+		t.Fatalf("slots after retry = %+v, want both projects' grants", slots(t, pool))
+	}
+}
+
+func TestRankDiscardsAnswersUnderTheFactLock(t *testing.T) {
+	const foreign, outsider, returning = "OTHER-3", "OTHER-4", spParent
+	for _, tc := range []struct {
+		name, reason string
+		change       func(*testing.T, *pgxpool.Pool, *Admission)
+		edit         func(*record.RankDecision)
+	}{
+		{name: "own issue", reason: rankFirst, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
+			rankFact(t, pool, a, "own", intake.DispatchIssue{Key: rankFirst, Seq: 2, Type: "issue.updated", Status: "todo", ResolvedRepo: "acme/widgets", HandedOver: true})
+		}},
+		{name: "foreign issue", reason: foreign, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
+			rankFact(t, pool, a, "foreign", intake.ForeignIssue{Key: foreign, Project: "OTHER", Seq: 2, Status: "todo"})
+		}},
+		{name: "project setting", reason: "OTHER", change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
+			rankFact(t, pool, a, "project", intake.ProjectUpdated{Project: "OTHER", Seq: 2, RankOrder: record.BoardRankAlone})
+		}},
+		{name: "new blocked_by", reason: rankFirst, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
+			rankFact(t, pool, a, "new-link", intake.ForeignIssue{Key: outsider, Project: "OTHER", Seq: 2, Status: "todo", Blockers: []string{rankFirst}})
+		}},
+		{name: "controller has no sequence", reason: "no comparable sequence", change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
+			rankFact(t, pool, a, "observed", intake.ControllerTick{Observed: []intake.IssueStatus{{Key: rankFirst, Status: "todo"}}})
+		}},
+		{name: "worker returns", reason: "current line", change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
+			rankFact(t, pool, a, "return", intake.BackwardMove{Issue: returning, Requester: claim.RoleArchitect,
+				To: phase.Testing, Reason: "The checks must run again.", By: pnArchitect(t)}, a.engine)
+		}},
+		{name: "another project", reason: "different project", edit: func(d *record.RankDecision) { d.Project = "OTHER" }},
+		{name: "missing key", reason: "current line", edit: func(d *record.RankDecision) { d.Bands[0].Starting = nil }},
+		{name: "duplicate key", reason: "current line", edit: func(d *record.RankDecision) { d.Bands[0].Starting = append(d.Bands[0].Starting, rankFirst) }},
+		{name: "unknown setting", reason: "bands", edit: func(d *record.RankDecision) { d.Setting = "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, a := migratedPool(t), quiet(t, 1)
+			seedWaiting(t, pool, rankFirst, "A")
+			if tc.name == "worker returns" {
+				spSeedParent(t, pool, returning, phase.Accepting, false, nil)
+				pwPullRequest(t, pool, returning, record.PullRequestOpen)
+			}
+			rankBoot(t, pool, a)
+			ask := rankAsk(t, a)
+			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+			answer.ReadSet.Issues[foreign], answer.ReadSet.Projects["OTHER"] = 1, 1
+			if tc.change != nil {
+				tc.change(t, pool, a)
+			}
+			if tc.edit != nil {
+				tc.edit(&answer)
+			}
+			applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+			if got := slots(t, pool); len(got) != 0 {
+				t.Fatalf("stale answer gave %s the free slot: %v", rankFirst, got)
+			}
+			if state := readTestRank(t, pool, a); state.Decision != nil || state.Unread == nil || !strings.Contains(state.Unread.Reason, tc.reason) || strings.Contains(state.Unread.Reason, outsider) {
+				t.Fatalf("rank state = %+v unread %+v, want rejection naming %q without naming %s", state, state.Unread, tc.reason, outsider)
+			}
+			if retry := rankAsk(t, a); retry.ID <= ask.ID || tc.name == "worker returns" && !slices.Equal(retry.Returned, []string{returning}) {
+				t.Fatalf("retry = %+v after ask %+v", retry, ask)
+			}
+		})
+	}
+}
+
+func TestRankBoardAloneReturnsP3BeforeStartingP1(t *testing.T) {
+	pool, a := migratedPool(t), quiet(t, 1)
+	came := quietRootRecord(rankFirst, "Z", phase.Implementing)
+	came.Priority = record.P3
+	putIssue(t, pool, came)
+	seedLifecycle(t, pool, rankFirst)
+	oweStart(t, pool, rankFirst, rankFirst, phase.Implementing)
+	p0Queued(t, pool, rankSecond, "A", record.P1, nil)
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.BoardRankAlone)
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
+}
+
+func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedSlotted(t, pool, "LEGION-9", "A")
+	p0Queued(t, pool, rankFirst, "B", record.P2, nil)
+	p0Queued(t, pool, rankSecond, "C", record.P0, nil)
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer.Bands = []record.RankBand{{Band: "P0", Starting: []string{rankFirst, rankSecond}}}
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if holdsSlot(t, pool, rankFirst) || !holdsSlot(t, pool, rankSecond) {
+		t.Fatalf("slots = %+v, want only %s outside the cap, not %s", slots(t, pool), rankSecond, rankFirst)
+	}
+}
+
+func TestRankHiddenInputsExpireBeforeTheNextGrant(t *testing.T) {
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedSlotted(t, pool, "LEGION-9", "A")
+	seedWaiting(t, pool, rankFirst, "B")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer.HiddenInputs = true
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if readTestRank(t, pool, a).Unread != nil || holdsSlot(t, pool, rankFirst) {
+		t.Fatal("the hidden-input decision should stand without a free slot")
+	}
+	deadline := fixedNow.Add(record.HiddenRankTTL)
+	a.UseClock(func() time.Time { return deadline })
+	rankFact(t, pool, a, "expired", intake.RankExpired{At: deadline})
+	if got := readTestRank(t, pool, a).Unread; got == nil || got.Reason != expiredRank {
+		t.Fatalf("expiry = %+v, want an unread decision", got)
+	}
+	rankFact(t, pool, a, "free", intake.DispatchIssue{Key: "LEGION-9", Seq: 2, Status: "done"})
+	assertSlots(t, pool, nil)
+	if retry := rankAsk(t, a); !slices.Equal(retry.Starting, []string{rankFirst}) {
+		t.Fatalf("expiry ask = %+v", retry)
+	}
+}
+
+func TestRankBootPublishesEvenAnEmptyAskOnlyOnCommit(t *testing.T) {
+	pool, a := migratedPool(t), quiet(t, 1)
+	wakes := 0
+	a.UseRankReads(func() { wakes++ })
+	rollback := errors.New("roll back the listing")
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{}); err != nil {
+			return err
+		}
+		if ask, ok := a.TakeRankAsk(); ok || wakes != 0 {
+			t.Fatalf("uncommitted boot published %+v with %d wakes", ask, wakes)
+		}
+		return rollback
+	}); !errors.Is(err, rollback) {
+		t.Fatalf("boot rollback: %v", err)
+	}
+	if ask, ok := a.TakeRankAsk(); ok || wakes != 0 {
+		t.Fatalf("rolled-back boot published %+v with %d wakes", ask, wakes)
+	}
+	rankBoot(t, pool, a)
+	if ask := rankAsk(t, a); wakes != 1 || ask.Project != testProject || len(ask.Returned)+len(ask.Starting) != 0 {
+		t.Fatalf("empty boot published %+v with %d wakes", ask, wakes)
+	}
+}
+
+func TestRankDefersStallMeasurementUntilItCanJudgeTheLine(t *testing.T) {
+	pool, a := migratedPool(t), quiet(t, 2)
+	const quietRoot = "LEGION-9"
+	registerController(t, pool)
+	seedQuietRoot(t, pool, quietRoot, "A", phase.Implementing)
+	seedWaiting(t, pool, rankFirst, "B")
+	a.UseStalledTreeNotice(time.Hour)
+	settled := settleMovements(t, pool, quietRoot)
+	a.UseClock(func() time.Time { return settled.Add(2 * time.Hour) })
+
+	rankBoot(t, pool, a)
+	if got := stalledRoots(t, pool); len(got) != 0 {
+		t.Fatalf("the pass reported stalls %v before it could judge the line", got)
+	}
+	if holdsSlot(t, pool, rankFirst) {
+		t.Fatalf("%s got a slot before the rank read", rankFirst)
+	}
+	drainRank(t, pool, a)
+	if got := stalledRoots(t, pool); !slices.Equal(got, []string{quietRoot}) {
+		t.Fatalf("after the decision, stalled roots = %v, want %s alone", got, quietRoot)
+	}
+	if !holdsSlot(t, pool, rankFirst) {
+		t.Fatalf("%s did not get the free slot after the rank read", rankFirst)
+	}
+}

@@ -49,7 +49,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 		stranded.LastDispatchSeq = 20
 		putIssue(t, pool, stranded)
 
-		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "active-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-ACTIVE", Rank: "A"},
+		if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "active-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-ACTIVE", Rank: "A"},
 			blockers.NewMirror(record.NewStore(), testProject), engine, admission); err != nil {
 			t.Fatalf("ApplyFact active-done: %v", err)
 		}
@@ -81,7 +81,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 			Tree: child, Parent: record.ParentOf(child), Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 20})
 		want := putCopyRowAt10(t, pool, member)
 
-		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "tick", intake.ControllerTick{},
+		if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "tick", intake.ControllerTick{},
 			blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
 			t.Fatalf("ApplyFact tick: %v", err)
 		}
