@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -188,8 +190,8 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	if _, err := recordStatus(t, s, other.status("ci/build", "pending", t1)); err == nil {
 		t.Fatal("the store took a pending status of a head it holds no record of")
 	}
-	if held, err := s.HasRecord(other.owner, other.repo, other.number, other.sha); err != nil || held {
-		t.Fatalf("a refused status of a head with no record left a record %v (%v), want none", held, err)
+	if _, err := s.kv().Get(other.key()); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("a refused status of a head with no record left a record (%v), want none", err)
 	}
 }
 
@@ -390,7 +392,7 @@ func todaysHead() State {
 
 // todaysPayload and todaysLine are the payload and the one line the listener of the release before
 // commit statuses settled todaysHead in, byte for byte, with each check_runs entry carrying its
-// run's conclusion word as this listener adds it: its renderSummary and settledPayloadSummary, run
+// run's conclusion word as this listener adds it: its SummaryOf and settledPayloadSummary, run
 // on that head.
 const (
 	todaysPayload = `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"0123456789abcdef0123456789abcdef01234567",` +
@@ -424,7 +426,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 	})
 
 	t.Run("the statuses are named apart from the check runs", func(t *testing.T) {
-		today := renderSummary(todaysHead())
+		today := SummaryOf(todaysHead())
 		withStatuses := todaysHead()
 		withStatuses.Statuses = map[string]Status{
 			"test":       {Context: "test", State: "failure", CreatedAt: "2026-11-17T06:01:00Z", URL: "https://ci.example.com/test", ObservedAt: 1},
@@ -486,7 +488,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		passing := todaysHead()
 		passing.EmittedCount = 0
 		passing.Statuses = map[string]Status{"ci/preview": {Context: "ci/preview", State: "success"}}
-		if got, want := settledPayloadSummary(renderSummary(passing)), "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 0 failed"; got != want {
+		if got, want := settledPayloadSummary(SummaryOf(passing)), "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 0 failed"; got != want {
 			t.Fatalf("a settlement of a passed status alone reads %q, want %q", got, want)
 		}
 	})

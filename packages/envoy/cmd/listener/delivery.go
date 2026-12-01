@@ -103,15 +103,21 @@ type listenerDeliveryHandlerConfig struct {
 	// Dispatch an expiry notice for a copy of its delivery of a post (bus.KeptCopyDispatchDelivery), so
 	// a reading that climbs says messages kept for roles go unread by any holder in their hour.
 	roleKeptExpired *metrics.Counter
+	// roleKeptExpiredUnaccounted counts the kept role copies a walk ended telling no one
+	// (envoy_role_kept_expired_unaccounted_total): a copy the listener kept whose publish named no
+	// source session (bus.KeptCopyUnanswered), owed no dead letter or expiry notice. The walk
+	// logs at ERROR when the copy ends at its hour, on a delivery-mode refusal, or at a
+	// terminal key conflict. An hour-end drop also increments roleKeptExpired.
+	roleKeptExpiredUnaccounted *metrics.Counter
 	// roleDeadLetters counts the dead letters a walk sent the sender of a kept copy it dropped
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored
 	// for one the stream took, refused for one it refused for good, which is not sent again.
 	roleDeadLetters *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
-	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, at the end of its hour, and a
-	// copy of Dispatch's delivery of a post, at the end of its hour or when the role's live holder
-	// does not take its delivery mode. It counts under the label result: stored for one the stream
+	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept and a copy of Dispatch's delivery
+	// of a post, each at the end of its hour or when the role's live holder does not take its
+	// delivery mode. It counts under the label result: stored for one the stream
 	// took, refused for one it refused for good, which is not sent again.
 	roleKeptExpiryNotices *metrics.Counter
 	// roleKeptUndecodable counts the kept copies a walk ended because no read can decode them
@@ -219,7 +225,8 @@ type listenerDeliveryHandlerConfig struct {
 	// on it (clocktest.Fake.AwaitArmedAt) and moves the fake past it, rather than waiting it out
 	// on the machine's clock. Every other bound, pause and loop on this list then waits on that
 	// fake too, and ends only where the test moves it. A copy's age is measured on now, not on
-	// this clock.
+	// this clock. The one attempt (wakeReportAttempt) of the agent delivery's wake report
+	// (storeAgentWake) runs on it too.
 	clock clock.Clock
 	// keptScanMax is how many copies one walk of a role's kept lane reads (walkKeptRole), one
 	// takeover pass reads from the previous holder's agent subject (runTakeoverPass), and the
@@ -825,7 +832,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
 	})
 	if verdict.kind != forwardAllowed {
-		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines))
+		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines, slog.LevelWarn))
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(item.DedupeKey, sessionID)
@@ -865,14 +872,16 @@ var roleLaneRefusalLines = roleForwardRefusalLines{
 
 // refusedRoleForwardOutcome is what a forward to a role's holder that beforeForward refused is
 // owed, for either path that makes one: the role lane (roleTopicDelivery) and the kept lane's
-// drain (keptRoleForwardAllowed). An echo of the holder's own message is skipped and a copy it
-// already took is a dedupe, each counted and logged and neither reported to its sender; a payload
-// its delivery modes do not take, and one whose mode cannot be read, are failed, counted and
-// answered with the delivery_failed a stale holder is answered with. extra is what the path adds
-// to every line of its own, the drain's role among them.
-func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, sessionID string, lines roleForwardRefusalLines, extra ...slog.Attr) deliveryOutcome {
+// drain (keptRoleRefusalReport). An echo of the holder's own message is skipped and a copy it
+// already took is a dedupe, each counted and logged at INFO and neither reported to its sender; a
+// payload its delivery modes do not take, and one whose mode cannot be read, are failed, counted,
+// logged at failedLevel and answered with the delivery_failed a stale holder is answered with: the
+// lane logs them at WARN, and the drain at ERROR for a copy whose end tells no one
+// (keptRoleRefusalReport). extra is what the path adds to every line of its own, the drain's role
+// among them.
+func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, sessionID string, lines roleForwardRefusalLines, failedLevel slog.Level, extra ...slog.Attr) deliveryOutcome {
 	outcome := deliveryOutcome{sessionID: sessionID}
-	line, level, attrs := "", slog.LevelWarn, extra
+	line, level, attrs := "", failedLevel, extra
 	switch verdict.kind {
 	case forwardEcho:
 		line, level, outcome.metricStatus = lines.echo, slog.LevelInfo, "skipped"
