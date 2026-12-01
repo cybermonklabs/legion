@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -22,15 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Four tests against a real 1Password vault, beside the registry's runs over the fake: the store
+// Five tests against a real 1Password vault, beside the registry's runs over the fake: the store
 // contract over the SDK signed in with a service account token that may read and write the vault,
 // the writer contract over the same, a retag that meets another writer's change
-// (TestOnePasswordLiveARetagThatMeetsAnotherWritersChangeIsTagsChanged), and the read-only
+// (TestOnePasswordLiveARetagThatMeetsAnotherWritersChangeIsTagsChanged), the same race through op
+// (TestOnePasswordLiveThroughOpAWriteKeepsOrReportsAnotherWritersChange), and the read-only
 // control (TestOnePasswordLiveReadOnlyTokensCreateIsADenial), which signs in with a second service
 // account's token that may only read it. Every item they make is titled under a random prefix of
 // their own and archived at the end, so the vault's other items are untouched. They run only under
-// the tag, with both tokens, and each name holds OnePassword, which c-op-live's run selects; a test
-// whose token is unset skips, which a live run counts as failed:
+// the tag, with both tokens and op on PATH, and each name holds OnePassword, which c-op-live's run
+// selects; a test whose token is unset skips, which a live run counts as failed:
 //
 //	BROKER_ONEPASSWORD_LIVE_VAULT=<vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
 //	OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> \
@@ -267,6 +269,90 @@ func TestOnePasswordLiveARetagThatMeetsAnotherWritersChangeIsTagsChanged(t *test
 	}
 	if now.Tags["note"] != "the other writer's" || now.Tags["tier"] != "agent" {
 		t.Errorf("the item's tags are %v; want the other writer's change and the retag's tier unwritten", now.Tags)
+	}
+}
+
+// TestOnePasswordLiveThroughOpAWriteKeepsOrReportsAnotherWritersChange forces the op client, op
+// signed in with the service account token as op signs in, and has another writer, through the
+// SDK, change the item between each write's read and the write (onepasswordtest.Faults). op takes
+// a write naming an older version, so: a retag, written as field assignments of the cipher section
+// alone, keeps the other writer's new value beside its own tier; and a value write, which sends the
+// whole item, puts back the tag the other writer removed, and answers secretstore.TagsLanded
+// saying that write may have been undone. op must be on PATH.
+func TestOnePasswordLiveThroughOpAWriteKeepsOrReportsAnotherWritersChange(t *testing.T) {
+	vault := liveVault(t)
+	prefix := livePrefix(t)
+	ctx := testwait.Context(t)
+	other := liveClient(t, vault, prefix)
+	faults := onepasswordtest.NewFaults(nil)
+	throughOp := onepassword.Options{
+		SDKClient: func(_ context.Context, _, vault string) (onepassword.Client, error) {
+			faults.Client = onepassword.NewOpClient(vault, func(cmd *exec.Cmd) error { return cmd.Run() })
+			return faults, nil
+		},
+	}
+	w, err := onepassword.Backend{}.OpenWriter(ctx, secretstore.Settings{
+		Store: onepassword.Name, Prefix: prefix,
+		Fields: map[string]string{"onepassword_vault": vault},
+		Words:  func(s string) string { return s },
+	}, secretstore.WriterOptions{Stores: []secretstore.StoreOptions{throughOp}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	id := prefix + "op-key"
+	c := w.PrepareCreate(id, map[string]string{"owner": "ada@example.com", "tier": "agent"})
+	if _, err := c.Begin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Store(ctx, "v"); err != nil {
+		t.Fatalf("a create through op: %v", err)
+	}
+	read := func() onepassword.Item {
+		t.Helper()
+		overviews, err := other.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range overviews {
+			if o.Title == id && o.State == onepassword.StateActive {
+				items, err := other.Get(ctx, o.ID)
+				if err != nil || len(items) != 1 {
+					t.Fatalf("read %s: %v", id, err)
+				}
+				return items[0]
+			}
+		}
+		t.Fatalf("the vault holds no active item titled %s", id)
+		return onepassword.Item{}
+	}
+
+	held, err := w.CurrentTags(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fired := faults.ChangeBeforeNextPut(other, func(item *onepassword.Item) { item.Credential = "rotated" })
+	if err := w.SetTags(ctx, id, held, map[string]string{"tier": "human"}, secretstore.TagCheck{}); err != nil {
+		t.Fatalf("a retag through op: %v", err)
+	}
+	if !fired() {
+		t.Fatal("the other writer's value was never set, so the retag met no other write")
+	}
+	if now := read(); now.Credential != "rotated" || now.Cipher["tier"] != "human" {
+		t.Errorf("after the retag through op the value is %q and the tier %q; want the other writer's value, rotated, beside the retag's tier, human", now.Credential, now.Cipher["tier"])
+	}
+
+	fired = faults.ChangeBeforeNextPut(other, func(item *onepassword.Item) { delete(item.Cipher, "tier") })
+	err = w.Set(ctx, id, "new")
+	if !fired() {
+		t.Fatal("the other writer's tag was never removed, so the value write met no other write")
+	}
+	if !secretstore.Landed(err) || !strings.Contains(err.Error(), "may have undone it") {
+		t.Fatalf("a value write through op that met another writer's removal = %v; want secretstore.TagsLanded saying that write may have been undone", err)
+	}
+	t.Logf("the value write through op that met another write: %v", err)
+	if now := read(); now.Credential != "new" {
+		t.Errorf("after the value write through op the value is %q; want the new value, which stands", now.Credential)
 	}
 }
 

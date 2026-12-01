@@ -123,7 +123,7 @@ func (c *create) finish(ctx context.Context, own Item, value string) error {
 		return nil
 	}
 	own.Credential = value
-	return c.w.put(ctx, "write "+c.id+"'s value to 1Password vault "+c.w.vault, own)
+	return c.w.putValue(ctx, c.id, own)
 }
 
 // Discard has nothing to remove: Begin made nothing.

@@ -35,6 +35,10 @@ type Fake struct {
 	// Now is the clock of the items' CreatedAt and UpdatedAt, time.Now where nil. Set it before the
 	// first call.
 	Now func() time.Time
+	// TakesStale makes the fake take a write naming an older Version than the item's, as op does
+	// (measured against the test vault on 2026-11-30), where the SDK client answers 1Password's
+	// refusal of it (onepassword.ErrStale). Set it before the first call.
+	TakesStale bool
 
 	mu       sync.Mutex
 	items    map[string]onepassword.Item
@@ -172,7 +176,7 @@ func (f *Fake) Create(ctx context.Context, item onepassword.Item) (onepassword.I
 // state, and moves its Version and UpdatedAt. An item no Get or Create answered, which carries no
 // CreatedAt, is onepassword.ErrUnreadPut before any call, as both real clients refuse it. A Put
 // naming an older Version than the item's is onepassword.ErrStale, writing nothing, as the SDK
-// client answers 1Password's refusal of it (onepassword.ErrStale).
+// client answers 1Password's refusal of it; with TakesStale it writes the whole item, as op does.
 func (f *Fake) Put(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -186,11 +190,48 @@ func (f *Fake) Put(ctx context.Context, item onepassword.Item) (onepassword.Item
 	if !ok {
 		return onepassword.Item{}, fmt.Errorf("the fake vault holds no item %s: %w", item.ID, secretstore.ErrNotFound)
 	}
-	if item.Version < held.Version {
-		return onepassword.Item{}, fmt.Errorf("the fake vault holds item %s at Version %d, past the %d this write was read at: %w", item.ID, held.Version, item.Version, onepassword.ErrStale)
+	if err := f.stale(item, held); err != nil {
+		return onepassword.Item{}, err
 	}
 	held.Title, held.Credential, held.Cipher = item.Title, item.Credential, item.Cipher
 	return f.hold(held), nil
+}
+
+// PutTags writes set, and removes removed, among the cipher fields of the item of item's ID, and
+// keeps every other field as the vault holds it, as op's field assignments do; a write naming an
+// older Version than the item's is onepassword.ErrStale, writing nothing, as the SDK client
+// answers it, unless the fake TakesStale.
+func (f *Fake) PutTags(ctx context.Context, item onepassword.Item, set map[string]string, removed []string) (onepassword.Item, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.begin(ctx, CallPut); err != nil {
+		return onepassword.Item{}, err
+	}
+	held, ok := f.items[item.ID]
+	if !ok {
+		return onepassword.Item{}, fmt.Errorf("the fake vault holds no item %s: %w", item.ID, secretstore.ErrNotFound)
+	}
+	if err := f.stale(item, held); err != nil {
+		return onepassword.Item{}, err
+	}
+	held.Cipher = maps.Clone(held.Cipher)
+	if held.Cipher == nil {
+		held.Cipher = map[string]string{}
+	}
+	maps.Copy(held.Cipher, set)
+	for _, key := range removed {
+		delete(held.Cipher, key)
+	}
+	return f.hold(held), nil
+}
+
+// stale is onepassword.ErrStale where item, a write, names an older Version than held, the item
+// the vault holds, and the fake does not TakesStale.
+func (f *Fake) stale(item, held onepassword.Item) error {
+	if f.TakesStale || item.Version >= held.Version {
+		return nil
+	}
+	return fmt.Errorf("the fake vault holds item %s at Version %d, past the %d this write was read at: %w", item.ID, held.Version, item.Version, onepassword.ErrStale)
 }
 
 // Archive moves the item to the Archive, and changes its state alone: archiving an item does not

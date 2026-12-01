@@ -144,14 +144,15 @@ func TestRestoreRefusesNamingTheArchive(t *testing.T) {
 	}
 }
 
-// racingClient is a client whose next Put, once it lands, lets another writer retag the item.
+// racingClient is a client whose next tag write, once it lands, lets another writer retag the
+// item.
 type racingClient struct {
 	*onepasswordtest.Fake
 	retag func()
 }
 
-func (c *racingClient) Put(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
-	put, err := c.Fake.Put(ctx, item)
+func (c *racingClient) PutTags(ctx context.Context, item onepassword.Item, set map[string]string, removed []string) (onepassword.Item, error) {
+	put, err := c.Fake.PutTags(ctx, item, set, removed)
 	if retag := c.retag; err == nil && retag != nil {
 		c.retag = nil
 		retag()
@@ -318,5 +319,76 @@ func TestARetagThatMeetsAnotherWritersChangeIsTagsChanged(t *testing.T) {
 	items := itemsTitled(fake, id)
 	if len(items) != 1 || items[0].Cipher["note"] != "the other writer's" || items[0].Cipher["tier"] != "agent" {
 		t.Errorf("the vault holds %+v; want the other writer's change and the retag's tier unwritten", items)
+	}
+}
+
+// opLikeWriter is a writer over a fake vault that takes a write naming an older Version, as op
+// does (onepasswordtest.Fake.TakesStale), with faults between them, holding one item titled id
+// with the value "v" and the tags owned() gives.
+func opLikeWriter(t *testing.T, id string) (secretstore.Writer, *onepasswordtest.Fake, *onepasswordtest.Faults) {
+	t.Helper()
+	fake := &onepasswordtest.Fake{TakesStale: true}
+	faults := onepasswordtest.NewFaults(fake)
+	opts := onepasswordtest.Failing(t)
+	signedInAs(t, &opts, faults, ada)
+	w := openWriter(t, opts)
+	if _, err := createWith(w, id, "v"); err != nil {
+		t.Fatal(err)
+	}
+	return w, fake, faults
+}
+
+// TestARetagThroughOpKeepsAnotherWritersNewValue: another writer sets a new value between the
+// retag's read and its write, on a vault that takes a write naming an older Version, as op does.
+// The retag writes the tags it changed alone (PutTags, op's field assignments), so the other
+// writer's value stands beside the retag's tier. Written as a whole item, it would put the old
+// value back.
+func TestARetagThroughOpKeepsAnotherWritersNewValue(t *testing.T) {
+	ctx := context.Background()
+	id := testPrefix + "deel-api-key"
+	w, fake, faults := opLikeWriter(t, id)
+	held, err := w.CurrentTags(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fired := faults.ChangeBeforeNextPut(fake, func(item *onepassword.Item) { item.Credential = "rotated" })
+	if err := w.SetTags(ctx, id, held, map[string]string{"tier": "human"}, secretstore.TagCheck{}); err != nil {
+		t.Fatalf("SetTags: %v", err)
+	}
+	if !fired() {
+		t.Fatal("the other writer's value was never set, so the retag met no other write")
+	}
+	items := itemsTitled(fake, id)
+	if len(items) != 1 || items[0].Credential != "rotated" || items[0].Cipher["tier"] != "human" {
+		t.Errorf("the vault holds %+v; want the other writer's value, rotated, beside the retag's tier", items)
+	}
+}
+
+// TestAValueWriteThroughOpThatMeetsAnotherWriteSaysItMayHaveUndoneIt: another writer removes a tag
+// between the value write's read and its write, on a vault that takes a write naming an older
+// Version, as op does. The value write must send the whole item, so the removed tag is back; the
+// Version 1Password answers is two past the read's, and Set answers secretstore.TagsLanded: the
+// new value stands, and its words say the other write may have been undone. Through the SDK the
+// same write is refused and nothing is written.
+func TestAValueWriteThroughOpThatMeetsAnotherWriteSaysItMayHaveUndoneIt(t *testing.T) {
+	ctx := context.Background()
+	id := testPrefix + "deel-api-key"
+	w, fake, faults := opLikeWriter(t, id)
+	fired := faults.ChangeBeforeNextPut(fake, func(item *onepassword.Item) { delete(item.Cipher, "tier") })
+	err := w.Set(ctx, id, "new")
+	if !fired() {
+		t.Fatal("the other writer's tag was never removed, so the value write met no other write")
+	}
+	if !secretstore.Landed(err) || !strings.Contains(err.Error(), "may have undone it") {
+		t.Fatalf("a value write that met another writer's removal = %v; want secretstore.TagsLanded saying that write may have been undone", err)
+	}
+	items := itemsTitled(fake, id)
+	if len(items) != 1 || items[0].Credential != "new" || items[0].Cipher["tier"] != "agent" {
+		t.Errorf("the vault holds %+v; want the new value, with the removed tier back, which is what the error says may have happened", items)
+	}
+
+	// Where no other write comes between, the value write answers nothing: one version on.
+	if err := w.Set(ctx, id, "newer"); err != nil {
+		t.Errorf("a value write that met no other write = %v; want nil", err)
 	}
 }

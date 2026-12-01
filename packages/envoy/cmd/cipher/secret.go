@@ -1519,7 +1519,15 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 		return secretFailIn(stderr, form, s, err)
 	}
 	if err := s.backend.Set(s.ctx, s.id(slug), value); err != nil {
-		return secretFailIn(stderr, form, s, err)
+		if !secretstore.Landed(err) {
+			return secretFailIn(stderr, form, s, err)
+		}
+		// The new value was written, and the store then found another write between this write's
+		// read and the write, which it may have undone (secretstore.TagsLanded; 1Password through
+		// op): the broker is asked to reread the value that stands, and the form exits 1.
+		fmt.Fprintf(stderr, "agent-secrets %s: the new value of %s stands in %s, but %v\n", form, name, s.storeName(), s.refusedAs(err))
+		rereadValue(s, stdout, stderr, form, name, secretType)
+		return 1
 	}
 	fmt.Fprintf(stdout, "set a new value of %s in %s\n", name, s.storeName())
 	noteEdgeSpaces(stderr, form, name, value)

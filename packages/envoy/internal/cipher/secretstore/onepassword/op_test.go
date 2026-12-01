@@ -252,6 +252,35 @@ func TestOpCommandsCarryNoValue(t *testing.T) {
 	}
 }
 
+// TestOpPutTagsWritesTheTagsAloneAsFieldAssignments: the op client's tag write is one op item
+// edit with a field assignment for each tag it sets or removes, in the cipher section, and no
+// template on op's standard input, so it sends no credential and no tag it does not change; a
+// period, an equal sign and a backslash in a tag's name are escaped, as op's help says, and a
+// write with nothing to change runs no op.
+func TestOpPutTagsWritesTheTagsAloneAsFieldAssignments(t *testing.T) {
+	putFakeOpOnPath(t, os.DevNull)
+	var calls []opCall
+	client := NewOpClient(opVault, recordingRun(&calls, firstOpItem(t)))
+	ctx := context.Background()
+	item := Item{ID: "item000000000000000000000a", Version: 3, Credential: "s3cret-credential-value", Cipher: map[string]string{"owner": "ada@example.com"}}
+	if _, err := client.PutTags(ctx, item, map[string]string{"tier": "human", `a.b=c\d`: "x=y"}, []string{"requesters"}); err != nil {
+		t.Fatalf("PutTags: %v", err)
+	}
+	want := []string{"item", "edit", item.ID, "--vault", opVault, "--format", "json",
+		`cipher.a\.b\=c\\d[text]=x=y`, "cipher.tier[text]=human", "cipher.requesters[delete]"}
+	if len(calls) != 1 || !slices.Equal(calls[0].args, want) || calls[0].stdin != "" {
+		t.Fatalf("op ran %+v; want op %q once, with nothing on its standard input", calls, want)
+	}
+	for _, arg := range calls[0].args {
+		if strings.Contains(arg, item.Credential) || strings.Contains(arg, "ada@example.com") {
+			t.Errorf("op %q carries the credential or a tag it does not change", calls[0].args)
+		}
+	}
+	if _, err := client.PutTags(ctx, item, nil, nil); err != nil || len(calls) != 1 {
+		t.Errorf("a tag write with nothing to change = %v and ran op %d times; want no op", err, len(calls)-1)
+	}
+}
+
 // TestOpPutKeepsTheFieldsCipherDoesNotOwn: a Put of an item op read writes op's own JSON of it
 // back with the credential and the cipher fields changed - a tag's field set, a removed tag's
 // field dropped, a new tag's field added in the cipher section - and every other key and field as

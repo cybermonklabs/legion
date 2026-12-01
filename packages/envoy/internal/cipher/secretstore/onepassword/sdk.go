@@ -208,6 +208,12 @@ func (c sdkClient) Put(ctx context.Context, item Item) (Item, error) {
 	return sdkItem(put), nil
 }
 
+// PutTags writes item with set written and removed removed among its cipher fields (Put), which
+// 1Password refuses where the item changed since it was read (ErrStale).
+func (c sdkClient) PutTags(ctx context.Context, item Item, set map[string]string, removed []string) (Item, error) {
+	return c.Put(ctx, withTags(item, set, removed))
+}
+
 // Archive moves the item to the vault's Archive.
 func (c sdkClient) Archive(ctx context.Context, id string) error {
 	if err := c.items.Archive(ctx, c.vault, id); err != nil {

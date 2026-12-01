@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -60,7 +61,7 @@ type Item struct {
 // secret's.
 const CreateField = "create"
 
-// Client is the five calls the 1Password store makes of one vault.
+// Client is the six calls the 1Password store makes of one vault.
 type Client interface {
 	// List answers every item of the vault, active and archived, without its fields.
 	List(ctx context.Context) ([]Overview, error)
@@ -73,10 +74,34 @@ type Client interface {
 	// Create makes item, of the category API Credential, and answers it as the vault holds it.
 	Create(ctx context.Context, item Item) (Item, error)
 	// Put writes item's title, credential and cipher fields onto the item of its ID, and answers
-	// it as the vault holds it.
+	// it as the vault holds it. Both clients write the whole item: op's edit takes the item's JSON
+	// as its template and replaces the item with it (measured against the test vault on
+	// 2026-12-01: a template holding the credential alone removed every cipher field). Through the
+	// SDK, 1Password refuses a Put naming an older Version than the item's (ErrStale); op takes
+	// one, so a Put through op can write over another writer's change.
 	Put(ctx context.Context, item Item) (Item, error)
+	// PutTags writes set, and removes removed, among the cipher fields of item, an item as this
+	// client read it, and answers it as the vault holds it. op writes those fields alone, with one
+	// field assignment each, and keeps every other field as the vault holds it (measured against
+	// the test vault on 2026-12-01: the edit kept the credential, and op answered the item one
+	// version on); tags are no secret, so op's command line may hold them. The SDK writes item with
+	// them applied (Put), which 1Password refuses where the item changed since it was read.
+	PutTags(ctx context.Context, item Item, set map[string]string, removed []string) (Item, error)
 	// Archive moves the item to the vault's Archive.
 	Archive(ctx context.Context, id string) error
+}
+
+// withTags is item with set written, and removed removed, among its cipher fields, on a copy.
+func withTags(item Item, set map[string]string, removed []string) Item {
+	item.Cipher = maps.Clone(item.Cipher)
+	if item.Cipher == nil {
+		item.Cipher = map[string]string{}
+	}
+	maps.Copy(item.Cipher, set)
+	for _, key := range removed {
+		delete(item.Cipher, key)
+	}
+	return item
 }
 
 // ErrDenied is what a client's error wraps when 1Password refused the sign-in the call: the

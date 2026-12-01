@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -319,10 +320,12 @@ func (c opClient) Create(ctx context.Context, item Item) (Item, error) {
 }
 
 // Put runs op item edit with item written onto the JSON op answered for it (opWrite) on op's
-// standard input: op takes an item's own JSON as the template of its edit. An item op did not
-// read is ErrUnreadPut, and runs no op. It answers no ErrStale: op 2.41.1 took an edit whose
-// template names an older version than the item's, against the test vault on 2026-11-30, where
-// the SDK refuses one, so through op another writer's change can be written over.
+// standard input: op takes an item's own JSON as the template of its edit, and replaces the item
+// with it. An item op did not read is ErrUnreadPut, and runs no op. It answers no ErrStale: op
+// 2.41.1 took an edit whose template names an older version than the item's, against the test
+// vault on 2026-11-30, where the SDK refuses one, so through op another writer's change can be
+// written over; a value write, which must send the whole item, finds that from the version op
+// answers (Writer.Set), and a tag write sends its fields alone (PutTags).
 func (c opClient) Put(ctx context.Context, item Item) (Item, error) {
 	raw, ok := item.base.([]byte)
 	if !ok {
@@ -338,6 +341,35 @@ func (c opClient) Put(ctx context.Context, item Item) (Item, error) {
 		return Item{}, err
 	}
 	return opItemOf(out)
+}
+
+// PutTags runs op item edit with one field assignment for each tag of set
+// ('cipher.<name>[text]=<value>') and each of removed ('cipher.<name>[delete]'), and no template,
+// so op writes the cipher section's fields alone and keeps every other field as the vault holds
+// it, another writer's new credential among them. Tags are no secret, so op's command line may
+// hold them. With nothing to write it runs no op and answers item as read.
+func (c opClient) PutTags(ctx context.Context, item Item, set map[string]string, removed []string) (Item, error) {
+	if len(set) == 0 && len(removed) == 0 {
+		return item, nil
+	}
+	args := []string{"item", "edit", item.ID, "--vault", c.vault, "--format", "json"}
+	for _, name := range slices.Sorted(maps.Keys(set)) {
+		args = append(args, cipherSection+"."+opEscape(name)+"[text]="+set[name])
+	}
+	for _, name := range slices.Sorted(slices.Values(removed)) {
+		args = append(args, cipherSection+"."+opEscape(name)+"[delete]")
+	}
+	out, err := c.op(ctx, nil, args...)
+	if err != nil {
+		return Item{}, err
+	}
+	return opItemOf(out)
+}
+
+// opEscape is name as an op field assignment names a section or a field: a period, an equal sign
+// and a backslash each after a backslash, as `op item create --help` says (op 2.41.1).
+func opEscape(name string) string {
+	return strings.NewReplacer(`\`, `\\`, `.`, `\.`, `=`, `\=`).Replace(name)
 }
 
 // Archive runs op item delete --archive on the item.

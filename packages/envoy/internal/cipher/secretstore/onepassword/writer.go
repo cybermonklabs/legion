@@ -73,22 +73,41 @@ func (w *Writer) active(ctx context.Context, id string) (Item, error) {
 	return Item{}, fmt.Errorf("%s is the title of %d active items of vault %s (%s), so no write can tell which is the secret: archive all but one in the 1Password app", id, len(active), w.vault, strings.Join(sources, ", "))
 }
 
-// put writes item, under the writer's call deadline, its failure worded as what (failure).
-func (w *Writer) put(ctx context.Context, what string, item Item) error {
-	ctx, cancel := w.deadline.Bound(ctx)
-	defer cancel()
-	_, err := w.client.Put(ctx, item)
-	return failureWithin(what, err, w.deadline)
-}
-
-// Set writes value as the credential of the one active item titled id.
+// Set writes value as the credential of the one active item titled id (putValue).
 func (w *Writer) Set(ctx context.Context, id, value string) error {
 	item, err := w.active(ctx, id)
 	if err != nil {
 		return err
 	}
 	item.Credential = value
-	return w.put(ctx, "write "+id+"'s value to 1Password vault "+w.vault, item)
+	return w.putValue(ctx, id, item)
+}
+
+// putValue writes item, an item as the client read it with a new credential, through Put, which
+// sends the whole item: the value must stay off op's command line, so no field assignment can
+// carry it. Through op, 1Password takes that write even where another writer changed the item
+// since it was read, and the write then puts back what that writer changed. So putValue reads the
+// Version 1Password answers for the write, and where it is not one past the read's, another write
+// came between them: the value stands, and putValue answers secretstore.TagsLanded, a write's
+// error that came after the write landed, saying that other write may have been undone. Through
+// the SDK such a write is refused (ErrStale) and nothing is written.
+func (w *Writer) putValue(ctx context.Context, id string, item Item) error {
+	what := "write " + id + "'s value to 1Password vault " + w.vault
+	put, err := w.call(ctx, func(ctx context.Context) (Item, error) { return w.client.Put(ctx, item) })
+	if err != nil {
+		return failureWithin(what, err, w.deadline)
+	}
+	if put.Version != item.Version+1 {
+		return secretstore.TagsLanded{Err: fmt.Errorf("%s: the new value was written, but the item went from version %d to %d, so another write came between this write's read and the write, and the whole item this write sent may have undone it: read %s's value and tags, and write again what that write meant", what, item.Version, put.Version, id)}
+	}
+	return nil
+}
+
+// call makes one client call under the writer's call deadline.
+func (w *Writer) call(ctx context.Context, do func(ctx context.Context) (Item, error)) (Item, error) {
+	ctx, cancel := w.deadline.Bound(ctx)
+	defer cancel()
+	return do(ctx)
 }
 
 // CurrentTags reads the item's tags, with its Version as their etag and its source.
@@ -115,15 +134,17 @@ func (w *Writer) RemoveTags(ctx context.Context, id string, held secretstore.Hel
 }
 
 // writeTags reads the item fresh and refuses with ErrTagsChanged, writing nothing, where its
-// Version moved since held was read; else it applies change to its cipher fields and Puts the
-// item. Through the SDK, 1Password refuses a Put naming an older Version, so another writer's write
-// between this read and the Put makes the Put write nothing (ErrStale, which is ErrTagsChanged;
-// measured on 2026-11-30: "The submitted item is not up to date. Refetch the item and retry the
-// request."). op 2.41.1 was seen to take such a write, so through op another writer's write can
-// still land beside it. A Put that 1Password answered with no definite refusal may have landed
-// (secretstore.TagsUnknown). After the Put the tags are read back and held to check, which is what
-// still guards a write through op, and check's refusal, or a read-back that failed, comes after the
-// write landed (secretstore.TagsLanded). With no check it reads nothing back.
+// Version moved since held was read; else it applies change to a copy of its cipher fields and
+// writes the tags that changed alone (PutTags), never the credential. Through the SDK, 1Password
+// refuses a write naming an older Version, so another writer's write between this read and the
+// write makes it write nothing (ErrStale, which is ErrTagsChanged; measured on 2026-11-30: "The
+// submitted item is not up to date. Refetch the item and retry the request."). op 2.41.1 takes
+// such a write, and its field assignments keep every field they do not name, so another writer's
+// new credential survives it; but a tag both writers wrote is this write's. A write that 1Password
+// answered with no definite refusal may have landed (secretstore.TagsUnknown). After the write the
+// tags are read back and held to check, which is what still guards a tag write through op, and
+// check's refusal, or a read-back that failed, comes after the write landed
+// (secretstore.TagsLanded). With no check it reads nothing back.
 func (w *Writer) writeTags(ctx context.Context, id string, held secretstore.HeldTags, check secretstore.TagCheck, change func(map[string]string)) error {
 	item, err := w.active(ctx, id)
 	if err != nil {
@@ -132,11 +153,26 @@ func (w *Writer) writeTags(ctx context.Context, id string, held secretstore.Held
 	if held.Etag != "" && version(item) != held.Etag {
 		return secretstore.ErrTagsChanged
 	}
-	if item.Cipher == nil {
-		item.Cipher = map[string]string{}
+	after := maps.Clone(item.Cipher)
+	if after == nil {
+		after = map[string]string{}
 	}
-	change(item.Cipher)
-	if err := w.put(ctx, "write "+id+"'s tags to 1Password vault "+w.vault, item); err != nil {
+	change(after)
+	set := map[string]string{}
+	for key, value := range after {
+		if was, held := item.Cipher[key]; !held || was != value {
+			set[key] = value
+		}
+	}
+	var removed []string
+	for key := range item.Cipher {
+		if _, kept := after[key]; !kept {
+			removed = append(removed, key)
+		}
+	}
+	_, err = w.call(ctx, func(ctx context.Context) (Item, error) { return w.client.PutTags(ctx, item, set, removed) })
+	if err != nil {
+		err = failureWithin("write "+id+"'s tags to 1Password vault "+w.vault, err, w.deadline)
 		if definiteRefusal(err) {
 			return err
 		}

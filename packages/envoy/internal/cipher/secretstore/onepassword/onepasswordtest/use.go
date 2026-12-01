@@ -77,4 +77,8 @@ func (c failingClient) Put(ctx context.Context, item onepassword.Item) (onepassw
 	return onepassword.Item{}, c.fail("Put")
 }
 
+func (c failingClient) PutTags(context.Context, onepassword.Item, map[string]string, []string) (onepassword.Item, error) {
+	return onepassword.Item{}, c.fail("PutTags")
+}
+
 func (c failingClient) Archive(ctx context.Context, id string) error { return c.fail("Archive") }

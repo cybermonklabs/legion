@@ -63,8 +63,19 @@ func (f *Faults) DenyNext(call, message string) {
 	f.deny[call] = message
 }
 
-// ChangeBeforeNextPut makes another writer change the item the next Put names, through other,
-// just before that Put reaches Client: it reads the item, applies edit to what it read, and Puts
+// changeNow makes the change ChangeBeforeNextPut armed, once, on the item of id.
+func (f *Faults) changeNow(ctx context.Context, id string) {
+	f.mu.Lock()
+	change := f.change
+	f.change = nil
+	f.mu.Unlock()
+	if change != nil {
+		change(ctx, id)
+	}
+}
+
+// ChangeBeforeNextPut makes another writer change the item the next Put or PutTags names, through
+// other, just before that write reaches Client: it reads the item, applies edit to what it read, and Puts
 // it, so the Put that follows names an older Version than the vault's, as a write meets another
 // writer's between its read and its write. It answers fired, which reports whether the other
 // write was made; an other write that fails is reported by fired as not made.
@@ -193,14 +204,20 @@ func (f *Faults) Put(ctx context.Context, item onepassword.Item) (onepassword.It
 	if err := f.before(CallPut); err != nil {
 		return onepassword.Item{}, err
 	}
-	f.mu.Lock()
-	change := f.change
-	f.change = nil
-	f.mu.Unlock()
-	if change != nil {
-		change(ctx, item.ID)
-	}
+	f.changeNow(ctx, item.ID)
 	put, err := f.Client.Put(ctx, item)
+	if f.lost(CallPut, err) {
+		return onepassword.Item{}, ErrAnswerLost
+	}
+	return put, err
+}
+
+func (f *Faults) PutTags(ctx context.Context, item onepassword.Item, set map[string]string, removed []string) (onepassword.Item, error) {
+	if err := f.before(CallPut); err != nil {
+		return onepassword.Item{}, err
+	}
+	f.changeNow(ctx, item.ID)
+	put, err := f.Client.PutTags(ctx, item, set, removed)
 	if f.lost(CallPut, err) {
 		return onepassword.Item{}, ErrAnswerLost
 	}

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 
@@ -55,6 +56,9 @@ type onePasswordRig struct {
 	// refuseReads fails every List and Get; refuseValues every value read.
 	refuseReads, refuseValues error
 	afterWrite                func()
+	// beforeValueWrite, when set, runs once, as another writer, just before the next value write
+	// reaches the vault.
+	beforeValueWrite func()
 	// sdkStarts counts the SDK clients the forms started, which no rig's sign-in asks for.
 	sdkStarts int
 	// hangCreate makes every Create answer nothing until its context ends, having made nothing.
@@ -153,24 +157,36 @@ func (c onePasswordRigClient) Create(ctx context.Context, item onepassword.Item)
 	return made, err
 }
 
-// Put writes item; a Put that changes its tags and not its value is a tag write, which the rig
-// refuses as access denied, or carries out and loses the answer of, where a test asked it to.
+// Put writes item, a value write.
 func (c onePasswordRigClient) Put(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
 	c.begin(false)
-	held, _ := c.rig.fake.Item(item.ID)
-	lose := false
-	if held.Credential == item.Credential {
-		c.rig.mu.Lock()
-		c.rig.tagWrites++
-		at := c.rig.tagWrites
-		refuse, loseIt := at == c.rig.refuseTagAt, at == c.rig.loseTagAt
-		c.rig.mu.Unlock()
-		if refuse {
-			return onepassword.Item{}, fmt.Errorf("%w: the rig refused the tag write", onepassword.ErrDenied)
-		}
-		lose = loseIt
+	c.rig.mu.Lock()
+	before := c.rig.beforeValueWrite
+	c.rig.beforeValueWrite = nil
+	c.rig.mu.Unlock()
+	if before != nil {
+		before()
 	}
 	put, err := c.rig.fake.Put(ctx, item)
+	if err == nil {
+		c.landed()
+	}
+	return put, err
+}
+
+// PutTags is a tag write, which the rig refuses as access denied, or carries out and loses the
+// answer of, where a test asked it to.
+func (c onePasswordRigClient) PutTags(ctx context.Context, item onepassword.Item, set map[string]string, removed []string) (onepassword.Item, error) {
+	c.begin(false)
+	c.rig.mu.Lock()
+	c.rig.tagWrites++
+	at := c.rig.tagWrites
+	refuse, lose := at == c.rig.refuseTagAt, at == c.rig.loseTagAt
+	c.rig.mu.Unlock()
+	if refuse {
+		return onepassword.Item{}, fmt.Errorf("%w: the rig refused the tag write", onepassword.ErrDenied)
+	}
+	put, err := c.rig.fake.PutTags(ctx, item, set, removed)
 	if err != nil {
 		return put, err
 	}
@@ -412,5 +428,38 @@ func TestTheCLIStartsNoSDKWithoutTheStore(t *testing.T) {
 	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "a-token-for-the-test")
 	if _, _, code := runSecretOn(t, store.stores(), "list"); code == 0 || store.sdkStarted() != 1 {
 		t.Fatalf("control: list against a broker on a 1Password vault with a token exited %d and started the SDK %d times; want it started once, and refused by the rig", code, store.sdkStarted())
+	}
+}
+
+// TestSecretSetSaysAWriteThroughOpMayHaveUndoneAnother: on a vault that takes a write naming an
+// older version, as op does, another writer removes a tag between secret set's read and its write.
+// The new value stands, and set says so and that the other write may have been undone
+// (secretstore.TagsLanded), asks the broker to reread, and exits 1. Control: a set no other write
+// meets exits 0.
+func TestSecretSetSaysAWriteThroughOpMayHaveUndoneAnother(t *testing.T) {
+	store := newOnePasswordTypeStore(t)
+	store.rig.fake.TakesStale = true
+	broker := startSecretBrokerWith(t, onePasswordSettings(), store.servedBy(t))
+	store.put(t, "SET_KEY", ownerTier("ada@example.com", policy.TierAgent), "v1")
+	useStdin(t, "v2")
+	if _, stderr, code := runSecretOn(t, store.stores(), "set", "SET_KEY"); code != 0 {
+		t.Fatalf("control: a set no other write meets exited %d, stderr %q", code, stderr)
+	}
+	store.rig.mu.Lock()
+	store.rig.beforeValueWrite = func() {
+		store.hold(t, "SET_KEY", func(item *onepassword.Item) { item.Cipher["note"] = "the other writer's" })
+	}
+	store.rig.mu.Unlock()
+	rereads := len(broker.rereadSigners()) + len(broker.rereadUnsigned())
+	useStdin(t, "v3")
+	_, stderr, code := runSecretOn(t, store.stores(), "set", "SET_KEY")
+	if code != 1 || !strings.Contains(stderr, "the new value of SET_KEY stands in "+store.storeName()) || !strings.Contains(stderr, "may have undone it") {
+		t.Fatalf("a set that met another write through op: exit %d, stderr %q; want 1 saying the new value stands and the other write may have been undone", code, stderr)
+	}
+	if v := store.value(t, "SET_KEY"); v != "v3" {
+		t.Errorf("value = %q, want the new value v3, which stands", v)
+	}
+	if len(broker.rereadSigners())+len(broker.rereadUnsigned()) == rereads {
+		t.Error("the set asked the broker for no reread of the value that stands")
 	}
 }

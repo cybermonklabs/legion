@@ -128,7 +128,9 @@ type TagCheck struct {
 // own write has already landed beside the other writer's, and marks it so (TagsLanded).
 var ErrTagsChanged = errors.New("another write changed the secret after this retag read it")
 
-// TagsLanded is a tag write's error that came after the write itself landed. Its text is the
+// TagsLanded is a write's error that came after the write itself landed: a tag write's, or a value
+// write's that found another write between its read and itself, which the value write may have
+// undone (1Password through op, which takes a write naming an older version). Its text is the
 // error's own; it only marks the error, so a message can say the write landed (Landed).
 type TagsLanded struct{ Err error }
 
@@ -146,7 +148,7 @@ func (e TagsUnknown) Error() string {
 	return e.Err.Error() + "; the store's answer leaves open whether this write landed"
 }
 
-// Landed reports whether err, a tag write's error, came after the write landed (TagsLanded).
+// Landed reports whether err, a write's error, came after the write landed (TagsLanded).
 func Landed(err error) bool {
 	var landed TagsLanded
 	return errors.As(err, &landed)
