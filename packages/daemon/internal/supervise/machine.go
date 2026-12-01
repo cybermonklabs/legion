@@ -1980,8 +1980,8 @@ type Machine struct {
 	// memory only.
 	ranTask string
 	// carryPending is whether the next claim write must carry the pending delivery in the same
-	// transaction (carriesPending): set by a let-go's take-back of a confirmation (letGo), cleared
-	// once a write of both lands (wroteCarried).
+	// transaction (carriesPending): set by carryTakeBack and cleared once a write of both lands
+	// (wroteCarried).
 	// It is memory only.
 	carryPending bool
 	// turnOutcomeFailed is whether the turn-outcome report this decision handles failed the
@@ -4204,18 +4204,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var hold *podHold
 		if granted != nil {
 			token, hold, granted = granted.token, granted.hold, nil
-			// A grant whose start's work the issue left while the try waited at its issue pod's
-			// gate starts no process, by the rule every wait's end keeps (startLeftWhileParked):
-			// the claim is suspended for the daemon, and the hold, which podStartDue took off the
-			// machine with the wake, is recorded on it again, so it leaves the gate at the end of
-			// this decision as the claim then stands (unlock's endPodPark, after a refused write is
-			// settled), and the pod goes to the next start that waits. The exception is that rule's
-			// own: a claim that holds a task of work its issue still holds, queued during the wait,
-			// goes on with the granted launch, for that task.
-			if left, err := m.startLeftWhileParked(ctx, l.intent.waitsUnder(), m.launchFromTop(l)); left {
-				m.podPark = hold
-				return err
-			}
 		} else {
 			var err error
 			if token, err = m.writeTry(starting, l); err != nil {
@@ -5745,8 +5733,9 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake = nil
 	if m.sendUnproven() {
-		m.takeBackConfirmation(m.claim.Pending)
-		m.unsaved, m.carryPending = true, true
+		cleared, _ := m.takeBackConfirmation(m.claim.Pending)
+		m.unsaved = true
+		m.carryTakeBack(cleared)
 	}
 	m.forgetSend()
 	m.forgetOutstanding()
@@ -5974,11 +5963,9 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // fire hands the machine ev, a timer of its own firing, on the goroutine it fires on: the
 // clock's, for a timer the clock holds (arm), and the one the pod gate posts the grant of a launch
 // parked at its gate on (askPod, PodStarts.post). That goroutine holds no lock, so its decision
-// runs on a fresh context.
-//
-// A decision that answers only that the launch it ran ended for a start its issue left (startLeft,
-// StartLeftAlone) logs no fault, since startLeft wrote its own line: its answer is written whole at
-// Debug, so a reader of a timer's decisions still finds what it said.
+// runs on a fresh context. A decision that answers only that the launch it ran ended for a start
+// its issue left (startLeft, StartLeftAlone) logs no fault, since startLeft wrote its own line: its
+// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said.
 func (m *Machine) fire(ev Timer) {
 	switch err := m.Handle(m.worker(), ev); {
 	case err == nil:
@@ -6143,13 +6130,14 @@ func (m *Machine) bounded(ctx context.Context) (context.Context, context.CancelF
 // without the pause's records. What a decision does outside the machine once its record is
 // written waits for this write's answer (recorded).
 //
-// After a let-go's take-back of a confirmation the claim is never written alone (carriesPending):
-// the delivery goes in the same transaction (putClaimAndPending), whichever caller writes the
-// claim — persist, which a decision and an update round's mark (markRound) write through, and a
-// pause's stop (persistStop). Written apart, a stop between the writes would restore the stopped
-// claim beside a delivery still confirmed by a turn that may have been another input's, which a
-// restart reads as served. Every other claim write leaves the delivery to its own write, so an
-// outage on the delivery's table does not hold the claim's writes too.
+// While a take-back must be carried (carryTakeBack), the claim is never written alone
+// (carriesPending): the delivery goes in the same transaction (putClaimAndPending), whichever
+// caller writes the claim — persist, which a decision and an update round's mark (markRound)
+// write through, and a pause's stop (persistStop). Written apart, a claim write can land alone
+// beside a delivery the store still holds confirmed, if the daemon stops between the writes after
+// a let-go or the store does not take the delivery write. A restart reads those rows as a turn
+// that served the task (carryTakeBack). Every other claim write leaves the delivery to its own
+// write, so an outage on the delivery's table does not hold the claim's writes too.
 func (m *Machine) putClaim(ctx context.Context) error {
 	if m.carriesPending() {
 		return m.putClaimAndPending(ctx)
@@ -6184,8 +6172,7 @@ func (m *Machine) publishAnswered(err error) {
 }
 
 // carriesPending is the one decision of whether a write of the claim carries the pending
-// delivery in the same transaction: a let-go's take-back of a confirmation obliges it until a
-// write of both lands (letGo, Machine.carryPending, wroteCarried). putClaim, writeCarried and
+// delivery in the same transaction (carryTakeBack, wroteCarried). putClaim, writeCarried and
 // persistStop each read it here.
 func (m *Machine) carriesPending() bool {
 	return m.carryPending && m.claim.Pending != nil
@@ -6197,13 +6184,13 @@ func (m *Machine) wroteCarried() {
 	m.unsaved, m.carryPending = false, false
 }
 
-// writeCarried writes the claim and its pending delivery in one transaction where a let-go's
-// take-back of a confirmation obliges the next claim write to carry the delivery (carriesPending),
-// and writes nothing otherwise. The store calls that write the claim row by themselves — an
-// admission (revive), a release of session names — call it first, so no such write lands the
-// claim beside a delivery the store still holds confirmed. putClaim carries the delivery itself.
-// Its failure is put to the rule (writeFailed), and an owed one keeps the obligation, so the
-// next claim write carries the delivery still.
+// writeCarried writes the claim and its pending delivery in one transaction where a take-back
+// obliges the next claim write to carry the delivery (carriesPending), and writes nothing
+// otherwise. The store calls that write the claim row by themselves — an admission (revive), a
+// release of session names — call it first, so no such write lands the claim beside a delivery
+// the store still holds confirmed. putClaim carries the delivery itself. Its failure is put to the
+// rule (writeFailed), and an owed one keeps the obligation, so the next claim write carries the
+// delivery still.
 func (m *Machine) writeCarried(ctx context.Context) error {
 	if !m.carriesPending() {
 		return nil
@@ -6255,11 +6242,10 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 // refused where the confirmation it takes back takes its telling back with it (moveTelling),
 // settle's write of a delivery an earlier write left unsaved, repair's branch for a claim that
 // holds a pending delivery, retirePending's write of a project pause's stop it owes before the
-// retirement, and putClaim and writeCarried while a let-go's take-back of a confirmation obliges a
-// claim write to carry the delivery (carriesPending). Each has a pending delivery by the time it
-// calls, which is what this reads. While a pause's stop is owed, the two rows go through that
-// stop's transaction instead (putStops, Deps.PauseStopped), the delivery carried on the claim it
-// is handed.
+// retirement, and putClaim and writeCarried while a take-back obliges a claim write to carry the
+// delivery (carriesPending). Each has a pending delivery by the time it calls, which is what this
+// reads. While a pause's stop is owed, the two rows go through that stop's transaction instead
+// (putStops, Deps.PauseStopped), the delivery carried on the claim it is handed.
 //
 // It publishes the claim once the write has answered (publishAnswered), what the write took:
 // stored normalizes the machine's live claim, so the publish follows that call and no reader sees

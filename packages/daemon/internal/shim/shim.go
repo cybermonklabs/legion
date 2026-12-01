@@ -2,9 +2,11 @@
 // and the daemon's worker stream. The shim always dials the daemon — the stream is the daemon's
 // listener, never the shim's — authenticates with the pane's boot token, and spawns OMP only
 // once the daemon has acked it. From then on it carries OMP's stdio NDJSON to the stream and
-// back. It answers the frames that are its own: `shutdown`, `adopt-working-copy`, a repeated
-// delivery, and a read of its launch's model totals. It outlives any one connection. A dropped
-// stream is redialled, and what OMP says meanwhile waits in a bounded backlog.
+// back. It answers the frames that are its own (fromDaemon): `shutdown`, `adopt-working-copy`,
+// `workspace-work`, `start-at-branch`, `agent-secrets-enrollment`, `agent-secrets-token`, a
+// repeated delivery, and a read of its launch's model totals (`model_totals`). It outlives any one
+// connection. A dropped stream is redialled, and what OMP says meanwhile waits in a bounded
+// backlog.
 //
 // The behaviour was ported from the TypeScript shim's `--connect` mode, which LEGION-223 removed; a
 // `worker-shim.ts:N` citation at a rule names its source in this repository's history. The wire
@@ -435,7 +437,7 @@ func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeAdoptWorkingCopy, shimwire.TypeWorkspaceWork, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
+		case shimwire.TypeAdoptWorkingCopy, shimwire.TypeWorkspaceWork, shimwire.TypeStartAtBranch, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
 			// The daemon is its only sender, and it is never OMP's to read.
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
@@ -452,6 +454,9 @@ func (s *shim) fromDaemon(line []byte) {
 		return
 	case shimwire.WorkspaceWork:
 		s.answer(func() { s.workspaceWork(f) })
+		return
+	case shimwire.StartAtBranch:
+		s.answer(func() { s.startAtBranch(f) })
 		return
 	case shimwire.AgentSecretsEnrollment:
 		s.enroll(f)
@@ -649,8 +654,8 @@ func (s *shim) pump(stdout *os.File, done chan<- struct{}) {
 	}
 }
 
-// harnessFrames is the pump's join of the harness's rpc_chunk sequences. It keeps the sequence in
-// hand, and its chunk lines read so far, which the pump holds until the sequence is whole.
+// harnessFrames keeps the reassembler and the raw lines of the one sequence it is building.
+// The pump never keeps lines of a sequence the reassembler is skipping.
 type harnessFrames struct {
 	chunks shimwire.Reassembler
 	held   [][]byte
@@ -663,9 +668,8 @@ func (h *harnessFrames) take() [][]byte {
 	return held
 }
 
-// harnessLine takes one line of the harness's stdout. A sequence the harness broke or abandoned
-// goes on as it came, as every line did before the pump joined them. The daemon's reader drops it
-// too.
+// harnessLine forwards abandoned chunk lines before a new sequence or a plain frame. It holds
+// a new sequence until it completes and sends skipped chunks as they arrive.
 func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
@@ -680,26 +684,29 @@ func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 		return
 	}
 	chunk, isChunk := frame.(shimwire.RPCChunk)
+	if (!isChunk || chunk.Index == 0) && len(h.held) != 0 {
+		s.out.send(h.take())
+	}
 	if !isChunk {
-		if h.chunks.Interrupt() != nil {
-			s.out.send(h.take())
-		}
+		_ = h.chunks.Interrupt()
 		s.harnessFrame(frame, [][]byte{line}, len(line))
 		return
 	}
-	h.held = append(h.held, line)
-	whole, err := h.chunks.Push(chunk)
-	switch {
-	case err != nil:
-		s.out.send(h.take())
-	case whole != nil:
-		joined, err := shimwire.Decode(whole)
-		if err != nil {
-			s.out.send(h.take())
+	// Push can report an abandoned sequence and still be building the new one. Building, not
+	// the error, tells the pump whether to hold this line. The daemon's reader logs the errors.
+	whole, _ := h.chunks.Push(chunk)
+	if h.chunks.Building() {
+		h.held = append(h.held, line)
+		return
+	}
+	lines := append(h.take(), line)
+	if whole != nil {
+		if joined, err := shimwire.Decode(whole); err == nil {
+			s.harnessFrame(joined, lines, len(whole))
 			return
 		}
-		s.harnessFrame(joined, h.take(), len(whole))
 	}
+	s.out.send(lines)
 }
 
 // harnessFrame takes one whole frame of the harness, of size bytes, and the lines that carried

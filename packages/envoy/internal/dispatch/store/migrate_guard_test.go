@@ -109,14 +109,17 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 	}
 }
 
+// runnerGivesUpAfter is how long the runner takes to give up on a lock no attempt gets:
+// pgmigrate.LockTimeoutAttempts (3) waits of pgmigrate.LockTimeout (5 s), with the doubling
+// pauses from pgmigrate.LockTimeoutRetryPause between them (2 s, then 4 s), 21 s in all.
+const runnerGivesUpAfter = pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + ((1<<(pgmigrate.LockTimeoutAttempts-1))-1)*pgmigrate.LockTimeoutRetryPause
+
 // A migration whose lock another transaction holds gives up once the runner's lock timeout runs
 // out on every one of its attempts, naming itself, the lock it wanted and the session that held
 // it, and applies nothing. Unbounded, it waits for as long as the holder lives, and every read and
 // write of the table queues behind its request for that long.
 func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	lockTimeout := pgmigrate.LockTimeout
-	// Every attempt waits out the lock timeout, with the runner's pause between attempts.
-	gaveUp := pgmigrate.LockTimeoutAttempts*lockTimeout + (pgmigrate.LockTimeoutAttempts-1)*pgmigrate.LockTimeoutRetryPause
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if _, err := store.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
@@ -143,7 +146,7 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 
 	// The test's own bound on the wait, well past the runner's: a runner that does not bound its
 	// lock waits shows up here as a wait this long.
-	bound := gaveUp + 3*lockTimeout
+	bound := runnerGivesUpAfter + 3*lockTimeout
 	bounded, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	started := time.Now()
@@ -155,8 +158,8 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	if err == nil {
 		t.Fatalf("migrate applied a migration whose lock another transaction held, after %s", waited.Round(time.Millisecond))
 	}
-	if waited < gaveUp || waited > gaveUp+10*time.Second {
-		t.Errorf("migrate gave up after %s, want about %s: %d attempts of the %s lock timeout", waited.Round(time.Millisecond), gaveUp, pgmigrate.LockTimeoutAttempts, lockTimeout)
+	if waited < runnerGivesUpAfter || waited > runnerGivesUpAfter+10*time.Second {
+		t.Errorf("migrate gave up after %s, want about %s: %d attempts of the %s lock timeout", waited.Round(time.Millisecond), runnerGivesUpAfter, pgmigrate.LockTimeoutAttempts, lockTimeout)
 	}
 	t.Logf("migrate gave up after %s: %v", waited.Round(time.Millisecond), err)
 	holderPID := strconv.FormatUint(uint64(holder.PgConn().PID()), 10)
