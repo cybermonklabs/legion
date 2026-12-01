@@ -12,18 +12,21 @@
 # reads back that probe's lines. BEFORE_DEPLOY=1, which only the check's negative control sets,
 # turns each test of a commit around and skips the three-hour wait.
 #
-# The probe reads `/api/v2`, which pages every list. So `page` is `limit=50`, and `open` and `whole`
-# are each the biggest page the route serves, `limit=250`, where `/api/v1` answered them as one
-# unpaged list. The lines a look reads back are those of route /api/v2/issues, and of /api/v1/issues
-# too: the probe an earlier look sent while /api/v1 was the route it read (PROBE_ID, PROBE_AT and
-# PROBE_STOPPED) lies in the log under that route. The priority is picked from every live priority,
-# read page by page as the dashboard reads such a list (`read_priorities`).
+# What this checks is the time the server takes to answer ONE request for the issue list filtered by
+# a priority: each form is one page, and no request here reads the list to its end, since /api/v2
+# pages every list. `page` is `limit=50`, `open` adds `open=true` and asks the biggest page the route
+# serves, `limit=250`, and `wide` is that biggest page with no `open` (where /api/v1 answered the same
+# query as one unpaged list). The lines a look reads back are those of route /api/v2/issues, and of
+# /api/v1/issues too: the probe an earlier look sent while /api/v1 was the route it read (PROBE_ID,
+# PROBE_AT and PROBE_STOPPED) lies in the log under that route. The one list this script reads to its
+# end is the priorities, to pick the priority with the most open issues, page by page as the
+# dashboard reads such a list (`read_priorities`).
 #
 # A look: /healthz's `fleet_commit` must carry MERGE_SHA by GitHub's compare (`identical` or
 # `ahead`), or with PROBE_ID the commit inside the probe id must; the fleet must have served that
 # commit for three hours since FLEET_SINCE; then 200 reads of each form, one at a time, of the
-# priority with the most open issues - the page of 50 (`page`), `&open=true` (`open`), the whole
-# list (`whole`) - each with the User-Agent `priority-list-production/<probe id>/<form>`, until 21
+# priority with the most open issues - the page of 50 (`page`), the open page of 250 (`open`), the
+# page of 250 (`wide`) - each with the User-Agent `priority-list-production/<probe id>/<form>`, until 21
 # reads of one form took over 1,000 ms by curl's `time_total`; then the probe's lines from `gcloud
 # logging read`, read again every 30 s for at most 10 minutes; and each form's p90, the value at
 # rank ceil(0.9 n).
@@ -89,8 +92,8 @@ case "${BEFORE_DEPLOY:-}" in
 esac
 readonly before_deploy
 
-readonly forms=(page open whole)
-declare -rA title=([page]='the page of 50' [open]='the open list' [whole]='the whole list')
+readonly forms=(page open wide)
+declare -rA title=([page]='the page of 50' [open]='the open page of 250' [wide]='the page of 250')
 readonly reads_per_form=200 stop_after=21 slow_read_us=1000000 bound_ms=200
 readonly max_time_s=60 fleet_wait_s=10800 log_window_s=7200 log_pause_s=30 log_pauses=20
 readonly agent_prefix=priority-list-production
@@ -171,7 +174,7 @@ if [[ -n "${PROBE_ID:-}${PROBE_AT:-}${PROBE_STOPPED:-}" ]]; then
   epoch PROBE_AT
   probe_at_s="$epoch_s"
   stopped="$PROBE_STOPPED"
-  if [[ "$stopped" =~ ^(page|open|whole):([0-9]+)$ ]]; then
+  if [[ "$stopped" =~ ^(page|open|wide):([0-9]+)$ ]]; then
     ((10#${BASH_REMATCH[2]} >= stop_after && 10#${BASH_REMATCH[2]} <= reads_per_form)) ||
       cannot_measure "PROBE_STOPPED is $stopped: a probe stops after $stop_after to $reads_per_form reads of a form"
   elif [[ "$stopped" != none ]]; then
@@ -226,7 +229,7 @@ else
   declare -rA path=(
     [page]="/api/v2/issues?advances=$quoted&limit=50"
     [open]="/api/v2/issues?advances=$quoted&open=true&limit=250"
-    [whole]="/api/v2/issues?advances=$quoted&limit=250"
+    [wide]="/api/v2/issues?advances=$quoted&limit=250"
   )
   probe_at_s=$(($(now) - 60))
   probe_at="$(stamp "$probe_at_s")"
@@ -295,7 +298,7 @@ readonly log_terms=(
   "timestamp>=\"$probe_at\""
   "$log_until"
 )
-readonly agent_field=" user_agent=$agent_prefix/$probe_id/(page|open|whole) "
+readonly agent_field=" user_agent=$agent_prefix/$probe_id/(page|open|wide) "
 readonly status_field=' status=([0-9]+) ' elapsed_field=' elapsed_ms=([0-9]+) '
 
 # read_log: the probe's lines the log holds now. For each form it sets `held` (its lines), `over`
@@ -347,10 +350,10 @@ done
 for form in "${forms[@]}"; do
   printf '%s' "${values[$form]}" >"$work/elapsed-$form"
 done
-((held[page] + held[open] + held[whole] > 0)) ||
+((held[page] + held[open] + held[wide] > 0)) ||
   cannot_measure "no line of probe $probe_id reached the log in $((log_pause_s * log_pauses / 60)) minutes: its User-Agent header did not reach it"
-printf 'the log holds lines of probe %s: %d of the page of 50, %d of the open list, %d of the whole list\n' \
-  "$probe_id" "${held[page]}" "${held[open]}" "${held[whole]}"
+printf 'the log holds lines of probe %s: %d of the page of 50, %d of the open page of 250, %d of the page of 250\n' \
+  "$probe_id" "${held[page]}" "${held[open]}" "${held[wide]}"
 
 # Fifth: each form's p90 by the server's clock.
 # form_over: the p90 of `form`, `value`, is over the bound, which fails the look.

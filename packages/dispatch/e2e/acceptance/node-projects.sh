@@ -395,8 +395,16 @@ done
 pass "$section" "the server's object pass wrote the node of message $before after event $written and owes nothing"
 
 section=control
+# Since migration 20261125163550 a row of asks and of ask_followers that names its node
+# (node_kind, node_address) holds that node by a foreign key that is not deferrable, so the node
+# cannot be taken away under such a row. The row a build before that migration writes names none
+# (the roll below is that build's writes too), so the control first puts this ask's rows back in
+# that state, and the census then reads the ask's node as it read a missing one then: the row
+# stands and its node does not. The backfill below writes the node again and marks the rows.
 query "$section" "take the ask's node away" "
-  with tuples as (delete from graph_tuples where from_kind = 'ask' and from_id = '$ask' returning 1),
+  with detached as (update asks set node_kind = null, node_address = null where id = '$ask' returning 1),
+       detached_followers as (update ask_followers set node_kind = null, node_address = null where ask_id = '$ask' returning 1),
+       tuples as (delete from graph_tuples where from_kind = 'ask' and from_id = '$ask' returning 1),
        inbound as (delete from graph_tuples where to_kind = 'ask' and to_id = '$ask' returning 1)
   delete from graph_nodes where kind = 'ask' and id = '$ask' returning (select count(*) from tuples)"
 pass "$section" "took the ask's node away"

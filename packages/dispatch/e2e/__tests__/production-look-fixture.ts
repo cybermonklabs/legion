@@ -300,20 +300,19 @@ export function announcementAnswer(announcement: Announcement | undefined): stri
 /** The access log lines of the reads the two looks count, as the server of this tree writes them for
  *  `/api/v2`: copied, whole and unchanged, from the access log of a real `bun run dispatch:local`
  *  stack (started with the end of the old API set by `DISPATCH_API_V1_END`, on 2026-12-01) after these reads
- *  were sent to it: `GET /api/v2/priorities` (the full read, 5,360 bytes there, and the summary,
+ *  were sent to it: `GET /api/v2/priorities` (the full read, 4,957 bytes there, and the summary,
  *  `?limit=0`, 116) with the browser's User-Agent as `priorities-production.test.ts` writes it, and
  *  `GET /api/v2/issues?advances=<id>` as `priority-list-production.sh` sends it, `&limit=50`
- *  (`page`), `&open=true&limit=250` (`open`) and `&limit=250` (`whole`), each with the probe's
+ *  (`page`), `&open=true&limit=250` (`open`) and `&limit=250` (`wide`), each with the probe's
  *  User-Agent for the probe id `fleetSha`/`0123456789abcdef`. No query string reaches a line, so the
  *  `route=` field names the call. */
 export const realV2Lines = {
-  full: 'time=2026-12-01T10:47:02.248Z level=INFO msg="dispatch: request" method=GET route=/api/v2/priorities path=/api/v2/priorities caller_kind=shared-token caller="" host=127.0.0.1:55213 address=127.0.0.1 peer=127.0.0.1 user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)" status=200 elapsed_ms=4 bytes=5360 db_ms=4 db_calls=2 db_wait_ms=0 roster_wait_ms=0',
+  full: 'time=2026-12-01T11:57:09.634Z level=INFO msg="dispatch: request" method=GET route=/api/v2/priorities path=/api/v2/priorities caller_kind=shared-token caller="" host=127.0.0.1:58507 address=127.0.0.1 peer=127.0.0.1 user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)" status=200 elapsed_ms=11 bytes=4957 db_ms=10 db_calls=2 db_wait_ms=0 roster_wait_ms=0',
   summary:
-    'time=2026-12-01T10:47:02.270Z level=INFO msg="dispatch: request" method=GET route=/api/v2/priorities path=/api/v2/priorities caller_kind=shared-token caller="" host=127.0.0.1:55213 address=127.0.0.1 peer=127.0.0.1 user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)" status=200 elapsed_ms=2 bytes=116 db_ms=2 db_calls=2 db_wait_ms=0 roster_wait_ms=0',
-  page: 'time=2026-12-01T10:47:02.294Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues path=/api/v2/issues caller_kind=shared-token caller="" host=127.0.0.1:55213 address=127.0.0.1 peer=127.0.0.1 user_agent=priority-list-production/9a8b7c6d5e4f30211203f4e5d6c7b8a9f0e1d2c3/0123456789abcdef/page status=200 elapsed_ms=6 bytes=45 db_ms=6 db_calls=2 db_wait_ms=0 roster_wait_ms=0',
-  open: 'time=2026-12-01T10:47:02.319Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues path=/api/v2/issues caller_kind=shared-token caller="" host=127.0.0.1:55213 address=127.0.0.1 peer=127.0.0.1 user_agent=priority-list-production/9a8b7c6d5e4f30211203f4e5d6c7b8a9f0e1d2c3/0123456789abcdef/open status=200 elapsed_ms=6 bytes=46 db_ms=5 db_calls=2 db_wait_ms=0 roster_wait_ms=0',
-  whole:
-    'time=2026-12-01T10:47:02.352Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues path=/api/v2/issues caller_kind=shared-token caller="" host=127.0.0.1:55213 address=127.0.0.1 peer=127.0.0.1 user_agent=priority-list-production/9a8b7c6d5e4f30211203f4e5d6c7b8a9f0e1d2c3/0123456789abcdef/whole status=200 elapsed_ms=14 bytes=46 db_ms=14 db_calls=2 db_wait_ms=0 roster_wait_ms=0',
+    'time=2026-12-01T11:57:09.654Z level=INFO msg="dispatch: request" method=GET route=/api/v2/priorities path=/api/v2/priorities caller_kind=shared-token caller="" host=127.0.0.1:58507 address=127.0.0.1 peer=127.0.0.1 user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)" status=200 elapsed_ms=2 bytes=116 db_ms=2 db_calls=2 db_wait_ms=0 roster_wait_ms=0',
+  page: 'time=2026-12-01T11:57:09.714Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues path=/api/v2/issues caller_kind=shared-token caller="" host=127.0.0.1:58507 address=127.0.0.1 peer=127.0.0.1 user_agent=priority-list-production/9a8b7c6d5e4f30211203f4e5d6c7b8a9f0e1d2c3/0123456789abcdef/page status=200 elapsed_ms=12 bytes=45 db_ms=12 db_calls=2 db_wait_ms=0 roster_wait_ms=0',
+  open: 'time=2026-12-01T11:57:09.741Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues path=/api/v2/issues caller_kind=shared-token caller="" host=127.0.0.1:58507 address=127.0.0.1 peer=127.0.0.1 user_agent=priority-list-production/9a8b7c6d5e4f30211203f4e5d6c7b8a9f0e1d2c3/0123456789abcdef/open status=200 elapsed_ms=9 bytes=46 db_ms=9 db_calls=2 db_wait_ms=0 roster_wait_ms=0',
+  wide: 'time=2026-12-01T11:57:09.769Z level=INFO msg="dispatch: request" method=GET route=/api/v2/issues path=/api/v2/issues caller_kind=shared-token caller="" host=127.0.0.1:58507 address=127.0.0.1 peer=127.0.0.1 user_agent=priority-list-production/9a8b7c6d5e4f30211203f4e5d6c7b8a9f0e1d2c3/0123456789abcdef/wide status=200 elapsed_ms=6 bytes=46 db_ms=6 db_calls=2 db_wait_ms=0 roster_wait_ms=0',
 } as const;
 
 /** A line of `realV2Lines` with its `elapsed_ms` set to `ms`, the one field a row varies. */

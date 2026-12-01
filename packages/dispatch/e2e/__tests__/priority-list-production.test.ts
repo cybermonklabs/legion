@@ -63,8 +63,8 @@ import {
   withElapsed,
 } from "./production-look-fixture";
 
-type Form = "page" | "open" | "whole";
-const forms: readonly Form[] = ["page", "open", "whole"];
+type Form = "page" | "open" | "wide";
+const forms: readonly Form[] = ["page", "open", "wide"];
 
 /** The 16 hex digits of a probe id a replay row makes up. */
 const nonce = "0123456789abcdef";
@@ -141,7 +141,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
     `  *'/api/v2/priorities?limit=200&offset=0') printf '%s' '${priorities}' >"$out"; echo '200 0.031000' ;;`,
     `  *'/api/v2/issues?'*'&limit=50') printf '%s' '${page}' >"$out"; echo '${status} ${time("page")}' ;;`,
     `  *'/api/v2/issues?'*'&open=true&limit=250') printf '%s' '${list}' >"$out"; echo '${status} ${time("open")}' ;;`,
-    `  *'/api/v2/issues?advances='*'&limit=250') printf '%s' '${list}' >"$out"; echo '${status} ${time("whole")}' ;;`,
+    `  *'/api/v2/issues?advances='*'&limit=250') printf '%s' '${list}' >"$out"; echo '${status} ${time("wide")}' ;;`,
     `  *) echo "curl: no answer for $url" >&2; return 6 ;;`,
     "esac",
   ];
@@ -272,15 +272,15 @@ const otherLines = [
   accessLine("page", 9000, { status: 500, route: "/api/v1/issues/{key}" }),
   accessLine("page", 9000, { status: 500, route: "/api/v2/issues/{key}" }),
   accessLine("open", 9000, { status: 500, method: "POST" }),
-  accessLine("whole", 9000, { status: 500, probe: `${fleetSha}/fedcba9876543210` }),
+  accessLine("wide", 9000, { status: 500, probe: `${fleetSha}/fedcba9876543210` }),
   'time=2026-11-25T09:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" user_agent=priority-list-production/@PROBE@/page',
   "",
 ];
 
 /** The regular expressions of the check's `run`, each line it greps the log for. */
 const passingLines = [
-  /^the open list: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
-  /^the whole list: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
+  /^the open page of 250: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
+  /^the page of 250: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
   /^the page of 50: p90 [0-9]+ ms over 200 reads, at most 200 ms$/,
 ];
 
@@ -294,14 +294,14 @@ function probeOf(run: Look): { id: string; at: string; stopped: string } {
 
 /** The lines of the verdict a look reads from the log, one or two for each form. */
 function verdict(run: Look): string[] {
-  return run.lines.filter((line) => /^the (page of 50|open list|whole list): /.test(line));
+  return run.lines.filter((line) => /^the (page of 50|open page of 250|page of 250): /.test(line));
 }
 
 /** The URL of each form's read of `largest-priority`. */
 const urls: Readonly<Record<Form, string>> = {
   page: `${dispatchUrl}/api/v2/issues?advances=largest-priority&limit=50`,
   open: `${dispatchUrl}/api/v2/issues?advances=largest-priority&open=true&limit=250`,
-  whole: `${dispatchUrl}/api/v2/issues?advances=largest-priority&limit=250`,
+  wide: `${dispatchUrl}/api/v2/issues?advances=largest-priority&limit=250`,
 };
 
 /** The reads of the issue list a look sent, by form, in order; a read of no form's URL by its URL. */
@@ -661,13 +661,13 @@ test(
       priority: true,
       client: [
         "the page of 50 by curl's clock: p90 40 ms over 200 reads",
-        "the open list by curl's clock: p90 40 ms over 200 reads",
-        "the whole list by curl's clock: p90 40 ms over 200 reads",
+        "the open page of 250 by curl's clock: p90 40 ms over 200 reads",
+        "the page of 250 by curl's clock: p90 40 ms over 200 reads",
       ],
       verdict: [
         "the page of 50: p90 180 ms over 200 reads, at most 200 ms",
-        "the open list: p90 180 ms over 200 reads, at most 200 ms",
-        "the whole list: p90 180 ms over 200 reads, at most 200 ms",
+        "the open page of 250: p90 180 ms over 200 reads, at most 200 ms",
+        "the page of 250: p90 180 ms over 200 reads, at most 200 ms",
       ],
       probe: { commit: fleetSha, stopped: "none" },
       probeAtIsAMinuteBefore: true,
@@ -757,7 +757,7 @@ test(
         log: [
           ...formLines("page", [...times(10, 120), ...times(20, 450), ...times(170, 120)]),
           ...formLines("open", [...times(21, 450), ...times(179, 120)]),
-          ...formLines("whole", times(200, 100)),
+          ...formLines("wide", times(200, 100)),
         ],
       },
       replaying(900)
@@ -766,8 +766,8 @@ test(
       code: 1,
       verdict: [
         "the page of 50: p90 120 ms over 200 reads, at most 200 ms",
-        "the open list: p90 450 ms over 200 reads, over 200 ms",
-        "the whole list: p90 100 ms over 200 reads, at most 200 ms",
+        "the open page of 250: p90 450 ms over 200 reads, over 200 ms",
+        "the page of 250: p90 100 ms over 200 reads, at most 200 ms",
       ],
       requests: [],
     });
@@ -786,7 +786,7 @@ test(
         log: [
           ...distinct.map((ms) => withElapsed(realV2Lines.page, ms)),
           ...distinct.map((ms) => withElapsed(realV2Lines.open, ms)),
-          ...distinct.map((ms) => withElapsed(realV2Lines.whole, ms)),
+          ...distinct.map((ms) => withElapsed(realV2Lines.wide, ms)),
         ],
       },
       replaying(900)
@@ -795,8 +795,8 @@ test(
       code: 0,
       verdict: [
         "the page of 50: p90 180 ms over 200 reads, at most 200 ms",
-        "the open list: p90 180 ms over 200 reads, at most 200 ms",
-        "the whole list: p90 180 ms over 200 reads, at most 200 ms",
+        "the open page of 250: p90 180 ms over 200 reads, at most 200 ms",
+        "the page of 250: p90 180 ms over 200 reads, at most 200 ms",
       ],
       requests: [],
     });
@@ -829,13 +829,13 @@ test(
       code: 1,
       client: [
         "the page of 50 by curl's clock: p90 40 ms over 200 reads",
-        "the open list by curl's clock: p90 1500 ms over 21 reads",
-        "the whole list by curl's clock: not read",
+        "the open page of 250 by curl's clock: p90 1500 ms over 21 reads",
+        "the page of 250 by curl's clock: not read",
       ],
       verdict: [
         "the page of 50: p90 50 ms over 200 reads, at most 200 ms",
-        "the open list: p90 1300 ms over 21 reads, over 200 ms",
-        "the whole list: not read",
+        "the open page of 250: p90 1300 ms over 21 reads, over 200 ms",
+        "the page of 250: not read",
       ],
       stopped: "open:21",
       reads: [...times(200, "page"), ...times(21, "open")],
@@ -872,8 +872,8 @@ test(
       code: 3,
       verdict: [
         "the page of 50: stopped after 21 reads, 5 of them over 200 ms on the server",
-        "the open list: not read",
-        "the whole list: not read",
+        "the open page of 250: not read",
+        "the page of 250: not read",
       ],
       stopped: "page:21",
       anHourOn: true,
@@ -910,8 +910,8 @@ test(
       code: 1,
       verdict: [
         "the page of 50: p90 9900 ms over 21 reads, over 200 ms",
-        "the open list: not read",
-        "the whole list: not read",
+        "the open page of 250: not read",
+        "the page of 250: not read",
       ],
       stopped: "page:21",
       reads: 21,
@@ -942,8 +942,8 @@ test(
     const log = [
       ...formLines("page", distinct),
       ...formLines("open", distinct),
-      ...formLines("whole", distinct.slice(1)),
-      accessLine("whole", 200, { status: 503 }),
+      ...formLines("wide", distinct.slice(1)),
+      accessLine("wide", 200, { status: 503 }),
     ];
     const run = await look(
       directories(),
@@ -955,9 +955,9 @@ test(
       code: 1,
       verdict: [
         "the page of 50: p90 180 ms over 200 reads, at most 200 ms",
-        "the open list: p90 180 ms over 200 reads, at most 200 ms",
-        "the whole list: p90 180 ms over 200 reads, at most 200 ms",
-        "the whole list: 1 of its lines answered a status other than 200 (503)",
+        "the open page of 250: p90 180 ms over 200 reads, at most 200 ms",
+        "the page of 250: p90 180 ms over 200 reads, at most 200 ms",
+        "the page of 250: 1 of its lines answered a status other than 200 (503)",
       ],
       requests: [],
     });
@@ -1074,8 +1074,8 @@ test(
       code: 3,
       verdict: [
         "the page of 50: 20 of the 21 reads sent are in the log",
-        "the open list: not read",
-        "the whole list: not read",
+        "the open page of 250: not read",
+        "the page of 250: not read",
       ],
       named: [inputs.PROBE_ID, inputs.PROBE_AT, "page:21"],
       tenMinutesOn: true,
@@ -1178,10 +1178,10 @@ test(
       code: 1,
       verdict: [
         "the page of 50: p90 700 ms over 150 reads, over 200 ms",
-        "the open list: stopped after 21 reads, 0 of them over 200 ms on the server",
-        "the whole list: not read",
+        "the open page of 250: stopped after 21 reads, 0 of them over 200 ms on the server",
+        "the page of 250: not read",
       ],
-      last: "the whole list: not read",
+      last: "the page of 250: not read",
     });
   },
   rowLimit("short")

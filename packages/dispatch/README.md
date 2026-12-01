@@ -840,9 +840,10 @@ DATABASE_URL=postgres://dispatch@127.0.0.1:5433/dispatch_e2e DISPATCH_URL=http:/
 `e2e/acceptance/priority-list-production.sh` is the driver of the check `c-both-plans-production`:
 it measures how long production's server takes to answer the issue list filtered by a priority, as
 the p90 of the access log's `elapsed_ms` over 200 reads of each of three requests.
-The three are the page of 50 (`page`, `limit=50`), `&open=true` (`open`) and the whole list (`whole`) of the
-priority with the most open issues; `/api/v2` pages every list, so `open` and `whole` are each the biggest page `/api/v2/issues` serves, `limit=250`, its maximum.
-The script picks the priority from every live priority of `GET /api/v2/priorities`, read page by page as the dashboard reads such a list (by key).
+Each request is one page: the check is the time the server takes to answer one request, never the time to read the list whole, and no request here reads a list to its end, since `/api/v2` pages every list.
+The three are the page of 50 (`page`, `limit=50`), the open page of 250 (`open`, `open=true` and `limit=250`) and the page of 250 (`wide`, `limit=250`), `/api/v2/issues`' biggest page, each of the
+priority with the most open issues.
+The one list the script reads to its end is `GET /api/v2/priorities`, to pick that priority, read page by page as the dashboard reads such a list (by key).
 The script sends them itself, one at a time, 200 of each form in turn, each with the User-Agent
 `priority-list-production/<probe id>/<form>`, and stops after 21 reads of one form took over
 1,000 ms by curl's clock.

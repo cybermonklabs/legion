@@ -1051,8 +1051,9 @@ expect G13 "what the proved session wrote stays that session's and is on no pers
 #   - visibility and state, the base attributes, are stated by the write that made the node or
 #     moved them, under that write's writer, event and time (graphstore's queueNodes), as is a
 #     comment's project, the third base attribute this run's nodes carry: a comment's by its own
-#     write at its own time; a person's and a session's that wrote by the comment that
-#     first named them, at that comment's time; a session's an attempt reached by the settle of
+#     write at its own time; a person's that wrote by the comment, or the ask its author opened,
+#     that first named them, and a session's that wrote by the comment that first named it, at that
+#     write's time; a session's an attempt reached by the settle of
 #     that attempt, at the attempt's time (graphstore.QueueReached), or by an answer it gave, at the
 #     answer's (api's queueAnsweredDelivery); a follower's by the follow, no earlier than it
 #     (asks.Follow); and a role's, a page's, and a session's a copy of a comment reached, by the
@@ -1208,7 +1209,7 @@ for attribute in visibility state project; do
             w.write is not null as caused,
             case t.from_kind
               when 'comment' then 'the event that stored the comment, by its author'
-              when 'person' then 'the event of a comment its author wrote as that person'
+              when 'person' then 'the event of a comment or an ask its author wrote as that person'
               when 'session' then 'the event of a comment the session wrote or answered, a receipt of an'
                 || ' attempt the listener took against it, a follow of it, or a copy of a comment published to it'
               when 'role' then 'the event that first named the role'
@@ -1217,12 +1218,14 @@ for attribute in visibility state project; do
             case w.write
               when 'comment' then t.at = own.created_at
               when 'author' then t.at = stored.created_at
+              when 'asker' then t.at = asked.created_at
               when 'answer' then t.at = e.created_at
               when 'settle' then t.at = attempt.created_at
               else t.at >= e.created_at end as timely,
             case w.write
               when 'comment' then own.created_at::text || ', the time of the comment'
               when 'author' then stored.created_at::text || ', the time of the comment'
+              when 'asker' then asked.created_at::text || ', the time of the ask'
               when 'answer' then e.created_at::text || ', the time of the answer'
               when 'settle' then attempt.created_at::text || ', the time of the attempt'
               else 'no earlier than ' || coalesce(e.created_at::text, 'its event') end as when_want
@@ -1231,6 +1234,7 @@ for attribute in visibility state project; do
      left join comments own on t.from_kind = 'comment' and own.id::text = t.from_id
      left join comments stored on e.type in ('comment.created', 'comment.answered')
        and stored.id::text = e.payload->>'id'
+     left join asks asked on e.type = 'ask.opened' and asked.id::text = e.payload->>'id'
      left join comment_deliveries attempt on e.type = 'comment.delivery'
        and attempt.comment_id::text = e.payload->>'comment_id' and attempt.target = e.payload->>'target'
        and attempt.attempt::text = e.payload->>'attempt'
@@ -1238,9 +1242,11 @@ for attribute in visibility state project; do
        when t.from_kind = 'comment' then
          case when e.payload->>'id' = t.from_id and stored.author = e.actor then 'comment' end
        when t.from_kind = 'person' then
-         case when stored.author = e.actor and t.from_id in (
+         case when t.from_id in (
                 case when e.actor->>'kind' = 'user' then lower(btrim(e.actor->>'id')) end,
-                lower(btrim(e.actor->>'owner'))) then 'author' end
+                lower(btrim(e.actor->>'owner'))) then
+                case when stored.author = e.actor then 'author'
+                     when asked.author = e.actor then 'asker' end end
        when t.from_kind = 'session' then
          case
            when stored.author = e.actor and e.actor->>'kind' = 'session' and e.actor->>'id' = t.from_id

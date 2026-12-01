@@ -595,7 +595,7 @@ test(
         carriesLine,
         "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 400 lines of route /api/v1/priorities or /api/v2/priorities, 400 of them GET answered 200",
         "the full read: p90 180 ms over 200 reads, at most 200 ms",
-        "the full read: smallest 5360 bytes, largest 5360 bytes",
+        "the full read: smallest 4957 bytes, largest 4957 bytes",
         "the summary: p90 180 ms over 200 reads, at most 200 ms",
         "the summary: smallest 116 bytes, largest 116 bytes",
       ],
