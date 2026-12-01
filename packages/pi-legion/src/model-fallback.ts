@@ -369,7 +369,7 @@ function modelChangeBefore(branch: readonly unknown[], end: number): number {
  * own walk), so the newest entry before a walk's first step is the level the session ran at before
  * that walk. `configured` is read first: it keeps `auto`, which `thinkingLevel` names as the level
  * one turn resolved it to. A new session writes its level at once unless it starts on `auto`, which
- * writes nothing until a turn resolves it (`sdk.ts:5595-5599`), so a branch with no entry is one
+ * writes nothing until a turn resolves it (`sdk.ts:5613-5617`), so a branch with no entry is one
  * still on `auto`.
  */
 function levelBefore(branch: readonly unknown[], end: number): string | undefined {
@@ -739,18 +739,18 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
     republished: boolean
   ): Promise<void> => {
     // The host is about to go on with this turn itself (`turnGoesOn`), so it has not settled;
-    // acting on it would step the session down twice (`session/agent-session.ts:6487-6495` at the
+    // acting on it would step the session down twice (`session/agent-session.ts:6587-6595` at the
     // pinned tag). An end that waits only on a background job's result has settled, and the job's
     // result starts the next turn on the model this end leaves the session on.
     //
     // One window stays open there. The host does not wait for this handler (it fires the
-    // extensions' `agent_end` without awaiting them, `session/agent-session.ts:7239` at the pinned
+    // extensions' `agent_end` without awaiting them, `session/agent-session.ts:7340` at the pinned
     // tag), and it picks each request's model before that request's `context` hook runs
     // (`agent/src/agent-loop.ts:2092-2095`). What a request does wait for is a switch already under
     // way: `pi.setModel` runs the switch inside `trackModelSwitch`
     // (`session/model-controls.ts:329-351`), and each main request waits for it before the host
-    // reads its model (`settleModelSwitch`, `session/session-tools.ts:2406-2417`, a hook that
-    // `agent-session.ts:4007` registers and `agent-loop.ts:1471` runs before each model call). So a
+    // reads its model (`settleModelSwitch`, `session/session-tools.ts:2608-2619`, a hook that
+    // `agent-session.ts:4106` registers and `agent-loop.ts:1471` runs before each model call). So a
     // request of a run a job's result starts goes to the model that refused only when the host
     // selects it before the switch has started: while the walk below still awaits the chain's next
     // model, the model's key or its metadata (`refreshSelectedModelMetadata`,
@@ -791,7 +791,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         return;
       }
       // A dropped retry republishes the original end, not a reply from the fallback model
-      // (`session/agent-session.ts:7291-7298, 7341-7352` at the pinned tag). When the host
+      // (`session/agent-session.ts:7392-7399, 7442-7453` at the pinned tag). When the host
       // already walked for this refusal, it needs no second step.
       if (republished && applied !== undefined) return;
       // Every other filter that ended a settling turn is one no fallback was applied **for**,

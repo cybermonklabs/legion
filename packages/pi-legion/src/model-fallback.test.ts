@@ -326,7 +326,7 @@ describe("a fallback the host applied", () => {
   });
 
   // The host republishes the original refusal if the retry it scheduled after a fallback drops
-  // (`session/agent-session.ts:6667-6684, 7291-7298, 7341-7352` at the pinned tag).
+  // (`session/agent-session.ts:6767-6784, 7392-7399, 7442-7453` at the pinned tag).
   test("does not step down again when the host walked for a refusal and dropped its retry", async () => {
     const pane = fixture();
     pane.chain.set(SONNET, GPT);
@@ -1220,7 +1220,7 @@ describe("the thinking level the return sets", () => {
   });
 
   // A session that starts on `auto` writes no level entry until a turn resolves it
-  // (`sdk.ts:5595-5599` at the pinned tag), and a session on any other level writes one at once.
+  // (`sdk.ts:5613-5617` at the pinned tag), and a session on any other level writes one at once.
   test("is `auto` for a session that started on auto and wrote no level before the walk", async () => {
     const pane = fixture(SOL);
     pane.modelChange(SOL);
