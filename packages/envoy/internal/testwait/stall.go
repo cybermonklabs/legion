@@ -36,9 +36,6 @@ func NoteGaveUp(t *testing.T) {
 	_, _ = fmt.Fprintf(os.Stderr, "testwait: %s: gave up waiting %s before the test binary's deadline\n", t.Name(), Margin)
 }
 
-// HeldBeforeGiveUp is Holds bounded by the moment every wait for a fact gives up (UntilGiveUp):
-// whether condition held by then. When it did not, it notes so on stderr (NoteGaveUp), and the
-// caller fails the test with its own text.
 func HeldBeforeGiveUp(t *testing.T, condition func() bool) bool {
 	if Holds(UntilGiveUp(t), Poll, condition) {
 		return true
@@ -47,10 +44,6 @@ func HeldBeforeGiveUp(t *testing.T, condition func() bool) bool {
 	return false
 }
 
-// Received is the next value ch receives, and true; or, when the moment every wait for a fact
-// gives up passes first, the zero value and false, having noted so on stderr (NoteGaveUp), and the
-// caller fails the test with its own text, after anything it must kill first. A value ch has by
-// then is still taken.
 func Received[T any](t *testing.T, ch <-chan T) (T, bool) {
 	t.Helper()
 	giveUp := time.NewTimer(UntilGiveUp(t))
@@ -70,7 +63,6 @@ func Received[T any](t *testing.T, ch <-chan T) (T, bool) {
 	}
 }
 
-// stallTick is how long each sleep of a StallMeter asks for.
 const stallTick = 5 * time.Millisecond
 
 // StallMeter adds up how long this process was held up while it runs: a goroutine sleeps stallTick
@@ -88,10 +80,8 @@ type StallMeter struct {
 	stalls   []stall
 }
 
-// stall is one sleep of a StallMeter that ran past stallTick: the span past it, from start to end.
 type stall struct{ start, end time.Time }
 
-// StartStallMeter starts a StallMeter, which runs until t ends.
 func StartStallMeter(t *testing.T) *StallMeter {
 	t.Helper()
 	m := &StallMeter{lastWake: time.Now()}
