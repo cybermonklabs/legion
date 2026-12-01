@@ -7186,7 +7186,9 @@ Each item below names a path with its method and identity, then its purpose.
 
   - `?at=<40-hex commit>` compares every check of the issue with that one commit and nothing else.
     CI checks still read the heads an unnamed read would select.
+    They also read the named commit, in each repository where it heads an open or a merged pull request of the issue.
     A derived result counts at the named commit only where its head matches that commit.
+    A CI check whose named commit heads none of those pull requests reads `not_derived_at`, and Dispatch reads no check run there.
     A named read has no required heads.
     A `before_merge` check there still needs a standing pass at the named commit, with no fail there.
 
@@ -7325,6 +7327,7 @@ Each item below names a path with its method and identity, then its purpose.
   A check CI proves is one whose `ci_check` names a GitHub check run, with `when` `before_merge`, no `run`, a `negative_control`, and no result recorded against it (`validCICheck`, `docs.CICheckRuleIn`).
   No role records its result (POST below refuses one), and nothing is stored for it: Each read checks every open head.
   With none open, it checks the final head of the last pull request to merge.
+  A read at a commit (`?at=`) also checks that commit, in each repository where it heads an open or a merged pull request of the issue; a commit that heads none reads `not_derived_at` (below).
   A merged set without an order reads unknown.
   The read asks every distinct head's check runs, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
   Of the runs named exactly as `ci_check` says, the one of the highest id decides.
@@ -7333,7 +7336,7 @@ Each item below names a path with its method and identity, then its purpose.
   - Such a check carries `ci`, `{run, state, case, detail, line}`.
     With several required heads, the top-level `ci` describes the first selected head, not all head verdicts.
     Each required head keeps its own CI reading among the check's subjects.
-    With `?at=<commit>`, the top-level `ci` is the reading at the head that commit is; where the commit is none of the heads read, it is `no_result` for the case `not_derived_at`, its `commit` that commit and no `repo`, and its `detail` names each head the check is read at: Dispatch reads no check run at that commit, and never answers with another head's run.
+    With `?at=<commit>`, the top-level `ci` is the reading at the head that commit is, which Dispatch reads where the commit heads an open or a merged pull request of the issue; where the commit heads none, it is `no_result` for the case `not_derived_at`, its `commit` that commit and no `repo`, and its `detail` names each head the check is read at: Dispatch reads no check run at that commit, and never answers with another head's run.
     `state` is `pass`, `fail`, `no_result` or `unread`.
     `case` is the conclusion that decided it — `success` passes, and `failure`, `timed_out`, `action_required`, `startup_failure`, `stale` and a conclusion this list does not name, as GitHub wrote it, fail — or one of the cases of no result:
     `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head), `no_head` (Dispatch holds no open or merged pull request head of the issue) and `not_derived_at` (above), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).

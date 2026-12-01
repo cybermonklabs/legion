@@ -1,8 +1,9 @@
 // results_named_commit_ci_test.go holds GET /api/v1/issues/{key}/results?at=<commit> for a check
 // CI proves: a named commit that is the head of a merged or an open pull request of the issue is
-// read, and the check answers from that head's run; a named commit that heads no pull request is
-// read at no head and answers not_derived_at. The test reads the route's answer into the package's
-// own types, so it builds at a commit before the rule and fails there on its own assertions.
+// read, in each repository whose pull request it heads, and the check answers from the runs there;
+// a named commit that heads no pull request is read at no head and answers not_derived_at. The
+// tests read the route's answer into the package's own types, so they build at a commit before the
+// rule and fail there on their own assertions.
 package api
 
 import (
@@ -23,7 +24,7 @@ const (
 
 // TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere: a merged head A whose CI passed,
 // beside an open pull request at B. A read at A, the final head of a merged pull request, reads
-// the runs at A though no read naming no commit selects it (ciHeadsAt), and answers yes from A's
+// the runs at A though no read naming no commit selects it (ciHeadsOf), and answers yes from A's
 // run with A's derived result, whether B's runs could not be read or B's run failed: B's state
 // never reaches A's. A fail at A is no/fail with A's result. A read at C, a commit that heads no
 // pull request of the issue, answers not_derived_at and reads no run there, and a read at B, an
@@ -106,4 +107,90 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 			t.Fatalf("the read at B, a head it selects, asked GitHub for B's runs %d times, want once", asked)
 		}
 	})
+}
+
+// namedCISharedHead is S, a commit acme/widgets and acme/infra both hold, as two repositories that
+// share history do.
+const namedCISharedHead = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
+
+// TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere: R8 at a named commit. S heads #70
+// of acme/widgets, whose go-checks passed there, and #9 of acme/infra, which merged and whose
+// go-checks failed there. A read at S reads S's runs once in each repository, so the fail derives a
+// result beside the pass and the commit holds both (R4): c1 at S is unknown for pass_and_fail,
+// naming the two, never yes from acme/widgets' pass alone. It holds where #70 is open, a head
+// every read selects, and where #70 merged too beside #71, open at B, so that neither head at S is
+// one a read naming no commit selects.
+func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T) {
+	t.Parallel()
+	for _, each := range []struct{ name, project, widgets string }{
+		{name: "an open head beside a merged one", project: "RESNB", widgets: "open"},
+		{name: "two merged heads beside an open one at another commit", project: "RESNC", widgets: "merged"},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			t.Parallel()
+			github := newCIEachHeadGitHub()
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+			issue := issueInRepository(t, handler, each.project, "acme/widgets", "A named commit two repositories head")
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+			writeHead(t, database, "acme/widgets", 70, namedCISharedHead, each.widgets, issue.Key)
+			writeHead(t, database, "acme/infra", 9, namedCISharedHead, "merged", issue.Key)
+			if each.widgets == "merged" {
+				writeHead(t, database, "acme/widgets", 71, namedCIOpenHead, "open", issue.Key)
+				github.set("acme/widgets", namedCIOpenHead, completedRun(83, "go-checks", "success"))
+			}
+			github.set("acme/widgets", namedCISharedHead, completedRun(81, "go-checks", "success"))
+			github.set("acme/infra", namedCISharedHead, completedRun(82, "go-checks", "failure"))
+
+			c1 := checkOf(t, readResultsAt(t, handler, issue.Key, namedCISharedHead), "c1")
+			if widgets, infra := github.requests("acme/widgets", namedCISharedHead), github.requests("acme/infra", namedCISharedHead); widgets != 1 || infra != 1 {
+				t.Fatalf("the read at S asked GitHub for S's runs %d times in acme/widgets and %d in acme/infra, want once in each", widgets, infra)
+			}
+			verdicts := map[string]string{}
+			for _, result := range c1.Results {
+				if result.CommitSHA == namedCISharedHead {
+					verdicts[result.ID] = result.Verdict
+				}
+			}
+			if len(verdicts) != 2 || verdicts["ci-run:81"] != "pass" || verdicts["ci-run:82"] != "fail" {
+				t.Fatalf("c1 holds the results %v at S, want the pass ci-run:81 of acme/widgets and the fail ci-run:82 of acme/infra", verdicts)
+			}
+			if stands := c1.PassStands; stands.Answer != model.PassStandsUnknown || stands.Reason != model.PassStandsReasonPassAndFail ||
+				!slices.Equal(stands.Results, []string{"ci-run:81", "ci-run:82"}) || stands.Commit != namedCISharedHead {
+				t.Fatalf("c1 at S reads %+v, want unknown for pass_and_fail, naming ci-run:81 and ci-run:82 at %s", stands, namedCISharedHead)
+			}
+		})
+	}
+}
+
+// namedCILinkedHead is L, the final head of #9 of acme/infra, which merged.
+const namedCILinkedHead = "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
+
+// TestANamedCommitOnlyALinkedMergedPullRequestHeadsIsReadThere: the issue's one pull request is #9
+// of acme/infra, a repository it does not resolve to, which only its links name as its own and
+// which merged at L, so Dispatch holds no pull request attributed to the issue
+// (delivery.NewestPullRequestHead answers none). A read at L reads L's runs in acme/infra once and
+// answers yes from that run's derived result, never no_head.
+func TestANamedCommitOnlyALinkedMergedPullRequestHeadsIsReadThere(t *testing.T) {
+	t.Parallel()
+	github := newCIEachHeadGitHub()
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	issue := issueInRepository(t, handler, "RESND", "acme/widgets", "A check CI proves read at a linked merged head")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+	linkPullRequests(t, handler, issue.Key, "https://github.com/acme/infra/pull/9")
+	writeHead(t, database, "acme/infra", 9, namedCILinkedHead, "merged", "")
+	github.set("acme/infra", namedCILinkedHead, completedRun(84, "go-checks", "success"))
+
+	c1 := checkOf(t, readResultsAt(t, handler, issue.Key, namedCILinkedHead), "c1")
+	if c1.CI == nil || c1.CI.State != model.CIStatePass || c1.CI.Commit != namedCILinkedHead || c1.CI.Repo != "acme/infra" || c1.CI.Result != "ci-run:84" {
+		t.Fatalf("c1's ci at L is %+v, want the pass of ci-run:84 read at %s in acme/infra, never no_head", c1.CI, namedCILinkedHead)
+	}
+	if stands := c1.PassStands; stands.Answer != model.PassStandsYes || !slices.Equal(stands.Roles, []string{"ci"}) ||
+		!slices.Equal(stands.Results, []string{"ci-run:84"}) || stands.Commit != namedCILinkedHead {
+		t.Fatalf("c1 at L reads %+v, want yes from ci with ci-run:84 at %s", stands, namedCILinkedHead)
+	}
+	if asked := github.requests("acme/infra", namedCILinkedHead); asked != 1 {
+		t.Fatalf("the read at L asked GitHub for L's runs in acme/infra %d times, want once", asked)
+	}
 }

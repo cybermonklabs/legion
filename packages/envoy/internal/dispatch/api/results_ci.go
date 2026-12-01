@@ -126,12 +126,12 @@ type ciRun struct {
 // for it, newest first (newestResultsFirst). The heads are the head of each open pull request of
 // the issue (ciHeadsOf), each read in the repository of its own row, or where none is open the
 // merged one that merged last, which the read's fill (fillMergeTimes, over fills, the memo
-// listCheckResults made) orders, with the commit a reader named added where it is the head of an
-// open or a merged pull request not already among them (ciHeadsAt), so a check CI proves read at a
-// merged pull request's head answers from it. Where Dispatch cannot tell which merged one
-// merged last, it reads no head, and each such check's `ci` is unread for the case read_failed
-// (ciCaseReadFailed). It answers each check's read at each head, by block id and then by the
-// head's repository and commit (ciHeadKey), which the comparison gives each subject
+// listCheckResults made) orders, and then each head of an open or a merged pull request of the
+// issue at the commit a reader named, of a repository and commit not among them yet, so a check
+// CI proves read at a merged pull request's head answers from it. Where Dispatch cannot tell which
+// merged one merged last, it reads no head, and each such check's `ci` is unread for the case
+// read_failed (ciCaseReadFailed). It answers each check's read at each head, by block id and then
+// by the head's repository and commit (ciHeadKey), which the comparison gives each subject
 // (comparison.ci): two repositories at one commit each read their own runs there, and each
 // derives a result of its own, so a fail in one is never hidden by a pass in the other (R8). At a
 // head where the check's CI job recorded a result of its own for the check, the run would derive
@@ -178,10 +178,6 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				fmt.Sprintf("Dispatch holds no open or merged pull request head of %s.", issueKey), words)
 		}
 		return nil, nil
-	}
-	heads, err = s.ciHeadsAt(ctx, reader, issueKey, heads)
-	if err != nil {
-		return nil, err
 	}
 	reads := s.readCIHeads(ctx, heads, names)
 	var jobs map[string]map[ciHeadKey]jobAtHead
@@ -237,31 +233,6 @@ func ciAt(check model.CheckBlock, name, at string, heads []delivery.NewestHead, 
 	return ci
 }
 
-// ciHeadsAt is heads with the commit a reader named (`?at=`) added where that commit is the head
-// of an open or a merged pull request of the issue not already among them, so a check CI proves
-// read at a merged pull request's head answers from that head's run though no read naming no
-// commit selects it (R8 lets `--at` name a merged pull request's head). A commit that heads no
-// open or merged pull request of the issue is left out, so ciAt answers it not_derived_at and
-// Dispatch reads no check run at it. A read naming no commit, or one whose commit a selected head
-// already is, reads the heads unchanged and asks the database nothing more.
-func (s *server) ciHeadsAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead) ([]delivery.NewestHead, error) {
-	if reader.at == noCommitNamed || slices.ContainsFunc(heads, func(head delivery.NewestHead) bool {
-		return head.HeadSHA == reader.at
-	}) {
-		return heads, nil
-	}
-	attributed, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issueKey, reader.answers)
-	if err != nil {
-		return nil, err
-	}
-	for _, head := range attributed {
-		if head.HeadSHA == reader.at {
-			return append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}), nil
-		}
-	}
-	return heads, nil
-}
-
 // ciHeadKey is one head a check CI proves is read at: the repository of its pull request, where
 // its check runs are read, and its commit. Two repositories may hold one commit, each with runs of
 // its own there, so every step of the read keys a head by both (deriveCIResults, ciHeadsOf,
@@ -302,6 +273,15 @@ const (
 // read's fill (fillMergeTimes, over fills) says they can be: where it says they cannot, ordered is
 // false and no head is read, since the head of the highest number, or of a merge with no time
 // ordered last, may be an older merge's than the newest.
+//
+// In a read at a commit a reader named (`?at=`), each head of an open or a merged pull request of
+// the issue at that commit, out of the same rows, is read too, after the heads those rules select,
+// and alone where ordered is true and they select none (withNamedCommitHeads): a check CI proves
+// read at a merged pull request's head answers from that head's run though no read naming no
+// commit selects it (R8 lets `--at` name a merged pull request's head), and each repository whose
+// pull request heads the commit is read there, so a fail in one is never hidden by a pass in
+// another. A commit that heads no open or merged pull request of the issue adds no head, so ciAt
+// answers it not_derived_at and Dispatch reads no check run at it.
 func (s *server) ciHeadsOf(ctx context.Context, issueKey string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
 	for {
 		generation := reader.fills.generation
@@ -311,16 +291,13 @@ func (s *server) ciHeadsOf(ctx context.Context, issueKey string, reader *compari
 		}
 		var heads []delivery.NewestHead
 		for _, head := range attributed {
-			read := delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}
-			if head.Open && !slices.ContainsFunc(heads, func(held delivery.NewestHead) bool {
-				return held.Repo == read.Repo && held.HeadSHA == read.HeadSHA
-			}) {
-				heads = append(heads, read)
+			if head.Open {
+				heads = withCIHead(heads, head)
 			}
 		}
 		if len(heads) > 0 {
 			slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
-			return heads, true, nil
+			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 		}
 		merged := make([]delivery.MergeTime, len(attributed))
 		for index, head := range attributed {
@@ -334,11 +311,40 @@ func (s *server) ciHeadsOf(ctx context.Context, issueKey string, reader *compari
 			return nil, false, nil
 		}
 		head, found, err := delivery.NewestPullRequestHead(ctx, s.deps.Store.Pool, issueKey, reader.answers)
-		if err != nil || !found {
+		if err != nil {
 			return nil, true, err
 		}
-		return []delivery.NewestHead{head}, true, nil
+		if found {
+			heads = append(heads, head)
+		}
+		return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 	}
+}
+
+// withNamedCommitHeads is heads followed by each of attributed whose commit is at, the commit a
+// reader named, unless heads holds its repository and commit already (withCIHead), and heads
+// alone where at is noCommitNamed.
+func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.AttributedHead, at string) []delivery.NewestHead {
+	if at == noCommitNamed {
+		return heads
+	}
+	for _, head := range attributed {
+		if head.HeadSHA == at {
+			heads = withCIHead(heads, head)
+		}
+	}
+	return heads
+}
+
+// withCIHead is heads with head after them, read in the repository of its own row, unless one of
+// them is of that repository and commit already: two repositories at one commit are two heads,
+// each read there (ciHeadKey).
+func withCIHead(heads []delivery.NewestHead, head delivery.AttributedHead) []delivery.NewestHead {
+	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+	if slices.ContainsFunc(heads, func(held delivery.NewestHead) bool { return ciHeadKeyOf(held.Repo, held.HeadSHA) == key }) {
+		return heads
+	}
+	return append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
 }
 
 // ciHeadRead is GitHub's answer for the check runs at one head: the run of each name, or the

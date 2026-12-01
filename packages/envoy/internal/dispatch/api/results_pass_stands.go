@@ -143,7 +143,7 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 // Results is empty. A read at one commit places each result at that commit or at another
 // (commitStands), so no pass there is held up by a commit Dispatch could not place. A check CI
 // proves answers from its `ci`, the read at the named commit where that commit is the head of an
-// open or a merged pull request of the issue (ciHeadsAt), which the subject takes as a head takes
+// open or a merged pull request of the issue (ciHeadsOf), which the subject takes as a head takes
 // its own read: the result it derived counts there, and where GitHub could not be read there, the
 // commit is unknown for model.PassSubjectReasonReadFailed; where the commit heads no pull request
 // its `ci` is not_derived_at, Dispatch read no run there, and only recorded results decide it. The
