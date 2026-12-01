@@ -101,7 +101,7 @@ with the approval state:
 | --- | --- |
 | `Awaiting approval` | Approval was requested and nobody has reviewed this version yet. |
 | `Approved v12` | Version 12 is approved, and it is the latest version. |
-| `Approved v12 · changed since` | Version 12 was approved, then the document changed, other than by your own answer to a decision block (below). |
+| `Approved v12 · changed since` | Version 12 was approved, then the document changed, other than by your own answer to a decision block or a check block gaining its marks (below). |
 | `Changes requested` | A reviewer asked for changes. |
 
 Choose the chip to see the review history. Beside it:
@@ -121,10 +121,18 @@ Your own answer to a decision block in a document you approved carries your appr
 that answer is the whole change since the version you approved: Dispatch records an approval in
 your name at the version your answer writes, the chip reads `Approved` at that version, and the
 review history shows it, so nobody asks you to approve again what you just decided. A change
-outside the decision blocks, a block added or answered since your approval without your own answer
-(someone else's answer, or a block waived), a decided block whose question or options were
-changed, a removed block, or a request for changes newer than your approval leaves the document
-`changed since`, and the next request shows you the diff.
+outside the decision blocks other than a check block gaining its marks (below), a block added or
+answered since your approval without your own answer (someone else's answer, or a block waived), a
+decided block whose question or options were changed, a removed block, or a request for changes
+newer than your approval leaves the document `changed since`, and the next request shows you the
+diff.
+
+A check block that gains the mark `subject`, the mark `program`, or both, where its block in the
+version you approved held neither, carries your approval forward too: when that is the whole
+change since that version, Dispatch records an approval in your name at the new version, and the
+review history shows it carried. A mark the approved block already held that changes, or a check's
+words or other attributes changed beside its marks, leave the document `changed since`, as any
+other change does.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
 issue's spec describes.

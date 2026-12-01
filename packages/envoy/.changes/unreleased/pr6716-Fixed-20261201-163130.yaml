@@ -5,7 +5,10 @@ body: |-
   block. Before, such an edit made the approval stale, though the check reads the same. The carried
   review's reason says that check blocks gained marks. The approval still does not carry when the
   version also changes a check's words, another of its attributes, a mark the approved block
-  already held, or anything else that no carry rule covers.
+  already held, or anything else that no carry rule covers. Where the approval carried had itself
+  been carried to the version compared with, the reason now names that version as the one the
+  change is since, beside the version the person approved; before, it said the change was the
+  whole change since the person's version.
 time: 2026-12-01T16:31:30Z
 custom:
     Issue: pr6716
