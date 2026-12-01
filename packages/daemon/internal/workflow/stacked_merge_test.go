@@ -245,52 +245,56 @@ func TestAStackedMergeNoticeWithNoCheckSaysHowTheChangeReachesTheDefaultBranch(t
 	// The branch still waiting to merge need not be the initial merge's base.
 	const waitingBase = "legion/ACME-0"
 	for _, tc := range []struct {
-		name     string
-		path     stackedCheckPath
-		hasFact  bool
-		hasCheck bool
+		name                  string
+		path                  stackedCheckPath
+		factWithout, factWith bool
+		hasCheck              bool
 	}{
-		{"unmerged", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnmerged, waitFor: waitingBase}, false, true},
-		{"older", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitOlder, waitFor: waitingBase}, true, true},
-		{"unordered", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnordered, waitFor: waitingBase}, true, true},
-		{"open", stackedCheckPath{kind: stackedCheckOpen, merge: record.Merge{Number: 44, Base: issue.DefaultBranch}}, true, true},
-		{"unknown", stackedCheckPath{kind: stackedCheckUnknown}, true, false},
+		{"unmerged", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnmerged, waitFor: waitingBase}, false, false, true},
+		{"older", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitOlder, waitFor: waitingBase}, true, true, true},
+		{"unordered", stackedCheckPath{kind: stackedCheckWait, cause: stackedWaitUnordered, waitFor: waitingBase}, true, true, true},
+		{"open", stackedCheckPath{kind: stackedCheckOpen, merge: record.Merge{Number: 44, Base: issue.DefaultBranch}}, true, false, true},
+		{"unknown", stackedCheckPath{kind: stackedCheckUnknown}, true, true, false},
 	} {
-		for _, mode := range []struct {
-			name   string
-			checks bool
-		}{{"without_check", false}, {"with_check", true}} {
-			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
-				t.Parallel()
-				notice := mergedIntoOtherBase(issue, &pr, tc.path, mode.checks)
-				base := stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
-				if base == "" || strings.Count(notice, base) != 1 {
-					t.Errorf("notice must give the starting base clause once: %q", notice)
-				}
-				fact := stackedMergePathFact(issue.DefaultBranch, tc.path, mode.checks)
-				wantFact := tc.hasFact && !(tc.path.kind == stackedCheckOpen && mode.checks)
-				if (fact != "") != wantFact || (wantFact && !strings.Contains(notice, fact)) {
-					t.Errorf("notice must give the path fact when applicable, got clause %q in %q", fact, notice)
-				}
-				check := stackedCheckClause(issue.DefaultBranch, tc.path)
-				if (check != "") != tc.hasCheck {
-					t.Errorf("production check clause = %q, want nonempty: %t", check, tc.hasCheck)
-				}
-				if check != "" && strings.Contains(notice, check) != mode.checks {
-					t.Errorf("notice must give the production check clause only with checks on: %q", notice)
-				}
-				if !mode.checks {
-					check = ""
-				}
-				// No other sentence belongs between the merge announcement and the child
-				// instruction. In particular, unordered gives the rule, not a second
-				// claim about which merge brings the change into the default branch.
-				_, body, _ := strings.Cut(notice, ".")
-				if want := base + fact + check + stackedMergeNoMoveClause + " " + endChildWords; body != want {
-					t.Errorf("notice clauses = %q, want %q", body, want)
-				}
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, mode := range []struct {
+				name   string
+				checks bool
+			}{{"without_check", false}, {"with_check", true}} {
+				t.Run(mode.name, func(t *testing.T) {
+					t.Parallel()
+					notice := mergedIntoOtherBase(issue, &pr, tc.path, mode.checks)
+					base := stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
+					if strings.Count(notice, base) != 1 {
+						t.Errorf("notice must give the starting base clause once: %q", notice)
+					}
+					fact := stackedMergePathFact(issue.DefaultBranch, tc.path, mode.checks)
+					wantFact := tc.factWithout
+					if mode.checks {
+						wantFact = tc.factWith
+					}
+					if (fact != "") != wantFact || (wantFact && !strings.Contains(notice, fact)) {
+						t.Errorf("notice must give the path fact when applicable, got clause %q in %q", fact, notice)
+					}
+					check := stackedCheckClause(issue.DefaultBranch, tc.path)
+					if (check != "") != tc.hasCheck {
+						t.Errorf("production check clause = %q, want nonempty: %t", check, tc.hasCheck)
+					}
+					if check != "" && strings.Contains(notice, check) != mode.checks {
+						t.Errorf("notice must give the production check clause only with checks on: %q", notice)
+					}
+					if !mode.checks {
+						check = ""
+					}
+					// No other sentence belongs between the merge announcement and the child instruction.
+					_, body, _ := strings.Cut(notice, ".")
+					if want := base + fact + check + stackedMergeNoMoveClause + " " + endChildWords; body != want {
+						t.Errorf("notice clauses = %q, want %q", body, want)
+					}
+				})
+			}
+		})
 	}
 }
 

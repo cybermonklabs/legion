@@ -847,10 +847,10 @@ The daemon takes the report's look from that id, never from the turn the agent i
 `check_opened_at` alone selects a report on that check: without it, `handoff_complete` completes a step, never a look, whatever phase the issue is in.
 A look's task ends when its look ends, and the daemon sends no task of a look that has ended.
 A check stays open when a child re-enters or a root is re-admitted.
-The daemon closes an open check as `not_run` when it starts a next change.
-After re-entry or re-admission, a later merge into the default branch closes the earlier check as `not_run` if it replaces that check.
-Leaving the workflow without such a merge also closes the earlier check as `not_run`.
-If that check's bound comes due during the re-entered or re-admitted run and no look is open, the daemon closes it as `not_run` instead of starting the last look.
+The daemon closes an open check as not run when it starts a next change.
+After re-entry or re-admission, a later merge into the default branch closes the earlier check as not run if it replaces that check.
+Leaving the workflow without such a merge also closes the earlier check as not run.
+If that check's bound comes due during the re-entered or re-admitted run and no look is open, the daemon closes it as not run instead of starting the last look.
 A merge into a stacked base provides a replacement at departure only if a later merge has already brought the change into the default branch.
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but

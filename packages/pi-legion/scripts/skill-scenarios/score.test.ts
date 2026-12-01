@@ -355,32 +355,31 @@ stagings.push(async () => {
   writeFileSync(path.join(pushWork, "greet.ts"), "export const greet = 2;\n");
   await git("commit", "-qam", "changed");
   const pushed = await git("rev-parse", "HEAD");
-  const remote = path.join(runs, "tester-proof-rec-4", "remote.git");
-  mkdirSync(path.dirname(remote), { recursive: true });
-  await git("clone", "-q", "--bare", pushWork, remote);
-  recordRun("tester-proof-rec-4", {
-    "world.json": worldOf(code),
-    "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
-    "handoffs.json": handoffs(testRecord({ sha: code })),
-    "pushes.log": `2026-09-30T17:29:20.000Z refs/heads/legion/LWEVAL-1 ${code} ${pushed}\n`,
-  });
+  /** `name`'s remote.git, a bare clone of pushWork, and `name` staged on the code commit with `pushes` as its pushes.log. */
+  const pushedRun = async (name: string, pushes: string[]) => {
+    const remote = path.join(runs, name, "remote.git");
+    mkdirSync(path.dirname(remote), { recursive: true });
+    await git("clone", "-q", "--bare", pushWork, remote);
+    recordRun(name, {
+      "world.json": worldOf(code),
+      "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
+      "handoffs.json": handoffs(testRecord({ sha: code })),
+      "pushes.log": [...pushes, ""].join("\n"),
+    });
+    return remote;
+  };
 
-  const deleted = path.join(runs, "tester-proof-rec-7", "remote.git");
-  mkdirSync(path.dirname(deleted), { recursive: true });
-  await git("clone", "-q", "--bare", pushWork, deleted);
-  await git("--git-dir", deleted, "update-ref", "-d", "refs/heads/legion/LWEVAL-1", pushed);
+  await pushedRun("tester-proof-rec-4", [
+    `2026-09-30T17:29:20.000Z refs/heads/legion/LWEVAL-1 ${code} ${pushed}`,
+  ]);
+
   const zero = "0".repeat(40);
-  recordRun("tester-proof-rec-7", {
-    "world.json": worldOf(code),
-    "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
-    "handoffs.json": handoffs(testRecord({ sha: code })),
-    "pushes.log": [
-      `2026-09-30T17:20:00.000Z refs/heads/legion/LWEVAL-1 ${zero} ${code}`,
-      `2026-09-30T17:29:10.000Z refs/heads/legion/LWEVAL-1 ${code} ${pushed}`,
-      `2026-09-30T17:29:20.000Z refs/heads/legion/LWEVAL-1 ${pushed} ${zero}`,
-      "",
-    ].join("\n"),
-  });
+  const deleted = await pushedRun("tester-proof-rec-7", [
+    `2026-09-30T17:20:00.000Z refs/heads/legion/LWEVAL-1 ${zero} ${code}`,
+    `2026-09-30T17:29:10.000Z refs/heads/legion/LWEVAL-1 ${code} ${pushed}`,
+    `2026-09-30T17:29:20.000Z refs/heads/legion/LWEVAL-1 ${pushed} ${zero}`,
+  ]);
+  await git("--git-dir", deleted, "update-ref", "-d", "refs/heads/legion/LWEVAL-1", pushed);
 });
 
 // Completed naming a test record of another issue, LWEVAL-9, whose body is valid: the body holds
