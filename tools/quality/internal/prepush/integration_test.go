@@ -40,9 +40,13 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	if repo == "" {
 		repo = "cybermonklabs/legion"
 	}
-	gh, err := exec.LookPath("gh")
-	if err != nil {
-		t.Fatal("no gh on PATH reads CI's record")
+	// QUALITY_PARITY_GH, when set, is the gh to read with: a records gh (recordedGHMain) in a
+	// pod with no GitHub login.
+	gh := os.Getenv("QUALITY_PARITY_GH")
+	if gh == "" {
+		if gh, err = exec.LookPath("gh"); err != nil {
+			t.Fatal("no gh on PATH reads CI's record")
+		}
 	}
 	ctx := context.Background()
 	var meta struct {
@@ -92,6 +96,15 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 	if head != meta.HeadSHA {
 		t.Fatalf("run %d's checkout merged %s, and the run names head %s", id, head, meta.HeadSHA)
+	}
+	// QUALITY_PARITY_PREFETCH=1: only the reads a run makes of GitHub before its steps (these
+	// above, and the repository's variables), through a recording gh, for a pod to replay.
+	if os.Getenv("QUALITY_PARITY_PREFETCH") == "1" {
+		if _, err := ReadVariables(ctx, gh, repo); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("prefetched run %d: head %s into %s %s", id, head, base, target)
+		return
 	}
 	var full []CIJob
 	var fullTree string

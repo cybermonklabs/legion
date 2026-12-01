@@ -30,6 +30,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv("QUALITY_DOCKER_SHIM") == "1" {
 		os.Exit(DockerMain(os.Args[1:], os.Stdout, os.Stderr))
 	}
+	if filepath.Base(os.Args[0]) == "gh" && os.Getenv(recordsEnv) != "" {
+		os.Exit(recordedGHMain(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if code, ok := ShimMain(os.Args, os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}
