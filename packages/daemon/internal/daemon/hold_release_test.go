@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -347,6 +348,9 @@ type failingPositionReader struct {
 type pilotDispatch struct {
 	noArtifacts
 	summaries []dispatch.IssueSummary
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 func (d *pilotDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -371,6 +375,9 @@ func (d *pilotDispatch) MessageBodiesSince(context.Context, string, time.Time) (
 }
 func (d *pilotDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
+}
+func (d *pilotDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "pilotDispatch", key, id)
 }
 func (d *pilotDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
@@ -410,6 +417,9 @@ func (d *pilotDispatch) PutDesignGates(context.Context, string, []dispatch.Desig
 type filteringDispatch struct {
 	noArtifacts
 	summaries []dispatch.IssueSummary
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 func (d *filteringDispatch) ListIssues(_ context.Context, _ string, statuses []string) ([]dispatch.IssueSummary, error) {
@@ -447,6 +457,9 @@ func (d *filteringDispatch) MessageBodiesSince(context.Context, string, time.Tim
 }
 func (d *filteringDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
+}
+func (d *filteringDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "filteringDispatch", key, id)
 }
 func (d *filteringDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil

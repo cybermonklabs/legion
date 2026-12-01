@@ -122,7 +122,8 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			client := &detailDispatch{resolved: map[string]string{root.Key: "acme/gadgets"}}
+			// The consumers below prepare through the fake, so a read-back of it fails t.
+			client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{root.Key: "acme/gadgets"}}
 			// AckWait is a hang guard, not the subject: the daemon's preparation reads the
 			// issue's record from the store (prepareRepository, recordOf), and AckWait bounds that
 			// read. At 1 s a read a loaded runner made slower was cut and its event naked, here
@@ -205,7 +206,8 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &detailDispatch{resolved: map[string]string{"LEGION-301": "acme/widgets"}, seq: 4, failures: 1}
+	// The consumers below prepare through the fake, so a read-back of it fails t.
+	client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{"LEGION-301": "acme/widgets"}, seq: 4, failures: 1}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@release/v7.1"})
 	repos := newRepositories("LEGION", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("acme/widgets"))
@@ -269,7 +271,8 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &detailDispatch{resolved: map[string]string{"LEGION-310": "acme/widgets"}, seq: 5}
+	// The consumers below prepare through the fake, so a read-back of it fails t.
+	client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{"LEGION-310": "acme/widgets"}, seq: 5}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main"})
 	repos := newRepositories("LEGION", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("acme/widgets"))

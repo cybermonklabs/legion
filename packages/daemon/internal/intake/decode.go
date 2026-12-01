@@ -477,10 +477,16 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":
+		// kind and carries_version are Dispatch's record of the review, each read as the raw value
+		// of its key, so an absent key reads apart from a present null (dispatch.DecodeReviewKind,
+		// dispatch.DecodeCarriesVersion): a payload written before review kinds holds no kind, and
+		// one written before INFRA-6844 no carries_version.
 		var artifact struct {
-			ArtifactID string `json:"artifact_id"`
-			Version    int    `json:"version"`
-			Reason     string `json:"reason"`
+			ArtifactID     string          `json:"artifact_id"`
+			Version        int             `json:"version"`
+			Reason         string          `json:"reason"`
+			Kind           json.RawMessage `json:"kind"`
+			CarriesVersion json.RawMessage `json:"carries_version"`
 		}
 		if err := json.Unmarshal(event.Payload, &artifact); err != nil {
 			return nil, fmt.Errorf("decode Dispatch artifact payload: %w", err)
@@ -491,6 +497,10 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if artifact.Version <= 0 {
 			return nil, fmt.Errorf("Dispatch %s payload has no positive integer version", event.Type)
 		}
+		carries, carryKnown, err := dispatch.DecodeCarriesVersion(artifact.CarriesVersion)
+		if err != nil {
+			return nil, fmt.Errorf("Dispatch %s payload: %w", event.Type, err)
+		}
 		kind := DispatchArtifactApproved
 		if event.Type == "artifact.changes_requested" {
 			if artifact.Reason == "" {
@@ -499,7 +509,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			kind = DispatchArtifactChangesRequested
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: kind, Version: artifact.Version, Reason: artifact.Reason,
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}, nil
+			Actor: dispatch.Actor(event.Actor), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
+			CarryKnown: carryKnown}, nil
 	case "artifact.version":
 		// digest_owed and content_sha256 are Dispatch's hash gate (R1 of dispatch://INFRA-6065):
 		// a version of a Dispatch that sends neither, or of a document it gives no digest, decodes

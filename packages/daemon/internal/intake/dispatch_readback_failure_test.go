@@ -3,10 +3,18 @@ package intake
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -23,9 +31,9 @@ var errFeedUnanswered = errors.New("Dispatch's event feed did not answer")
 // delivery are given up for the retention, as a failed preparation is; in each case the real
 // envelope of that id, a stream message of its own, applies once Dispatch stores the event.
 //
-// The row of a status that is not 2xx through the real client against an httptest server takes
-// dispatch.HTTPClient.IssueEvent, which a later step of the plan adds (its W3); it is written with
-// that method.
+// The row of a status that is not 2xx takes it through the real client
+// (dispatch.HTTPClient.IssueEvent) against an httptest server, so the consumer meets the error the
+// daemon's reader answers, not one the test made.
 func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a read that fails, then answers", func(t *testing.T) {
@@ -47,6 +55,67 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		r.feed.store(pair.key, pair.id, pair.event)
 		second := r.deliver(first.deliveredAgain(2))
 		r.requireReads(t, pair.asked(), pair.asked())
+		r.requireApplied(t, decodedEvent(t, pair.key, pair.event))
+		r.requireProcessedOnce(t, pair.eventID())
+		requireAsked(t, second, 1, 0, 0)
+		if failure, found := r.openFailure(10); found {
+			t.Errorf("intake_failures holds %+v, want the open failure deleted by the fact that applied", failure)
+		}
+	})
+
+	t.Run("a status that is not 2xx through the real client, then the stored event", func(t *testing.T) {
+		t.Parallel()
+		pair := readBackPair(t, "issue-updated")
+		stored, err := os.ReadFile(filepath.Join(readBackDir, "issue-updated.ids.json"))
+		if err != nil {
+			t.Fatalf("read the captured feed answer: %v", err)
+		}
+		var mu sync.Mutex
+		var asked []string
+		storing := false
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			asked = append(asked, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+			answers := storing
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if !answers {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"maintenance"}`))
+				return
+			}
+			_, _ = w.Write(stored)
+		}))
+		t.Cleanup(server.Close)
+		requireRequests := func(want ...string) {
+			t.Helper()
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(asked, want) {
+				t.Errorf("Dispatch was asked %q, want %q", asked, want)
+			}
+		}
+		read := "GET /api/v1/issues/" + pair.key + "/events?ids=" + strconv.FormatInt(pair.id, 10)
+		r := newReadBack(t)
+		// The server's own transport, so no other test's server closes its connections
+		// (docs/testing.md, "A request on http.DefaultTransport beside other tests' servers").
+		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, server.Client().Transport).IssueEvent
+
+		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
+		requireRequests(read)
+		requireAsked(t, first, 0, 0, 1)
+		r.requireNothingPrepared(t)
+		r.requireNothingHandled(t)
+		r.requireNotProcessed(t)
+		if failure, found := r.openFailure(10); !found || failure.GivenUp() || failure.Deliveries != 1 {
+			t.Errorf("intake_failures holds %+v (found %t), want the open failure of the first delivery", failure, found)
+		}
+
+		mu.Lock()
+		storing = true
+		mu.Unlock()
+		second := r.deliver(first.deliveredAgain(2))
+		requireRequests(read, read)
 		r.requireApplied(t, decodedEvent(t, pair.key, pair.event))
 		r.requireProcessedOnce(t, pair.eventID())
 		requireAsked(t, second, 1, 0, 0)

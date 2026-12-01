@@ -48,6 +48,11 @@ type Client interface {
 	// EventsAfter is the issue's event log after a sequence, oldest first, each event as Dispatch
 	// serves it: the boot catch-up's read of what a root's durable stream may not have delivered.
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
+	// IssueEvent reads one event of the issue's event log by its global id (GET
+	// /api/v1/issues/{key}/events?ids={id}), as Dispatch stores it: the event and true, false where
+	// Dispatch stores no event of that id on that issue, and an error for every answer that is
+	// neither, which is no evidence either way. It is the read-back of a delivered Dispatch event.
+	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 	Approval(ctx context.Context, artifactID string) (Approval, error)
 	// Ask reads one ask by its id (GET /api/v1/asks/{id}): its state and who resolved it (the
 	// type Ask).

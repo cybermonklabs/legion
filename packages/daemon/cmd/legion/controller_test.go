@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -90,11 +91,17 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 }
 
 // statusWrites is Dispatch as the issue status route reaches it: every status it was asked to
-// set. Any other Dispatch call is a test failure (the embedded nil Client panics).
+// set. Any other Dispatch call is a test failure: a read-back fails t (IssueEvent), and every other
+// call panics on the embedded nil Client.
 type statusWrites struct {
 	dispatch.Client
 	mu     sync.Mutex
 	writes []string
+	t      testing.TB
+}
+
+func (s *statusWrites) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(s.t, "statusWrites", key, id)
 }
 
 func (s *statusWrites) SetStatus(_ context.Context, key, status string) (dispatch.Issue, error) {
@@ -238,7 +245,7 @@ func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []sup
 // and Dispatch, on a loopback port, with every request that reached it recorded.
 func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) *controllerDaemon {
 	t.Helper()
-	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{}}
+	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{t: t}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
 		Steps: opts.steps, WatchedWorkflows: opts.watched, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),

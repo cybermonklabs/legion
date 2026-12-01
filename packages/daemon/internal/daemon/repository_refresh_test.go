@@ -95,7 +95,8 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 		t.Fatal(err)
 	}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main", "zeta/tools": "zeta/tools@main", "orbit/gadgets": "orbit/gadgets@main"})
-	client := &repositoryDispatch{}
+	// The consumers below prepare through w, so they reach this fake: a read-back of it fails t.
+	client := &repositoryDispatch{outboxDispatch: outboxDispatch{t: t}}
 	if installs.missing == nil {
 		installs.missing = map[string]bool{}
 	}

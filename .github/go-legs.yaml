@@ -133,6 +133,7 @@ packages/daemon:
       - internal/runtime/sandbox/rolegitconfig
       - internal/stateevent
       - internal/supervise/supervisetest
+      - internal/dispatch/dispatchtest
       - internal/testbinary
       - internal/testbuild
       - internal/testdoc

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -116,6 +117,12 @@ type failingStatus struct {
 func (d *failingStatus) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	d.failed = true
 	return dispatch.Issue{}, &dispatch.Error{Status: http.StatusBadGateway, Code: "BAD_GATEWAY"}
+}
+
+// IssueEvent reads back through the scratch Dispatch's client the fake wraps, which stores the
+// events it publishes.
+func (d *failingStatus) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.Client.IssueEvent(ctx, key, id)
 }
 
 // A row's first attempt is not its first chance to be stale. An attempt that ended in a backoff —

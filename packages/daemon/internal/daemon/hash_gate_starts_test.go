@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -47,22 +49,34 @@ func startsNotStanding() dispatch.Approval {
 }
 
 // standingDispatch is a Dispatch that shows every document's approval standing for its latest
-// version (dispatch.Approval.Stands), and reaches the nil Client it embeds for every other call:
-// the read before each start the design gate holds (designGateStandsInDispatch), for a test whose
-// gate is the record's alone. It is no gate seed's answer: it names no version.
-type standingDispatch struct{ dispatch.Client }
+// version (dispatch.Approval.Stands), serves no stored Dispatch event, so a read-back through it
+// fails t (IssueEvent), which a rig that hands the fake to a consumer sets, and reaches the nil
+// Client it embeds for every other call: the read before each start the design gate holds
+// (designGateStandsInDispatch), for a test whose gate is the record's alone. It is no gate seed's
+// answer: it names no version.
+type standingDispatch struct {
+	dispatch.Client
+	t testing.TB
+}
 
 func (standingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{State: "approved", DigestOwed: new(false)}, nil
 }
 
+func (d standingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "standingDispatch", key, id)
+}
+
 // startsDispatch is a Dispatch that answers each document's approval with answer and counts the
-// reads. Every other call reaches the nil Client it embeds: a start reads nothing else of it.
+// reads. It serves no stored Dispatch event, so a read-back through it fails t (IssueEvent), which a
+// rig that hands the fake to a consumer sets. Every other call reaches the nil Client it embeds: a
+// start reads nothing else of it.
 type startsDispatch struct {
 	dispatch.Client
 	mu     sync.Mutex
 	read   int
 	answer func(ctx context.Context, artifactID string) (dispatch.Approval, error)
+	t      testing.TB
 }
 
 func (d *startsDispatch) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
@@ -71,6 +85,10 @@ func (d *startsDispatch) Approval(ctx context.Context, artifactID string) (dispa
 	answer := d.answer
 	d.mu.Unlock()
 	return answer(ctx, artifactID)
+}
+
+func (d *startsDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "startsDispatch", key, id)
 }
 
 // reads is how many approval reads the fake has answered.

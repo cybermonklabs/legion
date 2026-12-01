@@ -25,8 +25,9 @@ import (
 )
 
 // eventLogDispatch is chainDispatch with each issue's Dispatch event log, as EventsAfter serves it,
-// in logs; a key it holds no log of is served an empty log. A read of a key logErrs holds fails
-// with that key's error. logReads counts each key's EventsAfter calls.
+// in logs, and each event of it by its id, as IssueEvent reads it back; a key it holds no log of is
+// served an empty log. A read of a key logErrs holds fails with that key's error. logReads counts
+// each key's EventsAfter calls.
 type eventLogDispatch struct {
 	chainDispatch
 	logs     map[string][]json.RawMessage
@@ -43,6 +44,13 @@ func (d *eventLogDispatch) EventsAfter(_ context.Context, key string, _ int64) (
 		return nil, err
 	}
 	return d.logs[key], nil
+}
+
+func (d *eventLogDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if err := d.logErrs[key]; err != nil {
+		return nil, false, err
+	}
+	return storedEvent(d.logs[key], key, id)
 }
 
 // issueLogEvent is one issue.created or issue.updated event of key's Dispatch event log, as

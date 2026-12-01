@@ -52,11 +52,11 @@ type issueLogEntry struct {
 // issueLogDispatch is the child as Dispatch shows it, from one event log. GetIssue answers the
 // status of the last event and its sequence. SetStatusAt writes only at the sequence of the read it
 // is given, and refuses a write at any other sequence with ISSUE_CHANGED, as Dispatch does.
-// EventsAfter serves the log after a sequence in Dispatch's own shape. Each write the daemon makes
-// is an event of its own session. onRead runs once, before the first GetIssue answers, and onWrite
-// once, before the first SetStatusAt reads its sequence. A row sets one of them to add the owner's
-// events while a set-back is in flight, its lease taken: before its read, or between its read and
-// its write.
+// EventsAfter serves the log after a sequence in Dispatch's own shape, and IssueEvent an event of it
+// by its id. Each write the daemon makes is an event of its own session. onRead runs once, before
+// the first GetIssue answers, and onWrite once, before the first SetStatusAt reads its sequence. A
+// row sets one of them to add the owner's events while a set-back is in flight, its lease taken:
+// before its read, or between its read and its write.
 type issueLogDispatch struct {
 	outboxDispatch
 	log             []issueLogEntry
@@ -138,6 +138,14 @@ func (d *issueLogDispatch) EventsAfter(_ context.Context, _ string, after int64)
 		}
 	}
 	return events, nil
+}
+
+func (d *issueLogDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	events := make([]json.RawMessage, 0, len(d.log))
+	for _, entry := range d.log {
+		events = append(events, d.raw(entry))
+	}
+	return storedEvent(events, key, id)
 }
 
 // ownerMoveRig is the tree the test runs, the daemon's two handlers that a Dispatch event goes

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -44,8 +45,9 @@ var reconcilePair = record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}
 // so a case that does not expect the review history read fails if it is made), beside the
 // approved reviews that are no person's which that read passed over (passed, nil where a case sets
 // none). It shows every document's approval standing, as the read before a merger's start asks it
-// (designGateStandsInDispatch), so the record's gate alone holds the merger here. Every other call
-// reaches the nil Client it embeds.
+// (designGateStandsInDispatch), so the record's gate alone holds the merger here. It serves no
+// stored Dispatch event, so a read-back through it fails t (IssueEvent), which a rig that hands
+// the fake to a consumer sets. Every other call reaches the nil Client it embeds.
 type changeSetDispatch struct {
 	dispatch.Client
 	mu      sync.Mutex
@@ -54,6 +56,11 @@ type changeSetDispatch struct {
 	passed  []dispatch.Review
 	changes []record.VersionPair
 	history []int
+	t       testing.TB
+}
+
+func (d *changeSetDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "changeSetDispatch", key, id)
 }
 
 func (d *changeSetDispatch) ArtifactChanges(_ context.Context, artifact string, from, to int) (dispatch.ArtifactChanges, error) {
