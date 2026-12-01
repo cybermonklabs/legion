@@ -2,7 +2,9 @@ package vcs_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -162,6 +164,40 @@ func TestJJAdapter(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "conflict") {
 					t.Fatalf("jj git push --dry-run of the carried @ was not refused for its conflict: %v\n%s", err, out)
 				}
+			})
+
+			// git's merge-tree follows the target's rename of f.txt and conflicts at renamed.txt,
+			// a path the branch and the base do not hold: a jj merge of the three whole trees sees
+			// an add there and merges it clean, so jj must be handed git's own three versions.
+			t.Run("WriteConflict holds a conflict git found through a rename", func(t *testing.T) {
+				h := jjHistory(t, colocate)
+				testrepo.JJ(t, h.dir, "new", h.upstream)
+				testrepo.Write(t, h.dir, map[string]string{"renamed.txt": "l1\nU\nl3\n"})
+				if err := os.Remove(filepath.Join(h.dir, "f.txt")); err != nil {
+					t.Fatal(err)
+				}
+				testrepo.JJ(t, h.dir, "describe", "-m", "the target renames f.txt")
+				h.upstream = testrepo.JJ(t, h.dir, "log", "--no-graph", "-r", "@", "-T", "commit_id")
+				testrepo.JJ(t, h.dir, "bookmark", "set", "main", "-r", "@")
+				testrepo.JJ(t, h.dir, "new", h.head)
+				co, _ := vcs.Detect(ctx, h.dir)
+				if _, _, err := co.Heads(ctx, "main"); err != nil {
+					t.Fatal(err)
+				}
+				c := conflictOf(t, co, h)
+				if !slices.ContainsFunc(c.Stages, func(s gitx.Stage) bool { return s.Path == "renamed.txt" }) {
+					t.Fatalf("merge-tree did not conflict at renamed.txt, so this case shows nothing: %+v", c.Stages)
+				}
+				if err := co.WriteConflict(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				if got := testrepo.JJ(t, h.dir, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != "renamed.txt" {
+					t.Fatalf("@'s conflicted paths are %q, want renamed.txt", got)
+				}
+				if got := parentsOf(t, h.dir, "@"); got != h.head+" "+h.upstream {
+					t.Fatalf("@ has parents %s, want %s %s", got, h.head, h.upstream)
+				}
+				noCarryLeftovers(t, h.dir)
 			})
 
 			t.Run("WriteTree puts a tree in @", func(t *testing.T) {
