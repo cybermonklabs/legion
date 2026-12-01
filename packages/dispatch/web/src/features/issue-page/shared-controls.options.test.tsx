@@ -3684,13 +3684,17 @@ test("inside NoTooltips the repository row with no repository reads None and ope
 
 test("outside NoTooltips the empty Repository describes the badge and hints the format in its list", async () => {
   const user = userEvent.setup();
+  const noneName = `${CONTROL_LABELS.none}, Repository of CORE-1`;
   const view = draw(
     <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
     "outside"
   );
   try {
     await settleReads();
-    const trigger = within(view.container).getByRole("button", {
+    const scope = within(view.container);
+    expect(scope.queryByRole("button", { name: noneName })).toBeNull();
+    expect(scope.queryByText(CONTROL_LABELS.none)).toBeNull();
+    const trigger = scope.getByRole("button", {
       name: "Repository of CORE-1 No repository",
     });
     expect(trigger).toHaveAccessibleDescription(CONTROL_LABELS.no_repository);

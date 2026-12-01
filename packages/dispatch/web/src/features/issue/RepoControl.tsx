@@ -388,9 +388,9 @@ function RepositoryList({
             {shown}
           </span>
         </MultiSelect>
-      </span>
-      <span className="sr-only" id={descriptionId}>
-        {description}
+        <span className="sr-only" id={descriptionId}>
+          {description}
+        </span>
       </span>
       {failure === null ? null : (
         <QueryError
