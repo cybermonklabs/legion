@@ -40,6 +40,7 @@ import (
 // window clock, which only a pin ends. Each gives up only when NATS does not change state or a pin
 // never comes, and names what it waited for.
 func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
+	t.Parallel()
 	t.Run("one missed report", func(t *testing.T) {
 		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 		conn := client.Connection()
@@ -163,6 +164,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 // listener in place of the old: it then ended whatever life was current, and the new window
 // answered ErrUnavailable although its connection never dropped after its pin.
 func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
+	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 	conn := client.Connection()
 	old := client.WindowUntil(nil).(*window)

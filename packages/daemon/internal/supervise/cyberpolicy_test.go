@@ -249,7 +249,7 @@ func TestOnlyADecidedRetryLaunchesTheAgentOfAHeldClaimAgain(t *testing.T) {
 // the claim abandoned before it failed, which was not the one refused, and a session beside a
 // failure whose moment the claim does not record (a null failed_at, which the store reads as the
 // zero time), which nothing says was abandoned after it: the retry records neither, as the
-// migration that adds the record does not (20261130084006_claim_cyber_policy_sessions).
+// migration that adds the record does not (20261201150006_claim_cyber_policy_sessions).
 func TestADecidedRetryRecordsTheRefusedSessionAnEarlierForgetLeftBehind(t *testing.T) {
 	failedAt := epoch.Add(-time.Hour)
 	forgotten, err := forgottenBy(SuspendedByOperator)
