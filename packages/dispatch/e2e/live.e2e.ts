@@ -636,8 +636,11 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     "/api/v1/issues?pinned=true",
     "/api/v1/projects",
     "/api/v1/me/state",
-    // The issue's detail.
-    `/api/v1/issues/${issue.key}`,
+    // The issue's detail, with the count form today's issue page asks for, twice: the page reads
+    // it again at once on its backlink_count view's first frame, which closes the gap between its
+    // first read and its subscription (useBacklinkCountNotice).
+    `/api/v1/issues/${issue.key}?referenced_by_count=stored_or_live`,
+    `/api/v1/issues/${issue.key}?referenced_by_count=stored_or_live`,
     // The active-sessions read.
     "/api/v1/agents",
     // The primary artifact's comments, which the Conversation's own list shares rather than

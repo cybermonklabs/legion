@@ -1080,7 +1080,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   // These are present even with the Spec tab hidden: today's page keeps its margin mounted.
   const project = data.key.split("-")[0];
   const issuePage = new Set([
-    issue,
+    // The issue's own read, with the count form today's issue page asks for; the Inbox's reply
+    // pane reads the issue with no form (`replyPaneReads`).
+    `${issue}?referenced_by_count=stored_or_live`,
     `${issue}/asks?state=all`,
     `${issue}/comments`,
     `${api}/me/state`,

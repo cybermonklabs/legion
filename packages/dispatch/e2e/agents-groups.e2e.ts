@@ -614,11 +614,14 @@ test("scrolled to its end in a short window, the Agents page's broadcast compose
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
-      if (route.request().method() === "PATCH")
-        await route.fulfill({ status: 403, json: { error: "Move refused" } });
-      else await route.continue();
-    });
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${refused.key}`,
+      async (route) => {
+        if (route.request().method() === "PATCH")
+          await route.fulfill({ status: 403, json: { error: "Move refused" } });
+        else await route.continue();
+      }
+    );
     await page.goto("/projects/CORE/issues");
     await page.getByRole("checkbox", { name: `Select ${refused.key}`, exact: true }).check();
     await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();

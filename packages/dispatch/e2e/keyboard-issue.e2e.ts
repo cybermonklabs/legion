@@ -188,18 +188,21 @@ test("a priority the server refuses shows the header's own failure, whether the 
     await page.setViewportSize({ width: 1280, height: 900 });
     await openIssue(page, issue.key, "Refused priority");
     const header = page.getByTestId("issue-header");
-    await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
-      if (route.request().method() !== "PATCH") {
-        await route.continue();
-        return;
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`,
+      async (route) => {
+        if (route.request().method() !== "PATCH") {
+          await route.continue();
+          return;
+        }
+        // Dispatch's verdict: a 5xx would be tried again under the write's key, not refused.
+        await route.fulfill({
+          body: JSON.stringify({ code: "ISSUE_INPUT", error: "Dispatch refused the priority" }),
+          contentType: "application/json",
+          status: 400,
+        });
       }
-      // Dispatch's verdict: a 5xx would be tried again under the write's key, not refused.
-      await route.fulfill({
-        body: JSON.stringify({ code: "ISSUE_INPUT", error: "Dispatch refused the priority" }),
-        contentType: "application/json",
-        status: 400,
-      });
-    });
+    );
 
     // The digit key and the picker are one write, so a refusal of either is reported once, by
     // the control the reader is looking at, and the badge rolls back.
@@ -303,10 +306,13 @@ test.describe("issue page", () => {
       ).toBeVisible();
 
       let patched = 0;
-      await page.route(`**/api/v1/issues/${issue.key}`, (route) => {
-        if (route.request().method() === "PATCH") patched += 1;
-        return route.fallback();
-      });
+      await page.route(
+        (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`,
+        (route) => {
+          if (route.request().method() === "PATCH") patched += 1;
+          return route.fallback();
+        }
+      );
 
       // Focus an option radio, as a reader answering the ask would, and press a digit.
       const hold = page.getByRole("radio", { name: "Hold" });
@@ -382,10 +388,13 @@ test.describe("issue page", () => {
       await expect(multiple).toBeVisible();
 
       let patched = 0;
-      await page.route(`**/api/v1/issues/${issue.key}`, (route) => {
-        if (route.request().method() === "PATCH") patched += 1;
-        return route.fallback();
-      });
+      await page.route(
+        (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`,
+        (route) => {
+          if (route.request().method() === "PATCH") patched += 1;
+          return route.fallback();
+        }
+      );
       let pinned = 0;
       await page.route(`**/api/v1/me/issues/${issue.key}/state`, (route) => {
         if (isPinWrite(route.request())) pinned += 1;

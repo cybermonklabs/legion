@@ -71,19 +71,22 @@ test("a reconnect admitted read-only before the issue read names the reload @web
     const reading = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     let hold = false;
-    await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
-      if (route.request().method() !== "GET" || !hold) return route.fallback();
-      const response = await route.fetch();
-      const read = (await response.json()) as { closed_at: string | null };
-      if (read.closed_at !== null) {
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`,
+      async (route) => {
+        if (route.request().method() !== "GET" || !hold) return route.fallback();
+        const response = await route.fetch();
+        const read = (await response.json()) as { closed_at: string | null };
+        if (read.closed_at !== null) {
+          await route.fulfill({ json: read, response });
+          return;
+        }
+        hold = false;
+        reading.resolve();
+        await release.promise;
         await route.fulfill({ json: read, response });
-        return;
       }
-      hold = false;
-      reading.resolve();
-      await release.promise;
-      await route.fulfill({ json: read, response });
-    });
+    );
     await page.clock.install();
     await page.goto(`/issues/${issue.key}`);
 

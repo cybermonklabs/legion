@@ -1159,7 +1159,7 @@ test("a press on the status straight out of the title's editor lands on the stat
       if (writesField(request, seeded.key, "status")) statusWrites += 1;
     };
     page.on("request", countStatusWrite);
-    const held = `**/api/v1/issues/${seeded.key}`;
+    const held = (url: URL) => url.pathname === `/api/v1/issues/${seeded.key}`;
     const release = Promise.withResolvers<void>();
     let holding = false;
     await page.route(held, async (route) => {
@@ -1414,7 +1414,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
 
     // A refused write: the digit and the picker are one write, so the refusal is said once, in
     // the header, with Retry, and the issue keeps its priority.
-    const refused = `**/api/v1/issues/${key}`;
+    const refused = (url: URL) => url.pathname === `/api/v1/issues/${key}`;
     await page.route(refused, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
@@ -1553,7 +1553,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     // A status picked while its write is held in flight leaves the priority taking input, and
     // the palette offers Set priority with it, as the issue's line sends that write after the
     // status's. Escape closes the palette before the status's write is let go.
-    const held = `**/api/v1/issues/${key}`;
+    const held = (url: URL) => url.pathname === `/api/v1/issues/${key}`;
     const release = Promise.withResolvers<void>();
     let holding = 0;
     await page.route(held, async (route) => {
@@ -2187,7 +2187,8 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
 
     const held: (() => void)[] = [];
     const writes: unknown[] = [];
-    await page.route(`**/api/v1/issues/${key}`, async (route) => {
+    const issueURL = (url: URL) => url.pathname === `/api/v1/issues/${key}`;
+    await page.route(issueURL, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
         return;
@@ -2234,7 +2235,7 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
       release();
       await framesDrawn(page, 2);
     }
-    await page.unroute(`**/api/v1/issues/${key}`);
+    await page.unroute(issueURL);
     await expect
       .poll(async () => (await getIssue(key)).status, {
         message: "the status picked last is not the issue's status",
@@ -3701,7 +3702,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
       ],
       [
         "the issue's",
-        `**/api/v1/issues/${key}`,
+        (url: URL) => url.pathname === `/api/v1/issues/${key}`,
         "PATCH",
         async () => {
           await editTitleButton(page).focus();

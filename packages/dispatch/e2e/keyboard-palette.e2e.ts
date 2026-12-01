@@ -321,12 +321,15 @@ test("a header write in flight withdraws the rows whose buttons it disables", as
     const page = await context.newPage();
     // Hold the PATCH so the header's write stays in flight for the whole assertion.
     const release = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
-      if (route.request().method() === "PATCH") {
-        await release.promise;
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`,
+      async (route) => {
+        if (route.request().method() === "PATCH") {
+          await release.promise;
+        }
+        await route.continue();
       }
-      await route.continue();
-    });
+    );
     await openIssue(page, issue.key, "In-flight guard");
 
     const closeButton = page.getByRole("button", { name: "Close issue" });
@@ -359,19 +362,22 @@ test("a Set priority row the server refuses is reported by the header, in the di
     const page = await context.newPage();
     await openIssue(page, issue.key, "Refused palette priority");
     let patches = 0;
-    await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
-      if (route.request().method() !== "PATCH") {
-        await route.continue();
-        return;
+    await page.route(
+      (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`,
+      async (route) => {
+        if (route.request().method() !== "PATCH") {
+          await route.continue();
+          return;
+        }
+        patches += 1;
+        // Dispatch's verdict: a 5xx would be tried again under the write's key, not refused.
+        await route.fulfill({
+          body: JSON.stringify({ code: "ISSUE_INPUT", error: "Dispatch refused the priority" }),
+          contentType: "application/json",
+          status: 400,
+        });
       }
-      patches += 1;
-      // Dispatch's verdict: a 5xx would be tried again under the write's key, not refused.
-      await route.fulfill({
-        body: JSON.stringify({ code: "ISSUE_INPUT", error: "Dispatch refused the priority" }),
-        contentType: "application/json",
-        status: 400,
-      });
-    });
+    );
 
     await page.keyboard.press("Control+k");
     const dialog = page.getByRole("dialog", { name: "Search" });
@@ -642,7 +648,10 @@ test("a row whose control has gone since the palette opened does nothing", async
     const page = await context.newPage();
     let patches = 0;
     page.on("request", (request) => {
-      if (request.method() === "PATCH" && request.url().endsWith(`/api/v1/issues/${issue.key}`)) {
+      if (
+        request.method() === "PATCH" &&
+        new URL(request.url()).pathname === `/api/v1/issues/${issue.key}`
+      ) {
         patches += 1;
       }
     });

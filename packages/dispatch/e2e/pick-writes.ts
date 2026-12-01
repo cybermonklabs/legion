@@ -67,27 +67,30 @@ export async function holdIssuePatches(page: Page, issueKey: string): Promise<He
   const sent: HeldPatch[] = [];
   const forwarded: unknown[] = [];
   let holding = 0;
-  await page.route(`**${path}`, async (route) => {
-    const request = route.request();
-    if (request.method() !== "PATCH") return route.fallback();
-    holding += 1;
-    const patch: HeldPatch = { arrivedAt: Date.now(), body: request.postDataJSON(), held: true };
-    sent.push(patch);
-    try {
-      // The hold is the row's whole point: the save stays out at least this long, and until the
-      // row lets it go, so the next pick, reload or read happens while it is out.
-      await Promise.all([sleep(PICK_HOLD_MS), released.promise]);
-      patch.held = false;
-      await route.fallback();
-      forwarded.push(patch.body);
-    } catch {
-      // The page closed with the save held: it never left.
-    } finally {
-      patch.held = false;
-      patch.endedAt = Date.now();
-      holding -= 1;
+  await page.route(
+    (url: URL) => url.pathname === path,
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== "PATCH") return route.fallback();
+      holding += 1;
+      const patch: HeldPatch = { arrivedAt: Date.now(), body: request.postDataJSON(), held: true };
+      sent.push(patch);
+      try {
+        // The hold is the row's whole point: the save stays out at least this long, and until the
+        // row lets it go, so the next pick, reload or read happens while it is out.
+        await Promise.all([sleep(PICK_HOLD_MS), released.promise]);
+        patch.held = false;
+        await route.fallback();
+        forwarded.push(patch.body);
+      } catch {
+        // The page closed with the save held: it never left.
+      } finally {
+        patch.held = false;
+        patch.endedAt = Date.now();
+        holding -= 1;
+      }
     }
-  });
+  );
   return { forwarded, holding: () => holding, release: () => released.resolve(), sent };
 }
 
@@ -129,20 +132,23 @@ export async function refuseIssuePatches(page: Page, issueKey: string): Promise<
   const refused: number[] = [];
   const forwarded: unknown[] = [];
   let refusing = true;
-  await page.route(`**/api/v1/issues/${issueKey}`, async (route) => {
-    const request = route.request();
-    if (request.method() !== "PATCH") return route.fallback();
-    if (refusing) {
-      refused.push(Date.now());
-      return route.fulfill({
-        headers: { "Retry-After": "1" },
-        json: { code: "DATABASE_BUSY", error: "the database is too busy to take this request" },
-        status: 503,
-      });
+  await page.route(
+    (url: URL) => url.pathname === `/api/v1/issues/${issueKey}`,
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== "PATCH") return route.fallback();
+      if (refusing) {
+        refused.push(Date.now());
+        return route.fulfill({
+          headers: { "Retry-After": "1" },
+          json: { code: "DATABASE_BUSY", error: "the database is too busy to take this request" },
+          status: 503,
+        });
+      }
+      await route.fallback();
+      forwarded.push(request.postDataJSON());
     }
-    await route.fallback();
-    forwarded.push(request.postDataJSON());
-  });
+  );
   const admit = () => {
     refusing = false;
   };
