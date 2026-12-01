@@ -480,7 +480,8 @@ func (r *Runtime) cacheLauncherCredential(s *sandbox, secret *corev1.Secret) {
 // forgetLauncherCredentials drops what is held of the role Secret of each role of the Sandbox read
 // as s (sandboxRoles: the roles a pod of its kind is built with now, then each other role its stored
 // template names, a role the deployment dropped since its pod was built among them), once that
-// Sandbox is deleted or its kept volume released: no other Sandbox's Secret has a name of its.
+// Sandbox is deleted: no other Sandbox's Secret has a name of its. The release of a kept volume
+// forgets each Secret it deletes itself (deleteRoleSecrets).
 func (r *Runtime) forgetLauncherCredentials(s *sandbox) {
 	for _, role := range r.sandboxRoles(s) {
 		r.launcherAuth.forget(roleSecretName(s.Name, role))
