@@ -320,8 +320,7 @@ func (r *localRuntime) killEverything() {
 
 // startedPanes is a copy of every launch this runtime made, oldest first, taken under its lock:
 // each the pane it started, with the spec it was started from (its generation and boot token
-// among it). It is the one read of that record: Launches, LaunchesOf, current and bootTokenOf
-// each derive from it.
+// among it).
 func (r *localRuntime) startedPanes() []*localPane {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -342,9 +341,9 @@ func (r *localRuntime) Launches() []runtime.SpawnSpec {
 // LaunchesOf is Launches narrowed to one claim.
 func (r *localRuntime) LaunchesOf(token claim.Token) []runtime.SpawnSpec {
 	var specs []runtime.SpawnSpec
-	for _, pane := range r.startedPanes() {
-		if pane.spec.Claim == token {
-			specs = append(specs, pane.spec)
+	for _, spec := range r.Launches() {
+		if spec.Claim == token {
+			specs = append(specs, spec)
 		}
 	}
 	return specs
@@ -363,9 +362,9 @@ func (r *localRuntime) current(token claim.Token) *localPane {
 // bootTokenOf is the claim and generation the launch that minted token was started for: what
 // the relay names a connection by, since a boot token is a secret and is never printed.
 func (r *localRuntime) bootTokenOf(token string) (claim.Token, uint64, bool) {
-	for _, pane := range r.startedPanes() {
-		if pane.spec.BootToken == token {
-			return pane.spec.Claim, pane.spec.Generation, true
+	for _, spec := range r.Launches() {
+		if spec.BootToken == token {
+			return spec.Claim, spec.Generation, true
 		}
 	}
 	return "", 0, false

@@ -273,7 +273,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		local.environment = append(local.environment, rigRunEnv+"="+run)
 	}
 	r.rt = local
-	// The relay names each connection by the launch that minted its boot token.
 	r.relay.resolve = local.bootTokenOf
 	r.daemon = newRecordingLog(r.log())
 
