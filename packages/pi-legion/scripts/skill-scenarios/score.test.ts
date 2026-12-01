@@ -12,7 +12,8 @@ import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 // score reports it as a rig error and leaves it out of the pass counts. An agent that got a turn and
 // then did nothing the scenario asks is a failure.
 
-// This file runs in its own command. Its hooks and rows use that command's guard.
+// This file runs in its own command. Its own hooks and rows use that command's guard; the
+// directory hooks that temporaryDirectory registers take the fixture's own limit, NO_HOOK_LIMIT.
 
 // score.ts reads each label's checkout from <work>/profiles/<label>/checkout, beside <work>/runs.
 // The world the hook below stages there is 1,355 directories and 3,649 files, made in that one hook
