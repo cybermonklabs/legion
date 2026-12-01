@@ -363,10 +363,13 @@ func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, bloc
 // only the row moves, and the outcome of each of that intake's tries for the hold and the durable
 // under it, in order. The intake's run loop tries once as it starts and then at each
 // durableBindInterval tick of that clock (heldDurable.run), and its tuning's attempted hook, which
-// on sets, adds each try as it ends, with whether the intake delivers from the durable then
-// (intakeDelivers). The hook is the tuning's, which every intake a test builds shares (tuningFor),
-// so a row starts the intake whose tries it reads once no other intake of the row's tries any more:
-// a run loop tries only while it delivers nothing.
+// on sets, adds each try once it has ended and the loop has armed its next tick, with whether the
+// intake delivers from the durable then (intakeDelivers). So a row that moves the fake as a try is
+// added (next) moves it past an armed tick: a move that landed between the loop's read of the clock
+// and its arm (clock.Ticker.Next) would arm the tick an interval past the move, and no try would
+// come. The hook is the tuning's, which every intake a test builds shares (tuningFor), so a row
+// starts the intake whose tries it reads once no other intake of the row's tries any more: a run
+// loop tries only while it delivers nothing.
 type holdTries struct {
 	clock *clocktest.Fake
 	ended testwait.Stream[bool]
@@ -407,9 +410,10 @@ func (h *holdTries) first(t *testing.T, what string) bool {
 }
 
 // next moves the clock one durableBindInterval to the intake's next try, waits for that try to end,
-// and reports whether it left the intake delivering. The loop arms each tick only once its try
-// before it has ended (clock.Ticker), and a tick the move passed before it was armed comes at once,
-// so each move is one try.
+// and reports whether it left the intake delivering. The hook adds a try only once the loop has
+// armed the tick after it (heldDurable.run), so the move fires that armed tick and brings one try;
+// a move made before that arm could land between the loop's read of the clock and its arm
+// (clock.Ticker.Next), which arms the tick an interval past the move, and no try would come.
 func (h *holdTries) next(t *testing.T, what string) bool {
 	t.Helper()
 	h.clock.Advance(durableBindInterval)

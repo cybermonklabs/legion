@@ -331,10 +331,17 @@ const takeOverStepRetried = "dispatch delivery: take-over step failed; trying it
 // deadline armed at ctx's end on the intake's clock (stopContext), so a take-over under way at that
 // moment spends that budget rather than starting one of its own. At once and each
 // durableBindInterval while it delivers nothing, it tries for the hold and the durable (attempt);
-// each intakeHoldRenew while it delivers, it checks the durable still delivers to it (check), and then
-// runs its tuning's checked hook, when a test set one; and the moment its hold is lost it stops
-// delivering. The tries and the checks tick on the hold's clock (holdClock), each on a clock.Ticker
-// whose next tick is armed once the work for the one before is done.
+// each intakeHoldRenew while it delivers, it checks the durable still delivers to it (check); and
+// the moment its hold is lost it stops delivering. The tries and the checks tick on the hold's clock
+// (holdClock), each on a clock.Ticker whose next tick is armed once the work for the one before is
+// done.
+//
+// A test's hook on the tuning, when one is set, runs once a try (attempted) or a check (checked) has
+// ended and the tick after it is armed; the try as the loop starts runs it as it ends, since the tick
+// after it was armed as the ticker was made. So a row that moves a fake hold clock on the hook moves
+// it past an armed tick, which fires. A hook run before the arm would let that move land between
+// clock.Ticker.Next's read of the clock and its arm, which arms the tick one interval past the
+// moment the row moved to, and the row would wait for a try or a check that never comes.
 func (d *heldDurable) run(ctx context.Context) {
 	// Armed before the first attempt, so a take-over under way as ctx ends -- a standby's poll,
 	// whose JetStream calls take their own time -- spends the stop's budget rather than starting
@@ -346,15 +353,24 @@ func (d *heldDurable) run(ctx context.Context) {
 	defer binds.Stop()
 	checks := clock.NewTicker(d.holdClock, intakeHoldRenew, false)
 	defer checks.Stop()
-	attempt := func() {
-		if d.subject == "" {
-			d.attempt(ctx)
-			if hook := d.tuning.attempted.Load(); hook != nil {
-				(*hook)()
-			}
+	// attempt tries for the hold and the durable while this intake delivers nothing, and reports
+	// whether it tried.
+	attempt := func() bool {
+		if d.subject != "" {
+			return false
+		}
+		d.attempt(ctx)
+		return true
+	}
+	// attempted runs the tuning's attempted hook, when a test set one, for a try that has ended.
+	attempted := func() {
+		if hook := d.tuning.attempted.Load(); hook != nil {
+			(*hook)()
 		}
 	}
-	attempt()
+	if attempt() {
+		attempted()
+	}
 	for {
 		// lost stays nil, and so never ready, while this intake holds no hold.
 		var lost <-chan struct{}
@@ -366,15 +382,18 @@ func (d *heldDurable) run(ctx context.Context) {
 			return
 		case <-binds.C():
 			binds.Took()
-			attempt()
+			tried := attempt()
 			binds.Next()
+			if tried {
+				attempted()
+			}
 		case <-checks.C():
 			checks.Took()
 			d.check(ctx)
+			checks.Next()
 			if hook := d.tuning.checked.Load(); hook != nil {
 				(*hook)()
 			}
-			checks.Next()
 		case <-lost:
 			d.tuning.log.Warn(intakeHoldLost, "name", d.name)
 			// The hold lasts intakeHoldMargin longer on the database's clock, so a handler that

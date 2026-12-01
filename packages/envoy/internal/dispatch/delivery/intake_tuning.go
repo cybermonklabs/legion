@@ -90,12 +90,16 @@ type intakeTuning struct {
 	// stopIntakes waits for it. Nil outside tests.
 	beforeRelease atomic.Pointer[func()]
 	// attempted, when set, runs after each of the intake's tries for the hold and the durable
-	// (heldDurable.attempt), so a test waits for the tries it asserts about rather than for a
-	// span of the clock. Nil outside tests.
+	// (heldDurable.attempt), once the try has ended and the run loop has armed its next tick, so a
+	// test waits for the tries it asserts about rather than for a span of the clock, and a test that
+	// moves the hold clock on it moves it past an armed tick (heldDurable.run says why). Nil outside
+	// tests.
 	attempted atomic.Pointer[func()]
 	// checked, when set, runs after each of the intake's checks of its durable (heldDurable.run's
-	// check arm, heldDurable.check), so a test waits for the checks it asserts about rather than for
-	// a span of the clock. Nil outside tests.
+	// check arm, heldDurable.check), once the check has ended and the run loop has armed its next
+	// check, so a test waits for the checks it asserts about rather than for a span of the clock, and
+	// a test that moves the hold clock on it moves it past an armed tick (heldDurable.run). Nil
+	// outside tests.
 	checked atomic.Pointer[func()]
 	// awaitingSettings, when set, runs as Intake.Run begins to wait for its settings cache's first
 	// read (SettingsCache.Read), so a test knows the intake is waiting for it. Nil outside tests.
