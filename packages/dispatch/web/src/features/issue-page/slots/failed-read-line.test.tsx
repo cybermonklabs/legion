@@ -494,7 +494,9 @@ test("the chord that opens a view with no row reaches its failed read's Retry fr
 // is empty.
 test("the chord that opens a view with no row leaves the page at 0 px with the focus on its failed read's Retry", async () => {
   const user = userEvent.setup();
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+  // On Element, which owns the method: a spy on HTMLElement leaves an own property behind once
+  // restored, which hides every later spy on Element.
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
     return this.matches(FAILED_READ_RETRY) ? new DOMRect(0, -100, 80, 24) : new DOMRect();

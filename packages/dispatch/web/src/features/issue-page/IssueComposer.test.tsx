@@ -1692,8 +1692,10 @@ test("a comment on a statement sent again from a box mounted over its refused se
 
   // The statement's row is drawn below the screen, so landing on it has to scroll to it.
   const scrolled = stub(spyOn(window, "scrollBy").mockImplementation(() => {}));
+  // On Element, which owns the method: a spy on HTMLElement leaves an own property behind once
+  // restored, which hides every later spy on Element.
   stub(
-    spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: HTMLElement
     ) {
       return this.dataset.nodeId === "spec#b-r1" ? new DOMRect(0, 2000, 800, 24) : new DOMRect();
