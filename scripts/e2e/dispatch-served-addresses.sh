@@ -42,14 +42,16 @@
 # binaries and the base tree, and printed, when it fails. The last line is the verdict, read from
 # the tests' own `--- PASS`, `--- FAIL` and `--- SKIP` lines and never from go test's exit status
 # alone: PASS names how many subtests passed, FAIL names every subtest that failed or was skipped,
-# since a skipped subtest is a step this run did not prove.
+# since a skipped subtest is a step this run did not prove. lib/go-tests-passed.sh reads the two
+# tests' own `--- PASS` lines, so a run where either printed none fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 started=$SECONDS
 check=setup
 # The two tests this proof runs, and go test's -run for them.
-tests='^(TestServedAddressesLive|TestTrustedProxyLive)'
+tests=(TestServedAddressesLive TestTrustedProxyLive)
+run="^($(IFS='|'; echo "${tests[*]}"))\$"
 
 begin() {
   check=$1
@@ -63,6 +65,8 @@ fail() {
 }
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
@@ -192,7 +196,7 @@ env DISPATCH_TEST_DATABASE_URL="$dsn" \
   SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
   SERVED_ADDRESSES_E2E_DISPATCH_CLI="$dispatch_cli" \
   TMPDIR="$work/tmp" \
-  go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$tests" ./cmd/dispatch 2>&1 | tee "$log" || status=$?
+  go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$run" ./cmd/dispatch 2>&1 | tee "$log" || status=$?
 # The verdict is the tests' own lines: a subtest that failed or was skipped is named, and a run
 # whose two tests did not each print `--- PASS` fails whatever go test exited with.
 failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
@@ -201,9 +205,7 @@ skipped=$(sed -n 's/^ *--- SKIP: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
 passed_count=$(grep -c '^  *--- PASS: ' "$log" || true)
 [ -z "$failed" ] || fail "the tests failed (go test exited $status)"
 [ -z "$skipped" ] || fail "subtests were skipped, so their steps were not run"
-for test in TestServedAddressesLive TestTrustedProxyLive; do
-  grep -q "^--- PASS: $test " "$log" || fail "$test printed no --- PASS line (go test exited $status)"
-done
+missing=$(go_tests_passed "$log" "${tests[@]}") || fail "$missing printed no --- PASS line (go test exited $status)"
 [ "$status" -eq 0 ] || fail "go test exited $status with no subtest failed"
 pass
 run_end

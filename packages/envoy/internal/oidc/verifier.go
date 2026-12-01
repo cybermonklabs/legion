@@ -202,27 +202,24 @@ func NewWithKeysFor(issuer string, audiences []string, keys *Keys) (*Verifier, e
 
 // newWithKeys is the verifier NewWithKeys, NewWithKeysOn and NewWithKeysFor return, of audiences,
 // which holds one or more: one go-oidc verifier of each audience, in the order listed, all on keys,
-// judging exp against c's present (nil, the real clock, leaves go-oidc's Config.Now unset, which is
-// time.Now).
+// judging exp against the verifier's now, as classify does.
 func newWithKeys(issuer string, audiences []string, keys *Keys, c clock.Clock) *Verifier {
+	v := &Verifier{byAudience: make([]audienceVerifier, len(audiences)), issuer: issuer, clock: c}
 	set := keySet{keys: keys}
 	// SupportedSigningAlgs is set because gooidc.NewVerifier, unlike the verifier a discovered
 	// provider builds, defaults to RS256 alone: the pair named here is the pair keySet parses and
 	// the pair a cluster signs its projected tokens with, so an ES256 cluster's tokens go on
 	// verifying.
 	algs := supportedSigningAlgs()
-	byAudience := make([]audienceVerifier, len(audiences))
 	for i, audience := range audiences {
 		config := &gooidc.Config{
 			ClientID:             audience,
 			SupportedSigningAlgs: algs,
+			Now:                  v.now,
 		}
-		if c != nil {
-			config.Now = c.Now
-		}
-		byAudience[i] = audienceVerifier{audience: audience, verifier: gooidc.NewVerifier(issuer, set, config)}
+		v.byAudience[i] = audienceVerifier{audience: audience, verifier: gooidc.NewVerifier(issuer, set, config)}
 	}
-	return &Verifier{byAudience: byAudience, issuer: issuer, clock: c}
+	return v
 }
 
 // supportedSigningAlgs names keySetAlgorithms as go-oidc's configuration takes them.
