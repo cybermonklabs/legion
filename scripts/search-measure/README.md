@@ -144,9 +144,11 @@ Bedrock provider aliases use the same family table as bare model names, so `bedr
 Scoring defaults to the judge model and prompt document named in the set header.
 Use `--judge-model MODEL` to select another model and `--judge-prompt NAME` to select a prompt document on the set's issue.
 The run uses the set's pool grades only when its judge matches the set's model and prompt hash.
+On the reference issue, the program pins the hash of the prompt text that produced version 1's grades.
+If that text changes, even the same model is a new judge and must grade the pool again.
 
 The second judge defaults to the model in the stored sample.
-If the sample has no model, the command selects a default from a different family.
+If no stored sample exists, the command selects a default from a different family.
 Use `--second-judge MODEL` to select a different second judge.
 If the stored second judge shares the run judge's family, the command names both models and refuses the run.
 Use `--second-judge` to name a judge from another family in that case.
@@ -165,7 +167,7 @@ For `score` or `outcome`, `--set-file` requires `--sample FILE`, and `--sample` 
 With these options the command reads the sample from the file, not from Dispatch.
 Each JSON Lines sample row has the fields `pair` (`"<qid>|<item>"`), `score` (an integer from 0 to 3), and `model` (the second judge).
 A gate on a non-reference set can also skip the prompt if the set has no published prompt.
-Without a published prompt or a stored sample, a scratch gate reports `n/a over 0 pairs`.
+A scratch gate with neither a published prompt nor a stored sample reports `n/a over 0 pairs`.
 Both exceptions require `--no-judge`, the set header's model and prompt name, and no `--judgments` file.
 `--judgments` always needs the prompt to check the file's prompt hash.
 When judging is on, they also check the gateway URL and key.

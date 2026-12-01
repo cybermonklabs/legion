@@ -12,7 +12,7 @@ import threading
 import unittest
 import unittest.mock
 from collections import deque
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -27,6 +27,7 @@ from quality_score_test import STAMP, FixtureReads, answer, request
 from quality_score import ScoreRefused
 from quality_set import REFERENCE_SET_ISSUE, SetRefused, read_set
 from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person
+from score_set import main
 
 SET_MODEL = "claude-opus-5-5"
 OTHER_MODEL = "openai/gpt-6.2-sol"
@@ -79,6 +80,7 @@ path = pathlib.Path(args[args.index("--path") + 1])
 class JudgeTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.issue = ISSUE
         self.key = "sentinel-" + uuid4().hex
         self.calls = []
         self.reads = []
@@ -120,7 +122,7 @@ class JudgeTest(unittest.TestCase):
                     fixture.invalid_requests.append("Dispatch User-Agent")
                 fixture.reads.append(self.path)
                 route = self.path
-                prefix = f"/api/v1/issues/{ISSUE}/artifacts"
+                prefix = f"/api/v1/issues/{fixture.issue}/artifacts"
                 if route == prefix:
                     self.respond(200, fixture.index())
                 elif route.startswith(prefix + "/"):
@@ -129,7 +131,7 @@ class JudgeTest(unittest.TestCase):
                     if match is None:
                         self.respond(404, {})
                         return
-                    self.respond(200, (fixture.directory / f"{ISSUE}.{number}.{match['name']}").read_bytes())
+                    self.respond(200, (fixture.directory / f"{fixture.issue}.{number}.{match['name']}").read_bytes())
                 elif route in fixture.routes:
                     self.respond(200, fixture.routes[route])
                 else:
@@ -167,17 +169,17 @@ class JudgeTest(unittest.TestCase):
                     "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory), "NO_PROXY": "127.0.0.1",
                     "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url, KEY_ENV: self.key}
 
-    def set_bytes(self):
+    def set_bytes(self, *, frozen=True):
         rows = [agent(qid, pool={ITEM: 1 if qid == "A002" else 3}, opened=[ITEM])
                 for qid in ("A001", "A002", "A003", self.held_id)] + [person()]
-        return data(*rows, meta={**header(), "judge_model": SET_MODEL})
+        return data(*rows, meta={**header(frozen=frozen), "judge_model": SET_MODEL})
 
     def put(self, name, contents, *, version=1):
-        (self.directory / f"{ISSUE}.{version}.{name}").write_bytes(contents)
+        (self.directory / f"{self.issue}.{version}.{name}").write_bytes(contents)
 
     def index(self):
         files = {}
-        for path in sorted(self.directory.glob(f"{ISSUE}.*")):
+        for path in sorted(self.directory.glob(f"{self.issue}.*")):
             _, number, name = path.name.split(".", 2)
             slug = name.replace(".", "-")
             file = files.setdefault(name, {"name": name, "slug": slug, "kind": "file", "versions": []})
@@ -197,8 +199,8 @@ class JudgeTest(unittest.TestCase):
         return completed.stdout, completed.stderr
 
     def write_run(self, path, line):
-        set_path = self.directory / f"{ISSUE}.1.set-v1.jsonl.gz"
-        queries = read_set(set_path.read_bytes(), ISSUE).queries
+        set_path = self.directory / f"{self.issue}.1.set-v1.jsonl.gz"
+        queries = read_set(set_path.read_bytes(), self.issue).queries
         lines = [line, *(answer(query.id) for query in queries if query.id != line["id"])]
         write_saved_run(path, {"mode": "full", "set_version": 1}, lines)
 
@@ -232,6 +234,50 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
         self.assertIn(f"{SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}: 0 judge calls", out)
         self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
+
+    def score_reference(self, markdown):
+        sample = (self.directory / f"{ISSUE}.1.judge2-sample-v1.jsonl").read_bytes()
+        self.issue = REFERENCE_SET_ISSUE
+        set_bytes = self.set_bytes(frozen=False)
+        self.put("set-v1.jsonl.gz", set_bytes)
+        self.put("judge2-sample-v1.jsonl", sample)
+        self.routes["/api/v1/artifacts/parcel-rubric/text"] = {"markdown": markdown}
+        path = self.directory / "reference.gz"
+        self.write_run(path, answer("A001", ITEM))
+        out, err = io.StringIO(), io.StringIO()
+        # The fixture's prompt stands in for version 1's prompt, whose hash the program pins.
+        with (unittest.mock.patch.object(quality_judge, "_REFERENCE_PROMPT_HASH", JudgePrompt.parse(PROMPT).hash),
+              unittest.mock.patch.dict(os.environ, self.env), redirect_stdout(out), redirect_stderr(err)):
+            result = main(["score", "--set-issue", self.issue, "--set-version", "1", "--run", f"trial={path}",
+                           "--cache", str(self.directory / "cache"), "--gateway-key-env", KEY_ENV,
+                           "--model-under-test", "none", "--no-save"])
+        self.assertEqual(result, 0, err.getvalue())
+        self.assertEqual(self.invalid_requests, [])
+        return out.getvalue(), quality_judge.pool_grades(read_set(set_bytes, self.issue))
+
+    def test_reference_prompt_edit_regrades_the_pool_and_second_sample(self):
+        markdown = PROMPT.replace("Give each parcel result a grade.", "Grade the parcel result's usefulness.")
+        prompt = JudgePrompt.parse(markdown)
+        self.reply = lambda _: '{"score": 0}'
+        out, pool = self.score_reference(markdown)
+        self.assertIn(f"{SET_MODEL}@{prompt.hash}: {2 * len(pool)} judge calls", out)
+        self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
+        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa n/a over {len(pool)} pairs", out)
+        self.assertCountEqual([call["model"] for call in self.calls], [SET_MODEL, OTHER_MODEL] * len(pool))
+        for model in SET_MODEL, OTHER_MODEL:
+            judge = Judge(model, prompt)
+            path = self.directory / f"{REFERENCE_SET_ISSUE}.1.{judge.filename}"
+            rows = list(map(json.loads, path.read_bytes().splitlines()))
+            self.assertCountEqual([(row["query"], row["item"], row["grade"], row["prompt"]) for row in rows],
+                                  [(qid, key, 0, prompt.hash) for qid, key in pool])
+
+    def test_reference_prompt_matching_pinned_hash_uses_stored_grades_and_sample(self):
+        out, _ = self.score_reference(PROMPT)
+        self.assertIn(f"{SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}: 0 judge calls", out)
+        self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
+        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])
 

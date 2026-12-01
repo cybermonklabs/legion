@@ -20,12 +20,14 @@ from dispatch_read import NoRedirect, SEARCH_USER_AGENT
 from quality_dispatch import write_artifact
 from quality_run import standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
-from quality_set import item_key, jsonl_object_lines
+from quality_set import REFERENCE_SET_ISSUE, item_key, jsonl_object_lines
 
 DEFAULT_KEY_ENV = "LEGION_GATEWAY_KEY_INFRA"
 DEFAULT_WORKERS = 4
 SECOND_JUDGE = "openai/gpt-6.2-sol"
 OPENAI_SECOND_JUDGE = "claude-opus-5-5"
+# The reference set's v1 judge-prompt.md hash is pinned like the held-out salt.
+_REFERENCE_PROMPT_HASH = "6288ad93f06f"
 _FIELDS = re.compile(r"\{(query|project|context|item_text)\}")
 # The gateway can throttle for minutes. The waits add up to about eight minutes.
 _GATEWAY_WAITS = (2, 5, 15, 30, 60, 120, 240)
@@ -319,11 +321,15 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     second_model = _checked_second_judge(model, models_under_test, sample_model if from_sample else second_judge,
                                         from_sample=from_sample)
     second_uses_pool = second_model == set_model
-    if prompt is not None and prompt_name != set_prompt and (set_judge or second_uses_pool):
+    if prompt is not None and artifacts.issue == REFERENCE_SET_ISSUE:
+        matches_header = prompt.hash == _REFERENCE_PROMPT_HASH
+    elif prompt is not None and prompt_name != set_prompt and (set_judge or second_uses_pool):
         original = load_prompt(artifacts, set_prompt) if set_prompt in artifacts.documents else None
         matches_header = original is not None and prompt.hash == original.hash
-        set_judge = set_judge and matches_header
-        second_uses_pool = second_uses_pool and matches_header
+    else:
+        matches_header = True
+    set_judge = set_judge and matches_header
+    second_uses_pool = second_uses_pool and matches_header
     if not (set_judge and second_model == sample_model):
         sample = {}
     gateway = None if no_judge else _gateway_settings(gateway_url, gateway_key_env)

@@ -522,13 +522,22 @@ def _gate(args):
     scoring = _prepare_scoring(args, query_set, grading_artifacts, inputs, named_runs, groups)
     judged = scoring.judged
 
+    missing = set()
+
     def comparisons(pairs):
-        return {mode: compare_gate(query_set, pair, judged.judge_id, judged.grades, aimed,
-                                   keep_item=scoring.keep_item, seed=args.seed)
-                for mode, pair in pairs.items()}
+        compared = {}
+        for mode, pair in pairs.items():
+            try:
+                compared[mode] = compare_gate(query_set, pair, judged.judge_id, judged.grades, aimed,
+                                              keep_item=scoring.keep_item, seed=args.seed)
+            except UngradedItems as error:
+                missing.update(error.pairs)
+        return compared
 
     modes = comparisons(whole)
     step_numbers = {name: comparisons(pairs) for name, pairs in steps.items()}
+    if missing:
+        raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
     _upload_gate_runs(args, whole_paths, step_paths)
     record = build_record(dry_run=args.dry_run, commit=args.commit, named=named, first=first, count=count,
                           query_set=query_set, judge=judged.judge_id, seed=args.seed, modes=modes, steps=step_numbers)

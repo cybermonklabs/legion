@@ -342,13 +342,20 @@ class GateCommandTest(unittest.TestCase):
         self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
 
     def test_ungraded_items_refusal_names_only_tuning_pairs_in_gate_and_dry_run(self):
-        full = self.write_run("ungraded", "full", {self.held[0]: ("issue:ACME-3",), self.tuning: ("issue:ACME-4",)})
+        full = self.write_run("ungraded-full", "full", {self.tuning: ("issue:ACME-4",)})
+        keywords = self.write_run("ungraded-keywords", "keywords_only", {self.held[0]: ("issue:ACME-3",)})
+        options = self.options | {"--change-full": full, "--change-keywords": keywords}
         for extra in ((), ("--dry-run", "--record-issue", DRY_ISSUE)):
             with self.subTest(dry_run=bool(extra)):
-                out, err = self.gate(*extra, options=self.options | {"--change-full": full}, status=1)
+                out, err = self.gate(*extra, options=options, status=1)
                 self.assertEqual(out, "")
                 self.assertEqual(err, f"Ungraded items (2):\n{self.tuning} issue:ACME-4\nUngraded items, held-out: 1\n")
                 self.assertEqual(self.client.records, {})
+        step_full = self.write_run("ungraded-step", "full", {self.held[1]: ("issue:ACME-5",)})
+        out, err = self.gate("--step", f"parcels={step_full},{keywords}", options=options, status=1)
+        self.assertEqual(out, "")
+        self.assertEqual(err, f"Ungraded items (3):\n{self.tuning} issue:ACME-4\nUngraded items, held-out: 2\n")
+        self.assertEqual(self.client.records, {})
 
     def test_refuses_invalid_judging_options_before_any_write(self):
         for judge, option, value, message in (

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from statistics import mean
 
 from quality_run import MODES, baseline_label, standing_request
-from quality_score import (TOP, boot_ci, bootstrap_summary, format_failed_counts, prepare_rankings,
+from quality_score import (TOP, UngradedItems, boot_ci, bootstrap_summary, format_failed_counts, prepare_rankings,
                            print_run_details, score_runs)
 from quality_set import item_key
 
@@ -107,9 +107,15 @@ def report_outcome(query_set, version_one, runs, judge_id, grades, *, run_remova
     }
     # Compare each mode with its own baseline. Keyword-only hits must not change the full-search ideal.
     scored = {}
+    missing = set()
     for mode in MODES:
         pair = {label: runs[label] for label in (baseline_label(mode), later_label(mode))}
-        scored.update(score_runs(query_set, pair, judge_id, grades, seed=seed, **options))
+        try:
+            scored.update(score_runs(query_set, pair, judge_id, grades, seed=seed, **options))
+        except UngradedItems as error:
+            missing.update(error.pairs)
+    if missing:
+        raise UngradedItems(missing)
 
     reruns = sorted(line["id"] for line in runs[baseline_label("full")].lines
                     if len(line["requests"]) == 2 and standing_request(line) is not None)

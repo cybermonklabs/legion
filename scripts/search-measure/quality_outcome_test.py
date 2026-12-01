@@ -238,8 +238,12 @@ class OutcomeTest(unittest.TestCase):
         self.client.routes[self.artifacts].append(
             {"kind": "file", "slug": "set-v1-jsonl-gz", "versions": [{"number": 1}]})
         self.client.routes[f"{self.artifacts}/set-v1-jsonl-gz/versions/1"] = self.set_file.read_bytes()
-        later = [answer("A02", "issue:ACME-6") if line["id"] == "A02" else line for line in self.clean]
+        later = [answer("A02", "issue:ACME-6") if line["id"] == "A02" else
+                 answer("A03", GOOD) if line["id"] == "A03" else line for line in self.clean]
         write_saved_run(self.later["full"], {"mode": "full", "set_version": 1}, later)
+        write_saved_run(self.later["keywords_only"], {"mode": "keywords_only", "set_version": 1}, [
+            answer(row["id"], NOVEL) if row["id"] == "A03" else answer(row["id"]) for row in self.rows
+        ])
         with (patch("score_set.ReadOnlyDispatch", return_value=self.client),
               patch("score_set.write_artifact") as upload):
             out, err = self.invoke(["outcome", "--set-issue", ISSUE, "--baseline", str(self.baseline),
