@@ -4611,7 +4611,17 @@ test("a read that drops the focused row with no act of the reader's leaves the f
           const record = body as Record<string, unknown>;
           for (const field of ["comments", "items"]) {
             const list = record[field];
-            if (Array.isArray(list)) json = { ...record, [field]: without(list) };
+            if (Array.isArray(list)) {
+              const kept = without(list);
+              // The page's `total` counts the rows of the list, so the answer without the comment
+              // counts one fewer. A whole-list read keeps its rows against that count and begins
+              // again where they differ (`readPass`), and so would refuse every page of this one.
+              const total =
+                typeof record.total === "number"
+                  ? record.total - (list.length - kept.length)
+                  : null;
+              json = { ...record, [field]: kept, ...(total === null ? {} : { total }) };
+            }
           }
         }
         await route.fulfill({ json, response: answer });

@@ -101,12 +101,15 @@ function focusedTestId(page: Page): Promise<string> {
   return page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? "");
 }
 
-/** Whether `request` is a write of `key`'s own fields whose body holds `field`. */
+/** Whether `request` is a write of `key`'s own fields whose body holds `field`. A dry run of a
+ *  status change (`dry_run: true`) is the same `PATCH` of the same path, and it writes nothing:
+ *  it asks what the change would do (`dryRunStatusChange`), so it is no write. */
 function writesField(request: Request, key: string, field: string): boolean {
   if (request.method() !== "PATCH" || new URL(request.url()).pathname !== `/api/v2/issues/${key}`)
     return false;
   const body: unknown = request.postDataJSON();
-  return typeof body === "object" && body !== null && field in body;
+  if (typeof body !== "object" || body === null || !(field in body)) return false;
+  return !("dry_run" in body && body.dry_run === true);
 }
 
 /** The review actions of an approval inside `scope`: Approve (`Approve v2` on a stale approval)

@@ -2,6 +2,7 @@
  *  Pending changes, which a refused change leaves open, and the update banner, which shows once
  *  every live process serves a build the page does not run. The rows of
  *  `e2e/issues-table.e2e.ts` and `e2e/foot-sweep.e2e.ts` that read the foot show them this way. */
+import type { DashboardBuildV2 } from "../web/src/api/types";
 import { createIssue, createProject, patchIssue } from "./api";
 import { pendingWrites } from "./keyed-writes";
 import { expect, type Locator, type Page } from "./test";
@@ -21,16 +22,22 @@ export async function refuseChanges(page: Page, refusedKey: string): Promise<voi
   });
 }
 
+/** Routes `page` so that every live process serves one build the page does not run
+ *  (`deploymentChanged`), which shows the update banner: `GET /api/v2/dashboard-builds` answers a
+ *  page of that one build, whose entry chunk the page did not load. */
+export async function routeNewBuild(page: Page): Promise<void> {
+  const next: DashboardBuildV2 = { entry: "/assets/index-next.js", serving: true };
+  await page.route("**/api/v2/dashboard-builds", (route) =>
+    route.fulfill({ json: { items: [next], limit: 50, offset: 0, total: 1 } })
+  );
+}
+
 /** Routes `page` so that both floats can show: every `PATCH` of the issue `refusedKey` is
  *  refused (`refuseChanges`), which leaves the change pending, and every live process serves one
- *  build the page does not run (`deploymentChanged`), which shows the update banner. */
+ *  build the page does not run (`routeNewBuild`), which shows the update banner. */
 export async function routeFloats(page: Page, refusedKey: string): Promise<void> {
   await refuseChanges(page, refusedKey);
-  await page.route("**/api/v2/dashboard-builds", (route) =>
-    route.fulfill({
-      json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-    })
-  );
+  await routeNewBuild(page);
 }
 
 /** Opens `path` on `page`, routed by `routeFloats`, with both floats shown: a change to

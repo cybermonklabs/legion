@@ -7,6 +7,7 @@
     "/api/v2/artifacts/{id}/asks",
     "/api/v2/artifacts/{id}/comments",
     "/api/v2/artifacts/{id}/subscribers",
+    "/api/v2/artifacts/{id}/versions",
     "/api/v2/asks",
     "/api/v2/asks/{id}",
     "/api/v2/broadcasts",

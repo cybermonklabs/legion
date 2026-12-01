@@ -605,7 +605,7 @@ test("Open page opens the document of the question, at its section, for each kin
   expect(
     inbox.find((row) => row.id === seed.talkDecision),
     "question 1's Inbox row names no project document"
-  ).not.toHaveProperty("document");
+  ).toHaveProperty("document", null);
   expect(
     questions.map((id) => {
       const row = inbox.find((listed) => listed.id === id);

@@ -350,7 +350,9 @@ test("on a phone a thread is marked from its short row, and replied to and dismi
     await (await headControls(page))
       .locator(`[data-inbox-dismiss="${replyRowId(seeded.reply)}"]`)
       .click();
-    expect((await sent).postDataJSON()).toMatchObject({ threads: [replyRowId(seeded.reply)] });
+    expect((await sent).postDataJSON()).toMatchObject({
+      items: [{ dismissed: true, id: seeded.reply, kind: "thread" }],
+    });
     await expect.poll(async () => dismissedThreads()).toBe(1);
 
     await backToList(page);

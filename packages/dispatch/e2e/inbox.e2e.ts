@@ -1951,7 +1951,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     const backCard = await askCard(page, askBack.id);
     await backCard.getByLabel("Your answer").fill("Ship what, exactly?");
     await backCard.getByRole("button", { name: "Ask back" }).click();
-    await expect.poll(() => getAsk(askBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
+    await expect.poll(() => getAsk(askBack.id)).toMatchObject({ waiting_on: "agent" });
     await assertPageFits(page);
 
     const put = page.waitForRequest(

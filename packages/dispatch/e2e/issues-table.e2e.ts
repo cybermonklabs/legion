@@ -34,6 +34,7 @@ import {
   openWithFloats,
   refuseChanges,
   routeFloats,
+  routeNewBuild,
   seedFillers,
   seedRefusedMove,
   updateBanner,
@@ -1029,11 +1030,7 @@ test("with the update banner shown, every control of the selection bar takes a p
   try {
     const page = await context.newPage();
     // Every live process now serves one build the page does not run (`deploymentChanged`).
-    await page.route("**/api/v2/dashboard-builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await routeNewBuild(page);
     await page.goto("/projects/CORE/issues");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(updateBanner(page)).toBeVisible();
@@ -1089,11 +1086,7 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
       else await route.continue();
     });
     // Every live process now serves one build the page does not run (`deploymentChanged`).
-    await page.route("**/api/v2/dashboard-builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await routeNewBuild(page);
     await page.goto("/projects/CORE/issues");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();

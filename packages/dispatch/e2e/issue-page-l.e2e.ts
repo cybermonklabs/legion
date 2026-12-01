@@ -23,7 +23,7 @@ import {
   getMyState,
   listComments,
 } from "./api";
-import { updateBanner } from "./foot-floats";
+import { routeNewBuild, updateBanner } from "./foot-floats";
 import { nextFrames } from "./frames";
 import { seedReplyNesting } from "./issue-layout-seed";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
@@ -892,13 +892,9 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
   test.setTimeout(120_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     // Every live process serves a build the page does not run, so each load shows the update
-    // banner, the float that the foot's page layer publishes for (`routeFloats` in
+    // banner, the float that the foot's page layer publishes for (`routeNewBuild` in
     // `e2e/foot-floats.ts`).
-    await page.route("**/api/v2/dashboard-builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await routeNewBuild(page);
     for (const size of [DESKTOP, PHONE]) {
       const at = `${size.width}x${size.height}`;
       const phone = size.width <= PHONE_FORM_MAX;
@@ -1999,13 +1995,9 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
   try {
     const page = await context.newPage();
     // Every live process serves a build the page does not run, so the load shows the update
-    // banner, the float that the foot's page layer publishes for (`routeFloats` in
+    // banner, the float that the foot's page layer publishes for (`routeNewBuild` in
     // `e2e/foot-floats.ts`).
-    await page.route("**/api/v2/dashboard-builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await routeNewBuild(page);
     await page.setViewportSize(DESKTOP);
     await page.goto(`/issues/${key}/conversation`);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
