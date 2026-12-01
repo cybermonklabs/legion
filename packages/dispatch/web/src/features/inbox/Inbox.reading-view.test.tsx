@@ -13,6 +13,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { InboxRow, Issue } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
@@ -184,6 +185,103 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
   } finally {
     unmount();
     answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// R2 of the spec: the landing of the write a control's own press started takes that control
+// off the page, so the focus goes to a control that stays, never to the page body. The answer
+// to the last ask takes the reading view and its form with it; with nothing left to read, the
+// focus belongs on the list that says so, as it does once Dismiss takes the last thread.
+test("below 1280 px Answer to the last ask, pressed from the keyboard, keeps the focus off the page body once it lands", async () => {
+  const user = userEvent.setup();
+  const only = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }, { label: "Hold" }],
+  });
+  let served = [only];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([only]);
+  const getIssue = mockIssueReads();
+  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async (_id, input) => {
+    served = [];
+    return {
+      ...only,
+      answer: {
+        at: "2026-09-11T03:00:00Z",
+        selected: input.selected ?? [],
+        text: "",
+        user: "alice",
+      },
+      state: "answered",
+    };
+  });
+  const { unmount } = renderInbox();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+    await user.click(shortRow("ask-a"));
+    const view = await screen.findByTestId("inbox-reading-view");
+    await user.click(await within(view).findByRole("radio", { name: "Ship" }));
+    act(() => within(view).getByRole("button", { name: "Answer" }).focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
+    expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(document.activeElement?.tagName).not.toBe("BODY");
+  } finally {
+    stopFocusFixup();
+    unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// The same landing as the row above, for Decline to answer: at 1280 px the reading column's
+// keeper hands the focus on, but below it the decline of the last ask takes the reading view,
+// its dialog's opener and the form away, and the focus falls to BODY (measured in Chromium at
+// 1024 px against the real server).
+test("below 1280 px Decline to answer of the last ask keeps the focus off the page body once it lands", async () => {
+  const user = userEvent.setup();
+  const only = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  let served = [only];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([only]);
+  const getIssue = mockIssueReads();
+  const declineAsk = spyOn(api, "declineAsk").mockImplementation(async (_id, input) => {
+    served = [];
+    return {
+      ...only,
+      answer: { at: "2026-09-11T03:00:00Z", selected: [], text: input.note ?? "", user: "alice" },
+      state: "declined",
+    } as never;
+  });
+  const { unmount } = renderInbox();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+    await user.click(shortRow("ask-a"));
+    const view = await screen.findByTestId("inbox-reading-view");
+    act(() => within(view).getByRole("button", { name: "Decline to answer" }).focus());
+    await user.keyboard("{Enter}");
+    const dialog = within(screen.getByRole("dialog", { name: "Decline to answer" }));
+    act(() => dialog.getByRole("button", { name: "Decline to answer" }).focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
+    expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+    expect(document.activeElement?.tagName).not.toBe("BODY");
+  } finally {
+    stopFocusFixup();
+    unmount();
+    declineAsk.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
