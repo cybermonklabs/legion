@@ -140,6 +140,9 @@ func TestALinkMovesTheCachedAttributionOfThePullRequestsItCredits(t *testing.T) 
 	}
 	r.exec(t, "cite a GitHub issue", `update delivery_pull_requests set attribution_cited_issues = array[$1] where repo = $2 and number = $3`,
 		cited, citedRepo, citedNumber)
+	// A citation names its issue only where that issue resolves to the citing pull request's
+	// repository (delivery's attributionCitedHeld), so the issue the cited URL will link lives there.
+	r.exec(t, "put the citing issue in the citing pull request's repository", `update issues set repo = $1 where key = $2`, citedRepo, citer)
 	byURL, byCited := delivery.PullRequestKey{Repo: urlRepo, Number: int(urlNumber)}, delivery.PullRequestKey{Repo: citedRepo, Number: int(citedNumber)}
 	pulls := []delivery.PullRequestKey{byURL, byCited}
 	attributor, ctx := r.registry.attributor, withAttributionCache(t.Context())
@@ -183,6 +186,65 @@ func TestALinkMovesTheCachedAttributionOfThePullRequestsItCredits(t *testing.T) 
 			t.Errorf("a move of %s, whose link credits %v, reaches %v without it", issue, pull, through)
 		}
 	}
+}
+
+// TestADefaultMoveMovesTheCachedAttributionOfAPullRequestThatCitesAnIssueOfThatProject: over
+// DELIV's history, a pull request that no link credits cites a GitHub issue that an issue of DELIV
+// links, an issue with no repository of its own and no parent, so the walk holds the citation to
+// DELIV's default repository as it stands now (delivery's attributionCitedHeld). With the answer
+// cached, a move of DELIV's default away from the pull request's repository, and back, each move
+// the walk's answer (the control), and the cache answers what the walk does after each.
+func TestADefaultMoveMovesTheCachedAttributionOfAPullRequestThatCitesAnIssueOfThatProject(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	pool := r.database.Pool
+	deliverytest.Seed(t, pool, deliveryseed.Spec{Days: 5})
+	const cited = "https://github.com/acme/deliv-platform/issues/9002"
+	var repo, citer string
+	var number int32
+	if err := pool.QueryRow(t.Context(), `
+		select pr.repo, pr.number, (
+			select key from issues where project_key = 'DELIV' and key <> all(
+				coalesce(pr.attribution_title_keys, '{}') || coalesce(pr.attribution_branch_keys, '{}') ||
+				coalesce(pr.attribution_commit_keys, '{}') || coalesce(pr.attribution_body_trailer_keys, '{}') ||
+				coalesce(pr.attribution_commit_trailer_keys, '{}'))
+			order by key collate "C" limit 1)
+		from delivery_pull_requests pr
+		where pr.attribution_title_keys is not null
+			and not exists (select 1 from issue_external_links l where lower(l.url) = lower(pr.url))
+		order by pr.repo, pr.number limit 1`).Scan(&repo, &number, &citer); err != nil {
+		t.Fatalf("pick a pull request and an issue: %v", err)
+	}
+	r.exec(t, "cite a GitHub issue", `update delivery_pull_requests set attribution_cited_issues = array[$1] where repo = $2 and number = $3`,
+		cited, repo, number)
+	r.exec(t, "leave the citing issue no repository and no parent", `update issues set repo = null, parent_key = null where key = $1`, citer)
+	r.exec(t, "give DELIV the pull request's repository as its default", `update projects set default_repo = $1 where key = 'DELIV'`, repo)
+	r.exec(t, "link the issue to the cited URL", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, citer, cited)
+	pulls := []delivery.PullRequestKey{{Repo: repo, Number: int(number)}}
+	attributor, ctx := r.registry.attributor, withAttributionCache(t.Context())
+	check := func(what string) map[delivery.PullRequestKey][]delivery.ResolvedCandidate {
+		t.Helper()
+		want, err := attributor.ResolvedCandidates(t.Context(), pool, pulls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := resolvedCandidates(ctx, pool, attributor, pulls)
+		if err != nil {
+			t.Fatalf("%s: the cached read failed: %v", what, err)
+		}
+		if !sameCandidates(got, want) {
+			t.Errorf("%s: the cache answers %v, the walk %v", what, got, want)
+		}
+		return want
+	}
+	held := check("DELIV's default is the pull request's repository")
+	check("the same, the answer cached")
+	r.exec(t, "move DELIV's default away", `update projects set default_repo = 'acme/elsewhere' where key = 'DELIV'`)
+	if moved := check("DELIV's default moved away"); sameCandidates(moved, held) {
+		t.Errorf("the default's move moved none of the walk's answer %v, and the check would show nothing", held)
+	}
+	r.exec(t, "move DELIV's default back", `update projects set default_repo = $1 where key = 'DELIV'`, repo)
+	check("DELIV's default moved back")
 }
 
 // walkCounter counts the statements of the candidates walk (delivery's resolvedCandidatesQuery)

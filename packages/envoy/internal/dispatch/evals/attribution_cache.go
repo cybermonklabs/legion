@@ -36,10 +36,15 @@ import (
 //     and every repository and parent it resolves through are columns of those rows, so a write of
 //     any of them, by this release or the one before, moves a version, and an issue a source names
 //     that is created, or a parent set above the chain's top, moves a stored '' or the top's
-//     version.
+//     version;
+//   - the default repository of the project of each of those issues, under `/` and the project's
+//     key, '' for none: the walk holds a cited issue that names no repository of its own to its
+//     project's default as it stands now before it chooses the first source
+//     (delivery's attributionCitedHeld), so a move of that default moves the candidates.
 //
-// The published default repositories are not in the stamp: the answer is the candidates alone,
-// which a reader holds to the defaults it reads by when it reads them (attributionListOf, counts).
+// The published default repositories are not in the stamp: the candidates of every other source
+// are the answer alone, which a reader holds to the defaults it reads by when it reads them
+// (attributionListOf, counts).
 // The pull request and issue rows stay the truth: a row whose stamp differs, a pull request no row
 // holds, and a failed read of the table are computed again, and only the refresher's naming reads
 // the table (readDays turns it on for its reads; no other read's context carries it). The stamp
@@ -141,7 +146,9 @@ func readCachedCandidates(ctx context.Context, pool *store.Pool, attributor *del
 			and not exists (
 				select 1 from jsonb_each_text(cached.issues) as held(key, version)
 				left join issues issue on issue.key = held.key
-				where coalesce(issue.xmin::text, '') <> held.version)
+				left join projects project on held.key like '/%' and project.key = substr(held.key, 2)
+				where case when held.key like '/%' then coalesce(project.default_repo, '') else coalesce(issue.xmin::text, '') end
+					<> held.version)
 	`, repos, numbers, attributor.ResolvedStamp())
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the cached attribution of %d pull requests: %w", len(pulls), err)
@@ -186,8 +193,9 @@ type attributionStamp struct {
 
 // readAttributionStamps is the stamp of each of pulls a row holds (attributionStamp): the issues the
 // key sources name and those the matched links name, each walked up its parent chain to one past
-// the depth the walk reads, gathered once for each pull request (stamped). attribution_cited_issues
-// holds URLs, which only the links resolve.
+// the depth the walk reads, and the default repository of each such issue's project, gathered once
+// for each pull request (stamped). attribution_cited_issues holds URLs, which only the links
+// resolve.
 func readAttributionStamps(ctx context.Context, pool *store.Pool, attributor *delivery.Attributor, pulls []delivery.PullRequestKey) (
 	map[delivery.PullRequestKey]attributionStamp, error) {
 	repos, numbers := pullKeyColumns(pulls)
@@ -211,6 +219,9 @@ func readAttributionStamps(ctx context.Context, pool *store.Pool, attributor *de
 		), held as (
 			select distinct walk.repo, walk.number, walk.key, coalesce(issue.xmin::text, '') as version
 			from walk left join issues issue on issue.key = walk.key
+			union
+			select walk.repo, walk.number, '/' || project.key, coalesce(project.default_repo, '')
+			from walk join issues issue on issue.key = walk.key join projects project on project.key = issue.project_key
 		), stamped as (
 			select repo, number, jsonb_object_agg(key, version) as issues from held group by repo, number
 		)
