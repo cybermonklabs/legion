@@ -116,7 +116,7 @@ It does not run the model checkers.
 `list --json` validates the manifest and prints its data without adding defaults.
 `reads` prints the generated CI input globs for the manifest.
 The globs include generator programs and tool pins that validation reads, but exclude family shard templates.
-`build-go [model...]` builds the test binary of each Go test of the named models, or of every model, as `run` builds it, and starts it running no test: CI fills a Go build cache with it, so a leg that restores the cache compiles nothing for its Go tests.
+`build-go [model...]` builds the test binary of each Go test of the named models, or of every model, as `run` builds it, and starts it running no test: CI fills a Go build cache with it, so a leg that restores the cache compiles only the packages that changed since the fill.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
 On failure `go run` prints the binary's exit status, then exits `1` itself.
 
@@ -168,7 +168,7 @@ The command and its time appear on standard error, not in the model's checker or
 Put `go` on `PATH` for `go-tests` and `fuzz`.
 The runner uses the test entry's build tags to resolve packages, list tests and run them.
 It builds the tests with `-trimpath`: each check runs in a scratch tree of its own, and without it Go keys every compiled package on the tree's directory, so each check compiled the module's packages again.
-A test that reads its own source path from `runtime.Caller` gets a path relative to its module.
+A test that reads its own source path from `runtime.Caller` gets the module path followed by the file's path in the module, not a filesystem path.
 It sets `LEGION_MODEL_INPUTS` to the scratch paths of the selected Go inputs, one per line, or to an empty string.
 It sets `LEGION_MODEL_SEEDS` to comma-separated decimal seeds and `LEGION_MODEL_CASES` to the decimal case count.
 It leaves each variable unset when the corresponding depth field is absent.
@@ -180,7 +180,7 @@ The runner saves new failing inputs next to `--report`, or under the system temp
 `build-go` builds each Go test entry in a scratch tree, as `run` does, in the environment `run` gives it, with the entry's tags, `-trimpath` and `-count=1 -run '^$'`.
 An entry whose module, package and tags another entry shares is built once.
 It builds no fuzz binary: `-fuzz` instruments the build, so its objects are cache entries of their own.
-It prints one line per build, `models: built <module> <package> in <seconds>s`.
+It prints one line per build, `models: built <module> <package> in <seconds>s`, with `(tags <a,b>)` after the package for an entry with tags.
 
 ### Quint search
 
