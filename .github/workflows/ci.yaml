@@ -213,25 +213,6 @@ jobs:
         id: ref
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
-      # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
-      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
-      - name: Read whether this run selects every job
-        id: scope
-        timeout-minutes: 1
-        env:
-          IS_MAIN: ${{ steps.ref.outputs.is_main }}
-          EVERY_JOB: ${{ inputs.every-job }}
-          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
-        run: |
-          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
-          if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
-            echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
-            exit 1
-          fi
-          [ -z "$t" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
-          echo "every_job=$v" >> "$GITHUB_OUTPUT"
-          echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
-          [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
@@ -243,6 +224,16 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
+      # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      - name: Read whether this run selects every job
+        id: scope
+        timeout-minutes: 1
+        env:
+          IS_MAIN: ${{ steps.ref.outputs.is_main }}
+          EVERY_JOB: ${{ inputs.every-job }}
+          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
+        run: .github/scripts/ci-scope.sh
       # why: .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs (no Go cache)
       - name: Install the Go packages/daemon/go.mod names
         continue-on-error: true
@@ -1052,21 +1043,19 @@ jobs:
       issues: read
       pull-requests: read
     steps:
-      # why: .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
-      - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
-        env:
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
-          exit 1
-
       # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
       - if: github.event_name != 'workflow_dispatch'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+
+      # why: .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
+      - name: Refuse a re-run attempt of a merge-group run
+        if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: .github/scripts/ci-refuse.sh rerun pr-title
 
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
@@ -1216,18 +1205,14 @@ jobs:
       # why: .github/ci-notes/ci.md#why-a-draft-pull-request-is-refused-in-a-step
       - name: Refuse a draft pull request
         if: ${{ github.event.pull_request.draft }}
-        run: |
-          echo "::error::ci-ok is failure because this pull request is a draft: the jobs required by ci-ok did not run. Mark the pull request ready for review: that starts a run which selects by the same diff and concludes a real verdict over it."
-          exit 1
+        run: .github/scripts/ci-refuse.sh draft
 
       # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
       - name: Refuse a re-run attempt of a merge-group run
         if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on."
-          exit 1
+        run: .github/scripts/ci-refuse.sh rerun ci-ok
 
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-reconcilesh-and
       - name: Name each Go test that passed only on its retry

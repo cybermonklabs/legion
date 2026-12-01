@@ -1514,7 +1514,8 @@ tree after a change outside its filter (which is a missing read in that job's ga
 input: its diff selects every job that reads what it changed. A branch with an open pull request
 gets its result from the pull request's run and the merge group, and needs no dispatch at all.
 
-The changes job's step "Read whether this run selects every job" decides it, and writes
+The changes job's step "Read whether this run selects every job" decides it, running
+.github/scripts/ci-scope.sh after the checkout, and writes
 every_job=true only on a workflow_dispatch run whose ref step read exactly refs/heads/main, whose
 `every-job` input is true, or whose ref is no branch: a tag's checkout can hold a tag named main,
 which paths-filter would read as its base and diff the commit with itself, so a tag dispatch
@@ -1528,10 +1529,11 @@ changes job without the step and an output that does not open with that term, so
 `github.event_name == 'workflow_dispatch' && 'true' ||` term, which a merge can carry back, fails
 the check rather than selecting every job on every dispatch of a branch.
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own steps and outputs
-(.github/scripts/ci_router_outputs.py) and holds them to this: a dispatch of main, with every
-filter saying no, selects every job; a dispatch of a branch selects for each filter exactly what
-a merge group with the same verdict selects, and every job when every filter says yes; a tag
-dispatch and `every-job` select every job.
+(.github/scripts/ci_router_outputs.py, which runs a step's `run:` in the tree that holds the
+workflow, so the scope step runs that tree's ci-scope.sh) and holds them to this: a dispatch of
+main, with every filter saying no, selects every job; a dispatch of a branch selects for each
+filter exactly what a merge group with the same verdict selects, and every job when every filter
+says yes; a tag dispatch and `every-job` select every job.
 
 The changes job's step "Find the commit this run's change is measured against"
 runs on such a dispatch, on a pull request (#the-commit-a-change-is-measured-against) and on no
@@ -4271,8 +4273,10 @@ the verdict, and refuses such an attempt in a step instead. `ci-ok` carries that
 for the same reason, and the two share the rule because they are the two jobs named for a
 check main's ruleset requires: an `if:` can only take the job away, a skipped job's check
 run is a passing required check, and a dead group must get a real failure rather than the
-check concluded by nothing. It comes before the checkout because no step after it runs
-once it has failed.
+check concluded by nothing. It comes right after the checkout: the checkout's .github cone
+holds .github/scripts/ci-refuse.sh, which prints the refusal, so its text stays out of ci.yaml,
+which check-workflow-files.sh holds to 64,000 bytes, and no step after it runs once it has
+failed.
 
 ## What the pr-title job checks out
 
