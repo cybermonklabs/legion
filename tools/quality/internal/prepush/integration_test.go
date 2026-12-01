@@ -90,7 +90,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, target, err := ReadMergeTarget(ctx, gh, repo, jobs, "changes", strings.Fields(os.Getenv("QUALITY_PARITY_GH_ARGS"))...)
+	head, target, err := ReadMergeTarget(ctx, gh, repo, jobs, strings.Fields(os.Getenv("QUALITY_PARITY_GH_ARGS"))...)
 	if err != nil {
 		t.Fatal(err)
 	}

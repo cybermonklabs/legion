@@ -242,23 +242,40 @@ func ReadRunJobs(ctx context.Context, gh, repo string, id int64) ([]CIJob, error
 // Merge <H> into <T>.
 var mergeLine = regexp.MustCompile(`HEAD is now at [0-9a-f]+ Merge ([0-9a-f]{40}) into ([0-9a-f]{40})`)
 
-// ReadMergeTarget is the target T a pull request run's merge was built on, read from the log of
-// its job named job: the line actions/checkout prints. ghArgs are added to the gh call (a gh
-// wrapper that refuses a log's terminal escapes takes a flag for them).
-func ReadMergeTarget(ctx context.Context, gh, repo string, jobs []CIJob, job string, ghArgs ...string) (head, target string, err error) {
-	j, ok := latest(jobs)[job]
-	if !ok {
-		return "", "", fmt.Errorf("the run holds no job %s", job)
+// ReadMergeTarget is the head H and target T of the merge a pull request run checked out, read
+// from the first job's log, changes first, that holds the line actions/checkout prints for it:
+// every job of a run checks out the same merge, and a run whose changes job checked nothing out
+// names it in another job's log. A job that was skipped or holds no step has no log. ghArgs are
+// added to the gh call (a gh wrapper that refuses a log's terminal escapes takes a flag for them).
+func ReadMergeTarget(ctx context.Context, gh, repo string, jobs []CIJob, ghArgs ...string) (head, target string, err error) {
+	var order []CIJob
+	for _, j := range latest(jobs) {
+		if len(j.Steps) > 0 && j.Conclusion != "skipped" {
+			order = append(order, j)
+		}
 	}
-	log, err := proc.Output(ctx, proc.Command{ID: "the log of job " + job, Args: append([]string{gh, "api", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", repo, j.ID)}, ghArgs...), Timeout: 2 * time.Minute})
-	if err != nil {
-		return "", "", err
+	slices.SortFunc(order, func(a, b CIJob) int {
+		if (a.Name == "changes") != (b.Name == "changes") {
+			if a.Name == "changes" {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	var tried []string
+	for _, j := range order {
+		log, err := proc.Output(ctx, proc.Command{ID: "the log of job " + j.Name, Args: append([]string{gh, "api", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", repo, j.ID)}, ghArgs...), Timeout: 2 * time.Minute})
+		if err != nil {
+			tried = append(tried, err.Error())
+			continue
+		}
+		if m := mergeLine.FindStringSubmatch(log); m != nil {
+			return m[1], m[2], nil
+		}
+		tried = append(tried, j.Name+": no merge line")
 	}
-	m := mergeLine.FindStringSubmatch(log)
-	if m == nil {
-		return "", "", fmt.Errorf("UNKNOWN: the log of job %s names no merge actions/checkout made", job)
-	}
-	return m[1], m[2], nil
+	return "", "", fmt.Errorf("UNKNOWN: no job's log names the merge actions/checkout made (%s)", strings.Join(tried, "; "))
 }
 
 // parityRun is the JSON shape of a jobs record kept as evidence.

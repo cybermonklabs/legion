@@ -208,3 +208,29 @@ func TestLabelsAtReplaysTheEventsBeforeTheRun(t *testing.T) {
 		t.Fatalf("labels at the run %v, %v; want [full-ci]", got, err)
 	}
 }
+
+// A run whose changes job checked nothing out (before it did, the paths filter read the change
+// through GitHub's API) names its merge in another job's log: the merge is read from the first
+// job, changes first, whose log holds it.
+func TestReadMergeTargetReadsAnyCheckedOutJob(t *testing.T) {
+	head, target := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	gh := fakeGH(t, map[string]string{
+		"repos/acme/repo/actions/jobs/1/logs": "Run dorny/paths-filter\nno checkout here\n",
+		"repos/acme/repo/actions/jobs/2/logs": "HEAD is now at 1234567 Merge " + head + " into " + target + "\n",
+	})
+	changes := ciJob("changes", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"})
+	changes.ID = 1
+	other := ciJob("ci-ok", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 2, Name: "Run actions/checkout", Conclusion: "success"})
+	other.ID = 2
+	skipped := ciJob("lint / lint", 1)
+	skipped.ID, skipped.Conclusion = 3, "skipped"
+	h, tgt, err := ReadMergeTarget(context.Background(), gh, "acme/repo", []CIJob{skipped, changes, other})
+	if err != nil || h != head || tgt != target {
+		t.Fatalf("ReadMergeTarget = %s, %s, %v; want the merge ci-ok's log names", h, tgt, err)
+	}
+	none := ciJob("ci-ok", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"})
+	none.ID = 1
+	if _, _, err := ReadMergeTarget(context.Background(), gh, "acme/repo", []CIJob{none}); err == nil || !strings.HasPrefix(err.Error(), "UNKNOWN") {
+		t.Fatalf("a run whose logs name no merge gives %v", err)
+	}
+}
