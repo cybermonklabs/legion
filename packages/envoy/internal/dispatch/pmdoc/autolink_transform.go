@@ -854,3 +854,133 @@ func endsInRunCharacter(node ast.Node, source []byte) bool {
 	}
 	return len(value) != 0 && rfcAtext(value[len(value)-1])
 }
+
+// EmailLink is an email link R1's rule makes in a textblock's text where the textblock holds no
+// link (EmailLinksInText): its text runs from From to To, byte offsets into the textblock's inline
+// text (inlineText), and Href is its mailto: URL. Whole reports whether it links the whole run of
+// the address that holds it, as R1 reads the run: no character of an email's run (rfcAtext) stands
+// right before it in the textblock's text, whatever node or mark holds that character, so the run
+// of local-part characters that ends at its `@` starts where the link does. The browser editor
+// links such a run itself once the person ends it, so the live repair adds no link there
+// (fallBackLive). A link that is not whole is one the rule keeps as a reader made it on part of a
+// run that markup or another link splits, as on `smith@example.com` after the explicit link of
+// `b-_www.@example.com./bob-smith@example.com`, or on `-hosts@example.com` after `*agent*`, which
+// the live repair still adds.
+type EmailLink struct {
+	From, To int
+	Href     string
+	Whole    bool
+}
+
+// EmailLinksInText is the email links R1's rule, its two exceptions included, makes in
+// textblock's text outside textblock's own links, reading the block as Go reads the room's
+// rendering: the renderer writes textblock, each of its link marks a link the writer wrote, and
+// the reader reads that back, its transform holding each email link a reader made to the rule over
+// #3125's runs of text (linkTextAddresses, textRuns, runText, wholeEmailLinks). The rendering
+// writes the textblock's marks, so a mark's boundary inside an address keeps the base's reading
+// (`*agent*-hosts@example.com`), while a mark no rendering writes, a comment's anchor, splits no
+// address. A room holds decoded text, which the renderer spells in its own way, so a character
+// reference or an escape the writer used is not read here. Its offsets index the textblock's
+// inline text (inlineText); an email link the reading places otherwise than the textblock's text,
+// where that reads back otherwise, is left out (emailLinksRead). It is nil for a textblock whose
+// text holds no `@` and for one whose rendering reads back as no textblock. The browser editor's
+// engine reads a person's transaction by the same rule (emailLinksInText,
+// packages/proof-editor/src/whole-email-links.ts), and TestLinkifyReadsWhatTheEngineReads holds
+// the two to the same rows.
+func EmailLinksInText(textblock *Node) []EmailLink {
+	if !isTextblock(textblock.Type) || !TextHoldsAt(textblock) {
+		return nil
+	}
+	back, err := ReadBack(&Node{Type: "doc", Children: []*Node{textblock}})
+	if err != nil || len(back.Children) != 1 || back.Children[0].Type != textblock.Type {
+		return nil
+	}
+	return emailLinksRead(textblock, back.Children[0])
+}
+
+// emailLinksRead is EmailLinksInText of textblock, whose rendering, written with the rest of its
+// document, reads back as back: each email link back holds on text textblock holds with no link.
+// The two are read stretch by stretch, each stretch of text nodes taken with the stretch of
+// back's between the same inline nodes and its text placed against back's (alignRun), and none
+// is read past a stretch where the two hold other inline nodes.
+func emailLinksRead(textblock, back *Node) []EmailLink {
+	var links []EmailLink
+	tree, read := textblock.Children, back.Children
+	base := 0
+	for t, r := 0, 0; ; {
+		tEnd, rEnd := textRunEnd(tree, t), textRunEnd(read, r)
+		links = stretchEmailLinks(links, tree[t:tEnd], read[r:rEnd], base)
+		base += len(stretchText(tree[t:tEnd]))
+		if tEnd == len(tree) || rEnd == len(read) || tree[tEnd].Type != read[rEnd].Type {
+			break
+		}
+		base += len(objectReplacement)
+		t, r = tEnd+1, rEnd+1
+	}
+	if len(links) > 0 {
+		text := inlineText(tree)
+		for index := range links {
+			links[index].Whole = links[index].From == 0 || !rfcAtext(text[links[index].From-1])
+		}
+	}
+	return links
+}
+
+// stretchEmailLinks adds to links each email link read, a stretch of text nodes of a textblock's
+// read-back, holds on text tree, the textblock's stretch there, holds with no link, at base in the
+// textblock's inline text. A link with an end inside the middle of the two texts (runAlignment),
+// which no offset of the tree's maps to, is left out.
+func stretchEmailLinks(links []EmailLink, tree, read []*Node, base int) []EmailLink {
+	treeText := stretchText(tree)
+	align := alignRun(treeText, stretchText(read))
+	start := 0
+	for index := 0; index < len(read); {
+		link := linkOf(read[index])
+		end, next := start+len(read[index].Text), index+1
+		for link != nil && next < len(read) && sameLink(link, linkOf(read[next])) {
+			end += len(read[next].Text)
+			next++
+		}
+		if isEmailLink(link) {
+			from, to := align.treeOffset(start), align.treeEnd(end)
+			if from >= 0 && to > from && !holdsLinkWithin(tree, from, to) {
+				href, _ := link.Attrs["href"].(string)
+				links = append(links, EmailLink{From: base + from, To: base + to, Href: href})
+			}
+		}
+		start, index = end, next
+	}
+	return links
+}
+
+// holdsLinkWithin reports whether a node of nodes, a textblock's inline nodes or a stretch of its
+// text nodes, holds a link over any of their inline text (inlineText) from from to to.
+func holdsLinkWithin(nodes []*Node, from, to int) bool {
+	offset := 0
+	for _, node := range nodes {
+		end := offset + inlineLength(node)
+		if end > from && offset < to && linkOf(node) != nil {
+			return true
+		}
+		offset = end
+	}
+	return false
+}
+
+// objectReplacement stands for an inline node that is no text in a textblock's inline text
+// (inlineText): U+FFFC, a character no address holds.
+const objectReplacement = "\uFFFC"
+
+// inlineText is the text of nodes, a textblock's inline nodes: each text node's text, and for
+// each node that is no text objectReplacement.
+func inlineText(nodes []*Node) string {
+	var text strings.Builder
+	for _, node := range nodes {
+		if node.Type == "text" {
+			text.WriteString(node.Text)
+		} else {
+			text.WriteString(objectReplacement)
+		}
+	}
+	return text.String()
+}

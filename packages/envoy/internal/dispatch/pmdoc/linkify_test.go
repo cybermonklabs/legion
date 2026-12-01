@@ -25,6 +25,15 @@ import (
 // holds no link (keepAddressesWhole), and the rule reads the run across the texts that leaves
 // beside it, as the engine does. An address inline markup splits holds no one run, so it reads as
 // the base reader (baseEmailReader) reads it.
+//
+// The browser editor reads a typed or edited textblock by the same rule without markdown
+// (EmailLinksInText, and the engine's emailLinksInText): for each row, EmailLinksInText of the
+// row's decoded text - the rule's reading with its links taken off, each mark kept - links the
+// email links the rule's reading of the row links. A room holds decoded text, which the renderer
+// spells in its own way, and Go reads the room's rendering: where the row's own spelling, a
+// character reference or an escape, or an anchor the rendering does not write, is what the
+// reading of the row turns on, the row's text read as the renderer writes it links otherwise,
+// and typedReadings names what it links.
 func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ markdown, want string }{
@@ -90,6 +99,15 @@ func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 		if err := RefuseMisreadDocument(doc); err != nil {
 			t.Errorf("a write of %q is refused: %v", test.markdown, err)
 		}
+		block := doc.Children[0]
+		decoded := &Node{Type: block.Type, Attrs: block.Attrs, Children: withoutLinks(block.Children)}
+		want, typed := typedReadings[test.markdown]
+		if !typed {
+			want = inlineSummary(withEmailLinksOnly(block))
+		}
+		if got := inlineSummary(withEmailLinks(decoded, EmailLinksInText(decoded))); got != want {
+			t.Errorf("EmailLinksInText of %q's decoded text:\n got %s\nwant %s", test.markdown, got, want)
+		}
 	}
 	const split = "*agent*-hosts@example.com"
 	rule, err := Parse(split)
@@ -103,6 +121,30 @@ func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 	if !base.Equal(rule) {
 		t.Errorf("%q: the base reader reads %s, the rule %s", split, inlineSummaries(base), inlineSummaries(rule))
 	}
+}
+
+// typedReadings are the rows of TestLinkifyReadsWhatTheEngineReads whose decoded text, as the
+// renderer writes it, the rule reads otherwise than the row's own spelling: what that reading
+// links in it (EmailLinksInText), each email link alone. The reading of each such row turns on a
+// character reference, an escape or an anchor the rendering does not write, which the room's text
+// does not hold.
+var typedReadings = map[string]string{
+	// The reference's `;` started the tokenizer's link after the `-`; typed, the `-` is the run's.
+	"*agent*&#45;hosts@example.com": `text "agent" | text "-hosts@example.com" link mailto:-hosts@example.com`,
+	// The anchor's span split the address in the source; no rendering writes the anchor, so the
+	// address read is whole, across the anchored `a`.
+	`<span data-proof="comment" data-id="c1" data-by="user:x">a</span>gent&#45;hosts@example.com`: `text "a" link mailto:agent-hosts@example.com | text "gent-hosts@example.com" link mailto:agent-hosts@example.com`,
+	// Typed, `www.a'b@c.test` is one web address, which reaches into the address: no email link.
+	"www\\.a'b@c.test": `text "www.a'b@c.test"`,
+	// The reference ended the first address for the tokenizer; typed, the run holds the `-%` or
+	// `-*` and the first address's domain, and nothing is linked.
+	"x@y.co&#45;%hosts@example.com": `text "x@y.co-%hosts@example.com"`,
+	"x@y.co&#45;*hosts@example.com": `text "x@y.co-*hosts@example.com"`,
+	// Typed, a web address starts at the `www.` (or the scheme) and reaches into the address, and
+	// the email link stays out: the first exception keeps the web reading.
+	"'_www.a.bhosts@example.com":     `text "'_www.a.bhosts@example.com"`,
+	"q/&#45;www.a.bhosts@example.com": `text "q/-www.a.bhosts@example.com"`,
+	"http://&#45;a.b@c.co":            `text "http://-a.b@c.co"`,
 }
 
 // Go links an email address whole, or not at all, as the browser editor's engine does (R4,

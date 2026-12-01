@@ -50,7 +50,7 @@ func TestAPendingClearThatFindsTheRowGoneLeavesTheKeptEditor(t *testing.T) {
 		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 			t.Fatalf("lock the document: %v", err)
 		}
-		if err := clearSettlementPending(ctx, tx, artifactID, kept); err != nil {
+		if err := clearSettlementPending(ctx, tx, artifactID, kept, nil); err != nil {
 			t.Fatalf("clear the pending settlement keeping %+v: %v", kept, err)
 		}
 		if err := tx.Commit(ctx); err != nil {

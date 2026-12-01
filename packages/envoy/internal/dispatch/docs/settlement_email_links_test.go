@@ -2,7 +2,10 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -14,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/reviewshapes"
 )
 
 // laterAddress is the address after `/` in each shape below whose email links the renderer cannot
@@ -34,6 +38,13 @@ var unwritableAddresses = []string{"b-_www.@example.com./bob-smith@example.com",
 // and its version, renders from the repaired room and reads back too. A document whose email links
 // read back - its text holding no `@`, or holding an address the rule reads as written - settles as
 // before: no repair, and a version that takes the rendering of the settlement's read.
+//
+// The browser path's exception (R1 of INFRA-4848): each of the 11 shapes of the deep review's
+// generator main stores whose paste no repair reads back for (reviewshapes.UploadReadsAsBase and
+// reviewshapes.PasteReadsOtherwiseInLinks), pasted into a live room, is versioned as the room
+// holds it after the live repair (pmdoc.FallBackEmailLinks of the tree pasted): the version is
+// that tree's rendering, which reads back otherwise - in text or marks for the 10, in links alone
+// for 17586 - and the tree differs from the one an upload of the same text stores in links alone.
 func TestSettlementGivesALiveDocumentTheBaseEmailLinksItsOwnCannotBeWrittenAs(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -121,6 +132,73 @@ func TestSettlementGivesALiveDocumentTheBaseEmailLinksItsOwnCannotBeWrittenAs(t 
 			}
 		})
 	}
+	shapes := reviewshapes.Shapes()
+	for _, index := range append(slices.Clone(reviewshapes.UploadReadsAsBase), reviewshapes.PasteReadsOtherwiseInLinks) {
+		markdown := shapes[index].Markdown
+		t.Run(fmt.Sprintf("generated shape %d, which the exception versions", index), func(t *testing.T) {
+			service, artifactID, _, typed := roomTypedByBrowser(t, markdown)
+			want, _, err := pmdoc.FallBackEmailLinks(typed)
+			if err != nil {
+				t.Fatalf("the live repair of the pasted %q: %v", markdown, err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			if err := service.roomFailure(artifactID); err != nil {
+				t.Fatalf("the settlement failed the room: %v", err)
+			}
+			requireSettledAtLatestVersion(t, service, artifactID)
+			settled := liveTree(t, service, artifactID)
+			if !settled.EqualWithBlockIDs(want) {
+				t.Errorf("the settled room holds %s, where the live repair of the paste gives %s", linkSummary(settled), linkSummary(want))
+			}
+			version := latestVersionMarkdown(t, service, artifactID)
+			if rendering, err := pmdoc.Render(settled); err != nil || rendering != version {
+				t.Errorf("the version stores %q, where the settled room renders to %q (%v)", version, rendering, err)
+			}
+			back, err := pmdoc.ParseRendering(version)
+			if err != nil {
+				t.Fatalf("the version %q reads back as no document: %v", version, err)
+			}
+			linksAlone := withoutLinkMarks(back).Equal(withoutLinkMarks(settled))
+			switch {
+			case back.Equal(settled):
+				t.Errorf("the version %q reads back as the room's tree, where the exception names shape %d", version, index)
+			case linksAlone != (index == reviewshapes.PasteReadsOtherwiseInLinks):
+				t.Errorf("the version %q reads back as %s, otherwise than the room's %s in links alone = %t, want %t", version, linkSummary(back), linkSummary(settled), linksAlone, index == reviewshapes.PasteReadsOtherwiseInLinks)
+			}
+			uploaded, _, err := pmdoc.ParseWritten(markdown, nil)
+			if err != nil {
+				t.Fatalf("an upload of %q, which main stores, is refused: %v", markdown, err)
+			}
+			if !withoutLinkMarks(uploaded).Equal(withoutLinkMarks(settled)) || index != reviewshapes.PasteReadsOtherwiseInLinks && uploaded.Equal(settled) {
+				t.Errorf("the settled room %s and the upload's tree %s do not differ in links alone", linkSummary(settled), linkSummary(uploaded))
+			}
+		})
+	}
+}
+
+// withoutLinkMarks is a copy of tree with no link mark, neighbouring text nodes under the same
+// marks one, as the parser joins them.
+func withoutLinkMarks(tree *pmdoc.Node) *pmdoc.Node {
+	out := &pmdoc.Node{Type: tree.Type, Attrs: tree.Attrs, Text: tree.Text}
+	for _, mark := range tree.Marks {
+		if mark.Type != "link" {
+			out.Marks = append(out.Marks, mark)
+		}
+	}
+	for _, child := range tree.Children {
+		child = withoutLinkMarks(child)
+		if last := len(out.Children) - 1; child.Type == "text" && last >= 0 && out.Children[last].Type == "text" && sameMarks(out.Children[last].Marks, child.Marks) {
+			out.Children[last].Text += child.Text
+			continue
+		}
+		out.Children = append(out.Children, child)
+	}
+	return out
+}
+
+// sameMarks reports whether a and b, two text nodes' marks in their one order, are the same.
+func sameMarks(a, b []pmdoc.Mark) bool {
+	return reflect.DeepEqual(a, b)
 }
 
 // A browser's edit applied after the settlement's read, and before its observer arms a newer
@@ -308,17 +386,26 @@ func roomTypedByBrowser(t *testing.T, markdown string) (service *Service, artifa
 // (newTestServiceTo).
 func roomTypedByBrowserTo(t *testing.T, markdown string, logger *slog.Logger) (service *Service, artifactID string, browser *docstest.Peer, typed *pmdoc.Node) {
 	t.Helper()
+	typed, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", markdown, err)
+	}
+	service, artifactID, browser = roomWithBrowserTree(t, typed, logger)
+	return service, artifactID, browser, typed
+}
+
+// roomWithBrowserTree is a document seeded "First.\n" and settled on a new service writing its
+// lines to logger, which runs each settlement itself, over which browser bob typed typed, the tree
+// the browser editor makes (typeAsBrowser): the service, the document and the browser.
+func roomWithBrowserTree(t *testing.T, typed *pmdoc.Node, logger *slog.Logger) (service *Service, artifactID string, browser *docstest.Peer) {
+	t.Helper()
 	service, artifactID = newTestServiceTo(t, logger)
 	service.settle = time.Hour // the test runs each settlement itself
 	seedServiceText(t, service, artifactID, "First.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	browser = connectBrowser(t, newTestServer(t, service).URL, artifactID, "bob")
-	typed, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("Parse(%q): %v", markdown, err)
-	}
 	typeAsBrowser(t, service, artifactID, browser, typed)
-	return service, artifactID, browser, typed
+	return service, artifactID, browser
 }
 
 // typeAsBrowser makes browser's copy of the document hold typed and sends the room the update, as

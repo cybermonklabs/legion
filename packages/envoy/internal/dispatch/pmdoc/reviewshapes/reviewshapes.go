@@ -48,6 +48,28 @@ var MainRefuses = []int{
 // TestTheSecondTierKeepsAnAnchorOverTheTextItCovers finds them again by the tier each upload takes.
 var UploadReadsAsBase = []int{1794, 4781, 6772, 9161, 9382, 11970, 15366, 17501, 17667, 19977}
 
+// PasteReadsOtherwiseInLinks is the one shape main stores beside UploadReadsAsBase whose paste a
+// settlement at the pre-split commit 3a2b339b versioned so that the version reads back otherwise,
+// in links alone, as the third case does for an upload: R1 of INFRA-4848 names it with the 10 as
+// the browser path's exception.
+const PasteReadsOtherwiseInLinks = 17586
+
+// RefusedPasteReadsOtherwise are the indexes of the 51 shapes of MainRefuses whose paste the
+// browser path's exception may version so that the version reads back otherwise. A paste is in
+// the room before any settlement, so nothing refuses it: R1 of INFRA-4848 bounds the exception for
+// a text main refuses to these. 50 of them are those a settlement at the pre-split commit 3a2b339b
+// versioned so (the planner's probe of 2026-11-30,
+// dispatch://INFRA-4848/comment/76fd43d4-1277-4577-9332-606a9fb21421). The 51st is 2732, whose
+// paste leaves ` _q@e.c_o` plain, a run R1's rule links whole reading the room's rendering, which
+// the live repair adds no link on: the architect's ruling of 2026-12-01,
+// dispatch://INFRA-4848/comment/426ca89f-4776-407b-8bfb-b1ab4f8f4560.
+var RefusedPasteReadsOtherwise = []int{
+	202, 377, 423, 1283, 1391, 2001, 2140, 2313, 2732, 2882, 3243, 3731, 4038, 4292, 4985, 5092,
+	5274, 5475, 6153, 6185, 6914, 7187, 8318, 9021, 9116, 9309, 9343, 10332, 10668, 10940, 11431,
+	11854, 12308, 12699, 12834, 13053, 13056, 13346, 13852, 13901, 14507, 16216, 17601, 18304,
+	18346, 18532, 18556, 19100, 19636, 19851, 19968,
+}
+
 // FallbackTexts are the texts of pmdoc's fallbackShapes table (pmdoc/linkify_test.go), which a
 // write stores only through a tier of the write path's fallback, each as main 1c7c8253 stores it.
 // pmdoc's TestLinkifyStoresWhatOnlyTheFallbackStores holds the two lists to each other.

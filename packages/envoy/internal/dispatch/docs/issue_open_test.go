@@ -1988,7 +1988,7 @@ func clearPendingSettlementRow(t *testing.T, service *Service, artifactID string
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		t.Fatalf("lock the document to clear the pending settlement of %s: %v", artifactID, err)
 	}
-	if err := clearSettlementPending(ctx, tx, artifactID, nil); err != nil {
+	if err := clearSettlementPending(ctx, tx, artifactID, nil, nil); err != nil {
 		t.Fatalf("clear the pending settlement of %s: %v", artifactID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

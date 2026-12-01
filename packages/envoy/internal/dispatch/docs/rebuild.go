@@ -229,6 +229,11 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
+	// A rebuild writes every block, so the room's live repair links, which name blocks of the
+	// history it replaces, go with it in its transaction (forgetLiveRepairLinks).
+	if err := forgetLiveRepairLinks(ctx, tx, artifactID); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
 	if closedStates != nil {

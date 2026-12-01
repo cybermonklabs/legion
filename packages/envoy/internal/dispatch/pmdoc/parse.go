@@ -333,7 +333,7 @@ func fallBackWritten(markdown string, doc *Node) (*Node, WrittenReadBack, fallba
 	read, misread, refused, err := documentMisread(doc)
 	if misread != "" {
 		reading := func(*Node) (*Node, error) { return writtenAsBase(markdown, doc) }
-		fallen, tier, fallenRead, err := fallBack(doc, read, reading, readsBackJudge, readsBackJudge)
+		fallen, tier, fallenRead, err := fallBack(doc, read, reading, nil, readsBackJudge, readsBackJudge)
 		if err != nil {
 			return nil, WrittenReadBack{}, noFallback, err
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -92,14 +93,223 @@ func fallBackEmailLinksRead(doc *Node, read WrittenReadBack) (*Node, bool, error
 }
 
 // fallBackLive is FallBackEmailLinks of doc, whose rendering read reads back as it does, with the
-// tier that gave the tree answered.
+// tier that gave the tree answered: the live path's fallback, whose tree the settlement writes into
+// a live room and versions (R1 of INFRA-4848, the browser path's rule). It judges each tree it
+// tries by what that tree changes in doc (misreadSince over doc's own misreads, as NewMisread
+// judges a write), not by whether the whole document reads back: a block doc already reads back
+// otherwise, the same way under the same block id, stops no repair, so neither an attribute no
+// rendering writes (a heading's `id`, a list item's label and list type) nor a typed list item's
+// `spread` elsewhere in the document stops one, and each block the tree changes reads back. It
+// adds no link on a run R1's rule, reading doc's rendering, links whole (liveKeep): the browser
+// editor links such an address itself once the person ends it, so the settlement writes no link
+// into an address a person may still be typing, and the version, doc's rendering, reads it as one
+// whole link. It still adds a link a pasted shape needs where the renderer cannot write the rule's
+// tree, which the rule does not link whole, or does not read back once the tier's other links are
+// written. A tier whose tree is doc once those links are off gives no tree.
 func fallBackLive(doc *Node, read WrittenReadBack) (*Node, fallbackTier, error) {
 	if readsBackAsWritten(doc, read.Tree) {
 		return doc, noFallback, nil
 	}
+	stale := sync.OnceValues(func() (staleMisreads, error) { return staleMisreadsFrom(doc, read.Tree), nil })
+	judge := func(next, back *Node) (bool, error) {
+		left, err := misreadSince(next, back, nil, stale)
+		return left == "", err
+	}
 	reading := func(base *Node) (*Node, error) { return withBaseReading(doc, read.Tree, base), nil }
-	tree, tier, _, err := fallBack(doc, read, reading, readsBackJudge, readsBackJudge)
+	keep := liveKeep{doc: doc, read: read, backs: readTextblocks(doc, read.Tree)}
+	tree, tier, _, err := fallBack(doc, read, reading, keep.keep, judge, judge)
 	return tree, tier, err
+}
+
+// readTextblocks maps each textblock of tree to the textblock back, what tree's rendering reads
+// back as, holds in its place, where the two pair block for block (pairTextblocks), and is empty
+// where they do not.
+func readTextblocks(tree, back *Node) map[*Node]*Node {
+	var triples []textblockReadings
+	if !pairTextblocks(tree, back, back, &triples) {
+		return nil
+	}
+	read := make(map[*Node]*Node, len(triples))
+	for _, triple := range triples {
+		read[triple.tree] = triple.back
+	}
+	return read
+}
+
+// liveKeep is the live path's keep (fallBack) for doc, the room's tree, whose rendering reads back
+// as read, which backs pairs textblock by textblock.
+type liveKeep struct {
+	doc   *Node
+	read  WrittenReadBack
+	backs map[*Node]*Node
+}
+
+// keep is tree, a tier's tree of doc, with each link the tier adds on text doc holds with no link
+// taken off where R1's rule links that run whole (EmailLink.Whole), reading the textblock as Go
+// reads doc's rendering (emailLinksRead over backs, or EmailLinksInText of a textblock backs pairs
+// with none), and reading it so in the tree left too: a link the reader would not make once the
+// tier's other links are written - an address after an email link the renderer writes explicit -
+// stays, since no editor links it then either, and its version would hold none. Only the
+// textblocks tree changed are read. It answers the tree left with the read-back of its rendering;
+// tree itself, and no read-back, where no link comes off; and doc where the tier changes nothing
+// else. err is an error reading the tree left back that is no refusal; a refused read-back takes
+// no link off.
+func (k liveKeep) keep(tree *Node) (*Node, *WrittenReadBack, error) {
+	drops := map[*Node][]EmailLink{}
+	changedTextblocks(k.doc, tree, func(room, repaired *Node) {
+		var links []EmailLink
+		if back, ok := k.backs[room]; ok {
+			links = emailLinksRead(room, back)
+		} else {
+			links = EmailLinksInText(room)
+		}
+		if added := wholeLinksAdded(room, repaired, links); len(added) > 0 {
+			drops[room] = added
+		}
+	})
+	for len(drops) > 0 {
+		inline := map[*Node][]*Node{}
+		changedTextblocks(k.doc, tree, func(room, repaired *Node) {
+			if kept := withoutLinksOver(repaired.Children, drops[room]); !inlineEqual(kept, room.Children) {
+				inline[room] = kept
+			}
+		})
+		kept, read := k.doc, k.read
+		if len(inline) > 0 {
+			kept = withInline(k.doc, inline)
+			var err error
+			if read, err = readBackWritten(kept, maxSpanCells); err != nil {
+				return tree, nil, notRefusal(err)
+			}
+		}
+		backs := readTextblocks(kept, read.Tree)
+		keptOf := map[*Node]*Node{}
+		changedTextblocks(k.doc, kept, func(room, changed *Node) { keptOf[room] = changed })
+		restored := false
+		for room, drop := range drops {
+			textblock := room
+			if changed, ok := keptOf[room]; ok {
+				textblock = changed
+			}
+			var reread []EmailLink
+			if back, ok := backs[textblock]; ok {
+				reread = emailLinksRead(textblock, back)
+			}
+			held := slices.DeleteFunc(slices.Clone(drop), func(link EmailLink) bool { return !slices.Contains(reread, link) })
+			restored = restored || len(held) < len(drop)
+			if len(held) == 0 {
+				delete(drops, room)
+			} else {
+				drops[room] = held
+			}
+		}
+		if !restored {
+			return kept, &read, nil
+		}
+	}
+	return tree, nil, nil
+}
+
+// changedTextblocks calls visit with each textblock of doc that tree, a tier's tree of doc, which
+// holds doc's blocks one for one, holds as another node, and that node. A node the two share is
+// not walked.
+func changedTextblocks(doc, tree *Node, visit func(room, changed *Node)) {
+	if doc == tree || doc.Type != tree.Type {
+		return
+	}
+	if isTextblock(doc.Type) {
+		visit(doc, tree)
+		return
+	}
+	if len(doc.Children) != len(tree.Children) {
+		return
+	}
+	for index, child := range doc.Children {
+		changedTextblocks(child, tree.Children[index], visit)
+	}
+}
+
+// wholeLinksAdded is each of links, the email links R1's rule makes in room's text, a textblock of
+// the live document, that is whole (EmailLink.Whole) and that repaired, a tier's reading of room,
+// holds as one link to the same address on exactly that text, which room holds with no link. It is
+// none where the two hold other text.
+func wholeLinksAdded(room, repaired *Node, links []EmailLink) []EmailLink {
+	if !slices.ContainsFunc(links, func(link EmailLink) bool { return link.Whole }) || inlineText(room.Children) != inlineText(repaired.Children) {
+		return nil
+	}
+	var added []EmailLink
+	eachLinkRun(repaired.Children, func(from, to int, href string, _ []*Node) {
+		link := EmailLink{From: from, To: to, Href: href, Whole: true}
+		if !holdsLinkWithin(room.Children, from, to) && slices.Contains(links, link) {
+			added = append(added, link)
+		}
+	})
+	return added
+}
+
+// eachLinkRun calls visit with each longest run of nodes, a textblock's inline nodes, under one
+// link: its offsets in their inline text (inlineText), its href and its nodes.
+func eachLinkRun(nodes []*Node, visit func(from, to int, href string, run []*Node)) {
+	offset := 0
+	for index := 0; index < len(nodes); {
+		link := linkOf(nodes[index])
+		end, next := offset+inlineLength(nodes[index]), index+1
+		for link != nil && next < len(nodes) && sameLink(link, linkOf(nodes[next])) {
+			end += inlineLength(nodes[next])
+			next++
+		}
+		if link != nil {
+			href, _ := link.Attrs["href"].(string)
+			visit(offset, end, href, nodes[index:next])
+		}
+		offset, index = end, next
+	}
+}
+
+// withoutLinksOver is nodes, a textblock's inline nodes, with the link taken off each run of them
+// under one link that drop names by its offsets and href, neighbouring text nodes under the same
+// marks then one, as the parser joins them. It is nodes itself where drop is empty; no node is
+// written.
+func withoutLinksOver(nodes []*Node, drop []EmailLink) []*Node {
+	if len(drop) == 0 {
+		return nodes
+	}
+	off := map[*Node]bool{}
+	eachLinkRun(nodes, func(from, to int, href string, run []*Node) {
+		if slices.ContainsFunc(drop, func(link EmailLink) bool { return link.From == from && link.To == to && link.Href == href }) {
+			for _, node := range run {
+				off[node] = true
+			}
+		}
+	})
+	out := make([]*Node, 0, len(nodes))
+	for _, node := range nodes {
+		if off[node] {
+			node = &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: withoutMark(slices.Clone(node.Marks), "link"), Children: node.Children}
+		}
+		out = appendJoined(out, node)
+	}
+	return out
+}
+
+// appendJoined is nodes with node after them, joined into the last where both are text under the
+// same marks, as the parser joins them; no node is written.
+func appendJoined(nodes []*Node, node *Node) []*Node {
+	if last := len(nodes) - 1; node.Type == "text" && last >= 0 && nodes[last].Type == "text" && marksEqual(sortedMarks(nodes[last].Marks), sortedMarks(node.Marks)) {
+		joined := *nodes[last]
+		joined.Text += node.Text
+		nodes[last] = &joined
+		return nodes
+	}
+	return append(nodes, node)
+}
+
+// inlineLength is how much of a textblock's inline text (inlineText) node stands for.
+func inlineLength(node *Node) int {
+	if node.Type == "text" {
+		return len(node.Text)
+	}
+	return len(objectReplacement)
 }
 
 // readsBackJudge takes a tree of the fallback where back, what its rendering reads back as, is the
@@ -126,10 +336,16 @@ func readsBackJudge(next, back *Node) (bool, error) {
 // does, `_$}@e.co_` beside bold as `*$}@e.co*` with its delimiters as text, and a write that
 // stored that reading would store text or marks no one wrote.
 //
+// keep is the part of a tier's tree the path stores (the live path's liveKeep), with the read-back
+// of its rendering where keep read it back, or nil where the path stores each tier's tree whole.
+// Where keep leaves doc, the tier gives no tree. Otherwise its tree is what the tier answers,
+// judged by done and stored as the tier's whole tree against the read-back of what keep leaves:
+// so it reads back as the tier's tree, the reader putting back the links keep took off.
+//
 // A reader links an address only from text holding an `@`, so where doc's text holds none
 // (TextHoldsAt) every reading of the base is the rule's, and no tier is tried: a tree of the base
 // there would only be the misread itself.
-func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, error), done, stored func(next, back *Node) (bool, error)) (*Node, fallbackTier, WrittenReadBack, error) {
+func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, error), keep func(tree *Node) (*Node, *WrittenReadBack, error), done, stored func(next, back *Node) (bool, error)) (*Node, fallbackTier, WrittenReadBack, error) {
 	if !TextHoldsAt(doc) {
 		return doc, noFallback, read, nil
 	}
@@ -151,7 +367,18 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 		if !ok {
 			break
 		}
-		if back, err = readBackWritten(next, maxSpanCells); err != nil {
+		kept, keptRead := next, (*WrittenReadBack)(nil)
+		if keep != nil {
+			if kept, keptRead, err = keep(next); err != nil {
+				return doc, noFallback, read, err
+			}
+			if kept == doc {
+				break
+			}
+		}
+		if keptRead != nil {
+			back = *keptRead
+		} else if back, err = readBackWritten(kept, maxSpanCells); err != nil {
 			if errors.Is(err, ErrSchema) {
 				break
 			}
@@ -161,13 +388,13 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 		if err != nil {
 			return doc, noFallback, read, err
 		}
-		if finished && differsInLinksAlone(doc, next) {
-			return next, baseLinksTier, back, nil
+		if finished && differsInLinksAlone(doc, kept) {
+			return kept, baseLinksTier, back, nil
 		}
 		if finished {
 			break
 		}
-		tree = next
+		tree = kept
 	}
 	whole, err := reading(base)
 	if err != nil {
@@ -176,9 +403,17 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 	if whole == nil || !differsInLinksAlone(doc, whole) {
 		return doc, noFallback, read, nil
 	}
+	kept, keptRead := whole, (*WrittenReadBack)(nil)
+	if keep != nil && whole != doc {
+		if kept, keptRead, err = keep(whole); err != nil {
+			return doc, noFallback, read, err
+		}
+	}
 	wholeBack, wholeBase := read, base
-	if whole != doc {
-		if wholeBack, err = readBackWritten(whole, maxSpanCells); err != nil {
+	if kept != doc {
+		if keptRead != nil {
+			wholeBack = *keptRead
+		} else if wholeBack, err = readBackWritten(kept, maxSpanCells); err != nil {
 			return doc, noFallback, read, notRefusal(err)
 		}
 		finished, err := done(whole, wholeBack.Tree)
@@ -186,7 +421,7 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 			return doc, noFallback, read, err
 		}
 		if finished {
-			return whole, baseReadingTier, wholeBack, nil
+			return kept, baseReadingTier, wholeBack, nil
 		}
 		if wholeBase, err = parseRenderingAsBase(wholeBack.Markdown); err != nil {
 			return doc, noFallback, read, notRefusal(err)
@@ -199,7 +434,7 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 	if !finished {
 		return doc, noFallback, read, nil
 	}
-	return whole, baseStoredTier, wholeBack, nil
+	return kept, baseStoredTier, wholeBack, nil
 }
 
 // notRefusal is err where it is no refusal (ErrSchema), and nil where it is one.
@@ -290,7 +525,7 @@ func fallBackMisread(before, after *Node, written func() (*Node, error), spanCel
 		}
 		return withReading(after, tree), nil
 	}
-	fallen, tier, _, err := fallBack(after, read, reading, done, judge)
+	fallen, tier, _, err := fallBack(after, read, reading, nil, done, judge)
 	if err != nil || tier == noFallback {
 		return after, misread, err
 	}
@@ -735,6 +970,18 @@ func (a runAlignment) treeOffset(start int) int {
 		return start
 	case start >= a.readLen-a.suffix:
 		return start - a.readLen + a.treeLen
+	}
+	return -1
+}
+
+// treeEnd is the tree's offset where a piece ending at end in the readings' text ends, or -1 for
+// a piece ending inside the middle.
+func (a runAlignment) treeEnd(end int) int {
+	switch {
+	case end <= a.prefix:
+		return end
+	case end >= a.readLen-a.suffix:
+		return end - a.readLen + a.treeLen
 	}
 	return -1
 }

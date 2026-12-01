@@ -97,8 +97,14 @@ type settlement struct {
 	reconciliation settlementReconciliation
 	// baseEmailLinks is whether the tree the ask blocks are reconciled on, as the reconciliation
 	// left it, holds email links the renderer cannot write so that they read back, which take the
-	// base's reading instead (fallBackEmailLinks): commitRepairs writes that into the room.
+	// base's reading instead (fallBackEmailLinks), or a link the room's last live repair wrote
+	// that a keystroke crossed (withoutCrossedLinks): commitRepairs writes that into the room.
+	// remembered is the links the room's last live repair wrote, read under the document's lock
+	// (readLiveRepairLinks), and repairLinks those this settlement's live repair writes, which
+	// its commit keeps in their place (clearSettlementPending).
 	baseEmailLinks bool
+	remembered     []liveRepairLink
+	repairLinks    []liveRepairLink
 	// readHead is the head of the document's stored history this settlement read under the
 	// document's lock, before it stored anything (readLocked). snapshotCursor is the head the
 	// version records (doc_update_version), through which every one of the room's updates it holds
@@ -607,10 +613,15 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 // version's authors.
 //
 // It then finds whether the tree as the reconciliation left it holds email links that do not read
-// back (fallBackEmailLinks), which a browser's edit leaves where a person types or pastes an
-// address the renderer cannot write as the email rule reads it: no markdown stands behind a live
-// document's tree to fall back from, so the settlement gives those addresses the base's reading in
-// the room (commitRepairs). A tree whose text holds no `@` is not rendered for it.
+// back (fallBackEmailLinks), which a browser's edit leaves where a person pastes an address the
+// renderer cannot write as the email rule reads it: no markdown stands behind a live document's
+// tree to fall back from, so the settlement gives those addresses the base's reading in the room
+// (commitRepairs). Before that it takes off each link the room's last live repair wrote
+// (doc_live_repair_links, read here under the document's lock) that a keystroke crossed: one typed
+// from a state before that repair's write reached the browser, and applied after it, which Yjs
+// puts inside the link or after it, so that the link covers part of an address or more than one
+// (withoutCrossedLinks). The fallback then reads that textblock again. A tree whose text holds no
+// `@` is not rendered for it.
 func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s := st.service
 	reconciliation, err := s.reconcileAskBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit, st.markdown, st.issueClosed)
@@ -627,14 +638,20 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	}
 	st.reconciliation = reconciliation
 	// The settlement rendered its read already (readLocked): a tree the stamp and the
-	// reconciliation left as that read is checked against that rendering, as commitVersion reuses it.
-	rendered := ""
-	if st.readUnchanged(st.reconciled) && st.renderErr == nil {
-		rendered = st.markdown
-	}
-	if _, st.baseEmailLinks, err = fallBackEmailLinks(st.reconciled, rendered); err != nil {
+	// reconciliation left as that read is checked against that rendering, as commitVersion reuses
+	// it, unless a crossed link comes off it.
+	if st.remembered, err = readLiveRepairLinks(ctx, st.tx, st.room); err != nil {
 		return settleDone, st.abandon(err)
 	}
+	untangled := withoutCrossedLinks(st.reconciled, st.remembered)
+	rendered := ""
+	if untangled == st.reconciled && st.readUnchanged(st.reconciled) && st.renderErr == nil {
+		rendered = st.markdown
+	}
+	if _, st.baseEmailLinks, err = fallBackEmailLinks(untangled, rendered); err != nil {
+		return settleDone, st.abandon(err)
+	}
+	st.baseEmailLinks = st.baseEmailLinks || untangled != st.reconciled
 	if s.afterSettleReconcile != nil {
 		s.afterSettleReconcile(st.room)
 	}
@@ -648,10 +665,11 @@ func (st *settlement) readUnchanged(tree *pmdoc.Node) bool {
 	return tree == st.read && !st.reconciliation.changedTree()
 }
 
-// commitRepairs writes the reconciled repairs into the room, then the base's email links where the
-// document's own do not read back (planRepairs), and stores what the settlement holds, in the
-// room's commit order, and reads the document again when it wrote any: that read is what its
-// version is rendered from, and whom that version credits is taken over it.
+// commitRepairs writes the reconciled repairs into the room, then the live repair of the
+// document's email links, where the document's own do not read back or a crossed link comes off
+// (planRepairs, liveEmailLinksRepair), and stores what the settlement holds, in the room's commit
+// order, and reads the document again when it wrote any: that read is what its version is
+// rendered from, and whom that version credits is taken over it.
 func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, tx, ledger := st.service, st.room, st.tx, st.ledger
 	// What the settlement stores, it stores from here on, in the room's commit order: the room's
@@ -674,10 +692,10 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if st.baseEmailLinks {
-		// The base's email links are given to the document as it stands too
-		// (fallBackEmailLinksLive), after the reconciliation's repairs, so the version rendered from
-		// the read below holds them and reads back as the room's tree.
-		if err := st.writeRepair(ctx, fallBackEmailLinksLive, "the base's email links"); err != nil {
+		// The live repair is made on the document as it stands too (liveEmailLinksRepair), after
+		// the reconciliation's repairs, so the version rendered from the read below holds it and
+		// reads back as the room's tree. The links it writes are what the commit remembers.
+		if err := st.writeRepair(ctx, liveEmailLinksRepair(st.remembered, &st.repairLinks), "the base's email links"); err != nil {
 			return settleDone, st.abandon(err)
 		}
 	}
@@ -912,17 +930,20 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// whatever arming ran it after the settlement that kept the editor. Each of these acts on the
 	// kept editor only with the row it deletes: a settlement that finds the row already gone, a
 	// second one of the same updates the resumption armed while the first was committing, leaves
-	// the kept editor as the first left it (clearSettlementPending). The delete and the keep are
-	// queued, as every write of this settlement is, for its write phase.
+	// the kept editor as the first left it (clearSettlementPending). The same statements keep the
+	// links this settlement's live repair wrote as the room's live repair links, or delete them
+	// where it wrote none, on the same gate, so the next settlement repairs a link of this one's
+	// that a keystroke crossed (planRepairs). The delete and the keep are queued, as every write of
+	// this settlement is, for its write phase.
 	var kept *model.Actor
 	if st.issueClosed && !st.credit.actor.SameAs(SettlementActor) {
 		kept = &st.credit.actor
 	}
 	if st.issueClosed && kept == nil && st.savedNothing(versioning) {
-		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
+		if err := clearSettlementPendingRow(ctx, tx, room, st.repairLinks); err != nil {
 			return settleDone, st.abandon(err)
 		}
-	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
+	} else if err := clearSettlementPending(ctx, tx, room, kept, st.repairLinks); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {

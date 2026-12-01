@@ -529,6 +529,21 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if err := refuseCICheckBlocks(ctx, op.tx, artifactID, introduced); err != nil {
 		return err
 	}
+	// A write's own links in the textblocks it changed are no link a settlement's live repair
+	// wrote, so the write drops the room's live repair links of those blocks in its transaction
+	// (dropLiveRepairLinks), and all of them where the tree before it was outside the schema: the
+	// next settlement takes off none of the write's links. A block the write left keeps its entry.
+	if mutated {
+		var dropErr error
+		if before.Node() == nil {
+			dropErr = forgetLiveRepairLinks(ctx, op.tx, artifactID)
+		} else if changed := changedTextblockIDs(before.Node(), tree.Node()); len(changed) > 0 {
+			dropErr = dropLiveRepairLinks(ctx, op.tx, artifactID, changed)
+		}
+		if dropErr != nil {
+			return dropErr
+		}
+	}
 	// The tree before the write has served every use it has, so it is let go before the record's
 	// decode check (LEGION-504).
 	before, weighedFrom = pmdoc.ValidDocument{}, nil

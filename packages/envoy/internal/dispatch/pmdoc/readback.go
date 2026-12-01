@@ -177,6 +177,18 @@ func readsBackAsWritten(doc, back *Node) bool {
 	return readDifference(asWritten(doc), back, skip{}) == ""
 }
 
+// NewMisread names how after, which a write or a repair made from before, reads back otherwise
+// where before did not, or is "" when it does not (newMisread), each read back with a read-back's
+// budget of span cells: a block before already read back otherwise, the same way and under the
+// same block id, is not after's, so an attribute no rendering writes (a heading's `id`, a list
+// item's label) or a list item's `spread` elsewhere in the document is no misread of after's,
+// while every block after changes is judged by what it reads back as. The live path's fallback
+// judges each tree it tries by it (fallBackLive), and a caller holding the trees a settlement
+// left before and after it judges that settlement by it.
+func NewMisread(before, after *Node) (string, error) {
+	return newMisread(staleMisreadsOf(before, maxSpanCells), after, maxSpanCells)
+}
+
 // newMisread names how after, which a write made from before, reads back otherwise where before
 // did not, or is "" when it does not, reading both back with their tables' spans adding at most
 // spanCells cells each. Each block that reads back otherwise is found as far down as its markdown
@@ -260,13 +272,19 @@ func staleMisreadsOf(before *Node, spanCells int) func() (staleMisreads, error) 
 		case err != nil:
 			return staleMisreads{unread: true}, nil
 		}
-		previous := asWritten(before)
-		stale := staleMisreads{drift: skip{names: attributeDrift(previous, backBefore)}, known: map[staleMisread]bool{}}
-		for _, found := range misreads(previous, backBefore, stale.drift) {
-			stale.known[staleMisread{found.id, found.differs}] = true
-		}
-		return stale, nil
+		return staleMisreadsFrom(before, backBefore), nil
 	})
+}
+
+// staleMisreadsFrom is before's staleMisreads where backBefore is what its rendering reads back
+// as, for a judge holding that read-back already (fallBackLive).
+func staleMisreadsFrom(before, backBefore *Node) staleMisreads {
+	previous := asWritten(before)
+	stale := staleMisreads{drift: skip{names: attributeDrift(previous, backBefore)}, known: map[staleMisread]bool{}}
+	for _, found := range misreads(previous, backBefore, stale.drift) {
+		stale.known[staleMisread{found.id, found.differs}] = true
+	}
+	return stale
 }
 
 // documentMisread names how doc, a whole document a write makes, reads back otherwise, or is ""
