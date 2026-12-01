@@ -126,28 +126,50 @@ func (s *answerStream) count(name string) int {
 	return found
 }
 
-// answer is the answer the reader is shown: the text of the frames after the stream's replace
-// frame, which voids every frame of the answer before it, or of every frame where it holds none.
+// answer is the answer the reader is shown: the text of the frames after the stream's last
+// replace frame, each of which voids every frame of the answer before it, or of every frame where
+// it holds none.
 func (s *answerStream) answer() string {
-	return textOf(s.events[slices.Index(s.names(), contracts.GoingEventReplace)+1:])
+	names := s.names()
+	for at := len(names) - 1; at >= 0; at-- {
+		if names[at] == contracts.GoingEventReplace {
+			return textOf(s.events[at+1:])
+		}
+	}
+	return textOf(s.events)
 }
 
 // replaced checks that the stream holds one replace frame, after the text frames of the answer
 // the check refused and nothing else, where want is true, and none where it is false.
 func (s *answerStream) replaced(t *testing.T, want bool) {
 	t.Helper()
-	names := s.names()
 	frames := 0
 	if want {
 		frames = 1
 	}
-	if got := s.count(contracts.GoingEventReplace); got != frames {
-		t.Errorf("stream %v holds %d replace frames, want %d", names, got, frames)
+	s.replaces(t, frames)
+}
+
+// replaces checks that the stream holds want replace frames, each right after a text frame of the
+// answer it voids, with text frames and replace frames alone before the last of them.
+func (s *answerStream) replaces(t *testing.T, want int) {
+	t.Helper()
+	names := s.names()
+	if got := s.count(contracts.GoingEventReplace); got != want {
+		t.Errorf("stream %v holds %d replace frames, want %d", names, got, want)
 		return
 	}
-	at := slices.Index(names, contracts.GoingEventReplace)
-	if want && (at == 0 || slices.ContainsFunc(names[:at], func(name string) bool { return name != contracts.GoingEventText })) {
-		t.Errorf("stream %v, want the refused answer's text frames before its replace frame, and nothing else", names)
+	voided := false
+	for at := len(names) - 1; at >= 0; at-- {
+		switch {
+		case names[at] == contracts.GoingEventReplace:
+			voided = true
+			if at == 0 || names[at-1] != contracts.GoingEventText {
+				t.Errorf("stream %v, want a text frame of the refused answer right before each replace frame", names)
+			}
+		case voided && names[at] != contracts.GoingEventText:
+			t.Errorf("stream %v, want the refused answers' text frames before its last replace frame, and nothing else", names)
+		}
 	}
 }
 
@@ -502,14 +524,16 @@ func TestTheShortAnswerNamesEachItemByItsKey(t *testing.T) {
 // chart whose read the run made, a reply that says Dispatch holds no answer, or that gives none of
 // the counts that read holds, is asked for once more, in the same conversation, with a sentence
 // that names the read and says it holds the answer, or, beside a chart that read cannot fill, says
-// why and names the tables the read holds; beside a chart whose read the run has not made, a reply
-// of no answer, or one that writes no count, is asked to make that read first; and beside a block
-// the server does not draw, before any read, a reply of no answer is asked to make a read that
-// fills the chart the words ask for, as with no block. A reply that gives the counts, and one
-// beside no block after the read, are accepted at once. The answer to words that name a chart
-// streams as every answer does: a refused reply whose answer streamed is voided by one replace
-// frame, and one that opens with the no-answer words waited, so its stream holds none; the
-// reader is shown the reply the run accepts alone, after any replace frame.
+// why and names the tables the read holds; a reply of no answer after that read returned rows is
+// asked with that sentence alone, though the rule of such rows refuses it too, since both refuse
+// the same answer of no answer; beside a chart whose read the run has not made, a reply of no
+// answer, or one that writes no count, is asked to make that read first; and beside a block the
+// server does not draw, before any read, a reply of no answer is asked to make a read that fills
+// the chart the words ask for, as with no block. A reply that gives the counts, and one beside no
+// block after the read, are accepted at once. The answer to words that name a chart streams as
+// every answer does: a refused reply whose answer streamed is voided by one replace frame, and
+// one that opens with the no-answer words waited, so its stream holds none; the reader is shown
+// the reply the run accepts alone, after any replace frame.
 func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 	const (
 		words    = "Show a chart of the DEMO project's issues by status."
@@ -1513,9 +1537,10 @@ func TestTheShortAnswerOfNoAnswerBeforeAnyReadIsAskedToRead(t *testing.T) {
 // TestTheShortAnswerOfNoAnswerBesideRowsThatNameTheIssueIsAskedAgain: an answer that says Dispatch
 // holds no answer, beside no block the server draws, after a read whose rows name an issue the
 // words name by its key, is asked for once more, with a sentence that names that read and that
-// key and asks for the answer from those rows, and the answer from the rows is accepted. The same
-// answer passes where no row names the key the words write, a key that only begins with it
-// included, and where the words write no key.
+// key and asks for the answer from those rows, and the answer from the rows is accepted. To words
+// that also ask for a table, where the rule of rows of the kind asked refuses the same answer of
+// no answer, it is asked with this sentence alone. The same answer passes where no row names the
+// key the words write, a key that only begins with it included, and where the words write no key.
 func TestTheShortAnswerOfNoAnswerBesideRowsThatNameTheIssueIsAskedAgain(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1536,6 +1561,14 @@ func TestTheShortAnswerOfNoAnswerBesideRowsThatNameTheIssueIsAskedAgain(t *testi
 		{
 			name:    "rows that name the key the words write are asked to be answered from",
 			words:   "what is the planner doing on DEMO-7",
+			claims:  "DEMO-7",
+			replies: []goingtest.Reply{roster, reply(noAnswer), reply(fromRows)},
+			asked:   true,
+			answer:  fromRows,
+		},
+		{
+			name:    "rows that name the key, to words that also ask for a table, are asked with this sentence alone",
+			words:   "show a table of what the planner is doing on DEMO-7",
 			claims:  "DEMO-7",
 			replies: []goingtest.Reply{roster, reply(noAnswer), reply(fromRows)},
 			asked:   true,
@@ -1606,17 +1639,29 @@ func TestTheShortAnswerOfNoAnswerBesideRowsThatNameTheIssueIsAskedAgain(t *testi
 // Dispatch holds no answer, after a read that fills a block of the kind the words name returned a
 // row, is asked for once more, with a sentence that names that read and asks for the answer from
 // its rows, or, where they hold none, for the same answer again, on a call that is required to
-// call no tool. The rule holds the reply to an earlier refusal too: an answer of no answer before
-// any read is asked to make the read, the model reads the progress, which returns counts, and its
-// answer of no answer after that read is asked again, on the run's last call, which offers no
-// tool; the answer from the read stands. The same answer stands after a read that returned no row,
-// and to words that name no chart, table or count and write no issue key. The rule asks once: the
-// same answer to its sentence stands, to a chart of the progress and to "how many DEMO issues
-// mention the S3 quota?", which the progress's rows do not answer. The reply to its sentence is
-// held to every other rule: a number no read returned is asked for the answer without it, on the
-// run's last call, and a count the read returned stands. Every other rule still asks once at most:
-// a number no read returned, asked to read, stands when the reply after the read writes it again.
-// Each run stays inside contracts.GoingModelCallMax calls.
+// call no tool. Where the number rule refuses the same reply, for a number no read returned, the
+// one sentence holds both, the number rule's first.
+//
+// A run asks again once. The reply to that ask is the run's last, which the check does not read,
+// so once the model has answered the server holds it to the rule of a number no read returned or
+// a chart named beside no block, and, unless the ask held this rule's own sentence, to this rule.
+// A reply they pass stands. So the answer of no answer written again in reply to this rule's
+// sentence stands, since that sentence asks for it where the rows hold none: to a chart of the
+// progress, to "how many DEMO issues mention the S3 quota?", which the progress's rows do not
+// answer, after other words, which stream, and in reply to the sentence that holds both rules'.
+// So do a count the read returned, and an answer of no answer after a read that returned no row,
+// or to words that name no chart, table or count and write no issue key. A reply these rules
+// refuse is not asked again: the reader is given the server's own sentence in its place, beside
+// no block, after a replace frame where some of that reply had streamed. So are an answer of no
+// answer after an ask another rule made, the one that asks for the read or the number rule's; a
+// number no read returned in the reply to this rule's sentence, beside no block or beside a
+// chart; a chart that reply names beside no block, whose control, the same words beside the chart
+// the read fills, stands; the same number written again after the read an ask asked for; and such
+// a number in a reply on the run's last call, which no ask came before and the check does not
+// read either, whose control, a count the read returned, stands. The control of the one ask is a
+// run that may ask twice (Answerer.SetAskAgain): there the answer of no answer after the number
+// rule's ask is asked again, on the run's last call, which offers no tool, and the answer from
+// the read stands. Each run stays inside contracts.GoingModelCallMax calls.
 func TestTheShortAnswerOfNoAnswerBesideRowsOfTheKindAskedIsAskedAgain(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1629,15 +1674,20 @@ func TestTheShortAnswerOfNoAnswerBesideRowsOfTheKindAskedIsAskedAgain(t *testing
 		counts     = "DEMO has 8 issues in progress and 10 done."
 		// unreturned writes a count the progress read does not return.
 		unreturned = "DEMO has 42 issues."
+		// unchecked is the server's own sentence, which the reader is given in place of a last
+		// reply the server's rules refuse.
+		unchecked = "Dispatch could not check this answer against what it read. Open in panel for the full answer."
 		// rule is what the system prompt says of a read that returned what the words ask for.
 		rule = "A read that returned the counts or rows the question asks for holds its answer: write the answer from that read"
 		// The sentences each refusal asks again with.
-		beforeRead        = "Your answer says Dispatch holds no answer, but the words ask for a chart, which read_progress fills, and you have made no such read in this run: call the read the question needs, then write the answer from what it holds, or, where it holds none, say so."
-		beforeAnyRead     = "Your answer says Dispatch holds no answer, and you have made no read in this run: call the read the question needs, of read_progress, then write the answer from what it holds, or, where it holds none, say so."
-		countsToRead      = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Call read_progress, then write the answer with the counts it holds, or, where it holds none, say so."
-		countsWithoutRead = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
-		besideRows        = `Your answer says Dispatch holds no answer, but the read you made in this run, read_progress with {"project":"DEMO"}, returned rows that may hold it: write the answer from what those rows hold, or, where they hold none, say so.`
+		beforeRead    = "Your answer says Dispatch holds no answer, but the words ask for a chart, which read_progress fills, and you have made no such read in this run: call the read the question needs, then write the answer from what it holds, or, where it holds none, say so."
+		beforeAnyRead = "Your answer says Dispatch holds no answer, and you have made no read in this run: call the read the question needs, of read_progress, then write the answer from what it holds, or, where it holds none, say so."
+		countsToRead  = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Call read_progress, then write the answer with the counts it holds, or, where it holds none, say so."
+		besideRows    = `Your answer says Dispatch holds no answer, but the read you made in this run, read_progress with {"project":"DEMO"}, returned rows that may hold it: write the answer from what those rows hold, or, where they hold none, say so.`
 	)
+	// The chart the progress read fills, which the server would draw beside a reply that stands.
+	drawn := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
 	read := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
 	reply := func(answer string) goingtest.Reply {
 		return goingtest.Reply{Final: &goingtest.Final{Answer: answer}, Chunk: 5}
@@ -1651,15 +1701,17 @@ func TestTheShortAnswerOfNoAnswerBesideRowsOfTheKindAskedIsAskedAgain(t *testing
 		answer string
 		// empty has the progress read return its table with no row.
 		empty bool
-		// replaced says a refused reply's words streamed, so the run voids them.
-		replaced bool
+		// replaces is how many refused replies' words had streamed, each of which the run voids.
+		replaces int
+		// askAgain is the most times the run may ask again, where it is not 0: a control's 2.
+		askAgain int
 	}{
 		{
-			name:    "no answer after the read an earlier refusal asked for is asked again, on the last call, and the answer from the read stands",
+			name:    "no answer after the read another rule's ask asked for is not asked again, and the reader is given the server's sentence",
 			words:   chart,
-			replies: []goingtest.Reply{reply(noAnswer), read, reply(noAnswer), reply(counts)},
-			asked:   map[int]string{1: beforeRead, 3: besideRows},
-			answer:  counts,
+			replies: []goingtest.Reply{reply(noAnswer), read, reply(noAnswer)},
+			asked:   map[int]string{1: beforeRead},
+			answer:  unchecked,
 		},
 		{
 			name:    "no answer after the read an earlier refusal asked for stands where the read returned no row",
@@ -1691,12 +1743,27 @@ func TestTheShortAnswerOfNoAnswerBesideRowsOfTheKindAskedIsAskedAgain(t *testing
 			answer:  noAnswer,
 		},
 		{
-			name:     "a number no read returned, in the reply to the rule's sentence, is asked for the answer without it on the last call",
+			name:    "no answer after other words, in the reply to the rule's sentence, streams and stands",
+			words:   unanswered,
+			replies: []goingtest.Reply{read, reply(noAnswer), reply("For DEMO, Dispatch holds no answer.")},
+			asked:   map[int]string{2: besideRows},
+			answer:  "For DEMO, Dispatch holds no answer.",
+		},
+		{
+			name:     "a number no read returned, in the reply to the rule's sentence, is not asked again: it is replaced and is given the server's sentence",
 			words:    unanswered,
-			replies:  []goingtest.Reply{read, reply(noAnswer), reply(unreturned), reply(counts)},
-			asked:    map[int]string{2: besideRows, 3: countsWithoutRead},
-			answer:   counts,
-			replaced: true,
+			replies:  []goingtest.Reply{read, reply(noAnswer), reply(unreturned)},
+			asked:    map[int]string{2: besideRows},
+			answer:   unchecked,
+			replaces: 1,
+		},
+		{
+			name:     "a number no read returned beside a chart, in the reply to the rule's sentence, is given the server's sentence beside no block",
+			words:    chart,
+			replies:  []goingtest.Reply{read, reply(noAnswer), {Final: &goingtest.Final{Answer: unreturned, Block: drawn}, Chunk: 5}},
+			asked:    map[int]string{2: besideRows},
+			answer:   unchecked,
+			replaces: 1,
 		},
 		{
 			name:    "control: a count the read returned, in the reply to the rule's sentence, stands",
@@ -1706,18 +1773,86 @@ func TestTheShortAnswerOfNoAnswerBesideRowsOfTheKindAskedIsAskedAgain(t *testing
 			answer:  counts,
 		},
 		{
-			name:     "a number no read returned is asked to read once, and the same number after the read stands",
+			name:     "a chart named beside no block, in the reply to the rule's sentence, is replaced and is given the server's sentence",
+			words:    chart,
+			replies:  []goingtest.Reply{read, reply(noAnswer), reply(counts + " The chart draws them by status.")},
+			asked:    map[int]string{2: besideRows},
+			answer:   unchecked,
+			replaces: 1,
+		},
+		{
+			name:    "control: the same words beside the chart the read fills, in the reply to the rule's sentence, stand",
+			words:   chart,
+			replies: []goingtest.Reply{read, reply(noAnswer), {Final: &goingtest.Final{Answer: counts + " The chart draws them by status.", Block: drawn}, Chunk: 5}},
+			asked:   map[int]string{2: besideRows},
+			answer:  counts + " The chart draws them by status.",
+		},
+		{
+			name:     "a number no read returned is asked to read once, and the same number after the read is replaced and is given the server's sentence",
 			words:    chart,
 			replies:  []goingtest.Reply{reply(unreturned), read, reply(unreturned)},
 			asked:    map[int]string{1: countsToRead},
-			answer:   unreturned,
-			replaced: true,
+			answer:   unchecked,
+			replaces: 2,
+		},
+		{
+			name:     "control: the same no answer after an ask the number rule made is not asked again, and the reader is given the server's sentence",
+			words:    chart,
+			replies:  []goingtest.Reply{read, reply(unreturned), reply(noAnswer)},
+			asked:    map[int]string{2: countsToRead},
+			answer:   unchecked,
+			replaces: 1,
+		},
+		{
+			name:     "control: a run that may ask twice asks that second reply again, on its last call, and the answer from the read stands",
+			words:    chart,
+			replies:  []goingtest.Reply{read, reply(unreturned), reply(noAnswer), reply(counts)},
+			asked:    map[int]string{2: countsToRead, 3: besideRows},
+			answer:   counts,
+			replaces: 1,
+			askAgain: 2,
+		},
+		{
+			name:    "a reply the number rule and the rule of rows both refuse is asked once, with both sentences, the number rule's first",
+			words:   chart,
+			replies: []goingtest.Reply{read, reply("Dispatch holds no answer for the 42 DEMO issues."), reply(counts)},
+			asked:   map[int]string{2: countsToRead + " " + besideRows},
+			answer:  counts,
+		},
+		{
+			name:    "no answer in reply to the sentence that holds both rules' stands",
+			words:   chart,
+			replies: []goingtest.Reply{read, reply("Dispatch holds no answer for the 42 DEMO issues."), reply(noAnswer)},
+			asked:   map[int]string{2: countsToRead + " " + besideRows},
+			answer:  noAnswer,
+		},
+		{
+			name:     "a number no read returned in a reply on the run's last call, which no ask came before, is replaced and is given the server's sentence",
+			words:    chart,
+			replies:  []goingtest.Reply{read, searchCall("call_1", "DEMO issues"), searchCall("call_2", "DEMO status"), reply(unreturned)},
+			answer:   unchecked,
+			replaces: 1,
+		},
+		{
+			name:    "no answer in a reply on the run's last call, which no ask came before, is given the server's sentence",
+			words:   chart,
+			replies: []goingtest.Reply{read, searchCall("call_1", "DEMO issues"), searchCall("call_2", "DEMO status"), reply(noAnswer)},
+			answer:  unchecked,
+		},
+		{
+			name:    "control: a count the read returned in a reply on the run's last call stands",
+			words:   chart,
+			replies: []goingtest.Reply{read, searchCall("call_1", "DEMO issues"), searchCall("call_2", "DEMO status"), reply(counts)},
+			answer:  counts,
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			model := goingtest.NewModel(t, c.replies...)
 			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			if c.askAgain != 0 {
+				answerer.SetAskAgain(c.askAgain)
+			}
 			stream := &answerStream{}
 			request := testReads().request(c.words, stream)
 			reads := 0
@@ -1745,7 +1880,7 @@ func TestTheShortAnswerOfNoAnswerBesideRowsOfTheKindAskedIsAskedAgain(t *testing
 			}
 			askedAgain(t, requests, c.asked)
 			for i, request := range requests {
-				if c.asked[i] != besideRows {
+				if !strings.HasSuffix(c.asked[i], besideRows) {
 					continue
 				}
 				// The sentence asks for no read, so the call that answers it is required to call
@@ -1766,13 +1901,16 @@ func TestTheShortAnswerOfNoAnswerBesideRowsOfTheKindAskedIsAskedAgain(t *testing
 			if reads != 1 {
 				t.Errorf("the run read the progress %d times, want 1", reads)
 			}
-			stream.replaced(t, c.replaced)
+			stream.replaces(t, c.replaces)
 			if got, want := stream.answer(), shownAs(c.answer); got != want {
-				t.Errorf("the reader was shown %q as the answer, want the reply the run accepted alone, %q", got, want)
+				t.Errorf("the reader was shown %q as the answer, want the answer the run ended with alone, %q", got, want)
 			}
 			outcome := stream.reported(t)
 			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {
-				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.answer)
+				t.Fatalf("outcome = %+v, want the answer %q accepted", outcome, c.answer)
+			}
+			if none := (going.FinalBlock{Kind: going.BlockNone}); c.answer == unchecked && outcome.Final.Block != none {
+				t.Errorf("the outcome's block is %+v, want none beside the server's sentence", outcome.Final.Block)
 			}
 		})
 	}
@@ -2121,7 +2259,10 @@ func askedAgain(t *testing.T, requests []goingtest.ReceivedRequest, asked map[in
 // asked to search. A denial whose head noun names a role is one of sessions, as one whose head
 // noun is a session noun is: "Dispatch holds no implementer on DEMO-30." after read_progress
 // alone is asked to read the roster, and stands after it; its control, "Dispatch holds no
-// implementer's report on DEMO-30.", whose head noun is "report", is asked to search.
+// implementer's report on DEMO-30.", whose head noun is "report", is asked to search. A reply that
+// writes such a claim of sessions beside the no-answer words, to words that ask for a chart, after
+// read_progress returned rows, is refused by the rule of such rows too: it is asked once, with
+// the roster's sentence and then that rule's, on a call that must still read the roster.
 func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2141,6 +2282,7 @@ func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testin
 		progressAsked = "Your answer says Dispatch holds no issue of what it names, and you have not read the progress in this run, which holds the issues and their counts by status: call read_progress, then write the answer from what it holds, or, where it holds none, say so."
 		searchAsked   = "Your answer says Dispatch holds no text of what it names, and you have not searched Dispatch for it in this run: call search_dispatch with DEMO-7, then write the answer from the text that search finds, in its own words, or, where it finds none, say so."
 		search30Asked = "Your answer says Dispatch holds no text of what it names, and you have not searched Dispatch for it in this run: call search_dispatch with DEMO-30, then write the answer from the text that search finds, in its own words, or, where it finds none, say so."
+		rowsAsked     = `Your answer says Dispatch holds no answer, but the read you made in this run, read_progress with {"project":"DEMO"}, returned rows that may hold it: write the answer from what those rows hold, or, where they hold none, say so.`
 	)
 	progress := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_progress", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
 	roster := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}}
@@ -2232,6 +2374,15 @@ func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testin
 			again:   searchAsked,
 			tool:    contracts.GoingSearchTool,
 			final:   fromSearch,
+		},
+		{
+			name:    "no session that claims an issue beside the no-answer words, to words that ask for a chart, after read_progress returned rows, is asked in one sentence to read the roster and to answer from those rows",
+			words:   "show a chart of the sessions that claim DEMO-9",
+			replies: []goingtest.Reply{progress, reply("Dispatch holds no answer, and " + unclaimed + "."), roster, reply(unclaimed)},
+			askedAt: 2,
+			again:   rosterAsked + " " + rowsAsked,
+			tool:    going.ReadRoster,
+			final:   unclaimed,
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -2518,13 +2669,20 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 // it rather than asked to read the progress. An answer that says Dispatch holds no blocked
 // issues, which no read a run may call covers, is asked there as on any call to say that the
 // question needs the full answer, and never that Dispatch holds no answer; so is one that says
-// DEMO has none, to words that ask about the blocks between issues.
+// DEMO has none, to words that ask about the blocks between issues. The reply to each sentence is
+// the run's last, which the check does not read: each stands, but the answer of no answer to the
+// chart question. The ask before it was the number rule's, and the roster returned rows a chart
+// may draw, so the server's own rules refuse it and the reader is given the server's own
+// sentence in its place.
 func TestTheShortAnswerAskedAgainOnItsLastCallIsAskedForNoRead(t *testing.T) {
 	t.Parallel()
 	const (
 		noneWithoutRead   = "Your answer says Dispatch holds none of what it names, but no read or search you made in this run returned that, and this run can make none now: write the answer without saying that Dispatch holds none of it, or say that Dispatch holds no answer to the question."
 		countsWithoutRead = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
 		linksAsked        = "Your answer says what the blocks and blocked_by links between issues decide, or that Dispatch holds no answer to a question about them, and no read you made in this run returned those links: a read of the issues with their links returns them, and this run can make no such read. Dispatch holds those links and the full answer reads them, so write instead that this question needs the full answer, such as \"This needs the full answer, which reads the issues' links.\""
+		// unchecked is the server's own sentence, which the reader is given in place of a last
+		// reply the server's rules refuse.
+		unchecked = "Dispatch could not check this answer against what it read. Open in panel for the full answer."
 	)
 	roster := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}}
 	reply := func(answer string) goingtest.Reply {
@@ -2532,6 +2690,8 @@ func TestTheShortAnswerAskedAgainOnItsLastCallIsAskedForNoRead(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, words, refused, again, final string
+		// ends is the answer the run ends with where it is not final, the reply to the ask.
+		ends string
 	}{
 		{
 			name:    "no text of a comment, before a search of the run's own",
@@ -2546,6 +2706,7 @@ func TestTheShortAnswerAskedAgainOnItsLastCallIsAskedForNoRead(t *testing.T) {
 			refused: "DEMO has 42 issues.",
 			again:   countsWithoutRead,
 			final:   "Dispatch holds no answer to the question.",
+			ends:    unchecked,
 		},
 		{
 			name:    "no blocked issues, which no read a run may call covers",
@@ -2603,8 +2764,8 @@ func TestTheShortAnswerAskedAgainOnItsLastCallIsAskedForNoRead(t *testing.T) {
 				t.Errorf("the last call ends with the %s message %q, want the user message %q, which names no read", message.Role, message.Content, c.again)
 			}
 			outcome := stream.reported(t)
-			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.final {
-				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.final)
+			if want := cmp.Or(c.ends, c.final); outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != want {
+				t.Errorf("outcome = %+v, want the answer %q accepted", outcome, want)
 			}
 		})
 	}

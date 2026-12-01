@@ -55,11 +55,21 @@ body: |-
   beside no block the server draws, by any word that would name one in a question, such as
   "plotted" or "tabular". Each of these two is asked to make a read that returns the counts the
   words ask for where the run can still make one, and otherwise to answer without such a number
-  and without naming a chart or a table. The model is asked for a refused answer once more, and a
-  second time at most: the rules ask in two groups, each once a run at most, the one of an answer
-  of no answer after such rows and every other rule, so the reply to a refusal of either group is
-  held to the other's rules alone, and a number no read returned in the reply to that one's
-  refusal is refused. Where a
+  and without naming a chart or a table. The model is asked for a refused answer once more, and
+  once a run at most, so the rules are read together. An answer of no answer that another rule
+  refuses, beside a block's read or beside rows that name the issue asked about, is asked with
+  that rule's sentence alone, since the rule of such rows refuses the same answer. An answer that
+  another rule refuses for a claim of what Dispatch lacks, a number or a chart, and that the rule
+  of such rows refuses too, is asked with both sentences, the other rule's first. The reply to
+  that ask, as any last reply the run has no model call left to ask again for, is held by the
+  server itself to the rule of a number no read returned or a chart named beside no block, and,
+  unless the sentence it was asked with held the rule of such rows' own, to that rule. So an
+  answer of no answer in reply to that rule's sentence stands, as to "how many DEMO issues
+  mention the S3 quota?", and one after another rule's ask does not. Where the server refuses
+  the reply, the reader is given the server's own sentence in its place, "Dispatch could not
+  check this answer against what it read. Open in panel for the full answer.", after a `replace`
+  frame where some of that reply had streamed, and the answer ends as answered, with no block.
+  Where a
   refusal asks it to call a read that no block of the answer has the server make, and the
   run has made none of the reads it names, the call that answers must call one of them, so the
   answer cannot skip the read. The run's last model call can call no read, so a refusal that call

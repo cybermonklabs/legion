@@ -44,6 +44,11 @@ const answerOutputTokens = 4096
 // streams without end costs the server 4 MiB and no more (R15, R16).
 const answerStreamLimit = 4 << 20
 
+// answerAskAgain is the most times a run asks the model again for a reply its check refused
+// (agentloop.Request.AskAgain): once, which is one of the run's contracts.GoingModelCallMax model
+// calls.
+const answerAskAgain = 1
+
 // answerQuotaShare is the server's share of the chat deployment's tokens a minute
 // (DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE), which its short answers are paced to: the agent's runs
 // take the other 75% with a pacer of their own (going/agent), so a deployment with a smaller quota
@@ -106,11 +111,20 @@ const noAnswerWords = "Dispatch holds no answer"
 // outside the phrase they open (answerRun.linksClaim, fullAnswerPhrase).
 const fullAnswerWords = "full answer"
 
+// uncheckedAnswer is the answer the server gives in place of the structured attempt's last reply
+// where its own rules refuse that reply and the run has no ask left to answer the refusal with
+// (answerRun.lastRules, Answerer.Run): it says the answer could not be checked, and names the
+// card's way to the full answer.
+const uncheckedAnswer = "Dispatch could not check this answer against what it read. Open in panel for the full answer."
+
 // The sentences check asks the model again with (answerRun.check). A sentence that asks for a read
 // the reply's block does not have the server make is sent through askRead, which, where the run
 // has made none of the reads it names, has the call that answers it call one of them; where that
 // call is the attempt's last, which agentloop offers no tool, the rule sends its sentence that
-// names no read instead.
+// names no read instead. Where noAnswerBesideKindRows' rule refuses a reply that another rule
+// refuses for something else, a claim of what Dispatch lacks, a number or a chart, the model is
+// asked with both sentences, the other rule's first; a reply another rule refuses for its answer
+// of no answer is asked with that rule's sentence alone.
 const (
 	// noAnswerBesideRead is an answer of no answer beside a block filled by a read the run made:
 	// it names that read, by its tool and its arguments.
@@ -302,6 +316,9 @@ type Answerer struct {
 	pacer *Pacer
 	// loop makes each answer call: agentloop.Run, or AnswererConfig.Loop.
 	loop func(context.Context, agentloop.Request) (agentloop.Result, error)
+	// askAgain is the most times a run asks the model again for a reply its check refused:
+	// answerAskAgain, but in a test that sets another.
+	askAgain int
 
 	// formatRefused is set by the first structured request the service answered 400 for the
 	// structured output itself (structuredOutputRefusal), and makes every later run ask for prose
@@ -347,7 +364,7 @@ func NewAnswerer(cfg AnswererConfig) (*Answerer, error) {
 	if loop == nil {
 		loop = agentloop.Run
 	}
-	return &Answerer{model: cfg.Model, pacer: NewPacer(cfg.TokensPerMinute, answerQuotaShare, now), loop: loop}, nil
+	return &Answerer{model: cfg.Model, pacer: NewPacer(cfg.TokensPerMinute, answerQuotaShare, now), loop: loop, askAgain: answerAskAgain}, nil
 }
 
 // Blocks reports whether this process's model answers with blocks: blocks once a structured reply
@@ -396,23 +413,34 @@ type Request struct {
 // A run asks for the Final object first, and its text frames are the answer property's growth
 // across the object's partial snapshots, for every kind of question, but for an answer withheld
 // keeps, which reaches the reader whole once its reply is accepted (answerRun.withheld). The
-// check reads each reply whole as its stream ends. A reply it refuses is asked for once more, and
-// the reply to that is the answer the stream carries and OnOutcome is told, unless the check's
-// rules that have refused no reply of the run refuse it, which asks for it once more again
-// (answerRun.check): where some of a refused reply's answer had already streamed, a replace frame
-// voids it first and the answer starts again (answerRun.replace). A replace frame likewise voids
-// the answer an earlier model call of the run wrote beside a read it called, where a later call's
-// answer goes back on it (beginAgain), so the stream carries the answer the run accepts and never
-// words the model left behind. A service that refuses that request with a 400, or answers it with
-// a reply that does not fit the schema, is asked the same again for prose, whose text frames are
-// the prose itself; the run then has no block, and reports the refusal. However it ends, the run
-// says the time of each of its steps in one log line as it returns (answerSteps.log).
+// check reads a reply whole as its stream ends (answerRun.check). A reply it refuses is asked for
+// once more, once a run at most (answerAskAgain), with one sentence that says everything the
+// check refused: where some of the refused reply's answer had already streamed, a replace frame
+// voids it first and the answer starts again (answerRun.replace). agentloop returns the reply to
+// that ask without the check, as it returns any last reply the run has no ask or no model call
+// left to ask again for, so once it has returned the server holds such a reply to rules of its
+// own (answerRun.lastRules): the one that refuses a whole number no read of the run returned and
+// a chart named beside no block the server draws, and, unless the sentence the run asked again
+// with held that rule's own, the one that refuses an answer of no answer after a read returned
+// rows of the kind the words ask for. A reply they pass is the answer the stream carries and
+// OnOutcome is told, as a reply the check accepted is. A reply one of them refuses is not: a
+// replace frame voids what streamed of it, the answer is the server's own sentence
+// (uncheckedAnswer), which streams after that frame as an answer's text does, and the run ends as
+// answered, with that sentence as the answer OnOutcome is told, beside no block. A replace frame
+// likewise voids the answer an earlier model call of the run wrote beside a read it called, where
+// a later call's answer goes back on it (beginAgain), so the stream carries the answer the run
+// accepts and never words the model left behind. A service that refuses that request with a 400,
+// or answers it with a reply that does not fit the schema, is asked the same again for prose,
+// whose text frames are the prose itself; the run then has no block, and reports the refusal.
+// However it ends, the run says the time of each of its steps in one log line as it returns
+// (answerSteps.log).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
 	started := time.Now()
 	run := &answerRun{
 		request:    request,
 		emit:       emit,
 		loop:       a.loop,
+		askAgain:   a.askAgain,
 		citations:  make(map[string]Hit),
 		runesLeft:  contracts.GoingRequestRuneMax,
 		pacer:      a.pacer,
@@ -480,13 +508,21 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 			// reads as a Final.
 			var final Final
 			_ = json.Unmarshal(result.Value, &final)
-			// The reader is given the answer whole: whatever of it the snapshots had not
-			// fed the filter, the whole of an answer withheld kept among it, is fed now,
-			// from its first byte where it goes back on words a model call before the
-			// reply's left (answerEnded, beginAgain): the reply is the attempt's last call's.
+			if !run.accepted && run.replace(filter, run.lastRules(final)) != nil {
+				// agentloop returned the reply without the check, and the server's own rules
+				// refuse it with no ask left: what streamed of it is void, and the answer is
+				// the server's sentence beside no block, fed from its first byte.
+				final = Final{Answer: uncheckedAnswer, Block: FinalBlock{Kind: BlockNone}}
+			} else {
+				// The reader is given the answer whole: whatever of it the snapshots had not
+				// fed the filter, the whole of an answer withheld kept among it, is fed below,
+				// from its first byte where it goes back on words a model call before the
+				// reply's left (answerEnded, beginAgain): the reply is the attempt's last
+				// call's.
+				run.answerEnded(len(result.Steps) - 1)
+				run.beginAgain(filter, final.Answer, true)
+			}
 			// The error is emit's, which run.send kept.
-			run.answerEnded(len(result.Steps) - 1)
-			run.beginAgain(filter, final.Answer, true)
 			if err := run.grow(filter, final.Answer); err != nil {
 				return err
 			}
@@ -700,10 +736,11 @@ type answerRun struct {
 	citations map[string]Hit
 	// fed is the answer as the filter has been given it so far: the answer property's text
 	// across the structured reply's snapshots, or the prose's. restart empties it where the
-	// check refused a reply whose answer had begun to stream, and where a later model call's
-	// answer goes back on it. fedEnded says a model call that has since ended wrote it
-	// (answerEnded), and the answer has not grown since; snapshotCall is the model call of the
-	// last snapshot answerEnded was told of, as agentloop counts the calls of an attempt.
+	// check, or the server's own rules of the attempt's last reply (lastRules), refused a reply
+	// whose answer had begun to stream, and where a later model call's answer goes back on it.
+	// fedEnded says a model call that has since ended wrote it (answerEnded), and the answer has
+	// not grown since; snapshotCall is the model call of the last snapshot answerEnded was told
+	// of, as agentloop counts the calls of an attempt.
 	fed          strings.Builder
 	fedEnded     bool
 	snapshotCall int
@@ -719,11 +756,16 @@ type answerRun struct {
 	// with what it answered (readCall); a source read again keeps its last answer. check reads
 	// it under mu.
 	made map[readSource]madeRead
-	// firstAsked says check refused a reply by one of firstRules, and kindRowsAsked by
-	// noAnswerAfterKindRows: each refuses once a run at most. agentloop calls Check on the
-	// goroutine that runs the attempt, which alone reads and writes them.
-	firstAsked    bool
-	kindRowsAsked bool
+	// askAgain is the most times the structured attempt asks again (Answerer.askAgain). accepted
+	// says the check read a reply of that attempt and accepted it, which is then the attempt's
+	// last, so Run does not hold it to the server's own rules of a last reply the check did not
+	// read (lastRules). rowsAsked says a sentence the check asked again with held the last rule's
+	// (noAnswerAfterKindRows), which asks for the answer of no answer again where the rows hold
+	// none, so lastRules does not hold the reply to that rule. agentloop calls Check on the
+	// goroutine that runs the attempt, which alone reads and writes accepted and rowsAsked.
+	askAgain  int
+	accepted  bool
+	rowsAsked bool
 	// named is the kinds of block the words name (KindsNamed), asked each whole number the words
 	// write on their own (answerNumbers), and aboutLinks whether they ask about the blocks between
 	// issues (asksOfLinks), each found once for the run.
@@ -809,31 +851,31 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	var settled atomic.Int64
 	if structured {
 		call.Final = finalSchema
-		// A reply the check refuses is asked for once more, and the reply to that is held to the
-		// rules that have refused no reply of the run (check). An answer streams as the model
-		// writes it, but one withheld keeps, which reaches the filter only once its reply is
-		// accepted. The check reads the whole reply as its stream ends: beside a kind among
-		// checkedKinds the words name it holds every number of the answer to the run's reads,
-		// and it refuses an answer that names a chart or a table where the server draws no block,
-		// which only the block the reply writes after its answer tells. So an answer that
-		// streamed before the check refused its reply is voided by a replace frame. The call that
-		// answers a refusal is the attempt's last where every call but one of calls has been
-		// made, and agentloop offers that call no tool, so check asks it for no read.
+		// A reply the check refuses is asked for once more, with one sentence that says
+		// everything the check refused (check). An answer streams as the model writes it, but
+		// one withheld keeps, which reaches the filter only once its reply is accepted. The
+		// check reads the whole reply as its stream ends: beside a kind among checkedKinds the
+		// words name it holds every number of the answer to the run's reads, and it refuses an
+		// answer that names a chart or a table where the server draws no block, which only the
+		// block the reply writes after its answer tells. So an answer that streamed before the
+		// check refused its reply is voided by a replace frame. The call that answers a refusal
+		// is the attempt's last where every call but one of calls has been made, and agentloop
+		// offers that call no tool, so check asks it for no read. accepted says the check
+		// accepted the reply it read: agentloop then returns that reply, and returns without
+		// the check a reply it cannot ask again for, which Run holds to the server's own rules
+		// (lastRules).
 		call.Check = func(value json.RawMessage) error {
 			refusal := r.replace(filter, r.check(value, int(settled.Load()) == calls-1))
+			r.accepted = refusal == nil
 			if refusal != nil {
 				r.steps.refused()
 			}
 			return refusal
 		}
-		// AskAgain is 2, the most times a run asks again. The check's rules refuse in two
-		// groups, each once a run at most: every rule but its last (firstRules), and its last,
-		// noAnswerAfterKindRows. So the reply to a refusal of one group is held to the other's
-		// rules alone: a reply after the very read a refusal of the first asked for may still
-		// say Dispatch holds no answer after that read returned rows, and a reply to the last
-		// rule's refusal may give a number no read returned. The reply to the second ask stands
-		// as it is.
-		call.AskAgain = 2
+		// The run asks again once at most (answerAskAgain), so the one sentence the check
+		// refuses a reply with is the only one the model is asked again with, and agentloop
+		// returns the reply to it without the check.
+		call.AskAgain = r.askAgain
 		call.OnPartial = func(modelCall int, snapshot json.RawMessage) error {
 			r.answerEnded(modelCall)
 			var partial struct {
@@ -960,12 +1002,15 @@ func (r *answerRun) beginAgain(filter *answerFilter, answer string, complete boo
 	}
 }
 
-// replace starts the answer again where the check refused a reply some of whose answer had
-// reached the filter, and hands the refusal on. agentloop calls Check only where the run has an
-// ask, a model call and time left, so a refusal is always followed by one more ask, and before
-// that ask's first frame the reader is sent replace (restart). A reply none of whose answer
-// reached the filter is refused with no frame. AskAgain is 2, so a run's check replaces its
-// answer twice at most.
+// replace starts the answer again where a refusal is of a reply some of whose answer had reached
+// the filter, and hands the refusal on. The refusal is the check's (check), or that of the
+// server's own rules of the attempt's last reply (lastRules). agentloop calls Check only where
+// the run has an ask, a model call and time left, so the check's refusal is always followed by
+// one more ask, and before that ask's first frame the reader is sent replace (restart); the
+// refusal of the last reply is followed by the server's own sentence (Answerer.Run). A reply none
+// of whose answer reached the filter is refused with no frame. The run asks again once at most
+// (answerAskAgain), so the check replaces its answer once at most, and the server's own rules
+// once more at most.
 func (r *answerRun) replace(filter *answerFilter, refusal error) error {
 	if refusal == nil || !r.answered() {
 		return refusal
@@ -1080,29 +1125,37 @@ func (r *answerRun) restart(filter *answerFilter) {
 // without a number that no read returned and without naming a chart or a table
 // (countsWithoutRead, chartWithoutRead).
 //
-// A reply every rule above passes is held to one rule more (noAnswerAfterKindRows): where the
-// words name a chart, a table or a kind of block that draws counts (checkedKinds), which ask for
-// a card the server holds whole, and do not ask about the blocks between issues, an answer that
-// says Dispatch holds no answer (noAnswerWords, in any case), whatever block it draws, after a
-// read the run made that fills a block of a kind among those the words name (heldSources)
-// returned a row (holdsRow). The sentence names that read and asks for the answer from its rows,
-// or, where they hold none, for the answer of no answer again (noAnswerBesideKindRows): a row of
-// that read need not answer the words, so "how many DEMO issues mention the S3 quota?" after
-// read_progress may have no answer in Dispatch at all. It asks for no read, since the run made
-// it, so it is the same on the attempt's last call.
+// A reply is held to one rule more unless a rule above refuses it for its answer of no answer
+// (noAnswerAfterKindRows): where the words name a chart, a table or a kind of block that draws
+// counts (checkedKinds), which ask for a card the server holds whole, and do not ask about the
+// blocks between issues, an answer that says Dispatch holds no answer (noAnswerWords, in any
+// case), whatever block it draws, after a read the run made that fills a block of a kind among
+// those the words name (heldSources) returned a row (holdsRow). The sentence names that read and
+// asks for the answer from its rows, or, where they hold none, for the answer of no answer again
+// (noAnswerBesideKindRows): a row of that read need not answer the words, so "how many DEMO issues
+// mention the S3 quota?" after read_progress may have no answer in Dispatch at all. It asks for no
+// read, since the run made it, so it is the same on the attempt's last call.
 //
 // Each read and call a refusal asks for stays inside the run's bounds (readMax,
 // contracts.GoingModelCallMax); a refusal that asks for a read no block of the reply makes the
 // server read, where the run has made none of those reads, has the call that answers it call one
-// (askRead). The refusal is the sentence the model is asked again with. The rules refuse in two
-// groups, each once a run at most: every rule but the last (firstRules, firstAsked), and the last
-// (kindRowsAsked). So the reply to a refusal of the first group is held to the last rule alone,
-// and an answer of no answer written after the read an earlier refusal asked for is still refused
-// where that read returned rows; and the reply to the last rule's refusal is held to every rule
-// but the last, so a number it writes that no read returned is refused, and the last rule does
-// not refuse its answer of no answer again. The run asks again twice at most (AskAgain), and the
-// reply to the second ask is the answer as it stands, which agentloop checks no further. Every
-// other reply passes.
+// (askRead). The refusal is the sentence the model is asked again with, and the run asks again
+// once at most (answerAskAgain), so that one sentence says everything the check refused: the
+// rules above the last (firstRules) and the last are read together. Where a rule above refuses
+// the reply for its answer of no answer, which is what the last rule refuses too, the sentence is
+// that rule's alone: it says so once, and names the read or the rows the answer is in. Where a
+// rule above refuses the reply for something else, a claim of what Dispatch lacks, a number or a
+// chart, and the last rule refuses it too, the sentence is the first's and then the last's, and
+// has the call that answers it call a read where the first's alone would (agentloop.CallOneOf).
+// Every other reply passes.
+//
+// agentloop does not call the check on the reply to that ask, nor on any other reply the run has
+// no ask or no model call left to ask again for. Run holds such a reply to the number and chart
+// rule once agentloop has returned it, and to the last rule too unless a sentence the run asked
+// again with held the last rule's (lastRules, rowsAsked): that sentence asks for the answer of no
+// answer again where the rows hold none, so the reply that gives it stands, and an answer of no
+// answer after another rule's ask does not. Run gives the reader the server's own sentence in the
+// place of a reply these rules refuse (uncheckedAnswer).
 //
 // Every rule holds every reply it is given, whether or not some of its answer has reached the
 // filter: withheld keeps the answer of a reply check may refuse from the filter where it can tell
@@ -1113,30 +1166,43 @@ func (r *answerRun) check(value json.RawMessage, last bool) error {
 	if json.Unmarshal(value, &final) != nil {
 		return nil
 	}
-	if !r.firstAsked {
-		if refusal := r.firstRules(final, last); refusal != nil {
-			r.firstAsked = true
-			return refusal
-		}
+	first, ofNoAnswer := r.firstRules(final, last)
+	if ofNoAnswer {
+		return first
 	}
-	return r.noAnswerAfterKindRows(final.Answer)
+	rows := r.noAnswerAfterKindRows(final.Answer)
+	if rows == nil {
+		return first
+	}
+	r.rowsAsked = true
+	if first == nil {
+		return rows
+	}
+	sentence := first.Error() + " " + rows.Error()
+	if one, reads := errors.AsType[agentloop.CallOneOf](first); reads {
+		return agentloop.CallOneOf{Sentence: sentence, Tools: one.Tools}
+	}
+	return errors.New(sentence)
 }
 
-// firstRules is check's rules but its last (noAnswerAfterKindRows), which hold a reply only
-// until one of them refuses a reply of the run (firstAsked).
-func (r *answerRun) firstRules(final Final, last bool) error {
+// firstRules is check's rules but its last (noAnswerAfterKindRows): the refusal of the first of
+// them that refuses final, in the order check's doc gives them, and nil where none does.
+// ofNoAnswer says the refusal is of the answer's saying that Dispatch holds no answer, beside
+// the block the reply writes or beside none, which is what the last rule refuses, so check asks
+// with that refusal alone.
+func (r *answerRun) firstRules(final Final, last bool) (refusal error, ofNoAnswer bool) {
 	if refusal := r.uncoveredDenial(final.Answer, last); refusal != nil {
-		return refusal
+		return refusal, false
 	}
 	noAnswer := saysNoAnswer(final.Answer)
 	block, err := ParseBlock(final.Block)
 	if err != nil || !slices.Contains(r.named, block.Kind) {
 		if noAnswer {
 			if refusal := r.noAnswerBesideNoBlock(last); refusal != nil {
-				return refusal
+				return refusal, true
 			}
 		}
-		return r.unbacked(final.Answer, false, last)
+		return r.unbacked(final.Answer, false, last), false
 	}
 	source := readSource{tool: block.Source, arguments: canonicalArguments(block.Params)}
 	r.mu.Lock()
@@ -1147,33 +1213,33 @@ func (r *answerRun) firstRules(final Final, last bool) error {
 		switch {
 		case !held && noAnswer:
 			if refusal := r.noAnswerBesideNoBlock(last); refusal != nil {
-				return refusal
+				return refusal, true
 			}
 		case !held || !r.readLeft(last):
 		case noAnswer:
-			return fmt.Errorf(noAnswerBesideUnread, source.tool, source.arguments)
+			return fmt.Errorf(noAnswerBesideUnread, source.tool, source.arguments), true
 		case slices.Contains(countedKinds, block.Kind) && !givesACount(final.Answer, nil):
-			return fmt.Errorf(noCountBesideUnread, source.tool, source.arguments)
+			return fmt.Errorf(noCountBesideUnread, source.tool, source.arguments), false
 		}
 		// The server fills the block from a read the request holds, and draws none from one it
 		// does not.
-		return r.unbacked(final.Answer, held, last)
+		return r.unbacked(final.Answer, held, last), false
 	}
 	_, unfilled := block.Fill(made.answer)
 	lacksCount := slices.Contains(countedKinds, block.Kind) && len(made.counts) > 0 && !givesACount(final.Answer, made.counts)
 	switch {
 	case !noAnswer && !lacksCount:
-		return r.unbacked(final.Answer, unfilled == nil, last)
+		return r.unbacked(final.Answer, unfilled == nil, last), false
 	case unfilled != nil:
 		why, tables := strings.TrimPrefix(unfilled.Error(), "going: "), readTables(made.answer)
 		if noAnswer {
-			return fmt.Errorf(noAnswerBesideUnfilled, source.tool, source.arguments, why, tables)
+			return fmt.Errorf(noAnswerBesideUnfilled, source.tool, source.arguments, why, tables), true
 		}
-		return fmt.Errorf(noCountBesideUnfilled, source.tool, source.arguments, why, tables)
+		return fmt.Errorf(noCountBesideUnfilled, source.tool, source.arguments, why, tables), false
 	case noAnswer:
-		return fmt.Errorf(noAnswerBesideRead, source.tool, source.arguments)
+		return fmt.Errorf(noAnswerBesideRead, source.tool, source.arguments), true
 	}
-	return fmt.Errorf(noCountBesideRead, source.tool, source.arguments)
+	return fmt.Errorf(noCountBesideRead, source.tool, source.arguments), false
 }
 
 // readLeft reports whether the call that answers a refusal may make a read: the run has one left
@@ -1362,18 +1428,19 @@ func (r *answerRun) noAnswerAfterNamedRows() error {
 	return nil
 }
 
-// noAnswerAfterKindRows is check's last rule, and its one rule for a reply that answers a
-// refusal of firstRules: an answer that says Dispatch holds no answer (saysNoAnswer), to words
+// noAnswerAfterKindRows is check's last rule, which holds a reply unless firstRules refuse it for
+// its answer of no answer, and one of the rules Run holds the attempt's last reply to where
+// agentloop returned it without the check and no sentence the run asked again with held this
+// rule's own (lastRules): an answer that says Dispatch holds no answer (saysNoAnswer), to words
 // that name a kind of block among checkedKinds and ask about no block between issues
 // (aboutLinks), where a read the run made that fills a block of a kind among those the words name
 // (heldSources) returned a row (holdsRow). Its sentence names the first such read, in the order
 // madeSources gives them, and asks for the answer from its rows, or, where they hold none, for
 // the answer of no answer again (noAnswerBesideKindRows); it asks for no read, since the run made
 // it. Words that ask about the blocks between issues ask what no read returns, and linksClaim
-// asks for the full answer to them instead. It refuses once a run at most (kindRowsAsked); nil
-// otherwise.
+// asks for the full answer to them instead. nil otherwise.
 func (r *answerRun) noAnswerAfterKindRows(answer string) error {
-	if r.kindRowsAsked || r.aboutLinks || !saysNoAnswer(answer) {
+	if r.aboutLinks || !saysNoAnswer(answer) {
 		return nil
 	}
 	sources := r.heldSources(true)
@@ -1381,7 +1448,6 @@ func (r *answerRun) noAnswerAfterKindRows(answer string) error {
 	defer r.mu.Unlock()
 	for _, source := range r.madeSources() {
 		if slices.Contains(sources, source.tool) && holdsRow(r.made[source].answer) {
-			r.kindRowsAsked = true
 			return fmt.Errorf(noAnswerBesideKindRows, source.tool, source.arguments)
 		}
 	}
@@ -1468,7 +1534,8 @@ func (r *answerRun) madeOneOf(tools []string) bool {
 // checkedKinds the words name and asks for one, where the run can still make a read (readLeft:
 // countsBeforeRead, chartBeforeRead), and otherwise asks for the answer without such a number and
 // without naming a chart or a table (countsWithoutRead, chartWithoutRead); nil where neither
-// holds.
+// holds. Run holds the attempt's last reply to it too where agentloop returned that reply
+// without the check (lastRules).
 func (r *answerRun) unbacked(answer string, drawn, last bool) error {
 	counts := r.names(checkedKinds) && r.givesAnUnreturnedNumber(answer)
 	chart := !drawn && r.names(chartKinds) && ChartTerms.MatchString(answer)
@@ -1486,6 +1553,44 @@ func (r *answerRun) unbacked(answer string, drawn, last bool) error {
 		return r.askRead(sources, chartBeforeRead, strings.Join(sources, " or "))
 	}
 	return errors.New(chartWithoutRead)
+}
+
+// lastRules is the server's own rules of the structured attempt's last reply, which Run holds it
+// to where agentloop returned it without calling the check: the reply to the run's one ask
+// again, or another reply the run had no model call left to ask again for
+// (agentloop.Request.Check). They are the number and chart rule (unbacked), with the block the
+// reply writes drawn or not as the server would draw it (draws), and the no-answer rule
+// (noAnswerAfterKindRows), which holds the reply only where no sentence the run asked again with
+// held that rule's own (rowsAsked): that sentence asks for the answer of no answer again where
+// the rows hold none, so a reply that gives it is the answer the run asked for. No call answers
+// the refusal, so unbacked reads the run as one that can make no read, and Run reads the refusal
+// only for whether there is one: it gives the reader the server's own sentence in the reply's
+// place (uncheckedAnswer). nil where the rules pass the reply, which then stands.
+func (r *answerRun) lastRules(final Final) error {
+	if refusal := r.unbacked(final.Answer, r.draws(final.Block), true); refusal != nil || r.rowsAsked {
+		return refusal
+	}
+	return r.noAnswerAfterKindRows(final.Answer)
+}
+
+// draws reports whether the server draws the block a reply writes, as firstRules tells unbacked
+// of the reply it reads: the block's spec parses (ParseBlock), the words name its kind, and its
+// read is one the run made, whose answer fills it (Block.Fill), or one the run did not make and
+// the request holds, which the server makes to fill it.
+func (r *answerRun) draws(final FinalBlock) bool {
+	block, err := ParseBlock(final)
+	if err != nil || !slices.Contains(r.named, block.Kind) {
+		return false
+	}
+	r.mu.Lock()
+	made, read := r.made[readSource{tool: block.Source, arguments: canonicalArguments(block.Params)}]
+	r.mu.Unlock()
+	if !read {
+		_, held := r.request.Reads[block.Source]
+		return held
+	}
+	_, unfilled := block.Fill(made.answer)
+	return unfilled == nil
 }
 
 // names reports whether the words name a kind of block among kinds.
