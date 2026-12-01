@@ -19,14 +19,21 @@ import { stubbed } from "./stub/stub-test";
 
 // The seed runs in a recording run alone, against the harness; a replay hands each row the
 // scene that run wrote.
-const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
+const stubTest = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
 
 // The pages format dates and numbers in the browser's language and time zone, so the text widths
 // a reading measures would move with the host's; these pin them, as `going-operators.e2e.ts`
 // pins its time zone.
-test.use({ locale: "en-US", timezoneId: "UTC" });
+stubTest.use({ locale: "en-US", timezoneId: "UTC" });
+
+// playwright-core/lib/coreBundle.js adds --hide-scrollbars for headless: true. The three
+// c-details resize states need a classic scrollbar to take room from the Conversation page.
+const testWithClassicScrollbar = stubTest.extend({
+  launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
+});
 
 for (const route of layoutRoutes) {
+  const test = route.name === "issue-conversation-new" ? testWithClassicScrollbar : stubTest;
   // SLOW(>=2s): a fresh load at each sampled width and state, settled and measured.
   test(`${route.name} breaks no layout rule from 360 to 3840 px @pr`, async ({
     page,

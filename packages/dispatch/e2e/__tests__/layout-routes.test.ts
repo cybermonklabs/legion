@@ -66,6 +66,39 @@ describe("the layout layer's route list", () => {
     });
   });
 
+  test("resizes Conversation's open Details with the mouse, keyboard and viewport", () => {
+    const route = layoutRoutes.find((candidate) => candidate.name === "issue-conversation-new");
+    expect(
+      route?.states?.map(({ act, details, name, widths }) => ({ act, details, name, widths }))
+    ).toEqual([
+      { act: undefined, details: "open", name: "details-open-new", widths: undefined },
+      {
+        act: expect.any(Function),
+        details: "pinned-foot-pair",
+        name: "details-open-conversation-foot",
+        widths: undefined,
+      },
+      {
+        act: expect.any(Function),
+        details: "open",
+        name: "details-dragged-wide",
+        widths: [1280, 1440],
+      },
+      {
+        act: expect.any(Function),
+        details: "open",
+        name: "details-keyed-wide",
+        widths: [1280, 1440],
+      },
+      {
+        act: expect.any(Function),
+        details: "open",
+        name: "details-wide-then-window-narrowed",
+        widths: [1280],
+      },
+    ]);
+  });
+
   test("keeps the reviewed states beside the width rule's new conditions", () => {
     const states = new Map(
       layoutRoutes.map((route) => [route.name, route.states?.map((state) => state.name)])

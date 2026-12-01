@@ -95,6 +95,13 @@ interface HorizontalBox {
 }
 
 export interface WidthReading {
+  /** In-flow boxes inside the column for c-width. The key is a stable path across loads; the
+   *  selector is the name from `selectorOf`. Parts marked `data-keeps-width` are not included. */
+  readonly blocks: readonly {
+    readonly key: string;
+    readonly selector: string;
+    readonly width: number;
+  }[];
   readonly column?: {
     readonly space: HorizontalBox;
     readonly content: HorizontalBox;
@@ -129,7 +136,8 @@ export function measureWidths({
   const missing: string[] = [];
   const caps: WidthReading["caps"][number][] = [];
   const overlays: WidthReading["overlays"][number][] = [];
-  const reading: WidthReading = { caps, missing, overlays };
+  // The c-width growth reading is not written yet.
+  const reading: WidthReading = { blocks: [], caps, missing, overlays };
   const wide = viewport >= 1280;
   const detailsBeside = detailsOpen && viewport > 761;
   if (!wide && !detailsBeside) return reading;

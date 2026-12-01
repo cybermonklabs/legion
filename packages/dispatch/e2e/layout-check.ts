@@ -346,6 +346,18 @@ export function judgeWidths(
   return failures;
 }
 
+/** Judges c-width growth: the column gains 1280 px from 2560 to 3840 px. Name both widths of
+ *  each in-flow block at least 480 px wide at 2560 px that gains less than 1 px. A block that
+ *  keeps its width by design is marked `data-keeps-width` and left out of the readings. */
+export function judgeGrowth(
+  _place: ReadingPlace,
+  _narrow: WidthReading,
+  _wide: WidthReading
+): LayoutFailure[] {
+  // The c-width growth judgement is not written yet.
+  return [];
+}
+
 function boxText(box: IssueBox): string {
   const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(roundHundredths);
   return `(x=${x}, y=${y}, width=${width}, height=${height} px)`;
@@ -582,10 +594,11 @@ function layoutReadsOf(route: Pick<LayoutRoute, "states" | "extraWidths">) {
   return layoutWidthsOf(route).flatMap((width) => {
     const reference = issueReferenceOf(width);
     return [undefined, ...(route.states ?? [])].flatMap((state) => {
-      if (state?.details !== undefined && state.details !== "open" && reference === undefined) {
-        return [];
-      }
-      return [{ reference: state?.details === undefined ? undefined : reference, state, width }];
+      if (state?.widths !== undefined && !state.widths.includes(width)) return [];
+      const details = state?.details;
+      if (details !== undefined && details !== "open" && reference === undefined) return [];
+      const compare = details !== undefined && (details !== "open" || state?.act === undefined);
+      return [{ reference: compare ? reference : undefined, state, width }];
     });
   });
 }
@@ -643,6 +656,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       await state?.act?.(page);
       if (state !== undefined) await waitForRouteSettled(page, route, inFlight);
       await waitForLayoutFonts(page);
+      if (detailsOpen && width > 761) await settleForComparison(page, inFlight);
       failures.push(
         ...judgeReading(place, await page.evaluate(measureLayout), {
           groups: requiredGroupsOf(route, state),
@@ -658,8 +672,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       failures.push(...judgeWidths(place, widths, overlaysAt1440.get(state)));
       if (!detailsOpen || width <= 761) continue;
 
-      await settleForComparison(page, inFlight);
-      // The comparison wait lets reads and boxes settle before sampling the open Details layout.
+      // The settle wait above lets reads finish and boxes stop moving before this sample.
       const open = await page.evaluate(measureIssueGeometry, {
         controls: state.details === "open",
         pinnedFoot,

@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { expect, type Page, type Route } from "@playwright/test";
 
 import {
+  judgeGrowth,
   judgeReading,
   judgeWidths,
   type LayoutFailure,
@@ -686,24 +687,34 @@ test("the width rule finds length caps on blocks and table wrappers, not inline 
   ]);
 });
 
-// A fixed cap written in a math function is still a fixed cap: `max-w-[min(1000px,100%)]` is the
-// codebase's own idiom (`GitHubLink.tsx`), and a column capped so must fail R1's rows as one
-// capped by `max-w-[1000px]` does. A cap of percentages alone is a bubble, which the rule allows.
-test("the width rule finds a length cap written with min() or clamp() @pr", async ({ page }) => {
-  await page.setViewportSize({ height: 900, width: 1920 });
+// A cap in any form keeps a block from growing with the window: a length in `min()` or `clamp()`
+// (`max-w-[min(1000px,100%)]` is the codebase's own idiom, `GitHubLink.tsx`), a fixed width, or a
+// grid track. A block capped by percentages alone grows with its column, so it is not named.
+test("the width rule finds blocks that do not grow from 2560 to 3840 px @pr", async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 2560 });
   await page.setContent(`
     <style>body { margin: 0; } main { padding: 24px; }</style>
     <main data-page-column>
       <div id="min-capped" style="max-width: min(1000px, 100%)">Capped by min()</div>
       <div id="clamp-capped" style="max-width: clamp(0px, 100%, 62.5rem)">Capped by clamp()</div>
       <div id="min-sized" style="width: min(1000px, 100%)">Sized by min()</div>
+      <div style="display: grid; grid-template-columns: minmax(0, 1000px)">
+        <div id="grid-capped">Sized by a grid track</div>
+      </div>
       <div id="percent-only" style="max-width: min(90%, 100%)">Percentages alone</div>
+      <!-- This control keeps its width to exercise the data-keeps-width exemption. -->
+      <div id="kept" data-keeps-width style="width: 600px">Kept at a fixed width</div>
     </main>
   `);
-  expect((await page.evaluate(measureWidths, {})).caps).toEqual([
-    { parentWidth: 1872, selector: '[id="min-capped"]', width: 1000 },
-    { parentWidth: 1872, selector: '[id="clamp-capped"]', width: 1000 },
-    { parentWidth: 1872, selector: '[id="min-sized"]', width: 1000 },
+  const narrow = await page.evaluate(measureWidths, {});
+  await page.setViewportSize({ height: 900, width: 3840 });
+  const wide = await page.evaluate(measureWidths, {});
+  const place = { route: "width-fixture", width: 3840 };
+  expect(judgeGrowth(place, narrow, wide).map((failure) => failure.message)).toEqual([
+    'width-fixture in plain load at 3840 px: [id="min-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+    'width-fixture in plain load at 3840 px: [id="clamp-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+    'width-fixture in plain load at 3840 px: [id="min-sized"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+    'width-fixture in plain load at 3840 px: [id="grid-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
   ]);
 });
 

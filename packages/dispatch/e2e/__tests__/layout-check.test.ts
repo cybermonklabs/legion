@@ -142,6 +142,20 @@ describe("the layout rows' budget and required groups", () => {
     ).toBe(306_000);
   });
 
+  test("budgets only the route widths selected by each state", () => {
+    const act = async () => undefined;
+    const route = { extraWidths: [1024] };
+    expect(
+      layoutRowTimeoutMs({
+        ...route,
+        states: [
+          { act, details: "open", name: "open only", widths: [1024, 1280, 1440, 2000] },
+          { act, details: "pair", name: "paired", widths: [360, 900] },
+        ],
+      })
+    ).toBe(78_000); // Eight plain loads, three open-only loads and one pair.
+  });
+
   test("matches the frame and the page width and changes only shell styles in the reference", () => {
     const pairs = [
       [768, 384, "--issue-rail-width: 3.5rem"],
@@ -188,7 +202,7 @@ describe("the layout rows' budget and required groups", () => {
 });
 
 describe("the width readings' failures", () => {
-  const empty: WidthReading = { caps: [], missing: [], overlays: [] };
+  const empty: WidthReading = { blocks: [], caps: [], missing: [], overlays: [] };
 
   test("reports both column edges and every capped block on the same reading", () => {
     const place = { route: "issue-conversation-new", width: 1920 };
