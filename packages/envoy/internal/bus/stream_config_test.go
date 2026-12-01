@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -136,7 +137,7 @@ func TestConnectWithContextBoundsMultipleUnresponsiveServers(t *testing.T) {
 	}
 	result := make(chan ended, 1)
 	go func() {
-		conn, err := connectWithContext(ctx, slog.Default(), "deadline-test", urls, nil, nil, connectCallbacks{}, nil)
+		conn, err := connectWithContext(ctx, slog.Default(), "deadline-test", urls, nil, nil, clock.Real(), connectCallbacks{}, nil)
 		reachedAtReturn := reached.Load()
 		if conn != nil {
 			conn.Close()
@@ -167,7 +168,7 @@ func TestConnectWithContextDoesNotPoisonAutomaticReconnect(t *testing.T) {
 	connectCtx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	reconnected := make(chan struct{}, 1)
-	conn, err := connectWithContext(connectCtx, slog.Default(), "reconnect-dialer-test", []string{uri}, nil, nil, connectCallbacks{
+	conn, err := connectWithContext(connectCtx, slog.Default(), "reconnect-dialer-test", []string{uri}, nil, nil, clock.Real(), connectCallbacks{
 		reconnected: func(*nats.Conn) { reconnected <- struct{}{} },
 	}, nil)
 	if err != nil {

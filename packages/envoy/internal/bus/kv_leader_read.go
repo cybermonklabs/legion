@@ -60,6 +60,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // kvOperationHeader is the header nats.go marks a KV delete or a KV purge marker with, and
@@ -215,7 +217,8 @@ func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry,
 //
 // ctx bounds the whole read, the one request it sends included. A ctx carrying no deadline is
 // bounded by RequestTimeout, the bound every other read of a bucket's stream through this handle
-// takes (ReadStreamState), so no caller waits on this read for good.
+// takes (ReadStreamState), on the clock of the client that owns the handle's connection
+// (WithClock), so no caller waits on this read for good.
 func (kv KeyValue) GetFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	entry, err := kv.NewestFromLeader(ctx, key)
 	if err != nil {
@@ -322,7 +325,7 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
+		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, RequestTimeout)
 		defer cancel()
 	}
 	stream := "KV_" + kv.Bucket()

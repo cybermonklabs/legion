@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -53,7 +52,7 @@ import (
 const (
 	// verifyKeyPrefix begins every verify request's key: verifyKeyPrefix, then the head's record
 	// key. A record key always has four tokens (Key), so a request key has five, and no record of
-	// an owner named "verify" is ever taken for one (isVerifyKey, verifyRequestKeys).
+	// an owner named "verify" is ever taken for one (isRequestKey, verifyRequestKeys).
 	verifyKeyPrefix = "verify"
 	// verifyRequestKeys is the watch filter of every verify request and of nothing else.
 	verifyRequestKeys = verifyKeyPrefix + ".*.*.*.*"
@@ -101,12 +100,6 @@ const (
 // verifyKey is the key of the verify request of one head.
 func verifyKey(owner, repo, number, sha string) string {
 	return verifyKeyPrefix + "." + Key(owner, repo, number, sha)
-}
-
-// isVerifyKey reports whether key is a verify request's: verifyKeyPrefix and the four tokens of a
-// record key. A record's key has four tokens, whatever its owner is called.
-func isVerifyKey(key string) bool {
-	return strings.HasPrefix(key, verifyKeyPrefix+".") && strings.Count(key, ".") == 4
 }
 
 // claimWindow is how long claim lives before another replica may reclaim it: twice the debounce,
