@@ -23,6 +23,8 @@ on:
     branches: [main]
 jobs:
   private-names:
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
     runs-on: x
     steps:
       # prepush: prepare

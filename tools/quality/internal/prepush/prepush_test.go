@@ -31,6 +31,7 @@ func runOptions(t *testing.T, co checkout, out string) Options {
 			"repos/acme/repo/pulls?head=acme%3Afeat%2Fx&state=open&per_page=100": `[]`,
 			"repos/acme/repo/actions/variables?per_page=100":                     `{"total_count":0,"variables":[]}`,
 			"repos/acme/repo/releases/tags/legion-v1.0.0":                        `{"name":"legion-v1.0.0"}`,
+			"repos/acme/repo": `{"id":42,"full_name":"acme/repo"}`,
 		}),
 		runnerBin: []string{},
 		overrides: map[string]run.LocalAction{"dorny/paths-filter": func(context.Context, run.ActionCall) (run.ActionEffect, error) {

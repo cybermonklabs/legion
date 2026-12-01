@@ -51,6 +51,10 @@ type EventInputs struct {
 	// Title is the text the squash makes main's commit subject: the open pull request's title, or
 	// the head commit's subject while none is open.
 	Title string
+	// RepositoryID is the repository's id on GitHub, or 0 when unread. A local head is pushed to
+	// the repository itself, so it is both the head's and the base's repo id, which
+	// private-names.yaml compares to tell a fork's pull request.
+	RepositoryID int64
 }
 
 // Event is the pull request event a push of in.Checked's head starts, as CI's runner holds it:
@@ -74,6 +78,9 @@ func Event(in EventInputs) (run.CISelection, error) {
 		}
 	}
 	repo := map[string]any{"full_name": in.Repository, "name": name, "owner": map[string]any{"login": owner}}
+	if in.RepositoryID > 0 {
+		repo["id"] = float64(in.RepositoryID)
+	}
 	repository := maps.Clone(repo)
 	if in.DefaultBranch != "" {
 		repository["default_branch"] = in.DefaultBranch
@@ -370,6 +377,20 @@ func ReadVariables(ctx context.Context, gh, repo string) (map[string]string, err
 		vars[v.Name] = v.Value
 	}
 	return vars, nil
+}
+
+// ReadRepositoryID is the id GitHub gives repo (owner/name).
+func ReadRepositoryID(ctx context.Context, gh, repo string) (int64, error) {
+	var r struct {
+		ID int64 `json:"id"`
+	}
+	if err := ghJSON(ctx, gh, "repos/"+repo, &r); err != nil {
+		return 0, err
+	}
+	if r.ID <= 0 {
+		return 0, fmt.Errorf("gh api repos/%s names no id", repo)
+	}
+	return r.ID, nil
 }
 
 // ghJSON runs `gh api path` and decodes its standard output into v.

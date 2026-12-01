@@ -123,6 +123,9 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		if _, err := ReadVariables(ctx, gh, repo); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := ReadRepositoryID(ctx, gh, repo); err != nil {
+			t.Fatal(err)
+		}
 		t.Logf("prefetched run %d: head %s into %s %s", id, head, base, target)
 		return
 	}

@@ -196,11 +196,15 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	}
 	var vars map[string]string
 	varsRead := false
+	var repositoryID int64
 	if o.GH != "" {
 		if vars, err = ReadVariables(ctx, o.GH, repository); err != nil {
 			notes = append(notes, "the repository's variables could not be read, so a step that reads one is incomplete: "+err.Error())
 		} else {
 			varsRead = true
+		}
+		if repositoryID, err = ReadRepositoryID(ctx, o.GH, repository); err != nil {
+			notes = append(notes, "the repository's id could not be read, so a condition that reads a repo id is unknown: "+err.Error())
 		}
 	}
 	defaultBranch := strings.TrimPrefix(strings.TrimSpace(gitx.Value(ctx, repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")), "refs/remotes/origin/")
@@ -213,7 +217,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	sel, err := Event(EventInputs{
 		Checked: checked, Repository: repository, Branch: branch, DefaultBranch: defaultBranch, PullRequest: pr,
 		Vars: vars, VarsRead: varsRead, Workspace: tree.Dir, EventPath: filepath.Join(inv, "event.json"), Changed: len(changed),
-		Title: title,
+		Title: title, RepositoryID: repositoryID,
 	})
 	if err != nil {
 		return run.CIResult{}, err
