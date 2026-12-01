@@ -344,7 +344,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "How many hours the background work a phase worker's own session reports may stand before the daemon names that worker to its architect, once and with nothing sent; decimals allowed, and a value at or below `worker_silence_minutes` is refused.",
+			Description: "Hours before the daemon notifies the architect of reported background work or an activity hold on working-copy adoption. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{
@@ -668,6 +668,8 @@ var nestedKeys = []memberGroup{
 			Description: "Removed: a role installs its skills with Oh My Pi's own commands in `setup`; the loader refuses a file that still sets it."},
 		{Name: "test_postgres", Default: "`false`", RequiredBy: "no",
 			Description: "Whether every issue pod's roles container serves its own PostgreSQL for the tests that need one."},
+		{Name: "test_postgres_disk", Default: "the test database stays on the pod's counted disk, an emptyDir the pod's `ephemeral_storage` limit counts", RequiredBy: "no",
+			Description: "The size, as a Kubernetes quantity of at least 4Gi, of a disk of its own on the issue volume's StorageClass that each issue pod keeps its test database on, which the pod's ephemeral-storage limit does not count; a smaller disk would never show the 2 GiB free under which the launcher resets the test database, so it is refused. It requires `test_postgres: true`, and a pod already running when it is set keeps its emptyDir until the pod is replaced."},
 		{Name: "idle_release", Default: "a pod quiet for ten minutes is released, and an open phase's worker is woken an hour after that", RequiredBy: "no",
 			Description: "How long an issue's pod may be quiet before the daemon releases it, and how long after that release a worker whose phase is open is brought back whatever else wakes it."},
 		{Name: "memory_guard", Default: "the guard runs in every gVisor issue pod and in the gVisor controller's pod, at the defaults of `memory_guard.issue_pods` and `memory_guard.controller_pod`", RequiredBy: "no",

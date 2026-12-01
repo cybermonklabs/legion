@@ -848,10 +848,11 @@ and `http://envoy-hub.example-tailnet.ts.net:9020`.
 ## gcp:Dispatch
 
 `envoy-infra:gcp:Dispatch` deploys one private Autopilot cluster, its VPC and Cloud NAT, a
-private-IP Cloud SQL for PostgreSQL instance, and three Deployments: the app `<hostname>`, which
-runs `envoy-dispatch` beside the Cloud SQL Auth Proxy native sidecar; the front door
-`<hostname>-tailnet`, whose userspace Tailscale nodes host the Tailscale Service `svc:<hostname>`
-that the component declares itself; and `<hostname>-listener`, which runs `envoy-listener` alone.
+private-IP Cloud SQL for PostgreSQL instance, and the app Deployment `<hostname>`, which
+runs `envoy-dispatch` beside the Cloud SQL Auth Proxy native sidecar.
+The front door Deployment `<hostname>-tailnet` uses Tailscale to host `svc:<hostname>`.
+The listener Deployment `<hostname>-listener` runs `envoy-listener` alone.
+With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -874,7 +875,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | --- | --- | --- |
 | VPC, subnetwork, router and Cloud NAT | Private Autopilot nodes can pull images and reach the tailnet control plane without public node addresses. | Built |
 | Private services access range and connection | Cloud SQL receives a private IP on the component's VPC. | Not built |
-| Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. | Built |
+| Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. With `rbacSecurityGroup`, it names that security group for Google Groups for RBAC. | Built |
 | Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. | Not built |
 | Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, and with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token). | Not built |
 | Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
@@ -884,6 +885,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
 | Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
+| With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (2 CPU, 4Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without the input none of this renders and the app gets no such setting; `clusterOnly` refuses the input. | Not built |
 
 Four inputs change what the first four rows register:
 
@@ -1061,6 +1063,9 @@ anything:
   Each would configure nothing, so the component refuses it instead of ignoring it.
 - `regionalNetwork: false` without `existingCluster`, as `regionalNetwork false leaves the
   component's own cluster no subnetwork: set existingCluster, or unset regionalNetwork`.
+- `rbacSecurityGroup` beside `existingCluster`, as `rbacSecurityGroup configures the cluster the
+  component makes, which existingCluster replaces with a cluster the component does not make: set
+  the security group in the program that makes that cluster, or unset rbacSecurityGroup`.
 - `existingCluster` and `existingDatabaseInstance` under `clusterOnly`, which also refuses
   `regionalNetwork: false` ([Inputs](#inputs-1)).
 - An `existingCluster.name` that is not a GKE cluster name, as `existingCluster.name "<name>" must
@@ -1264,12 +1269,35 @@ name, since each configures the instance the component no longer makes. Without 
 it refuses `regionalNetwork: false`, since the component's own cluster takes its addresses from
 that subnetwork.
 
+`rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
+RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
+carries `authenticatorGroupsConfig.securityGroup` with that address, so a RoleBinding or a
+ClusterRoleBinding whose `Group` subject names a Google group nested in that security group grants
+that group's members ([Configure Google Groups for
+RBAC](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/google-groups-rbac)). Without
+it, the component sends the cluster no `authenticatorGroupsConfig`. Unsetting it on a cluster that
+names a security group keeps that group: the provider's `authenticator_groups_config` is computed,
+so a later apply leaves it, and no value of the input clears it. The component refuses it beside
+`existingCluster` (above), since the program that makes that cluster sets its security group, and
+refuses a value that is not `gke-security-groups@` followed by a lowercase domain name of two
+labels or more, since GKE takes only the group named `gke-security-groups`:
+`rbacSecurityGroup "<value>" must be gke-security-groups@ followed by a lowercase domain name of
+two labels or more, such as gke-security-groups@example.com: GKE takes only the group named
+gke-security-groups`. A seed in it is refused, as in every plain string input. Set on a stack whose
+cluster exists, it updates that cluster in place: `pulumi-gcp` v10.1.0 bridges
+`terraform-provider-google-beta` v8.6.0, whose `authenticator_groups_config` is not `ForceNew` and
+is updated with one `UpdateCluster` call, the update that Google's page gives as
+`gcloud container clusters update --security-group`. Google's page also says that a change of group
+membership takes a few minutes to reach the cluster, and that the cluster caches a user's
+credentials for about one hour.
+
 `clusterOnly`, `false` by default, builds the cluster alone: the VPC, its subnetwork, the router,
 Cloud NAT and the Autopilot cluster, and nothing else. It registers no private services access
 range and no peering, no Cloud SQL instance, database or user, no generated password, no Secret
 Manager grant, no Kubernetes provider and no Kubernetes object, so it requires a `gcp` provider
-alone and no `random` one. Only `region`, `hostname`, `deletionProtection` and `regionalNetwork`
-come with it. `deletionProtection` guards the cluster. `regionalNetwork` shapes the network that
+alone and no `random` one. Only `region`, `hostname`, `deletionProtection`, `regionalNetwork` and
+`rbacSecurityGroup` come with it. `deletionProtection` guards the cluster, and `rbacSecurityGroup`
+names its security group, as in the default mode. `regionalNetwork` shapes the network that
 both modes build, but this mode always makes its own cluster on the subnetwork. So `true` changes
 nothing, and the component refuses `false` as `regionalNetwork false leaves the cluster clusterOnly
 builds no subnetwork: unset regionalNetwork`. It refuses every other input by name, as `<input>
@@ -1801,9 +1829,9 @@ list. Setting or unsetting it replaces the app's pods as any change to its pod t
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
 renders no priority class and no budget.
 
-`priorityClassName` is the `priorityClassName` of every pod of the three Deployments: the name, a
-DNS subdomain, of a PriorityClass that already exists in the cluster. The component never creates
-the class, but it reads it once, and all three Deployments wait on that read: Kubernetes refuses
+`priorityClassName` applies to the app, front door, listener and optional merge window worker.
+It names a PriorityClass, a DNS subdomain, that already exists in the cluster. The component
+reads the class once. Every Deployment waits for that read. Kubernetes refuses
 every pod that names a class the cluster does not have, and at one replica `Recreate` would
 already have stopped the old pod, so a missing class fails the update, and the preview too once
 the cluster exists (on a first deploy the cluster's provider is unknown at preview, so the read
@@ -1813,7 +1841,7 @@ the program that sets the name. The `system-` prefix is refused: Kubernetes rese
 cluster's own components are placed first. A pod's priority decides which pods the scheduler may
 preempt to place it, when its class allows preemption, and, among pods that alike exceed (or
 alike stay within) their requests, decides which a node under memory or disk pressure evicts
-first. Like `appCpu`, a change to it replaces the pods, here of all three Deployments.
+first. Changing it replaces the pods of each Deployment.
 
 `appPdbMinAvailable`, from 1 to `replicas`, registers the PodDisruptionBudget `<hostname>` over
 the app's pods; `frontDoorPdbMinAvailable`, from 1 to `frontDoorReplicas`, registers
@@ -2702,6 +2730,8 @@ says what each apply registers, and what Pulumi then does.
 - Make every federated credential that trusts `serviceAccountIssuer`, such as the Azure
   embedder's and the answerer's, trust the new cluster's issuer too. The new issuer is
   `https://container.googleapis.com/v1/projects/<project id>/locations/<location>/clusters/<name>`.
+- With `rbacSecurityGroup`, set the security group on the new cluster in the program that makes
+  it: the component's input reaches only the cluster the component makes.
 
 **What the switch stops registering.** Naming `existingCluster` stops the component registering
 its Cluster. Naming `existingDatabaseInstance` stops it registering its DatabaseInstance, Database
@@ -2732,10 +2762,12 @@ the instance.
 
 1. With retention only: the apply that sets `retainOnDelete` and lifts `protect`, as above. It
    changes nothing in Google Cloud.
-2. The switch: set `existingCluster`, `existingDatabaseInstance` or both. With
-   `existingDatabaseInstance`, unset `databaseVersion`, `databaseTier`, `databaseAvailabilityType`
-   and `databaseWaitsFor`, which the component refuses beside it. With adoption, add the root
-   declarations in this same change.
+2. The switch: set `existingCluster`, `existingDatabaseInstance` or both. With `existingCluster`,
+   unset `rbacSecurityGroup`, which the component refuses beside it; the old cluster keeps its
+   security group, since the provider's field is computed. With `existingDatabaseInstance`,
+   unset `databaseVersion`, `databaseTier`, `databaseAvailabilityType` and `databaseWaitsFor`,
+   which the component refuses beside it. With adoption, add the root declarations in this same
+   change.
 3. Later, with `existingCluster` set and once nothing uses the subnetwork: set
    `regionalNetwork: false`. That apply deletes the Subnetwork, Router and RouterNat `<hostname>`.
    It keeps the Network, the GlobalAddress and the Connection.
