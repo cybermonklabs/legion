@@ -1,5 +1,5 @@
 import type { MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useContext, useId, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useContext, useId, useMemo, useState } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
@@ -309,6 +309,20 @@ export function AskCard({
     );
   }
 
+  // The thread, and the body that holds the form that answers the ask with the way out of it,
+  // each as one keyed block, so the card moves them past each other when the order changes (below).
+  const threadBlock = <Fragment key="thread">{threadNode}</Fragment>;
+  const answerBlock = (
+    <Fragment key="answer">
+      {body}
+      {/* A rewrite is an edit of the ask, which its badge already marks. */}
+      {displayedAsk.rewrite?.state === "rewritten" ? null : (
+        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+      )}
+      {referencedByNode}
+    </Fragment>
+  );
+
   return (
     <article
       aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
@@ -332,14 +346,11 @@ export function AskCard({
       tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
     >
       {questionReads}
-      {answerFirst ? null : threadNode}
-      {body}
-      {/* A rewrite is an edit of the ask, which its badge already marks. */}
-      {displayedAsk.rewrite?.state === "rewritten" ? null : (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-      )}
-      {referencedByNode}
-      {answerFirst ? threadNode : null}
+      {/* The options and the answer box sit on the side of the thread the order puts its reply
+          box: before the thread in Newest first, after it in Oldest first. The two blocks
+          are one keyed list, so a change of order moves the thread to the other side of the
+          answer block rather than drawing it again: its fold stays as the reader left it. */}
+      {answerFirst ? [answerBlock, threadBlock] : [threadBlock, answerBlock]}
     </article>
   );
 }
