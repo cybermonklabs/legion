@@ -22,10 +22,36 @@
 #   work, evidence   the run's scratch and evidence directories
 #   torn_down, compared   empty
 # and defines begin, note, pass and fail (which exits).
+#
+# The caller calls owner_project_labels PODS in prerequisites. It sets label_owner and
+# label_project, the labels owner and project the run writes on PODS (a phrase its refusals name,
+# e.g. "the bridge pod"), which lib/bridge-tunnel.sh's bridge_start and the caller's own pods read:
+# the owner is LEGION_E2E_OWNER, with no default, and the project LEGION_E2E_LABEL_PROJECT, else
+# LEGION_PROJECT. It refuses, through the caller's fail, a missing value or one that breaks the rule
+# of a label value, naming its input; it never rewrites a value.
 
 # op bounds every call, so a wait's poll cannot hang past the wait (--foreground keeps kubectl in the
 # run's process group, where a Ctrl-C reaches it).
 op() { timeout --foreground 300 kubectl --context "$operator" -n "$namespace" "$@"; }
+
+# owner_project_labels PODS: label_owner and label_project from the caller's environment, each held
+# to the rule of a label value (the header, above).
+owner_project_labels() {
+  local shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$' input
+  local rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+  label_owner=${LEGION_E2E_OWNER:-}
+  if [ -n "${LEGION_E2E_LABEL_PROJECT:-}" ]; then
+    label_project=$LEGION_E2E_LABEL_PROJECT input=LEGION_E2E_LABEL_PROJECT
+  else
+    label_project=${LEGION_PROJECT:-} input=LEGION_PROJECT
+  fi
+  [ -n "$label_owner" ] ||
+    fail "LEGION_E2E_OWNER is unset: name the login of the person who answers for the run, written as the label owner on $1; it is required and has no default"
+  [[ $label_owner =~ $shape ]] || fail "LEGION_E2E_OWNER=$label_owner breaks the rule of a label value: $rule"
+  [ -n "$label_project" ] ||
+    fail "LEGION_E2E_LABEL_PROJECT and LEGION_PROJECT are both unset or empty: one of the two names the key of the project the run is for, written as the label project on $1 (LEGION_E2E_PROJECT does not give this label)"
+  [[ $label_project =~ $shape ]] || fail "$input=$label_project breaks the rule of a label value: $rule"
+}
 
 # kinds are what a run creates: the runtime's Sandboxes, their Secrets, PVCs and pods, the
 # ConfigMaps an operator's pod mounts, the operator's providers Secret when the run has one, and

@@ -2470,16 +2470,27 @@ exits 1 where a version would be refused or has no file in that image. Each reac
 as the app does, so run it in a one-off pod built from the app's own pod template: its account,
 its one init container (the Cloud SQL Auth Proxy sidecar), and `DATABASE_URL` as the app's
 container reads it. Run it with a login that may create pods in `<namespace>`, `IMG` the image by
-its digest, and `RUN` either subcommand. The pod gets a name of its own (`generateName`), so a pod
-an earlier run left is never read as this one; nothing runs after a failed create; and once the
-pod exists, its logs and its exit code are printed and it is deleted:
+its digest, `RUN` either subcommand, `OWNER` the login of the person who answers for the run, and
+`PROJECT` the key of the project the run is for, which `LEGION_PROJECT` gives where it is set. The
+pod carries `OWNER` and `PROJECT` as its `owner` and `project` labels, and nothing is created when
+either is not a label value: a lower-case letter first, a lower-case letter or a digit last, and
+only lower-case letters, digits, `_` and `-` between, at most 63 characters. The pod gets a name
+of its own (`generateName`), so a pod an earlier run left is never read as this one; nothing runs
+after a failed create; and once the pod exists, its logs and its exit code are printed and it is
+deleted:
 
 ```sh
-IMG=<envoyImage> RUN=versions
-P=$(kubectl -n <namespace> get deployment <hostname> -o json | jq --arg img "$IMG" --arg run "$RUN" '
+IMG=<envoyImage> RUN=versions OWNER=<login> PROJECT=${LEGION_PROJECT:-<key>}
+shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+{ [[ $OWNER =~ $shape ]] || { echo "OWNER '$OWNER' breaks the rule of a label value: $rule" >&2; false; }; } &&
+{ [[ $PROJECT =~ $shape ]] || { echo "PROJECT '$PROJECT' (else LEGION_PROJECT) breaks the rule of a label value: $rule" >&2; false; }; } &&
+P=$(kubectl -n <namespace> get deployment <hostname> -o json |
+  jq --arg img "$IMG" --arg run "$RUN" --arg owner "$OWNER" --arg project "$PROJECT" '
   .spec.template.spec as $app
   | {apiVersion: "v1", kind: "Pod",
-     metadata: {generateName: ("dispatch-" + $run + "-"), namespace: .metadata.namespace},
+     metadata: {generateName: ("dispatch-" + $run + "-"), namespace: .metadata.namespace,
+       labels: {owner: $owner, project: $project}},
      spec: {serviceAccountName: $app.serviceAccountName, restartPolicy: "Never",
        activeDeadlineSeconds: 600, securityContext: $app.securityContext,
        initContainers: $app.initContainers,

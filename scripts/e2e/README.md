@@ -119,6 +119,9 @@ Each item below names a script, then what it proves.
   `--dry-run` renders the manifest and validates it with `kubectl` without creating anything.
   Legion pod only
 
+  - The labels `owner` and `project` on each arm's Job and on its pod template: the login of the person who answers for the run (`--owner`, with no default), and the key of the project the run is for (`--project`, else `LEGION_PROJECT`).
+    It refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters), before it reads or writes the cluster.
+
 - `pack-memory-job.sh`
 
   git and jj stay within memory in a large workspace under gVisor, measured as one Kubernetes Job on the worker image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role", for the checks `c-git-rows`, `c-jj-snapshot-memory`, `c-handoff-head-read-memory`, `c-shim-adoption-memory` and `c-budget-under-gvisor`:
@@ -138,6 +141,9 @@ Each item below names a script, then what it proves.
   `--repo` and `--walk-file` name another public repository and file than firefox's;
   `--dry-run` renders the manifest, validates it with `kubectl` (the namespace's admission where this pod may create a Job, else `kubectl`'s own schema), creates nothing, and exits.
   Legion pod only
+
+  - Two labels are the run's own and required of every run: `--label owner=<login>`, the login of the person who answers for the run, with no default, and `--label project=<key>`, which the harness adds as `project=$LEGION_PROJECT` where no `--label` gives it and `LEGION_PROJECT` is set.
+    It refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters), before it reads or writes the cluster.
 
 - `repository-cache-burst-job.sh`
 
@@ -170,6 +176,7 @@ Each item below names a script, then what it proves.
 
   - Inputs and running.
     Needs a pod whose projected credential may create a Job (`kubectl -n <namespace> auth can-i create jobs` answers `yes`), `kubectl` and `jq`, the image to test by digest (`--image`, from the `Worker Image` run's `Record digest` step), and the deployment's compute class, storage class, labels and annotations (`--node-selector`, `--storage-class`, `--label`, `--annotation`, or one file of them, `--job-settings`, whose lines are `<name>=<value>` with the names `node-selector`, `storage-class`, `namespace`, `service-account`, `label` and `annotation`), whose values are in that deployment's own declaration and in no file of this repository.
+    Two more labels, the run's own, are required of every run: `owner=<login>`, the login of the person who answers for the run, with no default, and `project=<key>`, which the harness adds as `project=$LEGION_PROJECT` where no label gives it and `LEGION_PROJECT` is set, each given by `--label` or by a `label=` line of `--job-settings`; it refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters), before it reads or writes the cluster.
     The pod's CPU, memory and disk are inputs too (`--fetch-cpu`, `--fetch-memory`, `--double-cpu`, `--double-memory`, `--disk`), and the harness prints their totals for the cost annotations.
     The default disk, 120Gi, is sized for the default repository (`nodejs/node`, one pack and index of 1,777,396,269 bytes, measured 2026-11-26 in Job `infra-5789-cache-burst-fbmgg`): the cache's clone, the double's copy and 20 fresh issue roots at once, each the clone's packs, jj's import of them and a checkout of the default branch's files; the probe reads the clone's real size and the bytes of its default branch's files and refuses (void) when the volume cannot hold 20 roots beside it.
     The default fetchers' CPU, 16, is sized for 20 `git fsck --connectivity-only` runs at once: on firefox's history, 20 of them on 8 CPU ran out of both the bucket attempt's 15-minute bound and `/tar`'s 30-minute bound, and on the default repository 16 CPU ran each of the 20 fills of the burst's runs of 2026-11-26, before the provision took the fill over, in 91 to 208 s; a provision runs its jj steps and its checkout after its fill.
@@ -1398,6 +1405,7 @@ The `EXIT` trap stops every process and container, copies every Oh My Pi session
 
 ```sh
 LEGION_E2E_RUNTIME_CONTEXT=<restricted context> \
+LEGION_E2E_OWNER=<login> [LEGION_E2E_LABEL_PROJECT=<project key>] \
 LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<digest of the branch's image> \
 LEGION_E2E_STORAGE_CLASS=gp2 \
 LEGION_E2E_POD_SERVICE_ACCOUNT=<ServiceAccount the pods run as> \
@@ -1421,6 +1429,7 @@ LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM priva
 LEGION_E2E_OPERATOR_CONTEXT=<operator context> \
 LEGION_E2E_RUNTIME_KUBECONFIG=<file> \
 LEGION_E2E_RUNTIME_CONTEXT=<restricted context> \
+LEGION_E2E_OWNER=<login> [LEGION_E2E_LABEL_PROJECT=<project key>] \
 LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<digest of the branch's image> \
 LEGION_E2E_STORAGE_CLASS=standard-rwo \
 LEGION_E2E_POD_SERVICE_ACCOUNT=<ServiceAccount the pods run as> \
@@ -1508,6 +1517,10 @@ Unset, none of them has one and the `legion.yaml` carries no `scheduling` block.
 Set, the run's pods preempt lower-priority work on a full node, and only a higher class (a cluster's own system pods) preempts them;
 `prerequisites` refuses a class the operator context cannot read on the cluster.
 A priority-0 bridge pod on a full GKE node was preempted by the cluster's `kube-dns` mid-run on 2026-10-26, which is why the input exists.
+`LEGION_E2E_OWNER` (required, no default) is the login of the person who answers for the run, and `LEGION_E2E_LABEL_PROJECT` (`LEGION_PROJECT` where it is unset or empty; one of the two is required) the key of the project the run is for:
+the labels `owner` and `project` of the bridge pod under `bridge`, required in both modes.
+Each value is a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters, and `prerequisites` refuses a run that lacks either, or whose value breaks that rule, naming the variable.
+The project label's input is not `LEGION_E2E_PROJECT`, which in the stage proofs names the run's own scratch Dispatch project (this run makes its own), never the project the run is for.
 `LEGION_E2E_CLAUDE_KEY_FILE` (required) names a file holding the key the Claude Code implementer reaches its model with, an Anthropic API key or the gateway key of the endpoint `LEGION_E2E_MODEL_BASE_URL` names;
 the run copies it once (0600), holds the endpoint to accepting it (`GET /v1/models`, the key in a 0600 header file and never an argv), and creates the providers Secret the runtime names for the project with it, which `provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY}` hands every pod
 — so the key travels as a mounted Secret the shim exports into the agent's environment, and never in the pod's spec, which refuses a credential-shaped name.
@@ -1550,6 +1563,7 @@ Everything the run creates in namespace `legion` carries its own `legion.dev/pro
 — and [`lib/namespace-rig.sh`](#libnamespace-rigsh) owns it:
 `prerequisites` refuses to start while the namespace holds anything under that label, `snapshot` records the run's own objects before it, and the `EXIT` trap copies the implementer's transcript out of the session table, stops the daemon, removes its container and then (under `bridge`) stops the token refresher and removes the App credential files, stops the scratch services, removes the other containers, deletes everything under that label, closes any pull request of the run's project and deletes the issue's branch, and then compares the namespace with its snapshot.
 Under `bridge`, the bridge's own pod, Service and auth Secret carry the same label, and `bridge_stop` deletes them by their one exact name before that comparison runs.
+The bridge pod also carries the labels `owner` and `project`, which nothing selects by.
 Nothing outside `legion` is touched.
 
 ### Pod reachability
@@ -1700,6 +1714,7 @@ A Claude Code sandbox run under `aws-private-ip` takes all six and names every o
 
 ```sh
 LEGION_E2E_RUNTIME_CONTEXT=<restricted context> \
+LEGION_E2E_OWNER=<login> [LEGION_E2E_LABEL_PROJECT=<project key>] \
 LEGION_E2E_RUNTIME_IDENTITY_KIND=aws-iam-role \
 LEGION_E2E_PLATFORM=eks \
 LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<digest> \
@@ -1716,6 +1731,7 @@ LEGION_E2E_PREVIOUS_IMAGE=<worker image of main at contract 37 or 38, before one
 
 # A cluster whose pods cannot reach the devbox at all (GKE's shape), with no model gateway:
 LEGION_E2E_RUNTIME_CONTEXT=<restricted context> \
+LEGION_E2E_OWNER=<login> [LEGION_E2E_LABEL_PROJECT=<project key>] \
 LEGION_E2E_RUNTIME_IDENTITY_KIND=kubernetes-service-account \
 LEGION_E2E_PLATFORM=gke-autopilot \
 LEGION_E2E_IMAGE=ghcr.io/cybermonklabs/legion-worker@sha256:<digest> \
@@ -1735,6 +1751,10 @@ Four independent inputs — never auto-detected from one another
 — pick the cluster's shape: `LEGION_E2E_RUNTIME_IDENTITY_KIND` (`aws-iam-role` or `kubernetes-service-account`, how the runtime authenticates), `LEGION_E2E_PLATFORM` (`eks` or `gke-autopilot`, which platform-specific Go-harness relaxations apply
 — the gVisor cpu floor, the ephemeral-storage clamp, the extended-duration affinity, the cgroup cpu quota in place of `nproc`), `LEGION_E2E_POD_REACHABILITY` (`aws-private-ip`, today's shape, or `bridge`, for a cluster whose pods cannot reach the devbox at all
 — GKE's shape; [below](#the-bridge-legion_e2e_pod_reachabilitybridge)) and `LEGION_E2E_MODEL_ROUTE` (`gateway`, today's shape, or `key-file`, for a cluster with no model gateway in front of Anthropic).
+`LEGION_E2E_OWNER` (required, no default) is the login of the person who answers for the run, and `LEGION_E2E_LABEL_PROJECT` (`LEGION_PROJECT` where it is unset or empty; one of the two is required) the key of the project the run is for:
+the labels `owner` and `project` of the bridge pod under `bridge` ([below](#the-bridge-legion_e2e_pod_reachabilitybridge)), required in both modes.
+Each value is a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters, and `prerequisites` refuses a run that lacks either, or whose value breaks that rule, naming the variable, before the run reads or writes the cluster.
+The project label's input is not `LEGION_E2E_PROJECT`: that is the name under which the script hands the Go harness the run's own `s4a-` project label, which no operator sets.
 The script needs:
 
 - `go`
@@ -1812,7 +1832,7 @@ It serves two callers: this stage, over two ports (the worker stream's and the s
 Here:
 
 1. **`begin bridge`**, right after `begin snapshot` (so a leaked bridge object shows up in `namespace-clean`'s before/after diff even if its own teardown fails) and before `begin session-db`:
-   the operator context creates one pod and one ClusterIP Service, both named `bridge-<project>` and labelled `legion.dev/project=<project>`, running `mirror.gcr.io/jpillora/chisel` (pinned by digest) as a reverse-tunnel server
+   the operator context creates one pod and one ClusterIP Service, both named `bridge-<project>` and labelled `legion.dev/project=<project>` (the pod also `owner` and `project`, from `LEGION_E2E_OWNER` and `LEGION_E2E_LABEL_PROJECT` or `LEGION_PROJECT`), running `mirror.gcr.io/jpillora/chisel` (pinned by digest) as a reverse-tunnel server
    — non-root, read-only root filesystem, every capability dropped, and carrying the same eviction-protection annotation pair every Legion issue pod does (`cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, `karpenter.sh/do-not-disrupt: "true"`)
    — without them the bridge pod, alone on its own node, is fair game for GKE's node consolidation mid-run.
    Only the chisel server's *data* ports, the ones the caller names, are on the Service, each a Service port named `p<port>` (here the worker stream's and the session database's);
@@ -2470,6 +2490,7 @@ LEGION_E2E_RUNTIME_CONTEXT=<restricted context> LEGION_E2E_IMAGE=ghcr.io/cybermo
   LEGION_E2E_DISPATCH_TOKEN_FILE=<0600 file> LEGION_E2E_DISPATCH_DEFAULT_ASSIGNEE=<email of a person signed in to Dispatch> \
   LEGION_E2E_ENVOY_TOKEN_SECRET_ID=<secret id> \
   LEGION_E2E_SESSION_DB_PORT=<port> \
+  LEGION_E2E_OWNER=<login> [LEGION_E2E_LABEL_PROJECT=<project key>] \
   LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM private key>' \
   bash scripts/e2e/stage4b-sandbox-tree.sh        # → "stage 4b e2e: PASS", exit 0
 STAGE4B_UNTIL=<checkpoint> …                      # a development run: stops after that checkpoint, never PASS
@@ -2497,6 +2518,10 @@ the default assignee the run's project names when `prerequisites` creates it (`e
 Every project names the person its unowned work lands on, and the agents' bearer acts for nobody, so Dispatch refuses that create naming none (400 `INVALID_PROJECT`) or naming somebody who never signed in (400 `ASSIGNEE_NOT_ALLOWED`), for a project that already exists too.
 `prerequisites` refuses the variable unset or not shaped as an email, naming the variable and never its value;
 the repository carries no person's email.
+`LEGION_E2E_OWNER` (required, no default) is the login of the person who answers for the run, and `LEGION_E2E_LABEL_PROJECT` (`LEGION_PROJECT` where it is unset or empty; one of the two is required) the key of the project the run is for:
+the labels `owner` and `project` of the run's two bare pods, the memory hog and the reachability pod.
+Each value is a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters, and `prerequisites` refuses a run that lacks either, or whose value breaks that rule, naming the variable, before the run reads or writes the cluster or Dispatch.
+The project label's input is not `LEGION_E2E_PROJECT`, which is the run's own scratch Dispatch project (**One run at a time per identity**, below), an upper-case key whose lowercase is `run_label`.
 `LEGION_E2E_ENVOY_TOKEN_SECRET_ID` is the Secrets Manager id of the production Envoy listener's API token, which `prerequisites` reads with the devbox admin role.
 Both bearers land in 0600 files under the run's scratch directory.
 `prerequisites` refuses the token file when the variable is unset, or names something that is not a readable regular file, whose group or others have any permission bit (read through a symlink, from the file it names), or that holds only whitespace;
@@ -2714,6 +2739,7 @@ A signal to the whole process group does not stop the removal:
   So the driver runs from the operator's own Oh My Pi session, and `prerequisites` refuses to start, before it takes the lock, when `gh` acts as anyone but `sjawhar-agent[bot]` ([`require_proof_human`](#libworkflowsh)).
 
 - **Namespace `legion`**: the run's Sandboxes, pods, Secrets and PVCs, its control pods, and its copy of the operator fixture's ConfigMap, `legion-operator-route-legsmoke`, all labelled `legsmoke`.
+  Its two control pods, the memory hog and the reachability pod, also carry the labels `owner` and `project` (`LEGION_E2E_OWNER`, and `LEGION_E2E_LABEL_PROJECT` or `LEGION_PROJECT`), which nothing selects by.
   [`lib/namespace-rig.sh`](#libnamespace-rigsh)'s teardown and `namespace-clean` hold the namespace to its snapshot.
 
 `production-audit` checks the run's own writes.
@@ -8793,6 +8819,13 @@ Each item below names a function, then what it does.
 
   `kubectl --context $operator -n $namespace ARGS…`, bounded at 300 s (`timeout --foreground`, so a Ctrl-C still reaches kubectl)
 
+- `owner_project_labels PODS`
+
+  sets `label_owner` and `label_project`, the labels `owner` and `project` the run writes on PODS (a phrase its refusals name, such as `the bridge pod`), which `lib/bridge-tunnel.sh`'s `bridge_start` and the caller's own pods read:
+  the owner is `LEGION_E2E_OWNER`, with no default, and the project `LEGION_E2E_LABEL_PROJECT`, else `LEGION_PROJECT`.
+  The caller calls it in `prerequisites`.
+  It refuses, through the caller's `fail`, a missing value or one that breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters), naming its input, and never rewrites a value
+
 - `snapshot FILE`
 
   writes the run's own Sandboxes, Secrets, PVCs, pods, ConfigMaps and Services (`kinds`), sorted:
@@ -8895,7 +8928,7 @@ Stage 4a, which bridges two ports (the worker stream and the session database), 
 . "$root/scripts/e2e/lib/bridge-tunnel.sh"     # sourced, never run
 ```
 
-The caller sets `operator` (the admin kubectl context, the only one this file uses), `work` (the run's scratch directory), `bridge_name` (the run's deterministic bridge pod/Service name, set before `bridge_start` runs, so the cluster-DNS name pods dial is known from it alone), `run_label` and, optionally, `bridge_priority_class` (a PriorityClass the bridge pod runs at;
+The caller sets `operator` (the admin kubectl context, the only one this file uses), `work` (the run's scratch directory), `bridge_name` (the run's deterministic bridge pod/Service name, set before `bridge_start` runs, so the cluster-DNS name pods dial is known from it alone), `run_label`, `label_owner` and `label_project` (the bridge pod's labels `owner` and `project`: the caller's `LEGION_E2E_OWNER`, and its `LEGION_E2E_LABEL_PROJECT` or else `LEGION_PROJECT`, which the caller sets with `lib/namespace-rig.sh`'s `owner_project_labels`, holding each to the rule of a label value) and, optionally, `bridge_priority_class` (a PriorityClass the bridge pod runs at;
 unset, it has none), beside `lib/namespace-rig.sh`'s own (`namespace`, and `op`, which every read and write here goes through) and `begin`, `note`, `fail` and `pass`.
 It defines `kill_harness`, which stops whatever the run drives.
 This file defines `bridge_start` and `bridge_stop`.
@@ -8905,7 +8938,7 @@ The watchdog runs under the caller's `errexit`, so every command on that path th
 
 | function | does |
 | :--- | :--- |
-| `bridge_start PORT…` | for one or more ports (a call naming none fails), creates a run-labelled Secret (`$bridge_name-auth`, a random `AUTH` value), then a chisel server Pod (`--host 127.0.0.1`, reading `AUTH` from the Secret through `secretKeyRef`, never argv) and a ClusterIP Service naming it, with one Service port per named port, named `p<port>`, both `create`d so no `last-applied-configuration` annotation ever carries the auth; records the pod's node once it is Ready; forwards the pod's control port with `kubectl port-forward` from a devbox port the kernel chooses (kubectl binds `:<control port>` and its `Forwarding from 127.0.0.1:<port>` line names the port), starts a chisel client against that port with `AUTH` in its own environment opening one reverse listener per named port, each to `127.0.0.1:<port>` on the devbox, waits for every one in the bridge pod's log, and starts the watchdog that restarts a dropped port-forward (up to 60 s) on a new kernel-chosen port and then a chisel client against it, and ends the run through `bridge_down` when it cannot or the client's own bounded reconnect budget is exhausted |
+| `bridge_start PORT…` | for one or more ports (a call naming none, or made while `label_owner` or `label_project` is empty, fails), creates a run-labelled Secret (`$bridge_name-auth`, a random `AUTH` value), then a chisel server Pod labelled `owner` and `project` beside the run label (`--host 127.0.0.1`, reading `AUTH` from the Secret through `secretKeyRef`, never argv) and a ClusterIP Service naming it, with one Service port per named port, named `p<port>`, both `create`d so no `last-applied-configuration` annotation ever carries the auth; records the pod's node once it is Ready; forwards the pod's control port with `kubectl port-forward` from a devbox port the kernel chooses (kubectl binds `:<control port>` and its `Forwarding from 127.0.0.1:<port>` line names the port), starts a chisel client against that port with `AUTH` in its own environment opening one reverse listener per named port, each to `127.0.0.1:<port>` on the devbox, waits for every one in the bridge pod's log, and starts the watchdog that restarts a dropped port-forward (up to 60 s) on a new kernel-chosen port and then a chisel client against it, and ends the run through `bridge_down` when it cannot or the client's own bounded reconnect budget is exhausted |
 | `bridge_stop` | runs once and never fails: stops the watchdog and the chisel client, kills the port-forward (both the one it is tracking and the current global one, so a restart in flight is never orphaned), and deletes the Secret, the Pod and the Service by their one exact name |
 
 ## lib/kind-sandbox.sh

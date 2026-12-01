@@ -1,6 +1,7 @@
 """The sandbox of the claim's judging, as a Kubernetes Job: one a request, in the driver's own
 namespace, under the ServiceAccount `--service-account` names, labelled so a NetworkPolicy can
-select it, and run on the image the driver's own pod runs.
+select it (`LABEL`) and with the `owner` and `project` the driver is given (`--owner`, and
+`--project` or else `LEGION_PROJECT`), and run on the image the driver's own pod runs.
 
 `job_spec` builds the Job from the driver's own pod: its security contexts, resources,
 tolerations, node selector, runtime class and priority class, and its gateway key's one Secret
@@ -41,7 +42,8 @@ from s10_store import CannotRun, sha256_of  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# The label every sandbox pod carries, which the sandbox's NetworkPolicy selects.
+# The label every sandbox pod carries, which the sandbox's NetworkPolicy selects. Each Job and its
+# pod also carry `owner` and `project` (`job_spec`), which nothing selects.
 LABEL = {"app.kubernetes.io/name": "s10-judge-sandbox"}
 # The ServiceAccount a sandbox runs as unless `--service-account` names another: one of its own,
 # bound to no cloud identity and no role. The driver's own pod's account is refused.
@@ -115,8 +117,10 @@ def program_variable():
     return base64.b64encode(lzma.compress(source)).decode("ascii")
 
 
-def job_spec(name, pod, image, account, variables, environ, deadline=SANDBOX.OMP_TIMEOUT + 900):
-    """The sandbox Job of one request, from this pod's own spec (see the module's docstring)."""
+def job_spec(name, pod, image, account, labels, variables, environ, deadline=SANDBOX.OMP_TIMEOUT + 900):
+    """The sandbox Job of one request, from this pod's own spec (see the module's docstring): the Job
+    and its pod labelled `LABEL` and `labels` (`owner` and `project`)."""
+    labels = {**LABEL, **labels}
     spec = pod["spec"]
     container = next((one for one in spec["containers"]
                       if any(mount.get("mountPath") == SANDBOX.KEY_MOUNT for mount in one.get("volumeMounts", []))), None)
@@ -178,10 +182,10 @@ def job_spec(name, pod, image, account, variables, environ, deadline=SANDBOX.OMP
     return {
         "apiVersion": "batch/v1",
         "kind": "Job",
-        "metadata": {"name": name, "namespace": pod["metadata"]["namespace"], "labels": dict(LABEL)},
+        "metadata": {"name": name, "namespace": pod["metadata"]["namespace"], "labels": dict(labels)},
         "spec": {"backoffLimit": 0, "activeDeadlineSeconds": deadline + PLACEMENT_LIMIT + MARGIN,
                  "ttlSecondsAfterFinished": 86400,
-                 "template": {"metadata": {"labels": dict(LABEL)}, "spec": pod_spec}},
+                 "template": {"metadata": {"labels": dict(labels)}, "spec": pod_spec}},
     }
 
 
@@ -242,16 +246,18 @@ def account_refusal(pod, account):
 
 
 class KubeRunner:
-    """Runs one request's sandbox as a Job in this pod's namespace, reads its log, deletes it; and,
-    before each request, the same Job with no bundle (`preflight`). It refuses an image its own pod does not
-    run and its own pod's account, and holds the gateway key's bytes, which the driver keeps out of
-    every file it keeps. Each Kubernetes API call is tried again after each of `pauses`; one that
-    still fails raises `KubeUnavailable`, as does a Job none of whose pods the driver has seen
-    started once `PLACEMENT_LIMIT` has passed. `clock` measures the driver's own waits."""
+    """Runs one request's sandbox as a Job in this pod's namespace, labelled with `labels` (`owner`
+    and `project`), reads its log, deletes it; and, before each request, the same Job with no bundle
+    (`preflight`). It refuses an image its own pod does not run and its own pod's account, and holds
+    the gateway key's bytes, which the driver keeps out of every file it keeps. Each Kubernetes API
+    call is tried again after each of `pauses`; one that still fails raises `KubeUnavailable`, as
+    does a Job none of whose pods the driver has seen started once `PLACEMENT_LIMIT` has passed.
+    `clock` measures the driver's own waits."""
 
-    def __init__(self, image, account, environ, poll=15, pauses=RETRY_PAUSES):
+    def __init__(self, image, account, labels, environ, poll=15, pauses=RETRY_PAUSES):
         self.image = image
         self.account = account
+        self.labels = labels
         self.environ = environ
         self.poll = poll
         self.pauses = pauses
@@ -321,7 +327,7 @@ class KubeRunner:
         run = SandboxRun(job=name)
         try:
             try:
-                spec = job_spec(name, pod, self.image, self.account, variables, self.environ, deadline)
+                spec = job_spec(name, pod, self.image, self.account, self.labels, variables, self.environ, deadline)
             except ValueError as error:
                 run.failure = str(error)
                 return run

@@ -61,8 +61,9 @@
 # everything labelled with that exact project — never by label existence — and namespace-clean
 # compares the run's own objects with the snapshot taken before the run (lib/namespace-rig.sh), so
 # another system's objects cannot fail it. The bridge's own pod and Service (bridge mode only) are
-# torn down by lib/bridge-tunnel.sh before that comparison runs. Nothing outside `legion` is
-# touched.
+# torn down by lib/bridge-tunnel.sh before that comparison runs; the pod also carries the labels
+# owner and project (LEGION_E2E_OWNER and LEGION_E2E_LABEL_PROJECT, below). Nothing outside
+# `legion` is touched.
 #
 # Inputs: LEGION_E2E_RUNTIME_CONTEXT (required) and LEGION_E2E_RUNTIME_KUBECONFIG (default
 # ~/.kube/legion-daemon-production) name the restricted identity; LEGION_E2E_OPERATOR_CONTEXT
@@ -106,6 +107,16 @@
 # is);
 # STAGE4A_EVIDENCE_DIR where the transcript, the harness's own output (harness.log) and the
 # runtime's log go (default a fresh /tmp directory, kept and printed).
+#
+# LEGION_E2E_OWNER (required, no default) is the login of the person who answers for the run, and
+# LEGION_E2E_LABEL_PROJECT (LEGION_PROJECT where it is unset or empty; one of the two is required)
+# the key of the project the run is for: the labels owner and project of the bridge pod under
+# LEGION_E2E_POD_REACHABILITY=bridge, required in both modes. Each value is a lower-case letter
+# first, a lower-case letter or a digit last, and only lower-case letters, digits,
+# _ and - between, at most 63 characters, and prerequisites
+# refuses a run that lacks either, or whose value breaks that rule, before the run reads or writes
+# the cluster. The project label's input is not LEGION_E2E_PROJECT: that is the name under which
+# this script hands the Go harness the run's own s4a- project label, which no operator sets.
 #
 # The secrets-* checks are optional and print CHECK <name>: SKIPPED-BLOCKED when
 # unconfigured: LEGION_E2E_AGENT_SECRETS_URL, LEGION_E2E_AGENT_SECRETS_AUTO_SHA256, and
@@ -245,6 +256,8 @@ trap 'exit 143' TERM
 
 begin prerequisites
 for tool in go kubectl curl ss agent-secrets diff docker jq bun; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+# The labels owner and project of the bridge pod (Inputs, above; lib/namespace-rig.sh).
+owner_project_labels "the bridge pod"
 [ -n "$runtime_context" ] || fail "LEGION_E2E_RUNTIME_CONTEXT is unset: the runtime must run as the Legion daemon's restricted identity, never the operator's"
 [ -r "$runtime_kubeconfig" ] || fail "the runtime kubeconfig $runtime_kubeconfig is not readable"
 case "$runtime_identity_kind" in

@@ -97,6 +97,15 @@
 #   Unset, none of them has a priority class and the legion.yaml carries no scheduling block. Set,
 #   the run's pods preempt lower-priority work on a full node, and are themselves preempted only by
 #   a higher class (a cluster's own system pods): prerequisites refuses a class the cluster lacks.
+# - LEGION_E2E_OWNER (required, no default) is the login of the person who answers for the run, and
+#   LEGION_E2E_LABEL_PROJECT (LEGION_PROJECT where it is unset or empty; one of the two is
+#   required) the key of the project the run is for: the labels owner and project of the bridge
+#   pod under bridge, required in both modes. Each value is a lower-case letter first, a
+#   lower-case letter or a digit last, and only lower-case letters, digits, _ and - between,
+#   at most 63 characters, and prerequisites refuses a run that
+#   lacks either, or whose value breaks that rule, before the run creates anything. The project
+#   label's input is not LEGION_E2E_PROJECT, which in the stage proofs names the run's own scratch
+#   Dispatch project (this run makes its own, CCS<n>), never the project the run is for.
 # - LEGION_E2E_CLAUDE_KEY_FILE (required) names a file holding the key the Claude Code implementer
 #   reaches its model with: an Anthropic API key, or the gateway key of the endpoint
 #   LEGION_E2E_MODEL_BASE_URL names. The run copies it once (0600) and creates the providers
@@ -188,7 +197,9 @@
 # never by label existence — and namespace-clean compares the run's own objects with the snapshot
 # taken before it, so another system's objects in the shared namespace cannot fail it. The bridge's
 # own pod, Service and auth Secret (bridge mode only) carry the same label and are torn down by
-# lib/bridge-tunnel.sh before that comparison runs. Nothing outside `legion` is touched.
+# lib/bridge-tunnel.sh before that comparison runs; the pod also carries the labels owner and
+# project (LEGION_E2E_OWNER and LEGION_E2E_LABEL_PROJECT, above). Nothing outside `legion` is
+# touched.
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -1182,6 +1193,8 @@ pod_service_account=$(bash "$root/scripts/e2e/lib/pod-service-account.sh") ||
   fail "LEGION_E2E_POD_SERVICE_ACCOUNT is not a ServiceAccount name the operator route's pod.yml can carry (the reason is above)"
 [ -z "$priority_class" ] || [[ "$priority_class" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ && ${#priority_class} -le 253 ]] ||
   fail "LEGION_E2E_PRIORITY_CLASS must be a PriorityClass's name, not '$priority_class'"
+# The labels owner and project of the bridge pod (Inputs, above; lib/namespace-rig.sh).
+owner_project_labels "the bridge pod"
 [ -n "$claude_key_file" ] ||
   fail "LEGION_E2E_CLAUDE_KEY_FILE is unset: name a file holding the Anthropic API key the Claude Code implementer reaches its model with"
 [ -f "$claude_key_file" ] && [ -r "$claude_key_file" ] ||

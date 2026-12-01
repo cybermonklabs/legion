@@ -47,9 +47,11 @@
 # c), and an old-form message still on the stream (c); new pins with one older client still
 # connected keep the gate shut, and the purge driver refuses that reading and each reading whose
 # (a3) or (b) is unknown; and a required-mode listener's connection, its build before its trailing
-# privacy suffix, is judged by that build. Every case runs from the same clean
-# fixture with one thing changed, so each fails for its own reason. The old-form rule itself is
-# held row by row. The summary counts cases.
+# privacy suffix, is judged by that build. Each Job the gate creates, the census Job too, carries
+# the owner and project labels on itself and on its pod template, the project from LEGION_PROJECT
+# when no --project gives one, and a run with no --owner, no project, or a value the labels refuse
+# reads nothing. Every case runs from the same clean fixture with one thing changed, so each fails
+# for its own reason. The old-form rule itself is held row by row. The summary counts cases.
 set -euo pipefail
 
 # CPU seconds at main 8e248d6c, run 46127046034 (job 140924069070), longest first:
@@ -80,6 +82,9 @@ readonly group=$1
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
+# The cases give the project themselves: one the operator's environment holds would give the gate
+# a project where a case gives none.
+unset LEGION_PROJECT
 # fake <path> [function ...]: writes a fake command from the named functions and its body on stdin.
 # Use this bash's path so each call does not start env to find bash.
 fake() {
@@ -576,13 +581,25 @@ new_case() {
   export FAKE
 }
 
-# run_gate ARG... runs the gate on the case with the fakes first on PATH, keeping its output in
-# $output and its exit status in $status.
+# run_gate ARG... runs the gate on the case as alice, who answers for the run, in the project acme.
 run_gate() {
+  run_gate_bare --owner alice --project acme "$@"
+}
+
+# run_gate_bare ARG... runs the gate on the case with ARG... alone and the fakes first on PATH,
+# keeping its output in $output and its exit status in $status.
+run_gate_bare() {
   set +e
   output=$(PATH="$root/bin:$PATH" bash "$gate" "$@" 2>&1)
   status=$?
   set -e
+}
+
+# expect_labels FILE OWNER PROJECT fails the case unless the Job in FILE carries the owner and
+# project labels OWNER and PROJECT on itself and on its pod template.
+expect_labels() {
+  jq -e --arg owner "$2" --arg project "$3" '[.metadata.labels, .spec.template.metadata.labels] | all(.owner == $owner and .project == $project)' "$1" >/dev/null 2>&1 ||
+    fail "$(basename "$1"): the Job's labels are $(jq -c '{job: .metadata.labels, template: .spec.template.metadata.labels}' "$1" 2>/dev/null), want owner $2 and project $3 on both"
 }
 
 # reading [ARG...] runs the gate as a reading of the case, with the hub's listener named, writing
@@ -813,7 +830,7 @@ old_stream_rows() {
 purge_refuses() {
   : >"$FAKE/calls"
   set +e
-  output=$(PATH="$root/bin:$PATH" bash "$here/legacy-subjects-purge.sh" --context example-cluster --reading "$FAKE/record.json" 2>&1)
+  output=$(PATH="$root/bin:$PATH" bash "$here/legacy-subjects-purge.sh" --context example-cluster --reading "$FAKE/record.json" --owner alice --project acme 2>&1)
   status=$?
   set -e
   expect_status 1
@@ -844,17 +861,6 @@ pages_of() {
          consumers: [$n[] | . as $name | (($all | map(select(.name == $name)) | first) // {name: $name, config: {filter_subject: "notifications.team.\($name)"}})]}')" ""
   done
 }
-
-# A uid with no passwd entry (a container run as an arbitrary uid) has no name for `id -un`: the
-# reading goes on with the Job's owner `unknown`, and ends in a verdict and a record.
-mkdir -p "$root/idbin"
-fake "$root/idbin/id" <<'EOF'
-if [ "${1:-}" = -un ]; then
-  echo "id: cannot find name for user ID 4242" >&2
-  exit 1
-fi
-exec /usr/bin/id "$@"
-EOF
 
 # A hub moved into the cluster is one bus by two names: Service envoy-hub, which the listener
 # Deployment dials, selects the hub's own pods, and the hub's session listener, which serves as
@@ -993,6 +999,71 @@ new_case "no --context reads nothing"
 run_gate --record "$FAKE/record.json"
 expect_status 2
 [ ! -s "$FAKE/calls" ] || fail "the gate called $(head -n 1 "$FAKE/calls")"
+done_case
+
+new_case "no --owner reads nothing and creates no Job"
+run_gate_bare --project acme --context example-cluster --record "$FAKE/record.json" --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020
+expect_status 2
+expect_line "--owner <login> is required"
+[ ! -s "$FAKE/calls" ] || fail "the gate called $(head -n 1 "$FAKE/calls")"
+[ ! -e "$FAKE/created-job.json" ] || fail "the gate created a Job"
+[ ! -e "$FAKE/record.json" ] || fail "the gate wrote a record"
+done_case
+
+new_case "no --project and no LEGION_PROJECT reads nothing and creates no Job"
+run_gate_bare --owner alice --context example-cluster --record "$FAKE/record.json" --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020
+expect_status 2
+expect_line "--project <key> is required, or LEGION_PROJECT set"
+[ ! -s "$FAKE/calls" ] || fail "the gate called $(head -n 1 "$FAKE/calls")"
+[ ! -e "$FAKE/created-job.json" ] || fail "the gate created a Job"
+[ ! -e "$FAKE/record.json" ] || fail "the gate wrote a record"
+done_case
+
+# The forms a label value is refused in: a capital and a dot, a capital, an email address, a first
+# character that is no letter, and 64 characters. Each is refused as it is, never lower-cased or
+# cut, by a line that names the input and states the rule.
+new_case "an owner or a project the labels refuse reads nothing, and its refusal states the rule"
+run_gate_bare --owner Alice.B --project acme --context example-cluster --record "$FAKE/record.json"
+expect_status 2
+expect_line "legacy-subjects-gate.sh: --owner Alice.B breaks the rule of a label value: a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+for value in Alice.B Alice alice@example.com 1alice _alice "$(printf 'a%.0s' {1..64})"; do
+  run_gate_bare --owner "$value" --project acme --context example-cluster --record "$FAKE/record.json"
+  [ "$status" = 2 ] || fail "--owner $value: exit status $status, want 2; output:"$'\n'"$output"
+  grep -qF -- "--owner $value breaks the rule of a label value: " <<<"$output" || fail "--owner $value is not refused by the rule of a label value; output:"$'\n'"$output"
+  run_gate_bare --owner alice --project "$value" --context example-cluster --record "$FAKE/record.json"
+  [ "$status" = 2 ] || fail "--project $value: exit status $status, want 2; output:"$'\n'"$output"
+  grep -qF -- "--project $value breaks the rule of a label value: " <<<"$output" || fail "--project $value is not refused by the rule of a label value; output:"$'\n'"$output"
+done
+LEGION_PROJECT=Alice.B run_gate_bare --owner alice --context example-cluster --record "$FAKE/record.json"
+expect_status 2
+expect_line "LEGION_PROJECT=Alice.B breaks the rule of a label value: a lower-case letter first"
+[ ! -s "$FAKE/calls" ] || fail "the gate called $(head -n 1 "$FAKE/calls")"
+done_case
+
+# A value that the rule above admits and the syntax of a Kubernetes label value refuses: a label
+# value ends in a letter or a digit, so the server would refuse alice- or alice_ only at the create
+# (INFRA-7081's spec, Design, "The inputs": ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$). The gate refuses
+# it first, as it is, by the input that gave it, and reads, creates and records nothing.
+new_case "an owner or a project that ends in - or _ reads nothing and creates no Job"
+n=0
+for value in alice- alice_; do
+  n=$((n + 1))
+  run_gate_bare --owner "$value" --project acme --context example-cluster --record "$FAKE/record-owner-$n.json" \
+    --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020
+  [ "$status" = 2 ] || fail "--owner $value: exit status $status, want 2; output:"$'\n'"$output"
+  grep -qF -- "--owner $value breaks the rule of a label value: " <<<"$output" || fail "--owner $value is not refused by the rule of a label value; output:"$'\n'"$output"
+  run_gate_bare --owner alice --project "$value" --context example-cluster --record "$FAKE/record-project-$n.json" \
+    --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020
+  [ "$status" = 2 ] || fail "--project $value: exit status $status, want 2; output:"$'\n'"$output"
+  grep -qF -- "--project $value breaks the rule of a label value: " <<<"$output" || fail "--project $value is not refused by the rule of a label value; output:"$'\n'"$output"
+done
+LEGION_PROJECT=acme- run_gate_bare --owner alice --context example-cluster --record "$FAKE/record.json" \
+  --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020
+expect_status 2
+expect_line "LEGION_PROJECT=acme- breaks the rule of a label value: "
+[ ! -s "$FAKE/calls" ] || fail "the gate called $(head -n 1 "$FAKE/calls")"
+[ ! -e "$FAKE/created-job.json" ] || fail "the gate created a Job"
+[ -z "$(find "$FAKE" -maxdepth 1 -name 'record*.json' -print -quit)" ] || fail "the gate wrote a record"
 done_case
 
 new_case "an existing --record is never overwritten"
@@ -1205,6 +1276,7 @@ jq -e '[.spec.template.spec.containers[0].env[] | select(.name | startswith("CEN
   fail "the listener-identity Job takes something of the census"
 for job in "$FAKE/created-job.json" "$FAKE/created-census-job.json"; do
   expect_line "JOB: deleted envoy/$(jq -r .metadata.name "$job"), and envoy holds no Job or pod of that name"
+  expect_labels "$job" alice acme
 done
 done_case
 
@@ -1856,7 +1928,7 @@ expect_line "PASS: (a1) the pins:"
 expect_line "GATE SHUT: (a2) the running clients: 1 connection(s) run @sjawhar/pi-envoy@19.0.0"
 : >"$FAKE/calls"
 set +e
-output=$(PATH="$root/bin:$PATH" bash "$here/legacy-subjects-purge.sh" --context example-cluster --reading "$FAKE/record.json" 2>&1)
+output=$(PATH="$root/bin:$PATH" bash "$here/legacy-subjects-purge.sh" --context example-cluster --reading "$FAKE/record.json" --owner alice --project acme 2>&1)
 status=$?
 set -e
 expect_status 1
@@ -2402,7 +2474,7 @@ cp "$gate" "$root/broken/"
 cp "$here"/lib/legacy-subjects-gate-*.* "$root/broken/lib/"
 echo 'error("the judge broke")' >"$root/broken/lib/legacy-subjects-gate-judge.jq"
 set +e
-output=$(PATH="$root/bin:$PATH" bash "$root/broken/legacy-subjects-gate.sh" --context example-cluster --record "$FAKE/record.json" --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020 2>&1)
+output=$(PATH="$root/bin:$PATH" bash "$root/broken/legacy-subjects-gate.sh" --context example-cluster --record "$FAKE/record.json" --owner alice --project acme --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020 2>&1)
 status=$?
 set -e
 expect_status 3
@@ -2488,14 +2560,10 @@ expect_last "UNKNOWN"
 done_case
 
 # --- the operator's environment -------------------------------------------------------------------
-new_case "a uid with no name reads all the same, its Job's owner unknown"
-set +e
-output=$(PATH="$root/idbin:$root/bin:$PATH" bash "$gate" --context example-cluster --record "$FAKE/record.json" --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020 2>&1)
-status=$?
-set -e
+new_case "without --project, LEGION_PROJECT gives each Job its project label"
+LEGION_PROJECT=globex run_gate_bare --owner alice --context example-cluster --record "$FAKE/record.json" --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020
 expect_status 4
-[ "$(jq -r .metadata.labels.owner "$FAKE/created-job.json" 2>/dev/null)" = unknown ] || fail "the Job's owner label is $(jq -r .metadata.labels.owner "$FAKE/created-job.json" 2>/dev/null), want unknown"
-[ "$(jq -r .verdict "$FAKE/record.json" 2>/dev/null)" = complete ] || fail "no complete record was written"
+expect_labels "$FAKE/created-job.json" alice globex
 done_case
 
 # The gate deletes only a Job it made: one whose create was refused is never reported deleted.

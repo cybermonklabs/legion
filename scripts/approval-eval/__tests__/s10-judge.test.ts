@@ -189,6 +189,10 @@ function args(inputsDirectory = inputs, out = join(claim, "s10-judged")): string
     files.never,
     "--image",
     `registry.example.test/sandbox@sha256:${"a".repeat(64)}`,
+    "--owner",
+    "alice",
+    "--project",
+    "acme",
   ];
 }
 

@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `loadtest/cluster/cluster.sh up` (and `all`, which takes up's flags) now takes `--owner <login>`,
+  the login of the person who answers for the run, and `--project <key>`, or `LEGION_PROJECT` when
+  no `--project` is given. The bare runner pod carries them as its `owner` and `project` labels,
+  and `state.json` records both. A run with no `--owner`, with no project, or with a value that
+  breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit
+  last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters) is a
+  usage error (exit 2) that reads and writes nothing of the cluster. A later command (`seed`,
+  `step`, `db-size` and the rest) of a run whose `state.json` records no owner or no project, one
+  that an older `cluster.sh` started, refuses before it changes anything and names `up --owner`.
+time: 2026-12-01T08:13:16Z
+custom:
+    Issue: INFRA-7081

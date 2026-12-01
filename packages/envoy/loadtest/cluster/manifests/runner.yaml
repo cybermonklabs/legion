@@ -2,7 +2,9 @@
 # which cluster.sh copies a static loadgen, seed.json and each step's copy-meta file, and from
 # which it copies each step directory back, then removes it. loadgen runs detached inside it
 # through kubectl exec. A bare pod, so a crash is not hidden by a restart; activeDeadlineSeconds
-# ends it 12 hours after it starts. cluster.sh fills every placeholder from validated values.
+# ends it 12 hours after it starts. cluster.sh fills every placeholder from validated values. The
+# pod carries owner (up --owner, the login of the person who answers for the run) and project (up
+# --project, else LEGION_PROJECT), each written in double quotes and never left out.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -13,6 +15,8 @@ metadata:
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: runner
     theorem.dev/omp-session: __OMP_SESSION__
+    owner: __OWNER__
+    project: __PROJECT__
   annotations:
     cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
 spec:
