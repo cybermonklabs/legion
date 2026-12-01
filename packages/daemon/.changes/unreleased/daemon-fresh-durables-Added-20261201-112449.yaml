@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+    The `legion.yaml` key `consumer_names` (`fixed` or `fresh`; `fixed` when absent) says how the
+    daemon names its durable consumers. `fixed` runs today's names. In `fresh` mode each creation of
+    each of the five durables, `legion-go-<project>-dispatch`, `-github`, `-wake`,
+    `-private-dispatch` and `-private-wake`, is a new name, `<logical>~<id>`, which the record in the
+    daemon's database selects, and each probe of a Dispatch consumer takes a new name at each
+    creation too, `<name>-probe~<id>`. The table is `intake_consumers`, and migration
+    `20261121001600_intake_consumers` creates it. Each call on such a name goes on a NATS connection
+    of its own named `<logical>/<id>`, and each probe's create on one named `<name>-probe/<id>`,
+    which the daemon closes after the create. Every connection goes through the daemon's one dial,
+    so one that connects with the service token (`nats_daemon_service_token_file`) presents it on
+    each of these connections too. The daemon refuses fresh mode until the operator's convert has
+    marked the project's store `done`, and it deletes none of its durables. In fixed mode the daemon
+    stops at its boot, and at any later NATS reconnect, once the operator's convert has marked the
+    project's store `done`. The boot logs the mode before any NATS connect, and `legion state`
+    reports it as `settings.consumer_names`. `legion start --check-config` refuses any other value.
+    A failed step on a fresh name writes one ERROR line,
+    `intake: a durable consumer's physical name could not be settled`. The daemon's NATS
+    connections keep no reconnect buffer, the service token's included: a publish made while a
+    connection is cut fails at once and is not sent after the reconnect, and an acknowledgement, a
+    nak or a term made in the cut is logged at error and its message delivered again.
+time: 2026-12-01T11:24:49Z
+custom:
+    Issue: daemon-fresh-durables

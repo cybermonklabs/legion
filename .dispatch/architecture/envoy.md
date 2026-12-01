@@ -72,6 +72,11 @@ After token verification and service lookup, it refuses the held daemon at the f
 For each allowed project, the grant names each consumer and the one filter its create can use.
 Only the table's durables get info, pull and acknowledgement permissions.
 The public and private Dispatch issue probes get create permissions only.
+The held grant also reads the connection's own name, which the auth service takes from the CONNECT (`natscallout.Request.Name`) and hands to `natsgrant.WithinProjects`: its generation entry.
+A connection named for one generation of a consumer of the table, `<name>/<generation>` with a generation of 22 letters and digits (`natsgrant.DaemonGenerationConnection`, the rule the daemon dials by), also gets that fresh name, `<name>~<generation>`: its create on its consumer's filter, its info, its pull and its acknowledgements.
+A connection named for one generation of a Dispatch consumer's probe, `<probe>/<generation>`, gets that probe's create on its consumer's filter alone.
+Any other connection name adds nothing.
+Nothing bounds how many generations one held token names: each is a durable on `ENVOY_NOTIFICATIONS`, whose 24000 consumers every tenant shares, so no deployment lists a `daemon/-/-` entry before its alert below that cap is applied (`scopeGrant`, `infra/README.md`'s generation grant).
 The only delete permission is `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` for each allowed project.
 The grant uses no wildcard in place of a consumer name and makes no stream, direct-get or key-value call.
 It subscribes to public role exceptions and the private role exceptions of the listed projects.
