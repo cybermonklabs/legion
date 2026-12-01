@@ -20,23 +20,35 @@ import (
 
 const projectControllerChanged = "project.controller_changed"
 
-const projectControllerRevisionHeader = "Dispatch-Controller-Revision"
-
 type projectControllerRecord struct {
 	Session   *string    `json:"session"`
 	WrittenAt *time.Time `json:"written_at"`
+	Revision  *int64     `json:"revision" minimum:"0"`
 }
 
 type projectControllerState struct {
 	projectControllerRecord
 	private          bool
-	revision         *int64
 	publishedSession *string
 }
 
 type projectControllerInput struct {
-	Session json.RawMessage `json:"session" required:"true"`
-	Actor   *model.Actor    `json:"actor"`
+	Session  json.RawMessage            `json:"session" required:"true"`
+	Revision *projectControllerRevision `json:"revision,omitempty" minimum:"0"`
+	Actor    *model.Actor               `json:"actor"`
+}
+
+// Keep the integer schema but defer the INVALID_PROJECT refusal to the daemon check.
+// A negative value also represents input that was not a signed 64-bit integer.
+type projectControllerRevision int64
+
+func (r *projectControllerRevision) UnmarshalJSON(raw []byte) error {
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil {
+		n = -1
+	}
+	*r = projectControllerRevision(n)
+	return nil
 }
 
 type projectControllerChange struct {
@@ -51,7 +63,7 @@ func readProjectController(ctx context.Context, q queryer, key string) (projectC
 		select p.visibility = 'private', c.session, c.written_at, c.publication_revision, c.published_session
 		from projects p left join project_controllers c on c.project_key = p.key
 		where p.key = $1
-	`, key).Scan(&state.private, &state.Session, &state.WrittenAt, &state.revision, &state.publishedSession)
+	`, key).Scan(&state.private, &state.Session, &state.WrittenAt, &state.Revision, &state.publishedSession)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return projectControllerState{}, errProjectNotFound()
 	}
@@ -119,21 +131,18 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 			"only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status")
 		return
 	}
-	// The header can order publications only for the project whose daemon sent it. An
-	// authorized manual clear has no revision, even if the request carried this header.
+	// Only the project's daemon can advance the revision. A manual clear ignores it.
 	var revision *int64
-	if values := r.Header.Values(projectControllerRevisionHeader); daemon && len(values) > 0 {
-		n, err := strconv.ParseInt(values[0], 10, 64)
-		if len(values) != 1 || err != nil || n < 0 || strconv.FormatInt(n, 10) != values[0] ||
-			(n == 0 && session != nil) {
+	if daemon {
+		if input.Revision == nil || *input.Revision < 0 || (*input.Revision == 0 && session != nil) {
 			writeError(w, r, apicode.InvalidProject, "invalid controller publication revision")
 			return
 		}
-		revision = &n
+		revision = (*int64)(input.Revision)
 	}
 
 	ctx := r.Context()
-	stored, err := s.storeProjectController(ctx, key, writer, session, daemon, revision)
+	stored, err := s.storeProjectController(ctx, key, writer, session, revision)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -141,7 +150,7 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, stored)
 }
 
-func (s *server) storeProjectController(ctx context.Context, key string, writer issueWriter, session *string, daemon bool, revision *int64) (projectControllerRecord, error) {
+func (s *server) storeProjectController(ctx context.Context, key string, writer issueWriter, session *string, revision *int64) (projectControllerRecord, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return projectControllerRecord{}, err
@@ -159,20 +168,19 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	if writer.callerProject != "" && !access.CredentialCovers(access.Credential{Listed: []string{writer.callerProject}}, key, before.private) {
 		return projectControllerRecord{}, outsideProjectScopeError(writer.callerProject)
 	}
-	if daemon && before.revision != nil {
-		// An unversioned prerelease daemon cannot overwrite a versioned publication. At the
-		// same revision only the same daemon intent is valid, including after a manual clear.
-		if revision == nil || *revision < *before.revision ||
-			(*revision == *before.revision && !stringPointersEqual(before.publishedSession, session)) {
+	if revision != nil && before.Revision != nil {
+		// At the same revision only the same daemon intent is valid, including after a manual clear.
+		if *revision < *before.Revision ||
+			(*revision == *before.Revision && !stringPointersEqual(before.publishedSession, session)) {
 			return before.projectControllerRecord, nil
 		}
 	}
 	changed := !stringPointersEqual(before.Session, session)
-	advanced := revision != nil && (before.revision == nil || *revision > *before.revision)
+	advanced := revision != nil && (before.Revision == nil || *revision > *before.Revision)
 	if !changed && !advanced {
 		return before.projectControllerRecord, nil
 	}
-	stored := projectControllerRecord{Session: session}
+	var stored projectControllerRecord
 	if err := tx.QueryRow(ctx, `
 		insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
 		values ($1, $2::text, case when $3 then clock_timestamp() end,
@@ -183,8 +191,8 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 			publication_revision = coalesce(excluded.publication_revision, project_controllers.publication_revision),
 			published_session = case when excluded.publication_revision is not null
 				then excluded.published_session else project_controllers.published_session end
-		returning written_at
-	`, key, session, changed, revision).Scan(&stored.WrittenAt); err != nil {
+		returning session, written_at, publication_revision
+	`, key, session, changed, revision).Scan(&stored.Session, &stored.WrittenAt, &stored.Revision); err != nil {
 		return projectControllerRecord{}, fmt.Errorf("store the controller of %s: %w", key, err)
 	}
 	if !changed {
@@ -201,20 +209,4 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 	}
 	s.publish(ctx, event)
 	return stored, nil
-}
-
-func canUseControllerRole(writer issueWriter, project string) bool {
-	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
-		(writer.callerProject == "" || writer.callerProject == project)
-}
-
-// controllerP0Select is indexed by the written issue's project ($1). The session ($2)
-// is the credential's own. In a transaction the row lock orders a grant against
-// replacement and clear. Preflight takes no lock and grants no authority to a write.
-func controllerP0Select(q queryer) string {
-	const statement = `select 1 from project_controllers where project_key = $1 and session = $2`
-	if _, committing := q.(pgx.Tx); committing {
-		return statement + ` for share`
-	}
-	return statement
 }

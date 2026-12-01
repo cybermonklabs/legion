@@ -86,25 +86,31 @@ A new issue with no priority of its own under a parent that reads P0 needs it to
 While the parent's project's proven-sessions setting is on, that session counts only on a credential that proves it (`model.Actor.Proven`).
 A move that sets no parent and the `unlink_children` of a status change need no `p0`, since a detach makes no issue P0.
 A write that keeps the issue's own priority at 0, a write that lowers it, a priority from 1 to 3, and a move that leaves each resolved priority as it was need no `p0`.
-`p0_scope.go` holds the three rules, because the route table names a route and not what a request writes: `refuseP0WithoutScope` for an own priority of 0, `refuseResolvedP0WithoutScope` for a move or a clear, and `refuseNewChildP0WithoutScope` for a new issue under a P0 parent.
+`p0_scope.go` holds the rules: `refuseP0WithoutScope` and `refuseNewChildP0WithoutScope` for create, and `decidePatchP0` for patch.
 The rule of a move or a clear decides on the written issue alone and reads no issue under it: each issue under it that takes its priority from it resolves to what the issue passes down, so it goes to P0 exactly when the issue does.
 The rule of a move or a clear reads the chain above the written issue whole, and the rule of a new issue reads the chain from its parent up whole, with no filter of what the writer can see. Where a credential that names one project does not cover the parent (`access.CredentialCovers`), the rule of a new issue refuses nothing. The create's reads of the parent refuse the write with the answer of a parent that does not exist: first on the pool, before the rule and the near-copy gate (`foreignDependencyTargets`), then in its transaction at the lock step (`lockIssueDependencyWrite`), and last under the locks (`readCreateParent`).
 The create asks `refuseP0WithoutScope` after it parses the priority and before the near-copy gate.
 It asks `refuseNewChildP0WithoutScope` on the pool before the near-copy gate, and again in its transaction after the dependency lock, where the rule decides.
-`writeIssue` asks `refuseP0WithoutScope` and then `refuseResolvedP0WithoutScope` right after it loads the issue under the owner's lock, before every refusal that reads the loaded issue (`409 ISSUE_CHANGED` and `409 ISSUE_CLOSED` among them).
-For a close that names priority 0, clears the own priority or names a parent, it asks both first on the pool, before the close settles the issue's documents (`refuseP0BeforeSettlement`), so such a close refused there writes no document version and no ask.
+`writeIssue` calls `decidePatchP0` after it reads the issue under the owner's lock, before the other refusals that read the loaded issue.
+A close that names priority 0, clears the own priority or names a parent first checks the same rules on the pool (`refuseP0BeforeSettlement`).
+A refusal there leaves the issue's documents and asks unchanged.
 A close whose priorities move between that read and the owner's lock can settle the documents and is then refused under the lock, as a close `judgeSpecWriter` refuses can be.
 If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"` (`missingScopeError`).
 The refused write's transaction changes no issue field or event.
 The controller of the written issue's project can make work P0 without the `p0` scope.
 Dispatch checks that the broker credential proves the registered controller session, independent of `proven_sessions`.
+An issue create reads the binding under the project owner lock, which also orders publications.
+An issue patch reads it without a row lock and locks it again at the start of the write phase if it used the controller exception.
+If the binding no longer matches, the write returns the same `403 OAUTH_SCOPE_REQUIRED` as a caller without the exception.
 The primary issue event (`issue.created`, `issue.updated`, or `issue.closed`) includes `p0_role: "controller"` only when the write used that authority.
 The controller registration is separate from the issue's role holders.
-For `PUT /api/v1/projects/{key}/controller` to store a session, the project's daemon must prove its session and hold `legion-status`.
-Dispatch keeps the highest daemon publication revision under the project lock.
-A delayed publication below that revision changes neither the controller registration nor its audit record.
-A project writer can clear the session without a daemon credential.
-The paired `GET` returns the stored session or `null`.
+Only a broker credential for the project's own Legion daemon with `legion-status` can publish its controller.
+The `PUT /api/v1/projects/{key}/controller` body carries `session` and a non-negative integer `revision`.
+Dispatch keeps the highest accepted revision under the project lock.
+A delayed lower revision returns the current record and changes neither the session nor its audit record.
+A project writer can clear the session without a revision or a daemon credential.
+A clear keeps the highest accepted revision.
+Both `GET` and `PUT` return the stored session, time and revision.
 A browser sign-in holds `p0` with `person` and `approve` (`model.Scopes`), and a personal token holds it only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone.
 A mint whose body has `"scopes": []` gives a token that holds no scope. A mint whose body names no `scopes` member, or `null`, gives every scope its maker holds but `p0` (`callerScopes`).
 A server of the release before copies its caller's whole set into such a mint, so while the release rolls a token that holds `p0` can mint another holding `p0` without naming it; no credential gets a scope its maker does not hold, and the window ends with the last server of the release before.

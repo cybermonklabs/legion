@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -382,9 +383,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
 	}
-	tx, err := s.begin(ctx)
+	// Use a fresh snapshot per statement. In particular, a controller check at the start
+	// of the write phase must see any change since the read phase.
+	pool, err := s.readyPool()
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	// A close withdraws the issue's open asks and a reopen restores them, writing their blocks
@@ -507,8 +514,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	// Check explicit P0 first against the issue's own priority, then moves and clears
 	// against the effective priority held still by the dependency lock. These are the
-	// first refusals that read the issue. Only this transaction can attribute the grant.
-	p0Role, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
+	// first refusals that read the issue. Recheck a controller grant in the write phase.
+	needsController, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -778,6 +785,20 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	// The write phase: the statements from here on run back to back.
+	var p0Role string
+	if needsController {
+		// Wait for any concurrent publication or clear. READ COMMITTED rechecks the
+		// session after the wait. A match holds the binding until this patch commits.
+		var matched int
+		err := tx.QueryRow(ctx, controllerP0Select+` for share`, before.Project, actor.ID).Scan(&matched)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return issueWriteResult{}, patchP0Refusal(key, p0, move, makesP0WithoutScope(call.writer.credential, p0.priority, before.Priority))
+		}
+		if err != nil {
+			return issueWriteResult{}, fmt.Errorf("lock the controller of %s: %w", before.Project, err)
+		}
+		p0Role = controllerP0RoleName
+	}
 	if changed {
 		sets = append(sets, "updated_at = "+issueUpdatedNow)
 		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {

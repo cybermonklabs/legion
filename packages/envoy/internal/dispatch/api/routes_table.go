@@ -267,9 +267,9 @@ type routeDecl struct {
 	// Keep or a token need as well. A person's browser holds both and `p0` besides, which no
 	// route needs: a write that makes work P0 needs it, and the write itself checks it, since a
 	// route's declaration names a route and not what a request writes. Such a write names a
-	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope), moves an issue
-	// under another parent or clears its own priority so that it, or an issue under it that takes
-	// its priority from it, goes to P0 (refuseResolvedP0WithoutScope), or files a new issue with
+	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
+	// moves an issue under another parent or clears its own priority so that it, or an issue under
+	// it that takes its priority from it, goes to P0 (decidePatchP0), or files a new issue with
 	// no priority under a parent that reads P0 from a session that is not that parent's architect
 	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
 	// names. A broker-issued token that acts for its person holds `person` alone

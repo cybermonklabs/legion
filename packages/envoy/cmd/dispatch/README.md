@@ -6236,6 +6236,18 @@ Each item below names a path with its method and identity, then its purpose.
   `dispatch project-update --project <KEY> --proven-sessions on|off` sends the `PUT` or the `DELETE`.
   Only the project's roll-out issue turns it on, once the project's daemon and pods write with tokens of their own: turned on before that, it stops every architect write and every role-holder publication on the shared token until a person turns it off, which costs time and loses no data.
 
+- `/api/v1/projects/{key}/controller` (GET, PUT; cookie, trusted header, or bearer)
+
+  Publish the project's controller with a broker token that proves `legion-daemon:<KEY>` and holds `legion-status`.
+  The JSON body contains `session` (a session ID, or `null` for revocation) and `revision` (a non-negative integer).
+  Revision zero needs a null session.
+  Dispatch refuses a daemon publication with a missing or invalid revision as `400 INVALID_PROJECT`.
+  Dispatch refuses any other credential that tries to publish a session as `403 ROLE_HOLDER_FORBIDDEN`.
+  A credential that can write the project's issues can clear the binding with `{"session":null}`, without changing the highest accepted revision.
+  A lower revision returns the current record without a change.
+  The answer to each method contains `session`, `written_at` and the highest accepted `revision`.
+  The revision is `null` before Dispatch accepts its first publication.
+
 - `/api/v1/settings/repo-projects` (GET; cookie, trusted header, or bearer)
 
   Read only, and removed in the next release: the rows of `repo_projects` as the last release that wrote them left them, each with `default`, whether it was its project's default repository, and `renamed_to`, the `owner/name` the repository is called today, null for one that was never renamed.
@@ -6641,7 +6653,7 @@ Each item below names a path with its method and identity, then its purpose.
   `expected_sequence` makes the write conditional: `409 ISSUE_CHANGED` when the issue's last event is no longer that sequence.
 
   - A write that changes the issue's own priority to `0` needs the `p0` scope or the project's registered controller on its own broker credential.
-    The same rule applies to a move or clear (`priority: null`) that changes resolved priority to P0 on the issue or a descendant (`refuseResolvedP0WithoutScope` in `internal/dispatch/api/p0_scope.go`).
+    The same rule applies to a move or clear (`priority: null`) that changes resolved priority to P0 on the issue or a descendant (`decidePatchP0` in `internal/dispatch/api/p0_scope.go`).
     Each such issue under it resolves to what the issue passes down, so the check reads the issue alone: what it resolves to before the write, and after the write its own priority, else what its parent after the write resolves to.
     The check reads the whole chain above the issue, including projects the credential cannot see.
     A move that sets no parent (`parent: null`) needs no `p0`, since a detach only turns a priority that the issue took from above into none.

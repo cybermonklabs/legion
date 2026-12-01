@@ -12528,7 +12528,7 @@
     },
     "/api/v1/projects/{key}/controller": {
       "get": {
-        "description": "Read the current Legion controller record for this project. Session is null if there is no controller. Written_at is null until the first change. A missing or invisible project is 404 PROJECT_NOT_FOUND.",
+        "description": "Read the current Legion controller record for this project. Session is null if there is no controller. Written_at is the time of the last session change, or null if the session has never changed. Revision is the highest accepted daemon revision, or null before the first publication. A manual clear does not change it. A missing or invisible project is 404 PROJECT_NOT_FOUND.",
         "operationId": "getApiV1ProjectsByKeyController",
         "parameters": [
           {
@@ -12583,7 +12583,7 @@
         "x-auth": "any"
       },
       "put": {
-        "description": "Publish the project's Legion controller as {session}, or pass an explicit null to clear it. Publication requires this project's daemon's own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). Any credential that may write this project may clear it. An omitted or invalid session is 400 INVALID_PROJECT. A change records its time and appends a quiet project.controller_changed event.",
+        "description": "Publish a Legion controller by sending its ID in session, or publish null to revoke it. Only this project's daemon can publish a non-null session. It must use its own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). The daemon must send revision, an integer of at least 0. Revision 0 is valid only with a null session. A missing or invalid daemon revision, or a missing or invalid session, is 400 INVALID_PROJECT. Other credentials that may write this project may clear the session with null. Dispatch ignores any revision they send. The response gives the current session (or null) and written_at (the time it last changed, or null if it never changed). Revision is the highest accepted daemon revision, or null before the first publication. A lower revision or a different session at the same revision deliberately returns 200 with the current record and changes nothing. At the same revision, only the same daemon intent can restore a session after a manual clear. A session change records its time and appends a quiet project.controller_changed event.",
         "operationId": "putApiV1ProjectsByKeyController",
         "parameters": [
           {
@@ -29787,6 +29787,10 @@
               }
             ]
           },
+          "revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "session": {
             "anyOf": [
               {
@@ -29806,6 +29810,13 @@
       },
       "ProjectControllerRecord": {
         "properties": {
+          "revision": {
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
           "session": {
             "type": [
               "null",
@@ -29822,7 +29833,8 @@
         },
         "required": [
           "session",
-          "written_at"
+          "written_at",
+          "revision"
         ],
         "type": "object"
       },
