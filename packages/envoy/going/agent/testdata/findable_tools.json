@@ -4071,7 +4071,7 @@
                 "type": "string"
               },
               "present": {
-                "description": "filter: the field holds a value (true), or is null or missing (false).",
+                "description": "filter: the field holds a value (true), or is null, missing or an empty list (false).",
                 "type": "boolean"
               },
               "since": {

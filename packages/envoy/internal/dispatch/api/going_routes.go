@@ -494,8 +494,13 @@ func (g *goingRunning) decide(ctx context.Context) error {
 // what the roster frame reports.
 func (g *goingRunning) answer(ctx context.Context) error {
 	reads := g.s.goingRunReads(g.request, g.start)
+	page := ""
+	if g.start.chip != nil {
+		page = g.start.chip.Issue
+	}
 	return g.s.deps.Answerer.Run(ctx, going.Request{
 		Words:  g.request.Words,
+		Page:   page,
 		Search: g.s.goingSearch(g.request.Project, g.request.Author),
 		Bodies: g.s.goingBodies(g.request),
 		Reads:  reads.funcs,

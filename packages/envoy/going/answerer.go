@@ -358,6 +358,10 @@ func (a *Answerer) Blocks() (blocks, known bool) {
 type Request struct {
 	// Words is the question.
 	Words string
+	// Page is the issue key the page names where the words were typed (the bar's context chip),
+	// or empty: words typed there that name a block between issues but no issue ask about that
+	// issue's blocks (asksOfLinks).
+	Page string
 	// Search answers one search of the caller's project at the caller's limit and offset: the
 	// server supplies those, so the model cannot widen the search past what the caller may read.
 	Search func(ctx context.Context, q string) ([]Hit, error)
@@ -402,7 +406,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		pacer:      a.pacer,
 		named:      KindsNamed(request.Words),
 		asked:      slices.Collect(answerNumbers(request.Words)),
-		aboutLinks: asksOfLinks(request.Words),
+		aboutLinks: asksOfLinks(request.Words, request.Page),
 		steps: answerSteps{
 			started: started,
 			steps:   make([]answerStep, 0, answerStepRoom),
@@ -922,15 +926,16 @@ func (r *answerRun) restart(filter *answerFilter) {
 // and each reads the run as one that can make none (readLeft). It refuses a reply only where:
 //
 //   - whatever block it draws, the words ask about the blocks between issues - a word among
-//     blockWords beside an issue noun or an issue key (asksOfLinks), such as "how many blocked
-//     issues are in DEMO?" - which no read a run may call returns, and the answer writes no
-//     sentence that says the question needs the full answer (fullAnswerWords, in any case), or
-//     writes another sentence that holds a word among blockWords or the no-answer words
-//     (noAnswerWords, in any case), such as "DEMO has no blocked issues.", "No DEMO issue waits
-//     on another." or "Dispatch holds no answer to the question.". It is asked on any call to
-//     say that the question needs the full answer, which reads the links (noLinkRead,
-//     linksClaim). This rule is the first, so to such words an answer of no answer is asked
-//     with this sentence, never with one that asks for a read;
+//     blockWords beside an issue noun or an issue key, or on an issue's page (Request.Page)
+//     beside no session noun (asksOfLinks), such as "how many blocked issues are in DEMO?" -
+//     which no read a run may call returns, and the answer writes no sentence that says the
+//     question needs the full answer (fullAnswerWords, in any case), or writes another sentence
+//     that holds a word among blockWords or the no-answer words (noAnswerWords, in any case),
+//     such as "DEMO has no blocked issues.", "No DEMO issue waits on another." or "Dispatch holds
+//     no answer to the question.". It is asked on any call to say that the question needs the
+//     full answer, which reads the links (noLinkRead, linksClaim). This rule is the first, so to
+//     such words an answer of no answer is asked with this sentence, never with one that asks
+//     for a read;
 //   - whatever block it draws, the answer says Dispatch lacks something that no read of the run
 //     covers: it writes a sentence whose subject is Dispatch and whose verb is a denied hold or
 //     have (noTextClaim), other than the no-answer words (deniedThings), and what that sentence
@@ -1136,10 +1141,15 @@ var (
 		"this", "these", "those", "is", "are", "was", "were", "be", "been", "yet", "now",
 		"currently", "anymore"}
 	// blockWords name a block between issues, wherever they stand in a denial, the words or a
-	// sentence of the answer.
+	// sentence of the answer, but for a "block" of the words right after a word among
+	// drawnBlockWords (asksOfLinks).
 	blockWords = []string{"block", "blocks", "blocked", "blocking", "blocker", "blockers", "unblocked", "blocked_by"}
+	// drawnBlockWords are the words that, right before "block", make it the block an answer draws
+	// beside its words, as in "draw a block of DEMO's issues", and not a block between issues.
+	drawnBlockWords = []string{"a", "an", "the", "each", "one"}
 	// sessionNouns and issueNouns are the nouns of what the roster and read_progress return. An
-	// issue noun beside a word among blockWords asks about the blocks between issues (asksOfLinks).
+	// issue noun beside a word among blockWords asks about the blocks between issues, and so does
+	// such a word alone on an issue's page, beside no session noun (asksOfLinks).
 	sessionNouns = []string{"session", "sessions", "agent", "agents", "claim", "claims"}
 	issueNouns   = []string{"issue", "issues"}
 )
@@ -1267,13 +1277,29 @@ func (r *answerRun) linksClaim(answer string) error {
 	return nil
 }
 
-// asksOfLinks reports whether words ask about the blocks between issues: they write a word among
-// blockWords, and an issue noun (issueNouns) or an issue key (issueKeys), each a whole word, a
-// word among blockWords or issueNouns in any case (writesAny). So "how many blocked issues are in
-// DEMO?" and "what blocks DEMO-31" ask about them, and "which agents are blocked on a person?",
-// which the roster answers, does not.
-func asksOfLinks(words string) bool {
-	return writesAny(words, blockWords) && (writesAny(words, issueNouns) || issueKeys.MatchString(words))
+// asksOfLinks reports whether words, typed on the page of the issue page names or of none, ask
+// about the blocks between issues: they write a word among blockWords, other than a "block" right
+// after a word among drawnBlockWords, which is the block an answer draws; and an issue noun
+// (issueNouns) or an issue key (issueKeys), or, where page names an issue, no session noun
+// (sessionNouns). Each is a whole word, a word of those lists in any case (wordsOf). So "how many
+// blocked issues are in DEMO?", "what does DEMO-30 block?" and, on DEMO-30's page, "whats blocked
+// by this" ask about them, and "draw a block of DEMO's issues by status" does not, nor does
+// "which agents are blocked on a person?", which the roster answers on any page.
+func asksOfLinks(words, page string) bool {
+	written := wordsOf(words)
+	link := false
+	for at, word := range written {
+		word = strings.ToLower(word)
+		drawn := word == "block" && at > 0 && slices.Contains(drawnBlockWords, strings.ToLower(written[at-1]))
+		if slices.Contains(blockWords, word) && !drawn {
+			link = true
+			break
+		}
+	}
+	if !link {
+		return false
+	}
+	return writesAny(words, issueNouns) || issueKeys.MatchString(words) || page != "" && !writesAny(words, sessionNouns)
 }
 
 // sentences is each sentence of text: the text between a full stop, a question mark, an

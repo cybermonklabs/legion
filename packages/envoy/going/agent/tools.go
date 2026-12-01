@@ -133,7 +133,7 @@ var drawBlockTool = contracts.DispatchTool{
 				{Name: "has", Kind: contracts.ToolFieldString, Description: "filter: the field is a list holding this, text or a number."},
 				{Name: "since", Kind: contracts.ToolFieldString, Description: "filter: the field is a time at or after this one, such as 2026-11-16."},
 				{Name: "before", Kind: contracts.ToolFieldString, Description: "filter: the field is a time before this one."},
-				{Name: "present", Kind: contracts.ToolFieldBoolean, Description: "filter: the field holds a value (true), or is null or missing (false)."},
+				{Name: "present", Kind: contracts.ToolFieldBoolean, Description: "filter: the field holds a value (true), or is null, missing or an empty list (false)."},
 				{Name: "per", Kind: contracts.ToolFieldEnum, Values: going.Periods, Description: "group: the period a time field is grouped by."},
 				{Name: "as", Kind: contracts.ToolFieldString, Description: "The name of the column the step writes."},
 				{Name: "order", Kind: contracts.ToolFieldEnum, Values: []string{"asc", "desc"}, Description: "sort: asc, the default, or desc."},

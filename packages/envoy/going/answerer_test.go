@@ -2074,16 +2074,19 @@ func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testin
 
 // TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer: no read a run may call returns the
 // blocks and blocked_by links between issues, so to words that ask about them - a block word
-// beside an issue noun or an issue key, such as "how many blocked issues are in DEMO?" - an answer
-// stands only where it says the question needs the full answer and no other sentence of it names
-// a block or says Dispatch holds no answer. After read_progress of DEMO, which holds every number
-// the answers write, an answer that says DEMO has no blocked issues, in each of its wordings, one
-// that says no DEMO issue waits on another, which names no block, and one of no answer are each
-// asked once more, on a call that requires no read, to say that the question needs the full
-// answer, and that answer stands; it stands at once where it is the first. Words that ask of no
-// link between issues are not held to it: an answer that names a block stands to "which agents
-// are blocked on a person?", which the roster answers, and to "what is DEMO-7 about?", whose
-// search finds DEMO-7's text, which says it is blocked.
+// beside an issue noun or an issue key, such as "how many blocked issues are in DEMO?" or "what
+// does DEMO-30 block?", or alone on an issue's page, such as "whats blocked by this" on DEMO-30's
+// - an answer stands only where it says the question needs the full answer and no other sentence
+// of it names a block or says Dispatch holds no answer. After read_progress of DEMO, which holds
+// every number the answers write, an answer that says DEMO has no blocked issues, in each of its
+// wordings, one that says no DEMO issue waits on another, which names no block, and one of no
+// answer are each asked once more, on a call that requires no read, to say that the question
+// needs the full answer, and that answer stands; it stands at once where it is the first. Words
+// that ask of no link between issues are not held to it: an answer that names a block stands to
+// "which agents are blocked on a person?", which the roster answers, on an issue's page or on
+// none, to "whats blocked by this" on no issue's page, and to "what is DEMO-7 about?", whose
+// search finds DEMO-7's text, which says it is blocked; and the counts stand to "draw a block of
+// DEMO's issues by status", whose block is the one an answer draws.
 func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2091,6 +2094,8 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 		fullAnswer    = "This needs the full answer, which reads the issues' links."
 		waits         = "DEMO planner waits on one open ask."
 		quota         = "DEMO-7 tracks the CSV export, which is blocked on the S3 quota."
+		noneBlocked   = "DEMO-30 blocks no other issue."
+		byStatus      = "DEMO has 3 issues in triage and 5 in todo."
 		// The sentence the refusal asks again with.
 		linksAsked = "Your answer says what the blocks and blocked_by links between issues decide, or that Dispatch holds no answer to a question about them, and no read you made in this run returned those links: a read of the issues with their links returns them, and this run can make no such read. Dispatch holds those links and the full answer reads them, so write instead that this question needs the full answer, such as \"This needs the full answer, which reads the issues' links.\""
 	)
@@ -2104,7 +2109,9 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 	csvHit := going.Hit{Kind: "issue", ID: "DEMO-7", Title: "The CSV export", Href: "/issues/DEMO-7"}
 	type row struct {
 		name, words string
-		replies     []goingtest.Reply
+		// page is the issue the page names where the words were typed (Request.Page), or empty.
+		page    string
+		replies []goingtest.Reply
 		// asked says the third call asks again, ending with linksAsked; final is the reply the
 		// run accepts.
 		asked bool
@@ -2123,7 +2130,17 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 	}
 	rows = append(rows,
 		row{name: "the full answer stands at once", words: blockedIssues, replies: []goingtest.Reply{progress, reply(fullAnswer)}, final: fullAnswer},
+		row{name: "what an issue blocks is asked for the full answer", words: "what does DEMO-30 block?",
+			replies: []goingtest.Reply{progress, reply("DEMO has no blocked issues. Status counts are triage 3, todo 5."), reply(fullAnswer)}, asked: true, final: fullAnswer},
+		row{name: "what is blocked by the page's issue is asked for the full answer", words: "whats blocked by this", page: "DEMO-30",
+			replies: []goingtest.Reply{progress, reply(noneBlocked), reply(fullAnswer)}, asked: true, final: fullAnswer},
+		row{name: "the same words on no issue's page ask of no link: " + noneBlocked, words: "whats blocked by this",
+			replies: []goingtest.Reply{progress, reply(noneBlocked)}, final: noneBlocked},
+		row{name: "a block an answer draws asks of no link: " + byStatus, words: "draw a block of DEMO's issues by status",
+			replies: []goingtest.Reply{progress, reply(byStatus)}, final: byStatus},
 		row{name: "agents blocked on a person ask of no link: " + waits, words: "which agents are blocked on a person?",
+			replies: []goingtest.Reply{roster, reply(waits)}, final: waits},
+		row{name: "agents blocked on a person ask of no link on an issue's page: " + waits, words: "which agents are blocked on a person?", page: "DEMO-30",
 			replies: []goingtest.Reply{roster, reply(waits)}, final: waits},
 		row{name: "an issue whose text names a block asks of no link: " + quota, words: "what is DEMO-7 about?",
 			replies: []goingtest.Reply{search, reply(quota)}, final: quota})
@@ -2135,6 +2152,7 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
 			stream := &answerStream{}
 			found := &reads{hits: []going.Hit{csvHit}, bodies: map[string]string{csvHit.Key(): "The CSV export is blocked on the S3 quota."}}
 			request := found.request(c.words, stream)
+			request.Page = c.page
 			request.Reads = map[string]going.ReadFunc{
 				// The planner's session, with its one open ask.
 				going.ReadRoster: func(context.Context, json.RawMessage) (going.Read, error) {
