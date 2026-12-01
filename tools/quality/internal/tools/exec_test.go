@@ -187,13 +187,14 @@ func TestRatchetSemanticsAreUnchanged(t *testing.T) {
 }
 
 // processEnds reports whether the process pid running the program comm ends, or is a zombie
-// awaiting its parent, within limit. A pid that no longer names comm is a process that ended.
+// awaiting its parent, within limit. A pid that no longer names comm is a process that ended, and
+// so is one whose stat read fails with ESRCH: it ended between the file's open and its read.
 func processEnds(t *testing.T, pid int, comm string, limit time.Duration) bool {
 	t.Helper()
 	deadline := time.Now().Add(limit)
 	for {
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 			return true
 		}
 		if err != nil {
