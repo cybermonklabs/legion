@@ -692,12 +692,12 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		return text.String()
 	}
 	// One ASCII space splits the words in two, of 1,500 and 1,497 bytes. The search reads its words
-	// with websearch_to_tsquery('english', ...), and under the test database's C locale no
-	// character outside ASCII breaks a word, U+3000 included: 1,000 such characters would be one
-	// word of 3,000 bytes, which PostgreSQL drops as longer than 2,047 bytes, so numnode would be 0
-	// and runSearch would answer with no statement and no hit. Two words under that bound are
-	// lexemes each comment below holds, so the search answers its 50 hits, which is what shows that
-	// no title and no snippet of a hit reaches the row. The second row stores the 1,000 characters.
+	// with websearch_to_tsquery('english', ...), and no character of these breaks a word: 1,000 such
+	// characters would be one word of 3,000 bytes, which PostgreSQL drops as longer than 2,047 bytes,
+	// so numnode would be 0 and runSearch would answer with no statement and no hit. Two words under
+	// that bound are lexemes each comment below holds, so the search answers its 50 hits, which is
+	// what shows that no title and no snippet of a hit reaches the row. The second row stores the
+	// 1,000 characters.
 	words := threeByte(500) + " " + threeByte(499)
 	if units := itemblocks.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
 		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
