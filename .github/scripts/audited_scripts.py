@@ -54,9 +54,9 @@ BACKEND_COUNT_TESTS = (
 )
 
 # envoy-go's unit step's -skip, as ci_job_reads.UNIT_TEST_SCRIPT writes it: the web display
-# fixture's two tests, BACKEND_COUNT_TESTS and the rows whose bound is on time, which
-# envoy-go-alone runs (ci_job_reads.UNIT_ALONE_TESTS). Which packages each leg runs is
-# go_legs.py's, which the legs step's lister runs.
+# fixture's two tests, BACKEND_COUNT_TESTS, the manifest's merge-state replays and the rows whose
+# bound is on time, which envoy-go-alone runs (ci_job_reads.UNIT_ALONE_TESTS). Which packages
+# each leg runs is go_legs.py's, which the legs step's lister runs.
 UNIT_SKIP = ("'^(TestABatchCutOffInFlightKeepsItsOrder|"
              "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|"
              "TestADeletedBucketFailsAWriteWithinTheBudget|"
@@ -83,6 +83,8 @@ UNIT_SKIP = ("'^(TestABatchCutOffInFlightKeepsItsOrder|"
              "TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|"
              "TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|"
              "TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|"
+             "TestMergeStateAgreesWithTheModel|TestMergeStateCanonicalDiscoveryAgreesWithTheModel|"
+             "TestMergeStateClaimClockAgreesWithTheModel|"
              "TestNoSecretFormAsksTheBrokerForACredential|"
              "TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|"
              "TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|"

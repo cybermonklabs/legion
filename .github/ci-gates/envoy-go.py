@@ -80,6 +80,8 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # in the same build and environment, and the rows whose bound is on time (UNIT_ALONE_TESTS),
     # which envoy-go-alone runs. The tests stay compiled into this step's binary, which is what a
     # skipped test is.
+    # FORMAL_MODELS_ENVOY_UNIT_TESTS also leaves the manifest's replays to the models command,
+    # which runs them with pinned Quint; each unit leg compiles those tests but does not run them.
     pinned_step(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY, UNIT_TEST_SCRIPT, [
         (ENVOY, [f"./{p}/" for p in ENVOY_UNIT_PACKAGES],
          f"database-skips.sh --count-table's go test -json -timeout {UNIT_TEST_TIMEOUT} over each unit leg's "

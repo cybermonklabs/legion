@@ -19,6 +19,8 @@ GATE = gate("envoy_go_race", "envoy-go-race",
          # whole: its packages come from .github/scripts/go_legs.py through xargs. The Run names
          # every package of every race leg, as go-legs.yaml lists them: each leg runs the step over
          # its own share, so the legs together compile and run those packages, each once.
+         # The manifest's formal-model replay names are skipped here too: the models command
+         # runs them with their pinned Quint, while the race legs still compile them.
          pinned_step(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY, ENVOY_RACE_SCRIPT, [
              (ENVOY, [f"./{p}/" for p in ENVOY_RACE_LEG_PACKAGES],
               f"go test -race over each race leg's packages of {GO_LEGS}", {"race": True}),

@@ -34,7 +34,11 @@ from:
   step runs in the same build and environment (`BACKEND_COUNT_TESTS`, and
   [What the backend count counts](#what-the-backend-count-counts));
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads
-  (`UNIT_ALONE_TESTS`).
+  (`UNIT_ALONE_TESTS`);
+- the merge-state scheduler, canonical-discovery, and claim-clock replays
+  (`FORMAL_MODELS_ENVOY_UNIT_TESTS`). Their names come from `tests/models/manifest.json`.
+  They need pinned Quint, which the unit legs do not install, and fail rather than skip when it is
+  absent; the `models` command runs them.
 
 ## What the backend count counts
 

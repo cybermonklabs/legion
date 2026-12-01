@@ -1538,7 +1538,7 @@ def model_go_tests(module: str) -> dict:
             shape = MODEL_RUN.match(test["run"])
             if shape is None:
                 raise ValueError(f"{MODELS_MANIFEST} gives model {model['id']} the Go test {test['name']} of {module}, "
-                                 f"whose run is {test['run']!r}, and the daemon-go step that runs its package skips a "
+                                 f"whose run is {test['run']!r}, and the Go step that runs its package skips a "
                                  f"model's tests by name: write the run as `^Name$` or `^(Name|Name)$`, each a whole "
                                  f"test name")
             names = found.setdefault(test["package"].removeprefix("./").removesuffix("/") or ".", [])
@@ -2045,9 +2045,13 @@ ENVOY_GO_PACKAGES = go_legs.go_packages(ENVOY)
 ENVOY_UNIT_PACKAGES = leg_run_packages(ENVOY_LEGS, ENVOY_PLAIN_JOB, ENVOY_GO_PACKAGES)
 ENVOY_RACE_LEG_PACKAGES = go_legs.job_packages(ENVOY_LEGS[ENVOY_RACE_JOB])
 ENVOY_RACE_STEP = RACE_JOBS[ENVOY_RACE_JOB].step
+FORMAL_MODELS_ENVOY_TESTS = model_go_tests(ENVOY)
+FORMAL_MODELS_ENVOY_UNIT_TESTS = (FORMAL_MODELS_ENVOY_TESTS.get("internal/mergestate", [])
+                                + FORMAL_MODELS_ENVOY_TESTS.get("cmd/dispatch", []))
 ENVOY_RACE_SCRIPT = legs_script(
     ENVOY, ENVOY_RACE_JOB,
-    f"{gotestsum_prefix('envoy-race')} -count=1 -race -timeout {RACE_JOBS[ENVOY_RACE_JOB].timeout}")
+    f"{gotestsum_prefix('envoy-race')} -count=1 -race -timeout {RACE_JOBS[ENVOY_RACE_JOB].timeout} "
+    f"-skip {names_pattern(FORMAL_MODELS_ENVOY_UNIT_TESTS)}")
 
 # envoy-go-race-api's step runs its package through database-skips.sh, which counts the skips of
 # that same run, so the package's contract tests, which skip without BROKER_TEST_DATABASE_URL, and
@@ -2244,7 +2248,7 @@ UNIT_ALONE_SCRIPT = "\n".join(
     f"-count=1 -parallel 1 -timeout 10m -run {names_pattern(names)} ./{package}/"
     for package, names in sorted(UNIT_ALONE_TESTS.items()))
 UNIT_SKIP_TESTS = (WEB_FIXTURE_TESTS + [t for ts in BACKEND_COUNT_TESTS.values() for t in ts]
-                   + [t for ts in UNIT_ALONE_TESTS.values() for t in ts])
+                   + [t for ts in UNIT_ALONE_TESTS.values() for t in ts] + FORMAL_MODELS_ENVOY_UNIT_TESTS)
 # Each leg's packages in one go test through the skip counter, which counts the skips of the
 # table's packages among them (DATABASE_SKIPS_PKGS above says why one go test, and why a leg).
 UNIT_TEST_SCRIPT = legs_script(
