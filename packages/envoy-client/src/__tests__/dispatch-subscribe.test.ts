@@ -19,6 +19,7 @@ describe("subscriptionCovers", () => {
     const issue = issueTopic("DSP-42");
     for (const topic of [
       "notifications.dispatch.issue.DSP-42.>",
+      "notifications.dispatch.issue.DSP.DSP-42.>",
       "notifications.dispatch.issue.*.>",
       "notifications.dispatch.issue.>",
       "notifications.dispatch.>",
@@ -29,6 +30,9 @@ describe("subscriptionCovers", () => {
     }
     for (const topic of [
       "notifications.dispatch.issue.DSP-42",
+      "notifications.dispatch.issue.DSP.>",
+      "notifications.dispatch.issue.*.DSP-42.>",
+      "notifications.dispatch.issue.DSP.*.>",
       // An event type can span tokens (`ask.answered`), which `*` stops short of.
       "notifications.dispatch.issue.DSP-42.*",
       "notifications.dispatch.issue.DSP-42.ask.>",
@@ -56,16 +60,23 @@ describe("the follow notice", () => {
     const follows =
       "Following ask ask-1 on DSP-42: its answer and replies reach you directly (dispatch unfollow --ask ask-1 to stop following it).";
     const subscribe =
-      " For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.> " +
+      " For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.> " +
       "(a status move the Legion daemon writes, apart from a close, arrives at low urgency, " +
       "which an Oh My Pi host holds for your next turn).";
     expect(followedAsk(details)).toEqual({ ask: "ask-1", owner: issueTopic("DSP-42") });
     expect(notice(details, ["notifications.agent.ses-1"])).toBe(`${follows}${subscribe}`);
     expect(notice(details, [])).toBe(`${follows}${subscribe}`);
-    expect(notice(details, ["notifications.dispatch.issue.DSP-42.>"])).toBe(follows);
+    expect(notice(details, ["notifications.dispatch.issue.DSP.DSP-42.>"])).toBe(follows);
+    expect(notice(details, ["notifications.dispatch.issue.DSP.>"])).toContain(
+      "envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
+    );
     expect(notice(details, ["notifications.dispatch.>"])).toBe(follows);
     // Subscriptions that could not be read say nothing about what the session receives.
     expect(notice(details, null)).toBe(follows);
+  });
+
+  test("keeps the legacy subscribe topic when the issue key has no project", () => {
+    expect(issueTopic("unqualified").topic).toBe("notifications.dispatch.issue.unqualified.>");
   });
 
   test("names a project document by project/slug with the document topic", () => {

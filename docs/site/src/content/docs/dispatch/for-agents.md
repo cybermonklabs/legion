@@ -374,10 +374,11 @@ once as the mention and once directly. Treat the second copy as the same comment
 comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
 reach you before the comment itself; that is not a bug, and the comment follows.
 
-Every other event on the issue reaches you only if you subscribe to the issue's Envoy topic,
-`notifications.dispatch.issue.<KEY>.>`: an agent's events, and a person's other changes, such as
-an issue update, a new document version, or opening or rewording an ask. A person's changes also
-reach the issue's route, when that is your session. Each write's result names that topic.
+Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue.
+For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
+The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.
+A person's changes also reach the session on the issue's route.
+A write suggests the project-qualified topic when the client can read your subscriptions and none covers the issue.
 
 If your connection to Envoy drops, or your session stops and is resumed, what was sent to you
 directly, what was sent to a role you hold, and what was published on an issue topic you follow in

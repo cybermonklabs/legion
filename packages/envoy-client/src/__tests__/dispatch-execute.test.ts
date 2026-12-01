@@ -16186,7 +16186,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       `Replied on ask ${askID} (comment comment-1; ask now waiting on human). ` +
         "You follow this ask: its answer and replies reach you directly. " +
-        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.> " +
+        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.> " +
         "(a status move the Legion daemon writes, apart from a close, arrives at low urgency, " +
         "which an Oh My Pi host holds for your next turn)"
     );
@@ -16771,15 +16771,15 @@ describe("executeDispatchTool", () => {
         ...(subscriptions === undefined ? {} : { subscriptions }),
       });
     const note =
-      " (not subscribed to DSP-42; envoy_subscribe notifications.dispatch.issue.DSP-42.> for every event on it)";
+      " (not subscribed to DSP-42; envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.> for every event on it)";
 
     for (const [topics, text] of [
       [[], `Posted comment comment-2${note}`],
       [
-        ["notifications.agent.session-1", "notifications.dispatch.issue.DSP-4.>"],
+        ["notifications.agent.session-1", "notifications.dispatch.issue.DSP.DSP-4.>"],
         `Posted comment comment-2${note}`,
       ],
-      [["notifications.dispatch.issue.DSP-42.>"], "Posted comment comment-2"],
+      [["notifications.dispatch.issue.DSP.DSP-42.>"], "Posted comment comment-2"],
       [["notifications.dispatch.>"], "Posted comment comment-2"],
       // The subscriptions could not be read: nothing says what the session receives.
       [null, "Posted comment comment-2"],
