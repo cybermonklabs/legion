@@ -1317,9 +1317,7 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 // owedKeys, model.MentionCopyHolderSQL). That holds for a new comment's copy as for its edit's:
 // what the rule decides is whether the session gets the copy, not when it arrives, so a copy the
 // wait then keeps can reach the session after the owner's later events
-// (mentionDeliveries.creditCopyOf, mentionDeliveries.editCreditCopyOf). It is the architect's
-// ruling in round 9 of dispatch://INFRA-3686 for an edit's copy, and in round 10 for a new
-// comment's.
+// (mentionDeliveries.creditCopyOf, mentionDeliveries.editCreditCopyOf).
 func (d *destinations) waitForCredits(sessionIDs []string) {
 	for _, sessionID := range sessionIDs {
 		d.waitingCredits = append(d.waitingCredits, contracts.LegacyAgentSubject(sessionID))

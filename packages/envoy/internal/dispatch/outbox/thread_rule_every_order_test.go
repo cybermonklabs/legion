@@ -64,13 +64,14 @@ type replyOrderCase struct {
 // attempts past unnamedForwardBound where it needs to - and only then is what each session got
 // read. Each case ends with every attempt settled, so the outbox can settle.
 //
-// The named cases are the scenarios of the red tests of R6, rounds 5 to 10, each under the name
-// of the test it is. The generated ones are every order of the edit, the late pin, the first
+// The named cases are the scenarios of the tests of R6 that each pin one order, each under the
+// name of the test it is. The generated ones are every order of the edit, the late pin, the first
 // attempt's failure and a failed Retry, with the outbox reading after the reply and after each
 // event, and the later comment in a different place in each order; once with the first attempt
 // pinned to C and the Retry to A, and once with both pinned to A. A pin that comes after the
-// failure pins nothing: the first attempt then failed with no holder, as round 10's did. The
-// Retry is one event, as round 10's is: it opens an attempt pinned to the session the role
+// failure pins nothing: the first attempt then failed with no holder, as in
+// TestARetriedRoleMentionPinnedToACreditThatFailsStillReachesIt. The Retry is one event, as there:
+// it opens an attempt pinned to the session the role
 // re-resolves to, and that send fails.
 func TestEveryOrderOfAReplysEventsLeavesACopyExactlyWhereR6Says(t *testing.T) {
 	for _, c := range append(replyOrderNamedCases(), replyOrderGeneratedCases()...) {
@@ -78,75 +79,75 @@ func TestEveryOrderOfAReplysEventsLeavesACopyExactlyWhereR6Says(t *testing.T) {
 	}
 }
 
-// replyOrderNamedCases is the scenario of each red test of R6, rounds 5 to 10, and of the
-// implementer's test that is the other side of round 7's.
+// replyOrderNamedCases is the scenario of each test of R6 that pins one order, and of the test of
+// the edit's other side: a credit row that settles with nothing sent sends no edit of the reply.
 func replyOrderNamedCases() []replyOrderCase {
 	return []replyOrderCase{
 		{
-			name:  "round 5 TestAReplysRoleMentionPinnedToACreditAfterTheBatchStillReachesIt, the attempt pending",
+			name:  "TestAReplysRoleMentionPinnedToACreditAfterTheBatchStillReachesIt, the attempt pending",
 			first: "unnamed", roles: "unreadable", steps: []string{"read", "pin A", "fail"},
 		},
 		{
-			name:  "round 5 TestAReplysRoleMentionPinnedToACreditAfterTheBatchStillReachesIt, the attempt resumed",
+			name:  "TestAReplysRoleMentionPinnedToACreditAfterTheBatchStillReachesIt, the attempt resumed",
 			first: "unnamed resumed", roles: "unreadable", steps: []string{"read", "pin A", "fail"},
 		},
 		{
-			name: "round 5 TestAnEditMadeWhileTheReplysMentionOfACreditIsBeingSentReachesItOnceThatMentionFails" +
-				" and round 6 TestAPersonsEditAsTheAPIWritesItReachesACreditTheReplyNamedWhoseMentionFailed, the mention pending",
+			name: "TestAnEditMadeWhileTheReplysMentionOfACreditIsBeingSentReachesItOnceThatMentionFails" +
+				" and TestAPersonsEditAsTheAPIWritesItReachesACreditTheReplyNamedWhoseMentionFailed, the mention pending",
 			first: "named C", roles: "unreadable", steps: []string{"edit", "read", "fail"},
 		},
 		{
-			name:  "round 6 TestAPersonsEditAsTheAPIWritesItReachesACreditTheReplyNamedWhoseMentionFailed, the mention failed",
+			name:  "TestAPersonsEditAsTheAPIWritesItReachesACreditTheReplyNamedWhoseMentionFailed, the mention failed",
 			first: "named C failed", roles: "unreadable", steps: []string{"edit", "read"},
 		},
 		{
-			name:  "round 6 TestAReplysRoleMentionPinnedToACreditPastTheForwardsBoundStillReachesIt",
+			name:  "TestAReplysRoleMentionPinnedToACreditPastTheForwardsBoundStillReachesIt",
 			first: "unnamed", roles: "unreadable", steps: []string{"read", "age", "read", "pin A", "fail"},
 		},
 		{
-			name:  "round 6 TestAReplysRoleMentionTheOutboxResolvedElsewherePinnedToACreditStillReachesIt",
+			name:  "TestAReplysRoleMentionTheOutboxResolvedElsewherePinnedToACreditStillReachesIt",
 			first: "unnamed", roles: "held elsewhere", steps: []string{"read", "pin A", "fail"},
 		},
 		{
-			name:  "round 7 TestAReplysRoleMentionTheOutboxResolvedToACreditThatTheSenderPinsElsewhereLeavesTheCreditOut, pinned to C, sent",
+			name:  "TestAReplysRoleMentionTheOutboxResolvedToACreditThatTheSenderPinsElsewhereLeavesTheCreditOut, pinned to C, sent",
 			first: "unnamed resumed", roles: "held by A", steps: []string{"read", "pin C", "land"},
 		},
 		{
-			name:  "round 7 TestAReplysRoleMentionTheOutboxResolvedToACreditThatTheSenderPinsElsewhereLeavesTheCreditOut, pinned to C, failed",
+			name:  "TestAReplysRoleMentionTheOutboxResolvedToACreditThatTheSenderPinsElsewhereLeavesTheCreditOut, pinned to C, failed",
 			first: "unnamed resumed", roles: "held by A", steps: []string{"read", "pin C", "fail"},
 		},
 		{
-			name:  "round 7 TestAReplysRoleMentionTheOutboxResolvedToACreditThatTheSenderPinsElsewhereLeavesTheCreditOut, failed with no session",
+			name:  "TestAReplysRoleMentionTheOutboxResolvedToACreditThatTheSenderPinsElsewhereLeavesTheCreditOut, failed with no session",
 			first: "unnamed resumed", roles: "held by A", steps: []string{"read", "fail"},
 		},
 		{
-			name:  "round 7 TestAnEditOfAReplyWhoseLateRoleMentionOfACreditFailsReachesIt",
+			name:  "TestAnEditOfAReplyWhoseLateRoleMentionOfACreditFailsReachesIt",
 			first: "unnamed", roles: "unreadable", steps: []string{"age", "edit", "read", "pin A", "fail"},
 		},
 		{
-			name:  "round 7 TestACreditRowLeavesTheReplyToTheSessionTheRetryReads, A claims the issue",
+			name:  "TestACreditRowLeavesTheReplyToTheSessionTheRetryReads, A claims the issue",
 			first: "unnamed", roles: "unreadable",
 			steps: []string{"age", "topic fails", "read", "claim A", "topic heals", "pin H", "land"},
 		},
 		{
-			name:  "round 7 TestACreditRowLeavesTheReplyToTheSessionTheRetryReads, the issue is routed to A",
+			name:  "TestACreditRowLeavesTheReplyToTheSessionTheRetryReads, the issue is routed to A",
 			first: "unnamed", roles: "unreadable",
 			steps: []string{"age", "topic fails", "read", "route A", "topic heals", "pin H", "land"},
 		},
 		{
-			name:  "round 7's other side TestACreditRowThatSettlesWithNothingSentSendsNoEditOfTheReply, pinned to A, sent",
+			name:  "the edit's other side, TestACreditRowThatSettlesWithNothingSentSendsNoEditOfTheReply, pinned to A, sent",
 			first: "unnamed", roles: "unreadable", steps: []string{"age", "edit", "read", "pin A", "land"},
 		},
 		{
-			name:  "round 7's other side TestACreditRowThatSettlesWithNothingSentSendsNoEditOfTheReply, pinned to C, sent",
+			name:  "the edit's other side, TestACreditRowThatSettlesWithNothingSentSendsNoEditOfTheReply, pinned to C, sent",
 			first: "unnamed", roles: "unreadable", steps: []string{"age", "edit", "read", "pin C", "land"},
 		},
 		{
-			name:  "round 9 TestAPersonsLaterCommentReachesACreditWithoutWaitingOnTheReplysCopy",
+			name:  "TestAPersonsLaterCommentReachesACreditWithoutWaitingOnTheReplysCopy",
 			first: "unnamed", roles: "unreadable", steps: []string{"read", "later", "read", "fail"},
 		},
 		{
-			name:  "round 10 TestARetriedRoleMentionPinnedToACreditThatFailsStillReachesIt",
+			name:  "TestARetriedRoleMentionPinnedToACreditThatFailsStillReachesIt",
 			first: "no holder", roles: "unreadable", steps: []string{"read", "retry A"},
 		},
 	}

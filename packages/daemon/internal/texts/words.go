@@ -158,20 +158,13 @@ func Carry(text string, limit int, more bool) Words {
 	return Words{Text: head, Rest: rest}
 }
 
-// Block draws w in a block of its own, the block that carries another author's words after a
-// text's fields (dispatch://INFRA-3686/spec R1), as the whole of its text: its tag is the one
-// blockTags gives a block with nothing before it and no other block beside it. The opening tag
-// carries the attributes by, at, field, rest and more, in that order, each only where it is set.
-// Then come a new line, the words exactly as given, a new line and the closing tag. Render draws
-// the blocks of a text together (drawBlocks), since the tag of each is chosen against the lines
-// before them and the words of them all.
-func Block(name string, w Words) string {
-	return drawBlock(BlockTag(name, w), w)
-}
-
-// BlockUnder draws w in a block of its own under tag, as Block draws it under the tag it chooses:
-// for a caller that draws one block again in a text it holds and chose the tag against the rest of
-// that text with BlockTag (workflow's withTaskTextBlock).
+// BlockUnder draws w in a block of its own under tag, the block that carries another author's words
+// after a text's fields (dispatch://INFRA-3686/spec R1). The opening tag carries the attributes by,
+// at, field, rest and more, in that order, each only where it is set. Then come a new line, the
+// words exactly as given, a new line and the closing tag. The tag is the caller's: a caller that
+// draws one block again in a text it holds chooses it against the rest of that text with BlockTag
+// (workflow's withTaskTextBlock), and Render draws the blocks of a text together (drawBlocks),
+// since the tag of each is chosen against the lines before them and the words of them all.
 func BlockUnder(tag string, w Words) string {
 	return drawBlock(tag, w)
 }

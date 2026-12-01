@@ -584,8 +584,9 @@ func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T)
 // The bytes a sweep freed are its first reading's used bytes less its last's, which are negative
 // when the volume's used bytes grew, and the notice carries that number as the report gave it, a
 // negative one included: the architect's prompt reads it as the volume growing by that many bytes
-// while the sweep ran, and the notice as a past sweep. The negative control is the sentence
-// before the change, which told "-1048576 freed by this sweep".
+// while the sweep ran, and the notice as a past sweep. The test holds the freed bytes to the
+// report's value, the negative one too, which a sentence that told "-1048576 freed by this sweep"
+// would state as a sweep's yield.
 func TestAVolumeNoticeCarriesWhatTheSweepFreedAsTheReportGaveIt(t *testing.T) {
 	t.Parallel()
 	for _, freed := range []int64{3 << 30, -1 << 20} {
@@ -611,8 +612,9 @@ func TestAVolumeNoticeCarriesWhatTheSweepFreedAsTheReportGaveIt(t *testing.T) {
 // them as the report gave them beside switchedOff, with the faults that stopped the trimmer and no
 // size, and the architect's prompt says what of it is a sweep's and what is not: the episode, what
 // raised it and the freed bytes say nothing of a sweep, and both readings at zero is a trimmer
-// that made no reading. The negative control is the sentence before the change, which read `0 bytes
-// used, 0 free, 0 freed by this sweep` for a trimmer that made no reading.
+// that made no reading. The test holds the notice to the report as it came, zero used and free bytes
+// for a trimmer that made no reading, which a sentence that read `0 bytes used, 0 free, 0 freed by
+// this sweep` would state as a sweep's.
 func TestASwitchedOffNoticeCarriesTheLastReadingAsTheReportGaveIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -347,8 +347,7 @@ func (d mentionDeliveries) decidesCopyFor(sessionID string) bool {
 // later comment's mention of that session or that comment's fallback row (planChains, owedKeys,
 // model.MentionCopyHolderSQL) - so a copy the wait keeps can reach the session after them: what
 // the rule decides is whether the session gets the copy, not the order it arrives in, as for the
-// comment's edit (editCreditCopyOf). That is the architect's ruling in round 10 of
-// dispatch://INFRA-3686.
+// comment's edit (editCreditCopyOf).
 //
 // Past that bound, where this read resolved the attempt's role to a session - another one, or
 // this one with the attempt past its lease: a claim can move between this read and the sender's
@@ -482,11 +481,10 @@ func (d mentionDeliveries) resolvedAlonePastItsLease(sessionID string) bool {
 // Every one of those waits but a live attempt's ends at unnamedForwardBound, the bound the wait
 // of the comment's own copy has, measured from the creation of the comment's attempts
 // (writtenPastTheBound): a sender that is alive holds its attempt pending for as long as its lane
-// is held, and a row waits for that attempt, so no such wait ends by itself. That is the
-// architect's ruling in round 9 of dispatch://INFRA-3686, which bounds round 8's rule that the
-// edit follows its reply: past the bound the edit goes to the session that got, or is owed, the
-// comment's copy by the failed-mention rule, and to no other credit. Past it the edit is decided
-// by what the attempts say then. A session whose mention failed is kept, the row's copy of the
+// is held, and a row waits for that attempt, so no such wait ends by itself. The edit follows its
+// reply, so the same bound ends its wait: past the bound the edit goes to the session that got, or
+// is owed, the comment's copy by the failed-mention rule, and to no other credit. Past it the edit
+// is decided by what the attempts say then. A session whose mention failed is kept, the row's copy of the
 // comment possibly coming after the edit. A session the comment names by an attempt of its own
 // still owed is kept, the comment reaching it by that mention or by its row: should the mention
 // land, the session holds the edit beside it, one copy more than the rule gives, and should it

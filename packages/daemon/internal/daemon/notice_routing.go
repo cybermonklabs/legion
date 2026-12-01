@@ -136,23 +136,29 @@ type recomposedCatchUp struct {
 // told is notice, which is the row's catch-up notice, as the architect is told it: where the row
 // names kept decisions (record.CatchUp.Kept), the ones this read tells in their place, and the
 // words that name their answers, and none of the text an earlier release wrote of them
-// (record.CatchUp.Decided), which the row's decisions replace whole; and where the row's reason
-// starts with the sentence its catch-up carries (record.CatchUp.Relaunch), that sentence alone as
-// the reason and the key cleared, since the fields state the tree as this read has it. The notice
-// is a copy, since the row's own payload keeps what the row claimed, which the settling reads and
-// the copy a receipt timeout re-holds is built from (noticeAnswered, over Notice.Published). A copy
-// re-held from a listener's exception report decodes the notice as it was published instead
-// (exceptionNotice), so it carries the decisions as they were told here, narrowed, and the
-// sentence alone. A row that names none and carries no such sentence is told as it holds it, and
-// so is every notice that is no catch-up, for which c is nil.
+// (record.CatchUp.Decided), which the row's decisions replace whole; and no reason except the
+// sentence its catch-up carries (record.CatchUp.Relaunch), which is the reason alone, with the key
+// cleared, where the row's reason starts with it, since the fields state the tree as this read has
+// it. A catch-up of this release holds no reason, and a reason that an earlier release queued
+// beyond that sentence is its prose of the tree as it stood when the row was queued, which that
+// release never sent either (it composed the reason again at each delivery), and which would
+// disagree with the fields beside it. The notice is a copy, since the row's own payload keeps what
+// the row claimed, which the settling reads and the copy a receipt timeout re-holds is built from
+// (noticeAnswered, over Notice.Published). A copy re-held from a listener's exception report
+// decodes the notice as it was published instead (exceptionNotice), so it carries the decisions as
+// they were told here, narrowed, and the sentence alone or no reason. A row that names no kept
+// decisions is told with its fields as it holds them, and so is every notice that is no catch-up,
+// for which c is nil.
 func (c *recomposedCatchUp) told(notice record.Notice) record.Notice {
 	if c == nil || notice.CatchUp == nil {
 		return notice
 	}
 	catchUp := *notice.CatchUp
+	reason := ""
 	if relaunch := catchUp.Relaunch; relaunch != "" && strings.HasPrefix(notice.Reason, relaunch) {
-		notice.Reason, catchUp.Relaunch = relaunch, ""
+		reason, catchUp.Relaunch = relaunch, ""
 	}
+	notice.Reason = reason
 	if catchUp.Kept != nil {
 		catchUp.Kept, catchUp.Decided = c.kept, ""
 		notice.Words = c.words

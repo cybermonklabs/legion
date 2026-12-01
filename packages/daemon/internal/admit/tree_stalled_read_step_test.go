@@ -14,9 +14,9 @@ import (
 
 // Main's tree-stalled notice (admit/stalled.go:stalledTreeReason) ends:
 // "Read the tree and decide what it needs. You can ask a role what it waits on. You can move an
-// issue back a phase. You can park the tree." Main's later change (dispatch://INFRA-4673) took out 'You can
-// move an issue back a phase.', because no operation of the controller's legion tool makes that move,
-// so R8 keeps R5's read step and its other two choices. dispatch://INFRA-2560's R5 (approved, done) has the
+// issue back a phase. You can park the tree." No operation of the controller's legion tool makes
+// the move that 'You can move an issue back a phase.' offers (dispatch://INFRA-4673), so R8 keeps
+// R5's read step and its other two choices. dispatch://INFRA-2560's R5 (approved, done) has the
 // notice give that step: "It tells the controller to read the tree and decide: ask a role what it
 // waits on, move an issue back a phase, or park the tree." dispatch://INFRA-3686's R8 keeps it: "a
 // fact or a step that it has the text give stays as a field". The branch's record names the three

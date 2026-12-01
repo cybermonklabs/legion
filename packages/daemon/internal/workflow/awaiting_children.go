@@ -347,13 +347,13 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 // the review, cut where a person wrote it as the next implementer's task cuts it (rejectionBody).
 // The other triggers have no words.
 func heldCause(trigger TriggerKind, from, to phase.Phase, handoff record.PhaseRow, reason string, now time.Time) (string, *record.WaitWords) {
-	switch {
-	case trigger == TriggerBackward:
+	switch trigger {
+	case TriggerBackward:
 		by := RoleFor(from)
 		return fmt.Sprintf("moved back to %s by the %s", to, by), record.WaitWordsOf(wordsOf(reason, string(by), now))
-	case trigger == TriggerReviewApproved:
+	case TriggerReviewApproved:
 		return "a review approved the head", nil
-	case trigger == TriggerReviewRejected:
+	case TriggerReviewRejected:
 		if handoff.Decision == nil {
 			return "a review asked for changes", nil
 		}

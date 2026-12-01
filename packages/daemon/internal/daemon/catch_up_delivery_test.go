@@ -216,28 +216,11 @@ func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenc
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newCatchUpDelivery(t)
-			var generation uint64
-			d.write(t, "read the root", func(ctx context.Context, tx pgx.Tx) error {
-				root, err := d.records.Issue(ctx, tx, "LEGION-1")
-				if err != nil || root == nil {
-					return fmt.Errorf("read LEGION-1: %w", err)
-				}
-				generation = root.Generation
-				return nil
-			})
-			// The payload as main's queueCatchUp wrote it: the sentence in front of the tree's
-			// prose as the reason, and again in catch_up.relaunch.
 			reason := tc.sentence
 			if tc.prose != "" {
 				reason += "\n\n" + tc.prose
 			}
-			payload, err := json.Marshal(map[string]any{"kind": "catch-up", "role": "architect", "reason": reason,
-				"catch_up": map[string]any{"generation": generation, "launch": 1, "relaunch": tc.sentence, "gates": []any{}, "issues": []any{}}})
-			if err != nil {
-				t.Fatalf("write main's catch-up row: %v", err)
-			}
-			queuedAt := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
-			row := record.OutboxRow{Kind: record.OutboxKindNotice, Issue: "LEGION-1", Payload: payload, NextAt: queuedAt, CreatedAt: queuedAt}
+			row := queueMainsCatchUp(t, d, reason, tc.sentence)
 			decoded, err := record.DecodeOutboxPayload(row)
 			if err != nil {
 				t.Fatalf("main's catch-up row does not decode: %v", err)
@@ -245,7 +228,6 @@ func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenc
 			if notice, ok := decoded.(record.Notice); !ok || notice.CatchUp == nil || notice.CatchUp.Relaunch != tc.sentence || notice.Relaunch != nil {
 				t.Fatalf("main's catch-up row decodes as %+v, want the sentence in catch_up.relaunch and no relaunch facts", decoded)
 			}
-			enqueueOutbox(t, d.pool, d.records, row)
 
 			_, published := d.deliver(t)
 			// The delivery leaves the row as it found it (the lane finishes it after the run): the row
@@ -283,32 +265,129 @@ func TestACatchUpRowMainQueuedWithItsRelaunchSentenceIsDecodedAndTellsTheSentenc
 	}
 }
 
-// The reason of a catch-up of main's release goes out as its sentence alone, and the key beside it
-// goes out in no copy, only where the reason starts with that sentence; one whose reason does not
-// is told as it stands, so no sentence is lost, and the row's own payload is never changed.
-func TestTheRelaunchKeyOfMainsCatchUpGoesOutOnlyWhereTheReasonStartsWithItsSentence(t *testing.T) {
+// The reason of a catch-up that main's release queued goes out as its relaunch sentence alone, where
+// the reason starts with that sentence, and the key beside it goes out in no copy then; one whose
+// reason does not start with it goes out with no reason and keeps the key, so no sentence is lost,
+// and one with no relaunch sentence goes out with no reason at all, since what is left of its
+// reason is the prose of the tree as it stood when the row was queued, which main never sent. The
+// row's own payload is never changed.
+func TestTheReasonOfMainsCatchUpGoesOutAsItsRelaunchSentenceAloneOrNotAtAll(t *testing.T) {
 	t.Parallel()
 	const sentence = "Your previous process ended because the process died: gone."
 	for _, tc := range []struct {
-		name, reason, wantReason, wantKey string
+		name, reason, key, wantReason, wantKey string
 	}{
-		{name: "the reason starts with the sentence and goes on with the tree's prose", reason: sentence + "\n\nthe tree of LEGION-1", wantReason: sentence},
-		{name: "the reason is the sentence alone", reason: sentence, wantReason: sentence},
-		{name: "the reason does not carry it", reason: "the tree of LEGION-1", wantReason: "the tree of LEGION-1", wantKey: sentence},
-		{name: "the reason carries it past its start", reason: "the tree of LEGION-1\n\n" + sentence, wantReason: "the tree of LEGION-1\n\n" + sentence, wantKey: sentence},
+		{name: "the reason starts with the sentence and goes on with the tree's prose", reason: sentence + "\n\nthe tree of LEGION-1", key: sentence, wantReason: sentence},
+		{name: "the reason is the sentence alone", reason: sentence, key: sentence, wantReason: sentence},
+		{name: "the reason does not carry it", reason: "the tree of LEGION-1", key: sentence, wantKey: sentence},
+		{name: "the reason carries it past its start", reason: "the tree of LEGION-1\n\n" + sentence, key: sentence, wantKey: sentence},
+		{name: "the row has no relaunch sentence and its reason is the tree's prose", reason: "the tree of LEGION-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			notice := record.Notice{Kind: texts.CatchUp, Role: claim.RoleArchitect, Reason: tc.reason,
-				CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Relaunch: sentence}}
+				CatchUp: &record.CatchUp{Generation: 1, Launch: 1, Relaunch: tc.key}}
 			told := (&recomposedCatchUp{}).told(notice)
 			if told.Reason != tc.wantReason || told.CatchUp.Relaunch != tc.wantKey {
 				t.Fatalf("the notice goes out with the reason %q and the key %q, want %q and %q", told.Reason, told.CatchUp.Relaunch, tc.wantReason, tc.wantKey)
 			}
-			if notice.Reason != tc.reason || notice.CatchUp.Relaunch != sentence {
+			if notice.Reason != tc.reason || notice.CatchUp.Relaunch != tc.key {
 				t.Fatalf("the row's own payload holds the reason %q and the key %q, want it unchanged", notice.Reason, notice.CatchUp.Relaunch)
 			}
 		})
 	}
+}
+
+// A catch-up row that main's release queued with no relaunch sentence (a launch that no let-go of
+// the architect's process preceded, and every catch-up of the tree's owed work or of kept decisions
+// handed over) holds the prose of the tree as its reason alone, as the tree stood when main queued
+// it, and no catch_up.relaunch. Main never sent that reason: its delivery composed it again at each
+// delivery. This release's catch-up holds no reason, so the row is delivered with none, and the
+// fields state the tree as the delivery reads it. The copy that the listener's report of a failed
+// forward re-holds (exceptionNotice) carries no reason either, and the row itself keeps the reason
+// it was queued with.
+func TestACatchUpRowMainQueuedWithNoRelaunchSentenceIsPublishedWithNoReason(t *testing.T) {
+	t.Parallel()
+	const prose = "the spec of LEGION-1 stands at version 7"
+	d := newCatchUpDelivery(t)
+	row := queueMainsCatchUp(t, d, prose, "")
+	decoded, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("main's catch-up row does not decode: %v", err)
+	}
+	if notice, ok := decoded.(record.Notice); !ok || notice.CatchUp == nil || notice.CatchUp.Relaunch != "" || notice.Relaunch != nil || notice.Reason != prose {
+		t.Fatalf("main's catch-up row decodes as %+v, want the tree's prose as the reason, no catch_up.relaunch and no relaunch facts", decoded)
+	}
+
+	_, published := d.deliver(t)
+	if len(published) != 1 {
+		t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
+	}
+	told, err := json.Marshal(published[0])
+	if err != nil {
+		t.Fatalf("encode the published catch-up: %v", err)
+	}
+	if published[0].Reason != "" || published[0].CatchUp.Relaunch != "" || strings.Contains(string(told), prose) {
+		t.Fatalf("the published catch-up is %s, want no reason and none of the prose %q that the row was queued with", told, prose)
+	}
+	want := []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Document: "dispatch://LEGION-1/spec"}}
+	if got := published[0].CatchUp.Gates; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the published catch-up states the gates %+v, want %+v as the delivery reads them", got, want)
+	}
+	rows := catchUpRows(t, d.pool, "LEGION-1")
+	if len(rows) != 1 {
+		t.Fatalf("%d catch-ups of LEGION-1 in the outbox after the delivery, want main's row still queued", len(rows))
+	}
+	stored, err := record.DecodeOutboxPayload(rows[0])
+	if err != nil {
+		t.Fatalf("main's catch-up row does not decode after the delivery: %v", err)
+	}
+	if notice, ok := stored.(record.Notice); !ok || notice.Reason != prose {
+		t.Fatalf("the row holds %+v after the delivery, want the reason as main queued it", stored)
+	}
+
+	report := laneReport{"evt-exception", "receipt_timeout", architectTopic(t, "LEGION-1"), "catch-up on LEGION-1", published[0], record.OutboxKey(rows[0].ID), "ses_stopped"}
+	if err := d.runner.rehold(context.Background(), report.envelope(t)); err != nil {
+		t.Fatalf("re-hold the published catch-up: %v", err)
+	}
+	held := catchUpRows(t, d.pool, "LEGION-1")
+	if len(held) != 2 {
+		t.Fatalf("%d catch-ups of LEGION-1 in the outbox after the re-hold, want main's row and the copy", len(held))
+	}
+	copied, err := record.DecodeOutboxPayload(held[1])
+	if err != nil {
+		t.Fatalf("the re-held copy does not decode: %v", err)
+	}
+	if notice, ok := copied.(record.Notice); !ok || notice.Reason != "" || notice.CatchUp == nil || notice.CatchUp.Relaunch != "" || notice.ResendOf != rows[0].ID {
+		t.Fatalf("the re-held copy is %+v, want a copy of row %d with no reason", copied, rows[0].ID)
+	}
+}
+
+// queueMainsCatchUp queues the catch-up of LEGION-1 as main's queueCatchUp wrote it: reason as the
+// payload's reason, relaunch (where there is one) in catch_up.relaunch, no relaunch facts beside
+// it, and no gate or issue, which the delivery states as it reads them. It returns the row.
+func queueMainsCatchUp(t *testing.T, d *catchUpDelivery, reason, relaunch string) record.OutboxRow {
+	t.Helper()
+	var generation uint64
+	d.write(t, "read the root", func(ctx context.Context, tx pgx.Tx) error {
+		root, err := d.records.Issue(ctx, tx, "LEGION-1")
+		if err != nil || root == nil {
+			return fmt.Errorf("read LEGION-1: %w", err)
+		}
+		generation = root.Generation
+		return nil
+	})
+	catchUp := map[string]any{"generation": generation, "launch": 1, "gates": []any{}, "issues": []any{}}
+	if relaunch != "" {
+		catchUp["relaunch"] = relaunch
+	}
+	payload, err := json.Marshal(map[string]any{"kind": "catch-up", "role": "architect", "reason": reason, "catch_up": catchUp})
+	if err != nil {
+		t.Fatalf("write main's catch-up row: %v", err)
+	}
+	queuedAt := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+	row := record.OutboxRow{Kind: record.OutboxKindNotice, Issue: "LEGION-1", Payload: payload, NextAt: queuedAt, CreatedAt: queuedAt}
+	enqueueOutbox(t, d.pool, d.records, row)
+	return row
 }
 
 // Whether a hand-over created the root at its generation (HandedOver) and whether its old root's

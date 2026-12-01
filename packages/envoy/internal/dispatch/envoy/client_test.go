@@ -1384,7 +1384,7 @@ func TestAReadWhoseAnswerNeverCameWholeIsUnreachable(t *testing.T) {
 				t.Errorf("take the connection over: %v", err)
 				return
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			_, _ = fmt.Fprintf(buffered, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{\"session_id\":",
 				status, http.StatusText(status))
 			_ = buffered.Flush()

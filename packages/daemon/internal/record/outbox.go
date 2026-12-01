@@ -1232,14 +1232,16 @@ type SilentIssue = texts.SilentIssue
 //
 // A row main's release queued carries that sentence in the catch-up too (Relaunch: "Your previous
 // process ended because ..."), and in front of its reason, which main composed again at each
-// delivery as the sentence, a blank line and its prose of the tree, with no Notice.Relaunch. That
-// prose is not told here: the fields state the tree as the delivery reads it, and the prose queued
-// with the row would name the tree as it stood then. So the delivery tells the sentence alone as
-// the reason, where the row's reason starts with it, and the key goes out in no copy (the daemon's
-// recomposedCatchUp.told); the row keeps both. This release writes the key nowhere, so a rollback
-// leaves no row the earlier release refuses for it, and the key is here only so that a row main
-// queued still decodes (DecodeOutboxPayload refuses a key it does not know, and a row it refuses
-// fails every state read that passes it).
+// delivery as the sentence, a blank line and its prose of the tree, with no Notice.Relaunch; a row
+// queued with no such sentence carries the prose of the tree as its reason alone and no Relaunch.
+// That prose is not told here: the fields state the tree as the delivery reads it, and the prose
+// queued with the row would name the tree as it stood then, which main never sent either. So the
+// delivery tells the sentence alone as the reason, where the row's reason starts with it, and no
+// reason otherwise, and the key goes out in no copy that told the sentence as the reason (the
+// daemon's recomposedCatchUp.told); the row keeps both. This release writes the key nowhere, so a
+// rollback leaves no row the earlier release refuses for it, and the key is here only so that a row
+// main queued still decodes (DecodeOutboxPayload refuses a key it does not know, and a row it
+// refuses fails every state read that passes it).
 //
 // It keeps record's own type rather than naming texts.CatchUpFacts, so that Gates keeps its
 // DesignStep and Kept its DecisionKind; its JSON, CatchUpTree's keys in its place, is that

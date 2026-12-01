@@ -1,10 +1,8 @@
 // A notice that names no session is drawn with its `words` object's blocks (`daemonFields`), and
 // the fields beside them are read without the words (`withoutWords`). That walk copies the chain
 // of objects above each level at every level, so its time and memory grow with the square of the
-// payload's depth: once, a 60 KB payload 10,000 levels deep took 1.2 s and 987 MB of memory, where
-// the same payload with no `words` object took 0.09 s and 229 MB; one of 200 KB
-// (40,000 levels) took 3.6 s and 2.4 GB, and a second render in the same process was ended by
-// the kernel (INFRA-3686 tester red test, round 23, class of PRRT_kwDORFy7ds67UiaE).
+// payload's depth. The test holds the render of a payload 10,000 levels deep with a `words`
+// object to under three times that of the same payload with none, plus 250 ms.
 import { expect, test } from "bun:test";
 import { renderInbound } from "../delivery";
 

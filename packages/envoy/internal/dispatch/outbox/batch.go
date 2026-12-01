@@ -332,9 +332,8 @@ type chain struct {
 // session out, waits for the mention of the comment that decides whether it goes (creditWaits),
 // but outside the event's list, holding no key, though should that mention fail it may be that
 // session's one copy of the event: what the rule decides is whether the session gets the copy,
-// not when, so none of the owner's later events waits on it. That is the architect's ruling in
-// round 9 of dispatch://INFRA-3686 for an edit's copy, and in round 10 for a new comment's
-// (destinations.waitForCredits, mentionDeliveries.creditCopyOf,
+// not when, so none of the owner's later events waits on it, for an edit's copy and a new comment's
+// alike (destinations.waitForCredits, mentionDeliveries.creditCopyOf,
 // mentionDeliveries.editCreditCopyOf). A new comment's wait runs no further than
 // unnamedForwardBound, but for a live attempt's own lease: past it, where the batch resolved the
 // attempt's role to another session, or to this one past the attempt's lease, and where no

@@ -4045,7 +4045,7 @@ describe("what a card carries", () => {
   });
 
   test("a daemon card shows its fields as lines and keeps its summary", () => {
-    // A checks-red to the architect, as a daemon before this change wrote it: its role names the
+    // A checks-red to the architect, as an earlier release's daemon wrote it: its role names the
     // reader, and the topic is the role topic of its own issue.
     const checksRed = {
       kind: "checks-red",
@@ -4056,7 +4056,7 @@ describe("what a card carries", () => {
       head: "5c2b01d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3",
       pull_request: "example-org/example-repo#4211",
     };
-    // A notice that names no issue, as a daemon before this change writes it: the summary names
+    // A notice that names no issue, as an earlier release's daemon writes it: the summary names
     // the issue alone.
     const unkeyed = {
       kind: "phase-finished",

@@ -6,9 +6,9 @@
 // quotes. renderInbound gives a notice that names no session (`daemonSent`: source `agent`, no
 // source_session and no sender, as a client that presents no broker token publishes it, which is
 // how the Legion daemon publishes) a block for each key of its `words` object, named by that key,
-// so any such client chooses the names. Once, in a Legion pod, 2,000 such notices of one
-// key each (618 KiB of cards) took 3.6 to 4.5 s to draw in each of the two texts, where the same
-// cards joined as they are take under 2 ms.
+// so any such client chooses the names. The test holds the draw of 2,000 such notices of one key
+// each (618 KiB of cards) to under a second in each of the two texts, where the same cards joined
+// as they are take under 2 ms.
 import { expect, test } from "bun:test"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { unreadRowPrompt } from "../hooks/mod-protocol"

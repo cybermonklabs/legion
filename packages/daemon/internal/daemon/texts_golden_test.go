@@ -265,7 +265,7 @@ func goldenFieldsOf(s *goldenSample, entry texts.Entry) (goldenFields, []string)
 	return fields, goldenPayloadFields(s, entry, &fields)
 }
 
-// goldenOpenTag is a line that opens a block of R1 (texts.Block): the tag, then its attributes.
+// goldenOpenTag is a line that opens a block of R1 (texts.BlockUnder): the tag, then its attributes.
 var goldenOpenTag = regexp.MustCompile(`^<([a-z_]+(?:-[0-9]+)?)((?: [a-z_]+="[^"]*")*)>$`)
 
 // goldenAttribute is one attribute of an opening tag.
@@ -314,7 +314,7 @@ func goldenTaskFields(s *goldenSample, entry texts.Entry, fields *goldenFields) 
 			}
 			tag := goldenOpenTag.FindStringSubmatch(line)[1]
 			s.Spans = append(s.Spans, goldenSpan{Part: "block", Name: tag, Start: goldenUnits(text[:offset]), End: goldenUnits(text[:blockEnd])})
-			end, next = blockEnd, blockEnd+1
+			next = blockEnd + 1
 		default:
 			prose.WriteString(line)
 			prose.WriteString("\n")
@@ -353,7 +353,7 @@ func goldenTaskFields(s *goldenSample, entry texts.Entry, fields *goldenFields) 
 				}
 				prose.WriteString(text[next:rowEnd])
 				prose.WriteString("\n")
-				end, next = rowEnd, rowEnd+1
+				next = rowEnd + 1
 			}
 		}
 		offset = next
@@ -368,7 +368,7 @@ func goldenUnits(s string) int {
 }
 
 // goldenBlock reads the block of R1 whose opening tag is text[start:end]: the words up to the
-// first line that closes the tag, which the words cannot hold (texts.Block), and the attributes.
+// first line that closes the tag, which the words cannot hold (texts.BlockUnder), and the attributes.
 // It records the words at their path (the field attribute, else the block's name less its -N) and
 // returns where the block ends.
 func goldenBlock(text string, start, end int, fields *goldenFields) (int, string) {
@@ -400,7 +400,7 @@ func goldenBlock(text string, start, end int, fields *goldenFields) (int, string
 	return blockEnd, ""
 }
 
-// goldenUnescape is an attribute value as texts.Block escaped it.
+// goldenUnescape is an attribute value as texts.BlockUnder escaped it.
 func goldenUnescape(value string) string {
 	value = regexp.MustCompile(`&#([0-9]+);`).ReplaceAllStringFunc(value, func(ref string) string {
 		n, _ := strconv.Atoi(ref[2 : len(ref)-1])

@@ -6,8 +6,8 @@
 // name a tag can have, so the publisher's key writes lines of the card outside any block, and two
 // keys can give two blocks one tag, which `splitWordsBlocks` then refuses. R1: the words go "in a
 // block of their own after its facts, which names the author and the time ..., which nothing else
-// shares, and which those words cannot close". Once, one notice of 4,000 words keys (264 KiB)
-// took 4.3 s to render.
+// shares, and which those words cannot close". A render that reads the keys quadratically is too
+// slow for a notice of 4,000 words keys (264 KiB), so the test holds that notice to under a second.
 import { expect, test } from "bun:test";
 import { renderInbound } from "../delivery";
 import { splitWordsBlocks } from "../words-block";

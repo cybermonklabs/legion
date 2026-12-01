@@ -358,5 +358,5 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 	if got, want := rec.member(reconcileChild), "LEGION-601 accepting told=now why= holder=architect architect_of=LEGION-601"; got != want {
 		t.Fatalf("the summary's member %s = %q, want %q", reconcileChild, got, want)
 	}
-	wantNewsLines(t, "summary's owed", rec.owed(), []string{"LEGION-601: spec " + reconcileDoc + " 5 taken=4 yours=true listed"})
+	wantNewsLines(t, "summary's owed", rec.owed(t), []string{"LEGION-601: spec " + reconcileDoc + " 5 taken=4 yours=true listed"})
 }

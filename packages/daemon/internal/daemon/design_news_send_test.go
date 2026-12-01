@@ -375,7 +375,7 @@ func TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend(t *te
 		"LEGION-503 admitted told=nothing why=not_started holder= architect_of=",
 	})
 	// The tester's change set is not recorded, so it is owed news no item names yet.
-	wantNewsLines(t, "summary's owed", rec.owed(), []string{"LEGION-500: spec artifact-spec 5 taken=3 yours=true listed"})
+	wantNewsLines(t, "summary's owed", rec.owed(t), []string{"LEGION-500: spec artifact-spec 5 taken=3 yours=true listed"})
 	if carried == nil || len(carried.Items) != 1 {
 		t.Fatalf("the summary still carries %+v, want its one standing item", carried)
 	}
@@ -484,7 +484,7 @@ func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 		unchanged = texts.NewsChangesSameText
 	}
 	pair := "spec artifact-spec 5 taken=4 yours=false " + unchanged
-	if owed := rec.owed(); !slices.Contains(owed, "LEGION-502: "+pair) {
+	if owed := rec.owed(t); !slices.Contains(owed, "LEGION-502: "+pair) {
 		t.Fatalf("the summary's owed rows = %q, want the tester owed the pair from version 4, %s", owed, pair)
 	}
 	for _, named := range rec.named() {

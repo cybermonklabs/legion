@@ -56,7 +56,7 @@ func TestTheRootArchitectsSummaryOfAMemberOwedOnlyTheOpeningTellsItByATaskAndOwe
 	if line == "" || strings.Contains(line, "told=nothing") || strings.Contains(line, "told=not_yet") {
 		t.Fatalf("the summary's row for %s = %q, want it told by a task: its holder row owes the opening", reconcileChild, line)
 	}
-	for _, owed := range rec.owed() {
+	for _, owed := range rec.owed(t) {
 		if strings.HasPrefix(owed, reconcileChild+": ") {
 			t.Fatalf("the summary owes %s an item (%q), want none: its holder took version 5", reconcileChild, owed)
 		}

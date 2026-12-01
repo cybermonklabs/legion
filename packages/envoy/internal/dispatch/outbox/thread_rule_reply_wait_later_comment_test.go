@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The architect's round-9 ruling on dispatch://INFRA-3686 names the edit's copy and the credit's
-// row: nothing else of the issue waits on them, a person's later comment above all. The same wait
+// Nothing else of the issue waits on the edit's copy and the credit's row, a person's later
+// comment above all. The same wait
 // stands on the reply's own copy of a credit: the person's reply in B's thread (B live) names
 // @role:R, whose listener lookup went unanswered, and the outbox cannot read R's claim, so the
 // attempt names no session and no holder, live and within unnamedForwardBound. A's and C's copies

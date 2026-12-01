@@ -539,15 +539,15 @@ func TestARoleThatWorksNoPhaseKeepsWhatItsPathNames(t *testing.T) {
 
 // The worker-died a production check's look sends when the checking role's claim fails is a
 // worker-died like the others, and what it carries of the supervisor's sentence is bounded and
-// kept to one line as theirs is (the round-23 decision on R5, dispatch://INFRA-2009): the
+// kept to one line as theirs is (the decision on R5, dispatch://INFRA-2009): the
 // sentence, which in a failure an earlier daemon wrote for a run of refused turns holds the
 // provider message the role's own plugin posts, of up to a mebibyte over any number of lines. The
 // case fails the tester of a closed child whose look is open, with a sentence of two lines and two
 // thousand bytes. A fact that names a cause carries the sentence whole in its failure record, as
 // every failure record does, and no detail of the notice's own; a fact that names none carries it
 // as the detail, one line and cut. Either way the notice names the look that retries the claim
-// (checkRoleFailed) in fields of its own, apart from the sentence. The negative control is
-// the path before the change, which carried the sentence whole.
+// (checkRoleFailed) in fields of its own, apart from the sentence. The test holds the detail to
+// one bounded line, which a path that carried the sentence whole would fail.
 func TestAProductionCheckLooksWorkerDiedDetailIsOneBoundedLine(t *testing.T) {
 	t.Parallel()
 	const forged = "forged: the role is fine"

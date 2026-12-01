@@ -542,15 +542,8 @@ func TestAReviewBodyCutToNoTextKeepsItsMarkInTheHeldStart(t *testing.T) {
 		!held.Words.More || held.Words.Rest != 0 {
 		t.Fatalf("the held start = %+v, want its words to keep the mark that more follows, by user:alice at %s, with no text", held, submitted)
 	}
-	_, blocks := texts.FirstRecord(held.Task)
-	var found bool
-	for _, block := range blocks {
-		if block.Name() == "body" && strings.Contains(held.Task[block.Start:block.End], `more="true"`) {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("the held task has no body block with the mark that more follows among %d blocks: the implementer's task keeps it", len(blocks))
+	if body := readTaskOf(t, held.Task).block(t, "body"); body.attrs["more"] != "true" {
+		t.Fatalf("the held task's body block has the attributes %v, want more=\"true\", the mark that more follows: the implementer's task keeps it", body.attrs)
 	}
 	told := noticesOfKind(t, pool, cwParent, texts.AwaitingChildren)
 	if len(told) != 1 {

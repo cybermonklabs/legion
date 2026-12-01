@@ -110,7 +110,7 @@
 // opening or a closing tag (<tag or </tag), and that no earlier block of the text took. A field
 // can hold another author's words too, such as an issue's title or a check's name, so nothing in
 // the text can open or close the tag of a block but that block's own lines, and no two blocks
-// share a tag. Block draws one block, as the whole of its text. Joined joins the records of one
+// share a tag. BlockUnder draws one block under a tag that BlockTag chose. Joined joins the records of one
 // task, a start's own record and the news record of each audience, and draws every block of every
 // record again under the tags the same rule gives them against all the other text of the task. A
 // text that holds no record line (Drawn) is no record this release drew: an operator's task, or a

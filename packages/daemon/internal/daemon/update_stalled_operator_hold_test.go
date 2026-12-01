@@ -16,8 +16,8 @@ import (
 // claims an `update-stalled` names". Main's notice of an operator's hold named the claims the
 // operator suspended ("An operator suspended tester (suspended). The daemon does not replace the
 // pod until the operator resumes each of them.", podupdate.go's operatorHoldReason), which the
-// controller's finding ask passes to the operator. Since main's later change the notice's
-// list names every claim with a session that has not failed, a claim the daemon suspended among
+// controller's finding ask passes to the operator. The notice's list names every claim with a
+// session that has not failed, a claim the daemon suspended among
 // them (noticeClaims). An update-stalled notice of an operator's hold (holds: operator) over a
 // tester the operator suspended and an architect an idle release suspended lists both as
 // `suspended`, and nothing says which one the operator must resume.

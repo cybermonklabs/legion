@@ -5,9 +5,8 @@
 // a value that holds one of them breaks the card's line where a reader takes it for a line break,
 // and the words after it read as a field of the card. The pull request's census says that every
 // text the plugins put in front of a model keeps other authors' words in a block or a fence, or on
-// one line, and an earlier change of the pull request put from:, edit: and the summary on one line.
-// These fields are of the same class, and so is the payload of an event the card shows as it came,
-// such as an issue's new title (INFRA-3686 tester red test, round 23).
+// one line, as from:, edit: and the summary are. These fields are of the same class, and so is the
+// payload of an event the card shows as it came, such as an issue's new title.
 import { describe, expect, test } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { renderInbound } from "../delivery";

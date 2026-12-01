@@ -80,7 +80,7 @@ func TestAnEditOfAReplyWaitsForTheMentionOfACreditNoLongerThanTheBound(t *testin
 	}
 }
 
-// R6 of dispatch://INFRA-3686 with the architect's ruling in its round 9: the wait of the copy of
+// R6 of dispatch://INFRA-3686: the wait of the copy of
 // a reply's edit bound for a session a document credits alone ends at unnamedForwardBound, the
 // bound of the mention's own wait, and past it the edit goes to the session that got, or is owed,
 // the reply's copy by the failed-mention rule, and to no other credit
@@ -165,9 +165,9 @@ func TestAnEditPastTheBoundGoesToTheCreditThatGotTheReplyWithoutWaitingForAnothe
 	}
 }
 
-// The architect's round-9 ruling on dispatch://INFRA-3686 goes on: nothing else of the issue
-// waits on the copy of an edit that waits, and a person's later comment on the issue never does
-// (destinations.waitForCredits, mentionDeliveries.editCreditCopyOf). The person's reply in B's
+// Nothing else of the issue waits on the copy of an edit that waits, and a person's later comment
+// on the issue never does (destinations.waitForCredits, mentionDeliveries.editCreditCopyOf). The
+// person's reply in B's
 // thread (B live) names @role:R, whose listener lookup went unanswered; the outbox reads R's claim
 // as A's, and the attempt is past the lease the outbox waits a send out for and within
 // unnamedForwardBound. So A, which the issue's primary document credits, gets the reply by a
