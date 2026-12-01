@@ -35,7 +35,7 @@ import {
   referenceRouteFromHref,
   shortForm,
 } from "./routes";
-import { readTextReferences, type TextReference } from "./text-references";
+import { readTextReferences, type TextReference, type TextReferenceForm } from "./text-references";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 /** What a single newline inside a paragraph becomes, chosen per parse: `"space"` (the document
@@ -539,18 +539,22 @@ export const markdownClassName =
   "dispatch-markdown prose prose-sm prose-slate break-words dark:prose-invert";
 
 /** What one reference a projected text writes resolved to, under its `dispatch://` reference
- *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own - its
- *  target's current name, or undefined where Dispatch answered that its target does not exist or
- *  exists with no name of its own, where it reads as the words its author wrote (R8) - and
- *  `mention`, what a party's mention of it reads as, undefined where the mention keeps its
- *  author's words. An issue's name is its title, which the projection never writes: once its
- *  issue is read, an issue reference reads as its key alone (`standingName`), as a rendered body
- *  draws the key beside the issue's status mark (`RefLink`). `status` is an issue's status where
- *  its read answered one, which the projection never writes either and a surface that draws the
- *  status mark draws (`issue-page/RowText.tsx`). A reference the lookup does not answer has not
- *  been read yet. */
+ *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own as its
+ *  address - its target's current name, or undefined where Dispatch answered that its target does
+ *  not exist or exists with no name of its own, where it reads as the words its author wrote
+ *  (R8) - `pointer`, what it reads as where the text points at it by words that are no address
+ *  of it, a bare key or a `#id` (`TextReferenceForm`), and `mention`, what a party's mention of it
+ *  reads as, undefined where the mention keeps its author's words. Only an address reads a post
+ *  as its citation (`useReferenceLabel`), so a `#id` reads the ask it names by its question, and
+ *  `pointer` is `name` for every target but a post. An issue's name is its title, which the
+ *  projection never writes: once its issue is read, an issue reference reads as its key alone
+ *  (`standingName`), as a rendered body draws the key beside the issue's status mark
+ *  (`RefLink`). `status` is an issue's status where its read answered one, which the projection
+ *  never writes either and a surface that draws the status mark draws
+ *  (`issue-page/RowText.tsx`). A reference the lookup does not answer has not been read yet. */
 export interface ReferenceName {
   readonly name: string | undefined;
+  readonly pointer: string | undefined;
   readonly mention: string | undefined;
   readonly status?: string;
 }
@@ -562,15 +566,17 @@ export interface ReferenceNameLookup {
   get(reference: string): ReferenceName | undefined;
 }
 
-/** The words `answer` names a reference to `route` by standing on its own: an issue - its own
- *  address or a tab of its page (`issueOfRoute`) - by its key alone, once its issue is read, with
- *  no status and no title, as a link to an issue reads in plain words, and any other target by its
- *  name. Undefined where it names none. */
+/** The words `answer` names a reference to `route` by standing on its own, as the text wrote
+ *  it (`written`): an issue - its own address or a tab of its page (`issueOfRoute`) - by its key
+ *  alone, once its issue is read, with no status and no title, as a link to an issue reads in
+ *  plain words, and any other target by its name, or where the text points at it by words that
+ *  are no address of it, by its `pointer`. Undefined where it names none. */
 function standingName(
   route: DispatchReferenceRoute,
-  answer: ReferenceName | undefined
+  answer: ReferenceName | undefined,
+  written: TextReferenceForm
 ): string | undefined {
-  const name = answer?.name;
+  const name = written === "address" ? answer?.name : answer?.pointer;
   return name === undefined ? undefined : (issueOfRoute(route) ?? name);
 }
 
@@ -697,7 +703,7 @@ function nameReferences(
     const name =
       naming.readsNone === true
         ? undefined
-        : standingName(target.route, naming.names.get(target.reference));
+        : standingName(target.route, naming.names.get(target.reference), found.form);
     if (name !== undefined) references.named.push(target.reference);
     const drawn =
       naming.readsNone === true && found.form === "address" && found.text.startsWith("dispatch://")
@@ -749,7 +755,7 @@ function linkDrawn(
     return href.startsWith("dispatch://") ? shortForm(route) : undefined;
   }
   const answer = naming.names.get(reference);
-  const name = reads === "mention" ? answer?.mention : standingName(route, answer);
+  const name = reads === "mention" ? answer?.mention : standingName(route, answer, "address");
   if (name !== undefined) references.named.push(reference);
   return name;
 }

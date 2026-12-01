@@ -3,7 +3,8 @@ import { render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import type { ArtifactBlock, IssueDetails } from "../../api/types";
-import type { PostDeletion } from "../refs/post-marks";
+import type { CitedPost } from "../refs/post-citation";
+import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
   type KnownReferences,
   type PublishedReferences,
@@ -18,7 +19,7 @@ import type { IssueTreeReads, NodeChip, TreeNode } from "./issue-tree";
 import { lineOrKindWord, useNodeLine } from "./node-line";
 import type { LineNames } from "./one-line";
 import { knownIssueKeys } from "./row-references";
-import { chipNaming, targetNaming } from "./target-naming";
+import { ACTOR, chipNaming, targetNaming } from "./target-naming";
 
 /**
  * What the shared reader makes of what the tree holds, read through the code the page's
@@ -61,14 +62,16 @@ export function Publisher({ published }: { published: PublishedReferences }): Re
 
 /** What a page publishes of its one batched read (`useIssueTree.ts`), made anew on every call
  *  as the page's read makes it: each of `names`' targets named by words the store draws as they
- *  stand (`ReferenceNameReading.words`), the references it answered ambiguous, gone or with no
- *  words, those among the names whose post its author edited or deleted, and every reference it
- *  asks for, which is every one of those unless `asked` names more. */
+ *  stand (`ReferenceNameReading.words`) - a post by its citation whatever its words, from what
+ *  `cited` holds of it (`ReferenceNameReading.cited`) - the references it answered ambiguous,
+ *  gone or with no words, those among the names whose post its author edited or deleted, and
+ *  every reference it asks for, which is every one of those unless `asked` names more. */
 export function publishedNames(
   names: ReadonlyMap<string, string>,
   {
     ambiguous = new Set(),
     asked = [],
+    cited = new Map(),
     deleted = new Map(),
     edited = new Set(),
     gone = new Set(),
@@ -76,6 +79,7 @@ export function publishedNames(
   }: {
     ambiguous?: ReadonlySet<string>;
     asked?: readonly string[];
+    cited?: ReadonlyMap<string, CitedPost>;
     deleted?: ReadonlyMap<string, PostDeletion>;
     edited?: ReadonlySet<string>;
     gone?: ReadonlySet<string>;
@@ -88,7 +92,12 @@ export function publishedNames(
     deleted,
     edited,
     gone,
-    readings: new Map([...names].map(([reference, words]) => [reference, { words }])),
+    readings: new Map(
+      [...names].map(([reference, words]) => {
+        const post = cited.get(reference);
+        return [reference, post === undefined ? { words } : { cited: post, words }];
+      })
+    ),
     statuses: new Map(),
     unnamed,
   };
@@ -98,7 +107,7 @@ export function publishedNames(
  *  (`useIssueNames`) where the page published `names`, each target's name, an issue's title
  *  among them, with each issue they name known by its bare key (`knownIssueKeys`), and `lines`,
  *  the line a chip names a block by: a reference with neither reads as its author wrote it, and
- *  nothing is deleted, edited or ambiguous. */
+ *  nothing is cited, deleted, edited or ambiguous. */
 export function lineNamesOf(
   issue: string,
   { lines = new Map(), names = new Map() }: Partial<Pick<LineNames, "lines" | "names">> = {}
@@ -106,6 +115,7 @@ export function lineNamesOf(
   return {
     ambiguous: new Set(),
     author: () => "",
+    cited: new Map(),
     deleted: new Map(),
     edited: new Set(),
     issue,
@@ -155,12 +165,16 @@ export function publishingNames(
 }
 
 /** What the store hands every surface under the shell once it has projected `readings`: each
- *  name as a link to its target reads it (`linkTitleMax`), and a block's line beside it. */
-function projectedKnown(readings: ReadonlyMap<string, ReferenceNameReading>): KnownReferences {
+ *  name as a link to its target reads it (`linkTitleMax`, a post's citation ending on its
+ *  deleted line where `deleted` holds its delete), and a block's line beside it. */
+function projectedKnown(
+  readings: ReadonlyMap<string, ReferenceNameReading>,
+  deleted: ReadonlyMap<string, PostDeletion> = new Map()
+): KnownReferences {
   const published: PublishedReferences = {
     ambiguous: new Set(),
     asked: new Set(readings.keys()),
-    deleted: new Map(),
+    deleted,
     edited: new Set(),
     gone: new Set(),
     readings,
@@ -242,18 +256,26 @@ export function blockReads(
   };
 }
 
-/** The names the page publishes from `reads` (`targetNaming`), as the store projects them. */
+/** The names the page publishes from `reads` (`targetNaming`), as the store projects them: a
+ *  deleted post's citation ends on its deleted line, from the delete the page publishes beside
+ *  its reading. */
 export function namesOf(reads: IssueTreeReads): ReadonlyMap<string, string> {
-  return projectedNames(targetNaming(reads).readings);
+  const { deleted, readings } = targetNaming(reads);
+  return projectedKnown(readings, deleted).names;
 }
 
 /** The name a chip draws for its target, as every chip draws it: a block's line, the first block
  *  of its words, a whole document's, the page's word for it, and any other target's name, as the
  *  store projects them from the chip's reading (`KnownReferences.lines`, `.names`), cut as a chip
  *  cuts it (`chipName`); `""` where it has none. A tie's chip (`NodeRow.tsx`'s `Chip`) and a chip
- *  in a node's words read the same. */
+ *  in a node's words read the same. A tie's chip naming a post its author deleted draws the
+ *  deleted line from the delete it carries instead, its actor named as no registry knows them,
+ *  as the model names one (`actorLabelText`). */
 export function nameOf(chip: NodeChip): string {
   if (chip.reading === undefined) return "";
+  const route = parseNodeReference(chip.ref);
+  const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
+  if (deleted !== null) return chipName(route, deletedLineText(deleted, ACTOR));
   const { lines, names } = projectedKnown(new Map([[chip.ref, chip.reading]]));
-  return chipName(parseNodeReference(chip.ref), lines.get(chip.ref) ?? names.get(chip.ref) ?? "");
+  return chipName(route, lines.get(chip.ref) ?? names.get(chip.ref) ?? "");
 }

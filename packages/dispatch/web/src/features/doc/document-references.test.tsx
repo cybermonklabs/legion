@@ -474,12 +474,11 @@ test("the live editor draws a mention of a known session with no title as @ and 
   }
 });
 
-// The editor draws a reference's title over the words it covers, so the title is a print of the
-// post it names: a deleted comment's says it is deleted, never the empty headline of its cleared
-// body, and an edited message's carries ` · edited` (INFRA-1523, R2 and R3; `useReferenceLabel`).
-// The message's title is the headline the lazily loaded Markdown engine cuts, so the row loads the
-// engine before it renders, as the rows above do: its own 2 s wait is for the titles alone, and the
-// web-cold lane holds the engine's loads 2 to 3 s.
+// The editor draws a reference's title over the words it covers, so the title prints how the post
+// it names stands: a deleted comment's citation ends on its deleted line, never the empty headline
+// of its cleared body, and an edited message's citation carries ` · edited` (`useReferenceLabel`).
+// The rows load the lazily loaded Markdown engine before they render, as the rows above do: its
+// own 2 s wait is for the titles alone, and the web-cold lane holds the engine's loads 2 to 3 s.
 test("the live editor is told to draw a deleted comment as deleted and an edited message as edited", async () => {
   await warmMarkdownRenderer();
   const deleted = "5b0e2c41-7d3a-4f6e-8a1b-2c3d4e5f6a7b";
@@ -524,8 +523,8 @@ test("the live editor is told to draw a deleted comment as deleted and an edited
     await waitFor(
       () =>
         expect(drawnTitles(editors[0]?.references)).toEqual({
-          [comment]: "Deleted by alice",
-          [message]: "Shipped it, as corrected. · edited",
+          [comment]: "CORE-1 · comment by alice · Deleted by alice",
+          [message]: "CORE-1 · message by alice · edited",
         }),
       { timeout: 2000 }
     );

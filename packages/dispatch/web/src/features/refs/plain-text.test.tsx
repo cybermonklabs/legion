@@ -172,13 +172,14 @@ const LONG_QUESTION =
   "Should the outline keep every folded branch closed after the reader reloads the page twice?";
 
 // The architect's ruling (A) on R8's one rule: a name reads as a link to its target reads it. A
-// link titles an ask, a comment, a message and a block by the first 60 characters of its own
-// text and an ellipsis (`linkTitleMax`), so the name the page's batched read publishes for one is
-// cut there too: a plain line fed by the batch, a plain line that reads the ask itself and the
-// link to it read one question in the same words.
-test("a name past a link's room reads the same from the page's batch, from its own read and in a link", async () => {
-  const words = `${[...LONG_QUESTION].slice(0, 60).join("")}…`;
-  expect(words).toBe("Should the outline keep every folded branch closed after the…");
+// link names an ask by its citation (`postCitation`) - its issue's key, "question" and its asker -
+// never by its question's first characters, so the name the page's batched read publishes for one
+// is its citation too, from the asker the read answers beside it (`ReferenceNameReading.cited`): a
+// plain line fed by the batch, a plain line that reads the ask itself and the link to it read one
+// ask in the same words.
+test("an ask's citation reads the same from the page's batch, from its own read and in a link", async () => {
+  const asker = { id: "planner", kind: "session" };
+  const citation = "CORE-1 · question by session:planner…";
   spies.push(
     spyOn(api, "getAsk").mockResolvedValue({
       answers: [],
@@ -189,7 +190,7 @@ test("a name past a link's room reads the same from the page's batch, from its o
         asked_of: null,
         asked_of_at: null,
         asked_of_by: null,
-        author: { id: "planner", kind: "session" },
+        author: asker,
         block_id: null,
         created_at: "2026-01-01T00:00:00Z",
         edited_at: null,
@@ -223,7 +224,7 @@ test("a name past a link's room reads the same from the page's batch, from its o
     deleted: new Map(),
     edited: new Set(),
     gone: new Set(),
-    readings: new Map([[LONG_ASK, { tree }]]),
+    readings: new Map([[LONG_ASK, { cited: { author: asker }, tree }]]),
     statuses: new Map(),
     unnamed: new Set(),
   };
@@ -244,9 +245,9 @@ test("a name past a link's room reads the same from the page's batch, from its o
     </QueryClientProvider>
   );
   try {
-    await within(view.container).findByRole("link", { name: words });
-    await waitFor(() => expect(view.getByTestId("own").textContent).toBe(`See ${words} now`));
-    expect(view.getByTestId("batch").textContent, "the batch's name").toBe(`See ${words} now`);
+    await within(view.container).findByRole("link", { name: citation });
+    await waitFor(() => expect(view.getByTestId("own").textContent).toBe(`See ${citation} now`));
+    expect(view.getByTestId("batch").textContent, "the batch's name").toBe(`See ${citation} now`);
   } finally {
     view.unmount();
   }

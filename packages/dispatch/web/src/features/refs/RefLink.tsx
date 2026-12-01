@@ -63,6 +63,10 @@ export interface ReferenceAnchor {
   readonly text: string;
   /** What the anchor's words read as (`@legion/contracts`'s `ReferenceReading`). */
   readonly reads: ReferenceReading;
+  /** Whether the words are an address of the target - a `dispatch://` address or a dashboard
+   *  URL, standing on its own or as a link's own words - rather than a bare key or a `#id`
+   *  (`TextReferenceForm`): only a post's address reads as its citation (`useReferenceLabel`). */
+  readonly address: boolean;
   /** The stretches of `text` the server marked as matching a search, in order and apart, each
    *  under a mark inside the anchor (`collectReferenceAnchors`); none where the anchor's words
    *  held no mark. */
@@ -127,6 +131,7 @@ export interface ReferenceLinking {
  * link, its href follows `useReferenceHref`, which a pinned block of a spec resolves only once
  * its issue's summary is read. */
 export function RefLink({
+  address,
   anchor,
   marked = NO_STRETCHES,
   reads,
@@ -134,6 +139,8 @@ export function RefLink({
   text,
   wordsKept = false,
 }: {
+  /** Whether `text` is an address of the target (`ReferenceAnchor.address`). */
+  address: boolean;
   anchor?: HTMLElement;
   /** The stretches of `text` a search marked (`ReferenceAnchor.marked`); none by default. */
   marked?: readonly WordStretch[];
@@ -150,9 +157,10 @@ export function RefLink({
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
   const { known, missing, picture, status, title } = target;
-  // A link whose words its author wrote keeps them; every other reads by the naming rule
-  // (`useReferenceLabel`).
-  const label = useReferenceLabel(route, target);
+  // A link whose words its author wrote keeps them, so it reads no label and makes none of the
+  // reads a citation names a post by; every other reads by the naming rule (`useReferenceLabel`),
+  // a post as its citation only where its words are its address.
+  const label = useReferenceLabel(reads === "words" ? undefined : route, target, address);
   // A reference opening no page of this dashboard - a person, whom nothing shows (R5), and any
   // path the gate refuses - gets no href: its element stays no link.
   const href = useReferenceHref(route);
@@ -412,8 +420,9 @@ function referenceLink(reference: TextReference, ...words: Node[]): HTMLAnchorEl
   // The reference stands on its own here, whatever it was written as: a `dispatch://` address,
   // an issue key, or a `#` and a question block's id. Each reads as the target's current name,
   // which `collectReferenceAnchors` cannot tell from the href alone - a key and its address are
-  // not the same characters.
-  anchor.setAttribute("data-dispatch-bare", "");
+  // not the same characters - and the attribute holds how it was written (`TextReferenceForm`),
+  // since only an address reads a post as its citation (`ReferenceAnchor.address`).
+  anchor.setAttribute("data-dispatch-bare", reference.form);
   anchor.append(...words);
   return anchor;
 }
@@ -751,6 +760,9 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       continue;
     }
     const text = anchor.textContent ?? "";
+    // How the link pass wrote a reference that stands on its own (`referenceLink`); none for a
+    // link the body itself drew.
+    const bare = anchor.getAttribute("data-dispatch-bare");
     // What the anchor's words read as, by the one rule (`@legion/contracts`'s
     // `referenceReading`): an address standing on its own, which the link pass marks as it wraps
     // one (`data-dispatch-bare`), and a link whose words are its own address, read as the
@@ -783,7 +795,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     const reads = referenceReading({
       address: href,
       party: isPartyRoute(route),
-      words: anchor.hasAttribute("data-dispatch-bare") ? undefined : text,
+      words: bare === null ? text : undefined,
       wordsFormatting: formatting[position],
     });
     const reference = buildDispatchReference(route);
@@ -810,6 +822,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     }
     const { host, wordsKept } = portalHost(link);
     targets.push({
+      address: bare === null || bare === "address",
       anchor: link,
       host,
       key: `${reference}:${targets.length}`,

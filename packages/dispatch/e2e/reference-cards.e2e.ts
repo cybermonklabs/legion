@@ -260,6 +260,10 @@ test("a reply made only of two issues and an ask draws each inline and no card, 
     throw new Error("setup: the host's spec declares no q2");
   }
   const ask = `dispatch://${world.host.key}/ask/${question.id}`;
+  // An ask's address reads as its citation, which names its asker: whoever wrote the question
+  // block, a session by the title its write carries and a person by their login.
+  const asker = (await getAsk(question.id)).ask.author;
+  const citation = `${world.host.key} · question by ${asker.origin?.session_title ?? asker.id}`;
   const other = `dispatch://${world.other.key}`;
   const several = `${world.target.key} ${other} ${ask}`;
   const replies = await seedReplies(world, [
@@ -298,7 +302,7 @@ test("a reply made only of two issues and an ask draws each inline and no card, 
       ]);
       // Three references alone, and the same three with words beside them, draw no card: each
       // reference is drawn inline, an issue as its status mark and its key, named by its key,
-      // its status's words and its title, and the ask as its question.
+      // its status's words and its title, and the ask as its citation.
       for (const reply of [all, beside]) {
         await expect(reply.getByRole("region", { name: "References" })).toHaveCount(0);
         const body = reply.locator(RENDERED_BODY).first();
@@ -307,7 +311,7 @@ test("a reply made only of two issues and an ask draws each inline and no card, 
           world.target
         );
         await expectIssueReference(body.locator(`a[data-dispatch-ref="${other}"]`), world.other);
-        await expect(body.locator(`a[data-dispatch-ref="${ask}"]`)).toHaveText(question.question);
+        await expect(body.locator(`a[data-dispatch-ref="${ask}"]`)).toHaveText(citation);
       }
     });
   } finally {
@@ -347,11 +351,14 @@ test("a reply that is only a GitHub pull request shows its card, and one that is
   }
 });
 
-test("a reference to a message reads as the message's text, inline and on its card", async ({
+// A message's address in a sentence reads as the message's citation, its issue's key, "message"
+// and its author, and the card under a body that is the address alone heads with the message's
+// own text.
+test("a reference to a message reads as its citation inline, and as its text on its card", async ({
   browser,
 }) => {
   const world = await seedReferenceWorld();
-  const { address, title } = world.targets.Message;
+  const { address, name, title } = world.targets.Message;
   const comment = await createComment(
     world.host.key,
     { body: `Status: ${address} as planned.` },
@@ -366,7 +373,7 @@ test("a reference to a message reads as the message's text, inline and on its ca
     const inline = conversationTurn(page, "comment", comment.id).locator(
       `a[data-dispatch-ref="${address}"]`
     );
-    await expect(inline).toHaveText(title);
+    await expect(inline).toHaveText(name);
 
     const card = conversationTurn(page, "message", only.id)
       .getByRole("region", { name: "References" })

@@ -17,16 +17,12 @@ import { asUser } from "./users";
 // stored body, so the mark nests inside the link. The text is seeded through the API before any
 // page loads, as the issue's spec, its one comment and a priority's description.
 
-/** The words of the link, as a reader hears its name. */
 const LINK_WORDS = "the spec rule";
 
-/** The word of the link the text marks strong. */
 const MARKED_WORD = "spec";
 
-/** The words of the spec before the link, which the reference's hover card draws as the spec's. */
 const SPEC_LEAD = "The rule this issue keeps is";
 
-/** The issue's title, which the reference's hover card names it by. */
 const TITLE = "One link around marked words";
 
 /** More presses of `f` than a comment's row has stops, so the presses pass each stop of the row
@@ -36,7 +32,6 @@ const F_PRESSES = 20;
 /** What a read after a press of `f` gives where the focus stands on the comment's own link. */
 const OWN_STOP = "the comment's link";
 
-/** The one text the spec, the comment and the priority's description each hold. */
 function markedLinkText(key: string): string {
   return `${SPEC_LEAD} [the **${MARKED_WORD}** rule](dispatch://${key}/spec).`;
 }
@@ -56,9 +51,6 @@ function specLinkSelector(key: string): string {
   ].join(", ");
 }
 
-/** Waits until `scope` draws a link to the spec, then fails unless it draws exactly one, named
- *  by all the link's words, with its marked word in `strong` inside it. `drew` opens each failure
- *  message: it says which surface drew the link. */
 async function expectOneLink(scope: Locator, key: string, drew: string): Promise<Locator> {
   const anchors = scope.locator(specLinkSelector(key));
   await expect(anchors.first(), `${drew} as no link at all`).toBeVisible();
@@ -74,9 +66,6 @@ async function expectOneLink(scope: Locator, key: string, drew: string): Promise
   return link;
 }
 
-/** Rests the pointer on `link` and fails unless its hover card opens on the spec's reference: the
- *  card of an issue's spec names the issue by its key and title and draws the spec's words. Then
- *  Escape closes the card and the pointer leaves the page's words. */
 async function expectSpecCard(
   page: Page,
   link: Locator,
@@ -95,8 +84,6 @@ async function expectSpecCard(
   await page.mouse.move(0, 0);
 }
 
-/** The element holding the focus, as HTML, where it is another anchor that links to the spec than
- *  `link`, else null: focus left on `link` itself, or on anything else, is null. */
 function otherSpecLinkFocused(link: Locator, key: string): Promise<string | null> {
   return link.evaluate((own, selector) => {
     const active = document.activeElement;
@@ -141,8 +128,6 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     );
     await expectSpecCard(page, link, issue.key, "the comment on today's page");
 
-    // Tab stops on the link once: from the element before it Tab reaches it, and the next Tab
-    // leaves it for an element that is no other anchor of it.
     await link.focus();
     await page.keyboard.press("Shift+Tab");
     await expect(link, "Shift+Tab from the comment's link left the focus on it").not.toBeFocused();
@@ -158,7 +143,6 @@ test("a link whose words hold a mark is one link on today's page, in the documen
       "Tab from the comment's link stopped on another anchor of it"
     ).toBeNull();
 
-    // The spec, which today's page draws in the live Proof editor.
     await openSpec(page, issue.key, LINK_WORDS);
     const specLink = await expectOneLink(
       documentEditor(page),
@@ -167,7 +151,6 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     );
     await expectSpecCard(page, specLink, issue.key, "the spec's editor");
 
-    // The priority's description, which its page draws in the same editor.
     await page.goto(`/priorities/${priority.id}`);
     await expectOneLink(
       page.getByRole("textbox", { exact: true, name: "Description" }),
@@ -184,7 +167,6 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     const page = await outline.newPage();
     await page.setViewportSize(DESKTOP);
 
-    // The new page draws the comment as a row of its outline, from the same display tree.
     await openIssue(page, issue.key);
     const link = await expectOneLink(
       rowWords(nodeRow(page, comment.id).first()),

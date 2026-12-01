@@ -242,15 +242,16 @@ const NO_TOKEN = "\ufffd";
  * What a plain line names the references it cites by (`referenceStandIns`), all of it what the
  * page already published from its one batched read (`useKnownReferences`), so a line asks the
  * server for nothing: the published names and the lines a chip names a block and a whole
- * document by, the posts read as deleted and as edited, the references read as ambiguous, the
- * keys an issue is named for, which a line names where they stand bare (`knownIssueKeys`), how
- * the page names an author (`AgentText.author`), which a deleted post's line names its actor
- * by, and `issue`, the issue the line's record is on, by which a whole document is told
+ * document by, what the read answered of each post a line names by its citation, the posts read
+ * as deleted and as edited, the references read as ambiguous, the keys an issue is named for,
+ * which a line names where they stand bare (`knownIssueKeys`), how the page names an author
+ * (`AgentText.author`), which a post's citation names its author and a deleted post's line its
+ * actor by, and `issue`, the issue the line's record is on, by which a whole document is told
  * (`documentWord`). These are what the node's row in the outline names the same references by
  * (`RowText.tsx`'s `useRowNames`).
  */
 export interface LineNames
-  extends Pick<KnownReferences, "ambiguous" | "deleted" | "edited" | "lines" | "names"> {
+  extends Pick<KnownReferences, "ambiguous" | "cited" | "deleted" | "edited" | "lines" | "names"> {
   readonly author: AgentText["author"];
   readonly issue: string | undefined;
   readonly issues: readonly string[];
@@ -266,11 +267,12 @@ export interface LineNames
  * names as the node's row in the outline names it (`RowText.tsx`, `rowReferenceNames`,
  * `LineNames`), and written as plain text writes it (`plainReferenceWords`): an issue by its key
  * alone, with no status mark and no title, where the row draws its mark before the key; a block or
- * a whole document as its chip names it; a deleted post by its deleted line; a post its author
- * edited with its mark; and a reference the page published no name for - a party, a target that is
- * gone or has not answered - as the words its author wrote (`RowReference.written`). So the words
- * `standIn` is given hold each bare address as its author wrote it (`lineWordsRaw`, and a person's
- * quote's `firstBlockWordsRaw`), since one already named leaves it nothing to name.
+ * a whole document as its chip names it; a post by its citation, a deleted one's ending on its
+ * deleted line; a post its author edited with its mark; and a reference the page published no
+ * name for - a party, a target that is gone or has not answered - as the words its author wrote
+ * (`RowReference.written`). So the words `standIn` is given hold each bare address as its author
+ * wrote it (`lineWordsRaw`, and a person's quote's `firstBlockWordsRaw`), since one already named
+ * leaves it nothing to name.
  *
  * `standIn` stands in for each word of a name by a token as long as the word: one private-use
  * character of its own, repeated, so a token holds no space, letter, digit or sentence mark,
@@ -314,6 +316,7 @@ export interface LineNames
 export function referenceStandIns({
   ambiguous,
   author,
+  cited,
   deleted,
   edited,
   issue,
@@ -358,7 +361,7 @@ export function referenceStandIns({
       const found = rowReferences(words, issues, ambiguous);
       const known = rowReferenceNames(
         found,
-        { deleted, lines },
+        { cited, deleted, lines },
         (reference) => published.get(reference),
         issue,
         author
@@ -386,34 +389,47 @@ export function referenceStandIns({
 
 /**
  * The page's rule for an author (`AgentText.author`) as a plain line reads it, which is only
- * through the deleted line of a post in `deleted` (`rowReferenceNames`). The rule is made anew
- * at every poll of the agent registry, though it names those posts' actors alike almost every
- * time, so the rule read before is kept while `deleted` stands and the new rule names every
- * actor in it as the kept one does.
+ * through the citation of a post in `cited`, which names its author, and the deleted line of a
+ * post in `deleted`, which names its actor (`rowReferenceNames`). The rule is made anew at every
+ * poll of the agent registry, though it names those actors alike almost every time, so the rule
+ * read before is kept while `cited` and `deleted` stand and the new rule names every actor in
+ * them as the kept one does.
  */
-function useDeletedActorsAuthor(deleted: LineNames["deleted"]): AgentText["author"] {
+function useNamedActorsAuthor(
+  cited: LineNames["cited"],
+  deleted: LineNames["deleted"]
+): AgentText["author"] {
   const { author } = useAgentText();
-  // Each deleted post's actor as `author` names it, the name its deleted line draws, and null
-  // for a post that names no actor, whose line names none (`deletedLineText`).
-  const actors = JSON.stringify(
-    [...deleted.values()].map(({ by }) => (by === null ? null : author(by)))
+  // Each post's author and each deleted post's actor as `author` names them, the names their
+  // citations and deleted lines draw, and null for one that names nobody, whose line names none
+  // (`citedPostName`, `deletedLineText`): read again only where one of the three changes.
+  const actors = useMemo(
+    () =>
+      JSON.stringify([
+        ...[...cited.values()].map((post) =>
+          post.author === undefined ? null : author(post.author)
+        ),
+        ...[...deleted.values()].map(({ by }) => (by === null ? null : author(by))),
+      ]),
+    [author, cited, deleted]
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `author` is kept while `deleted` and `actors` stand, since `actors` is everything `author` is read for here
-  return useMemo(() => author, [actors, deleted]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `author` is kept while `cited`, `deleted` and `actors` stand, since `actors` is everything `author` is read for here
+  return useMemo(() => author, [actors, cited, deleted]);
 }
 
 /**
  * What a plain line of the issue `issueKey`'s page names the references it cites by
- * (`LineNames`), read from what the page published. It is the same object while nothing a line
- * names a reference by changes, a poll of the agent registry that names every deleted post's
- * actor alike included (`useDeletedActorsAuthor`).
+ * (`LineNames`), read from what the page published; `issueKey` is undefined for a line of no
+ * issue's. It is the same object while nothing a line names a reference by changes, a poll of
+ * the agent registry that names every post's author and every deleted post's actor alike
+ * included (`useNamedActorsAuthor`).
  */
-export function useIssueNames(issueKey: string): LineNames {
-  const { ambiguous, deleted, edited, lines, names } = useKnownReferences();
-  const author = useDeletedActorsAuthor(deleted);
+export function useIssueNames(issueKey: string | undefined): LineNames {
+  const { ambiguous, cited, deleted, edited, lines, names } = useKnownReferences();
+  const author = useNamedActorsAuthor(cited, deleted);
   const issues = useMemo(() => knownIssueKeys(names), [names]);
   return useMemo(
-    () => ({ ambiguous, author, deleted, edited, issue: issueKey, issues, lines, names }),
-    [ambiguous, author, deleted, edited, issueKey, issues, lines, names]
+    () => ({ ambiguous, author, cited, deleted, edited, issue: issueKey, issues, lines, names }),
+    [ambiguous, author, cited, deleted, edited, issueKey, issues, lines, names]
   );
 }

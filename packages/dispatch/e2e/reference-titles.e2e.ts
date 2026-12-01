@@ -26,13 +26,14 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * What a `dispatch://` reference reads as, everywhere a person meets one: the title of what it
- * names, and for an issue its status mark and its key, its title in its accessible name. A bare
+ * What a `dispatch://` reference reads as, everywhere a person meets one: the name of what it
+ * names - for an issue its status mark and its key, its title in its accessible name, a
+ * document's title, and a post's citation, its issue's key, its kind and its author. A bare
  * address and a link whose text is its own address — the form a document stores an autolink in —
  * both read so in the live editor, in a past version of the same document, in a rendered comment,
  * in that comment's reply where the Inbox draws it, and in a one-line preview; a link whose text
  * its author wrote keeps those words; and an address whose target does not exist reads as the
- * address, since there is no title to read it as.
+ * address, since there is no name to read it as.
  *
  * The one-line preview is read on the Answers page, whose row is a record and so draws live
  * links. The Replies page carried it until
@@ -190,7 +191,7 @@ async function paragraph(scope: Locator, label: string): Promise<Locator> {
 
 /** Checks that `references`, `count` of them, each read as the world's target of `kind`: an
  *  issue as its status mark and its key, named by its key, its status's words and its title, and
- *  any other kind as its title. */
+ *  any other kind as its name, a document's title and a post's citation. */
 async function expectReadAs(
   references: Locator,
   count: number,
@@ -203,7 +204,7 @@ async function expectReadAs(
     if (kind === "Issue") {
       await expectIssueReference(reference, world.target);
     } else {
-      await expect(reference).toHaveText(world.targets[kind].title);
+      await expect(reference).toHaveText(world.targets[kind].name);
     }
   }
 }
@@ -240,7 +241,13 @@ function missingAnswered(page: Page, seeded: Seeded): Promise<unknown> {
 }
 
 for (const kind of KINDS) {
-  const reads = kind === "Issue" ? "its status mark and its key" : "its title";
+  // A document's name is its title; a question's and a comment's is its citation.
+  const reads =
+    kind === "Issue"
+      ? "its status mark and its key"
+      : kind === "Document"
+        ? "its title"
+        : "its name";
   // SLOW(>=2s): the seeded world, a second version, an anchored comment, ten threads and ten
   // answered asks, then six surfaces over four page loads.
   test(`a bare address and a link whose text is its own address to the ${kind.toLowerCase()} read as ${reads} in the live editor, a past version, a comment, its reply on the Inbox and a one-line preview`, async ({

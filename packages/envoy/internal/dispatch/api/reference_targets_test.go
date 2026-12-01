@@ -46,7 +46,8 @@ func referenceTargets(t *testing.T, handler http.Handler, references []string) (
 // A second request names items and blocks by ids written short, which are read as GET
 // /api/v1/references reads them: a comment, a block, an ask, a message and a block pinned to a
 // version are each answered with the kind and the name of the one item of its owner that
-// carries the prefix, and each echoes the short reference as the request wrote it. The
+// carries the prefix, the comment, the ask and the message with the author each of them was
+// written by too, and each echoes the short reference as the request wrote it. The
 // comment's prefix under an issue that holds no comment names nothing, and is answered gone. A
 // prefix of a document's id is answered gone too, though it resolves: ResolvePrefixes finds the
 // document that carries it (artifactShortIDCandidates), and wholeReferences writes the document's
@@ -89,15 +90,16 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 
 	comment := createReferenceAPIComment(t, handler, other.Key, "A comment named short.")
 	ask := createIssueAsk(t, handler, other.Key, "An ask named short?")
+	asker := readPartAsk(t, handler, ask).Author
 	message := createIssueMessage(t, handler, other.Key, map[string]any{"body": "A message named short."}, "alice")
 	notes := uploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
 	shortBlock := specRef + "#b-" + text.EncodeBlockID(ids["First paragraph."][:8])
 	wanted := []model.ReferenceTarget{
-		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID[:8], Kind: "comment", Name: "A comment named short."},
+		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID[:8], Kind: "comment", Name: "A comment named short.", Author: &comment.Author},
 		{Ref: shortBlock, Kind: "block", Name: "First paragraph."},
 		{Ref: "dispatch://" + issue.Key + "/comment/" + comment.ID[:8], Kind: "comment", Gone: true},
-		{Ref: "dispatch://" + other.Key + "/ask/" + ask[:8], Kind: "ask", Name: "An ask named short?"},
-		{Ref: "dispatch://" + other.Key + "/message/" + message.ID[:8], Kind: "message", Name: "A message named short."},
+		{Ref: "dispatch://" + other.Key + "/ask/" + ask[:8], Kind: "ask", Name: "An ask named short?", Author: &asker},
+		{Ref: "dispatch://" + other.Key + "/message/" + message.ID[:8], Kind: "message", Name: "A message named short.", Author: &message.Author},
 		{Ref: shortBlock + "@v" + strconv.Itoa(edited.Number), Kind: "block", Name: "First paragraph."},
 		// Resolved to the document, then written under its uuid where its reference holds a
 		// slug, so TargetNames finds nothing and the member is gone (the doc comment above).
@@ -146,7 +148,7 @@ func TestTheReferenceTargetsReadAnswersAnIssuesStatusAlone(t *testing.T) {
 		{Ref: "dispatch://" + other.Key, Kind: "issue", Name: other.Title, Status: "in_progress"},
 		{Ref: "dispatch://" + issue.Key, Kind: "issue", Name: issue.Title, Status: issue.Status},
 		{Ref: block, Kind: "block", Name: "First paragraph."},
-		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID, Kind: "comment", Name: "A comment on the started issue."},
+		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID, Kind: "comment", Name: "A comment on the started issue.", Author: &comment.Author},
 		{Ref: "dispatch://" + other.Key + "/artifact/" + live.Artifact.Slug, Kind: "artifact", Name: live.Artifact.Name},
 		{Ref: "dispatch://CORE-999", Kind: "issue", Gone: true},
 	}
@@ -283,7 +285,7 @@ func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(
 		{Ref: "dispatch://" + other.Key, Kind: "issue", Name: other.Title, Status: other.Status},
 		{Ref: "dispatch://" + issue.Key, Kind: "issue", Name: issue.Title, Status: issue.Status},
 		{Ref: block, Kind: "block", Name: "First paragraph."},
-		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID, Kind: "comment", Name: "A comment on the other issue."},
+		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID, Kind: "comment", Name: "A comment on the other issue.", Author: &comment.Author},
 		{Ref: "dispatch://" + other.Key + "/artifact/" + notes.Artifact.Slug, Kind: "artifact", Name: notes.Artifact.Name},
 		{Ref: "dispatch://CORE-999", Kind: "issue", Gone: true},
 	}

@@ -76,17 +76,11 @@ import { expect, type Page, type Request, type Response, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
-/** One shape of the seeded issue A. */
 interface Shape {
-  /** Comments on A, written before the page opens. */
   readonly comments: number;
-  /** How many of them write a `#` candidate: half `#q1` to `#q3`, half pull-request numbers. */
   readonly candidates: number;
-  /** Asks on A with no question block. */
   readonly asks: number;
-  /** The bytes of A's spec as it is written, its three question blocks among them. */
   readonly specBytes: number;
-  /** How many times each event class is written. */
   readonly repeats: number;
   /** The row's own budget, where the suite's 60 s is too short for what the shape seeds and
    *  writes; absent, the row runs under the suite's. */
@@ -110,9 +104,6 @@ const SHAPES: Readonly<Record<string, Shape>> = {
   },
 };
 
-/** The shape `DISPATCH_E2E_QUESTION_MAP_SHAPE` names (`ci` when it names none), with its name. It
- *  sets the calling row's budget to the shape's own, else to `rowTimeoutMs`, a row's budget for a
- *  shape that names none, else leaves the suite's. */
 function selectedShape(rowTimeoutMs?: number): { shape: Shape; shapeName: string } {
   const shapeName = process.env.DISPATCH_E2E_QUESTION_MAP_SHAPE || "ci";
   const shape = SHAPES[shapeName];
@@ -133,11 +124,9 @@ const SETTLE_MS = BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS + 1;
 
 const BOB = { login: "bob" } as const;
 
-/** The question blocks of A's spec, and B's one. */
 const A_BLOCKS = ["q1", "q2", "q3"] as const;
 const B_BLOCK = "qb";
 
-/** The event classes, in the order each round writes them. */
 const CLASSES = [
   "b_spec_version",
   "b_ask_without_block",
@@ -159,16 +148,12 @@ interface MapRequest {
   document: string | null;
 }
 
-/** One event the page's `/ws/live` socket carried: its type, its payload's `id`, and the document
- *  whose question map it can change (`eventDocumentOf`). */
 interface FeedEvent {
   readonly type: string;
   readonly id: unknown;
   readonly document: unknown;
 }
 
-/** The ask events whose document is their block's or their anchor's (`eventDocument` in
- *  `web/src/api/event-refresh.ts`). */
 const DOCUMENT_ASK_EVENTS: Readonly<Record<string, true>> = {
   "ask.anchor_refreshed": true,
   "ask.answered": true,
@@ -178,7 +163,6 @@ const DOCUMENT_ASK_EVENTS: Readonly<Record<string, true>> = {
   "ask.resolved": true,
 };
 
-/** An event a class write makes, which the window waits for before it closes. */
 interface ExpectedEvent {
   readonly what: string;
   readonly match: (event: FeedEvent) => boolean;
@@ -212,8 +196,6 @@ function specOf(title: string, bytes: number, blocks: readonly string[]): string
   return spec;
 }
 
-/** The body of comment `index` of `shape`: the candidates spread evenly over the comments, and
- *  every other candidate a question id, the rest pull-request numbers. */
 function commentBody(shape: Shape, index: number): string {
   const before = Math.floor((index * shape.candidates) / shape.comments);
   const through = Math.floor(((index + 1) * shape.candidates) / shape.comments);
@@ -258,9 +240,6 @@ function recordMapRequests(page: Page): MapRequest[] {
   return sent;
 }
 
-/** The document a question-map request counts against: an answered `kind=artifact` read's own
- *  `id`, and a read of a source the `document` its answer names; null where a request has no
- *  answer or its answer names no document. */
 function documentOf(
   request: Pick<MapRequest, "id" | "kind">,
   ok: boolean,
@@ -272,16 +251,10 @@ function documentOf(
   return typeof named === "string" && named !== "" ? named : null;
 }
 
-/** `value[key]` where `value` is an object, else undefined: a read of a frame's JSON, which no
- *  type here describes. */
 function field(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 }
 
-/** The document whose question map an event can change, as the page's rule reads the event: a
- *  version's own document, and a block ask's event's block document, or its anchor document where
- *  it names no block document (`questionMapTargets`, `web/src/api/event-refresh.ts`). Undefined
- *  for every other event, an event of an ask on no block among them. */
 function eventDocumentOf(type: string, payload: unknown): unknown {
   if (type === "artifact.version") return field(payload, "artifact_id");
   if (!Object.hasOwn(DOCUMENT_ASK_EVENTS, type) || typeof field(payload, "block_id") !== "string") {
@@ -292,7 +265,6 @@ function eventDocumentOf(type: string, payload: unknown): unknown {
   );
 }
 
-/** Every event the page's `/ws/live` sockets carry, in order: a reconnect's socket too. */
 function recordFeedEvents(page: Page): FeedEvent[] {
   const events: FeedEvent[] = [];
   page.on("websocket", (socket) => {
@@ -310,7 +282,6 @@ function recordFeedEvents(page: Page): FeedEvent[] {
   return events;
 }
 
-/** Every response under `/assets/` the page receives, by path. */
 function recordAssets(page: Page): Map<string, Response> {
   const assets = new Map<string, Response>();
   page.on("response", (response) => {
@@ -320,7 +291,6 @@ function recordAssets(page: Page): Map<string, Response> {
   return assets;
 }
 
-/** Waits until an event `match` names has arrived at or after `from`. */
 async function eventArrived(
   events: readonly FeedEvent[],
   from: number,
@@ -331,7 +301,6 @@ async function eventArrived(
     .toBe(true);
 }
 
-/** Waits until every question-map request the page sent has its answer. */
 async function everyMapAnswered(requests: readonly MapRequest[], when: string): Promise<void> {
   await expect
     .poll(() => requests.filter((request) => !request.answered).length, {
@@ -351,7 +320,6 @@ function eventOf(type: string, id: string, what: string): ExpectedEvent {
   return { match: (event) => event.type === type && event.id === id, what };
 }
 
-/** Inserts one paragraph at the end of document `artifact`, as bob. */
 async function writeVersion(artifact: string, words: string): Promise<void> {
   await editArtifact(
     artifact,
@@ -430,8 +398,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
       const pageNow = await page.evaluate(() => Date.now());
       await page.clock.pauseAt(pageNow + SETTLE_MS);
     };
-    /** Closes a window: a comment by bob that writes no `#` candidate and its frame, the clock
-     *  run `SETTLE_MS` and let flow, the comment drawn and every question-map request answered. */
     let closings = 0;
     const closeWindow = async (when: string) => {
       closings += 1;
@@ -451,7 +417,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
       await everyMapAnswered(requests, when);
     };
 
-    // The load, and the asset step: the module script index.html names, as Chromium fetched it.
     const opened = await page.goto(`/issues/${a.key}/conversation`);
     const html = (await opened?.text()) ?? "";
     const entry = /<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/.exec(html)?.[1];
@@ -501,8 +466,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
         const ask = await createAsk(b.key, { question: `Plain question ${round} on B?` }, BOB);
         return [eventOf("ask.opened", ask.id, `B's ask of round ${round}`)];
       },
-      // A question block added to B's spec: its version, and the ask.opened its settlement
-      // writes, which names B's spec as the block's document.
       b_block_ask_opened: async (round) => {
         await writeVersion(
           specB,
@@ -516,8 +479,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
           },
         ];
       },
-      // Issue B closed and reopened: the close withdraws B's open asks and the reopen restores
-      // them, and each ask event of a block ask names B's spec as the block's document.
       b_close_and_reopen: async (round) => {
         await patchIssue(b.key, { status: "done" }, BOB);
         await patchIssue(b.key, { status: "todo" }, BOB);
@@ -537,8 +498,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
         return [versionOf(specB, `B's version of round ${round}`)];
       },
     };
-    /** A document as the line names it: A's and B's specs by name, any other by its id, and a
-     *  request whose answer named none as `no_document`. */
     const label = (document: unknown): string =>
       document === specA
         ? "A_spec"
@@ -547,9 +506,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
           : typeof document === "string"
             ? document
             : "no_document";
-    // Each window, round by round: its requests, those requests by the document each counts
-    // against, its events with the document each one's question-map rule names, and how many of
-    // those name A's spec, the one document the page shows.
     const windows: Record<
       EventClass,
       {
@@ -614,7 +570,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
     await page.clock.resume();
     await everyMapAnswered(requests, "the hidden step");
     const hidden = requests.length - hiddenFrom;
-    // The shown step: the page shows again in a window of its own.
     await openWindow();
     const shownFrom = requests.length;
     await setHidden(page, false);
@@ -807,8 +762,13 @@ test("unknown event types refresh only their issue over eight events per minute"
     const changedReference = (title: string) =>
       turns.getByRole("link", { exact: true, name: issueReferenceName({ ...changed, title }) });
     await expect(changedReference(changed.title)).toBeVisible();
-    await expect(turns).toContainText("Unrelated cached question?");
-    await expect(turns).toContainText("Unrelated cached comment.");
+    // An ask's and a comment's addresses, each standing alone, read as their citations, by alice,
+    // who made both; their words are their peeks', and a body of several references draws no card.
+    for (const citation of [
+      `${unrelated.key} · question by alice`,
+      `${unrelated.key} · comment by alice`,
+    ])
+      await expect(turns.getByRole("link", { exact: true, name: citation })).toBeVisible();
     await expect(turns).toContainText("Unrelated cached block.");
     await expect
       .poll(() => gets.includes(`/api/v1/issues/${shown.key}/events?limit=1&order=desc`))

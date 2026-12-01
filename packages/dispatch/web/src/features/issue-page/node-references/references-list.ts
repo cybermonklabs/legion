@@ -11,12 +11,18 @@ import { LINE_FEED } from "../../decision-card/stored-reading";
 import { isBlockItemKind } from "../../refs/block-reference";
 import { listItemNumber } from "../../refs/markdown-engine";
 import { isPartyRoute } from "../../refs/party-references";
-import type { KnownReferences } from "../../refs/reference-names";
+import { citesPost } from "../../refs/post-citation";
 import type { DispatchReferenceRoute, PartyRoute } from "../../refs/routes";
 import { firstWordedBlock, wordsOf } from "../../refs/tree-fragment";
 import { drawnLine, firstLineOf } from "../first-line";
+import type { LineNames } from "../one-line";
 import { NODE_REFERENCES_WORDS } from "../page-words";
-import { knownIssueKeys, plainReferenceWords, rowReferences } from "../row-references";
+import {
+  knownIssueKeys,
+  plainReferenceWords,
+  rowReferenceNames,
+  rowReferences,
+} from "../row-references";
 
 /**
  * What references one node, as Details draws it: one row per node that points at the focused
@@ -95,17 +101,19 @@ export interface ReferenceRow {
    *  another issue - whose member of the page's batched names read holds a word, by the first line
    *  of the block's own content, read and cut as the outline reads and cuts a row's one line, and
    *  a code block by the first line of its code, as typed (`blockLine`); each reference in either
-   *  but a code block's named (`namedWords`). `""` for an issue, a document, a component and a
-   *  whole item of another issue, which that read gives no reading of, for a block whose member
-   *  has not answered, is gone or holds no word, and for a node with no words: the component
-   *  names each by its word. Never the read's own text, nor the member's `name`, which is the
-   *  same stored excerpt.
-   *  The component draws the whole string as text the page did not author. Three parts of it can
-   *  be the page's own words all the same: the word for the kind of a reference the read has
-   *  not named (`unnamedWords`, from `NODE_REFERENCES_WORDS.kinds`), ` · edited` after the
-   *  name of a reference whose post its author edited (`editedName`, from `POST_MARK_WORDS`,
-   *  declared as `CONTROL_LABELS.post_edited`), and the ellipsis of a first line cut inside a
-   *  sentence (`drawnLine`), as every one line of a node draws it. Each comes from a rule the page
+   *  but a code block's named as the outline's row names it (`namedWords`). `""` for an issue, a
+   *  document, a component and a whole item of another issue, which that read gives no reading
+   *  of, for a block whose member has not answered, is gone or holds no word, and for a node
+   *  with no words: the component names each by its word. Never the read's own text, nor the
+   *  member's `name`, which is the same stored excerpt.
+   *  The component draws the whole string as text the page did not author. Parts of it can be
+   *  the page's own words all the same: the word for the kind of a reference the read has not
+   *  named (`unnamedWords`, from `NODE_REFERENCES_WORDS.kinds`), a post's citation's word for its
+   *  kind and its `by` (`postCitation`, from `CITATION_WORDS`), the opening of a deleted post's
+   *  deleted line (`deletedLineText`, from `POST_MARK_WORDS`), ` · edited` after the name of a
+   *  reference whose post its author edited (`editedName`, from `POST_MARK_WORDS`, declared as
+   *  `CONTROL_LABELS.post_edited`), and the ellipsis of a first line cut inside a sentence
+   *  (`drawnLine`), as every one line of a node draws it. Each comes from a rule the page
    *  declares, so none needs a mark of its own to be a declared word. */
   readonly words: string;
 }
@@ -202,12 +210,13 @@ export function citingBlockRefs(
  *
  * `itemWords` holds the words of the comments, messages and questions of the focused node's own
  * issue by their ids (`issueItemWords`). A citing item among them carries all of its words, with
- * no cut (`namedWords`), its references named from `known.names`, the page's one batched read of
- * what its references point at, by reference (`reference-names.tsx`), and marked where their post
- * was edited from `known.edited` (`KnownReferences.edited`), as the outline's row marks them.
- * Every other citing block carries the line of its member of `targets`, the batched names read's
- * answer for the list's citing blocks (`citingBlockRefs`), empty while that read has not
- * answered, its references named the same way (`blockLine`); and an issue, a document, a
+ * no cut (`namedWords`), its references named from `known`, what a plain line of the page names
+ * them by (`LineNames`): what the page published of its one batched read of what its references
+ * point at (`reference-names.tsx`) with the page's rule for an author, and marked where their
+ * post was edited from `known.edited` (`KnownReferences.edited`), as the outline's row names and
+ * marks them. Every other citing block carries the line of its member of `targets`, the batched
+ * names read's answer for the list's citing blocks (`citingBlockRefs`), empty while that read has
+ * not answered, its references named the same way (`blockLine`); and an issue, a document, a
  * component and a whole item of another issue carry none, as a node with no words does. `issue`
  * is the focused node's own issue, which those items are of, or `undefined` where the focused
  * node belongs to none.
@@ -216,7 +225,7 @@ export function referenceRows(
   itemWords: ReadonlyMap<string, string>,
   edges: readonly ReadEdge[],
   targets: readonly ReferenceTarget[],
-  known: Pick<KnownReferences, "edited" | "names">,
+  known: LineNames,
   issue: string | undefined
 ): ReferenceRow[] {
   const rows = new Map<string, ReferenceRow>();
@@ -278,7 +287,7 @@ const CODE_BLOCK = "code_block";
  */
 function blockLine(
   target: ReferenceTarget | undefined,
-  known: Pick<KnownReferences, "edited" | "names">,
+  known: LineNames,
   issues: readonly string[],
   issue: string | undefined
 ): RowLine {
@@ -326,30 +335,45 @@ function itemNumbers(reading: DisplayTree): string {
  * block of them that holds a word, which its caller cuts to one line (`blockLine`). Their runs of
  * white space are one space each, and each reference they write is named as plain text writes it
  * (`plainReferenceWords`), `issue` being the issue the citing node is of: an issue by its key
- * alone, with no status mark and no title, where the outline's row draws its mark before the key, a
- * party by the name its own read gives it, anything else by its target's words, then ` · edited`
- * where its post's author edited it (`known.edited`). The server's reading of a bare `dispatch://`
- * reference is a link whose words are the address itself, so the words write it as typed; a
- * reference the read has not named is drawn by the page's word for what it names (`unnamedWords`),
- * since an address is no name, and the rest of the words stay. The batched read names no party, so
- * a party nothing names reads as its author wrote it, as the outline's row reads it. `issues` is
- * `knownIssueKeys(known.names)`.
+ * alone, with no status mark and no title, where the outline's row draws its mark before the key;
+ * a post by its citation (`rowReferenceNames`), from what the page's read answered of it
+ * (`known.cited`), its author and the actor of its delete named by the page's rule for an author
+ * (`known.author`); anything else by the name the page published for it (`known.names`); each
+ * then ` · edited` where its post's author edited it (`known.edited`). The server's reading of a
+ * bare `dispatch://` reference is a link whose words are the address itself, so the words write
+ * it as typed; a reference the read has not named is drawn by the page's word for what it names
+ * (`unnamedWords`), since an address is no name, and the rest of the words stay. The batched read
+ * names no party, so a party nothing names reads as its author wrote it, as the outline's row
+ * reads it. `issues` is `knownIssueKeys(known.names)`.
  */
 function namedWords(
   words: string,
-  known: Pick<KnownReferences, "edited" | "names">,
+  known: LineNames,
   issues: readonly string[],
   issue: string | undefined
 ): string {
   const whole = words.replace(/\s+/gu, " ").trim();
+  const found = rowReferences(whole, issues);
+  const posts = rowReferenceNames(
+    found.filter((one) => citesPost(one.route)),
+    known,
+    (reference) => known.names.get(reference),
+    issue,
+    known.author
+  );
+  const names = new Map<string, string>();
+  for (const one of found) {
+    const name = posts.get(one.reference) ?? known.names.get(one.reference);
+    if (name !== undefined) names.set(one.reference, name);
+  }
   let written = "";
   let at = 0;
-  for (const one of rowReferences(whole, issues)) {
+  for (const one of found) {
     written += whole.slice(at, one.start);
-    if ((known.names.get(one.reference) ?? "").trim() === "" && !isPartyRoute(one.route)) {
+    if ((names.get(one.reference) ?? "").trim() === "" && !isPartyRoute(one.route)) {
       written += unnamedWords(one.route);
     } else {
-      written += plainReferenceWords(one, known, issue);
+      written += plainReferenceWords(one, { edited: known.edited, names }, issue);
     }
     at = one.end;
   }

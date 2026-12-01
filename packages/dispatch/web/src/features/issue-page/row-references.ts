@@ -1,9 +1,11 @@
 import { dispatchOrigins } from "../../api/origins";
 import { statusGlyphElement } from "../../components/status-glyph";
 import type { AgentText } from "../refs/AgentName";
+import type { CopiedReference } from "../refs/copy-references";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
-import { deletedLineText, editedName } from "../refs/post-marks";
+import { citedPostName, citesPost } from "../refs/post-citation";
+import { editedName } from "../refs/post-marks";
 import type { KnownReferences } from "../refs/reference-names";
 import {
   buildDispatchReference,
@@ -296,31 +298,37 @@ type RowReferenceWords =
 
 /**
  * The name each reference of `found` is drawn by (`rowReferenceWords`), by the one rule a row
- * and every plain line of the page name one by: a post the page read as deleted by its deleted
- * line, its actor named by `label`, the page's rule for an author (`AgentText.author`), in place
- * of the published name, which names the actor as no registry knows it; else the line the page's
- * store projects beside the name (`KnownReferences.lines`), a block's first block of words and a
- * whole document's word; else, for anything but a whole document, whose own name no chip draws,
- * the name `named` gives it. A reference with no name is left out, so it reads as the words its
- * author wrote. `issue` is the issue the words belong to, by which a whole document is told
- * (`documentWord`). A row's `named` is the page's published name or a party's own read
+ * and every plain line of the page name one by: a post - a comment, an ask, a part of an ask, a
+ * message, or a block of a comment or a message - by its citation (`citedPostName`), from what
+ * the page's read answered of it (`KnownReferences.cited`), its author and the actor of its
+ * delete, where the page read it as deleted, named by `label`, the page's rule for an author
+ * (`AgentText.author`), in place of the published name, which names them as no registry knows
+ * them; else the line the page's store projects beside the name (`KnownReferences.lines`), a
+ * block's first block of words and a whole document's word; else, for anything but a whole
+ * document, whose own name no chip draws, the name `named` gives it. A post the page's read
+ * names nothing of is named by `named` too. A reference with no name is left out, so it reads as
+ * the words its author wrote. `issue` is the issue the words belong to, by which a whole document
+ * is told (`documentWord`). A row's `named` is the page's published name or a party's own read
  * (`RowText.tsx`); a plain line's is the published name alone (`one-line.ts`).
  */
 export function rowReferenceNames(
   found: readonly Pick<RowReference, "reference" | "route">[],
-  { deleted, lines }: Pick<KnownReferences, "deleted" | "lines">,
+  { cited, deleted, lines }: Pick<KnownReferences, "cited" | "deleted" | "lines">,
   named: (reference: string) => string | undefined,
   issue: string | undefined,
   label: AgentText["author"]
 ): ReadonlyMap<string, string> {
   const names = new Map<string, string>();
+  const text = { author: label, label };
   for (const one of found) {
     const deletion = deleted.get(one.reference);
-    const name =
-      deletion !== undefined
-        ? deletedLineText(deletion, { label })
-        : (lines.get(one.reference) ??
-          (documentWord(one.route, issue) === undefined ? named(one.reference) : undefined));
+    const post = cited.get(one.reference);
+    const name = citesPost(one.route)
+      ? post === undefined && deletion === undefined
+        ? named(one.reference)
+        : citedPostName(one.route, post, text, { deleted: deletion })
+      : (lines.get(one.reference) ??
+        (documentWord(one.route, issue) === undefined ? named(one.reference) : undefined));
     if (name !== undefined) names.set(one.reference, name);
   }
   return names;
@@ -337,13 +345,14 @@ export function rowReferenceNames(
  * issue - its own address or a tab of its page (`issueOfRoute`) - by its status mark and its
  * key, with its key, its status's words and its title its accessible name (`issueReferenceName`),
  * since a row opens no peek; the key, the status and the title each held apart; a party by the name
- * its own read gives it; anything else as a chip in place, by its target's own words cut as a tie's
- * chip cuts them (`chipName`), then ` · edited` where the read answered that the target's post was
- * edited (`edited`, `KnownReferences.edited`), after the cut as a link's title takes it
- * (`editedName`), so no cut takes the mark. A reference with no name - its target has not answered
- * yet, or Dispatch answered it has none - reads as the words its author wrote, as a link of any
- * other body reads until its title resolves (R8, issue page decision 350, which replaces
- * decision 95's short form), and so does an issue whose status the read did not answer.
+ * its own read gives it; a post by its citation, whole (`postCitation`: no cut takes its author),
+ * and anything else as a chip in place, by its target's own words cut as a tie's chip cuts them
+ * (`chipName`), each then ` · edited` where the read answered that the target's post was edited
+ * (`edited`, `KnownReferences.edited`), after any cut as a link's title takes it (`editedName`),
+ * so no cut takes the mark. A reference with no name - its target has not answered yet, or
+ * Dispatch answered it has none - reads as the words its author wrote, as a link of any other
+ * body reads until its title resolves (R8, issue page decision 350, which replaces decision 95's
+ * short form), and so does an issue whose status the read did not answer.
  */
 export function rowReferenceWords(
   one: Pick<RowReference, "reference" | "route" | "written">,
@@ -366,8 +375,8 @@ export function rowReferenceWords(
 /** What a row draws, and a plain line writes, a reference to anything but an issue
  *  (`issueOfRoute`) as, from the name `names` holds for it, its runs of white space one space
  *  each: a whole document by that name, else the page's word for it; anything else with no name
- *  as written; a party by its name; and anything else as a chip in place, then ` · edited` where
- *  `edited` holds it (`rowReferenceWords`). */
+ *  as written; a party by its name; a post by its citation, whole; and anything else as a chip
+ *  in place, each then ` · edited` where `edited` holds it (`rowReferenceWords`). */
 function otherWords(
   one: Pick<RowReference, "reference" | "route" | "written">,
   names: ReadonlyMap<string, string>,
@@ -378,9 +387,9 @@ function otherWords(
   const word = documentWord(one.route, issue);
   if (word !== undefined) return name === "" ? word : name;
   if (name === "") return one.written;
-  return isPartyRoute(one.route)
-    ? name
-    : editedName(chipName(one.route, name), edited.has(one.reference));
+  if (isPartyRoute(one.route)) return name;
+  const cut = citesPost(one.route) ? name : chipName(one.route, name);
+  return editedName(cut, edited.has(one.reference));
 }
 
 /** The name `names` holds for `reference`, its runs of white space one space each, none at its
@@ -396,9 +405,9 @@ function nameOf(names: ReadonlyMap<string, string>, reference: string): string {
  * address or a tab of its page (`issueOfRoute`) - by its key alone, with no mark and no title. It
  * writes the key once `names` holds a name for the issue, and until then the words its author
  * wrote, as a row draws an issue with no name. It writes anything else as a row draws it: a whole
- * document by the page's word for it, a party by the name its own read gives it, and any other
- * target by its own words cut as a chip cuts them, then ` · edited` where `edited` holds its post.
- * `issue` is the issue the words belong to.
+ * document by the page's word for it, a party by the name its own read gives it, a post by its
+ * citation, whole, and any other target by its own words cut as a chip cuts them, each then
+ * ` · edited` where `edited` holds its post. `issue` is the issue the words belong to.
  */
 export function plainReferenceWords(
   one: Pick<RowReference, "reference" | "route" | "written">,
@@ -513,4 +522,21 @@ export function linkRowReferences(
     pieces.push(value.slice(at));
     text.replaceWith(...pieces);
   }
+}
+
+/**
+ * Each reference the row's pass drew under `root` (`linkRowReferences`), as the page's one copy
+ * handler writes it (`copy-references.ts`): its address, the reference it names, in place of the
+ * name it is drawn as, as a bare reference of a body is copied. Read at the copy, so a reference
+ * named, made or put back as its words since the last paint is read as it stands.
+ */
+export function drawnRowReferences(root: HTMLElement): CopiedReference[] {
+  return Array.from(
+    root.querySelectorAll(`[${ROW_REFERENCE}]`),
+    (element): CopiedReference => ({
+      address: element.getAttribute(ROW_REFERENCE) ?? "",
+      element,
+      reads: "name",
+    })
+  );
 }

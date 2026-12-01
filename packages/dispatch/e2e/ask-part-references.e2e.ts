@@ -12,8 +12,11 @@ import { expect, type Locator, type Page, test } from "./test";
 // never from a guess, so a row fails against a server whose asks have no parts rather than citing
 // an id that server never minted.
 
+/** The session the asks are written as, its write carrying its title, which names it in a
+ *  citation of a part it made on every surface alike. */
+const AGENT_TITLE = "Ask planner";
 const agent = {
-  actor: { id: "e2e-ask-parts", kind: "session" as const },
+  actor: { id: "e2e-ask-parts", kind: "session" as const, origin: { session_title: AGENT_TITLE } },
   as: "agent" as const,
 };
 
@@ -71,9 +74,10 @@ test("a reference to an ask's option in a comment is a link that opens the ask a
 
   await page.goto(`/issues/${issue.key}/conversation`);
   const turns = page.getByRole("list", { name: "Conversation turns" });
-  // The link's text is the part's own text, read from the graph, not the reference it was
-  // written as.
-  const link = turns.getByRole("link", { name: optionText });
+  // The link's text is the option's citation: its issue's key, "question", since an option is a
+  // part of the question as it was asked, and its maker, the asker. The part's own text is its
+  // peek's.
+  const link = turns.getByRole("link", { name: `${issue.key} · question by ${AGENT_TITLE}` });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("data-dispatch-ref", reference);
   await expect(link).toHaveAttribute(

@@ -10,6 +10,7 @@ import {
   type NamedIssue,
   PERSON_LOGIN,
   PERSON_REFERENCE,
+  REFERENCE_AGENT_TITLE,
   ROLE_REFERENCE,
   ROLE_TOKEN,
   SESSION_ID,
@@ -88,8 +89,8 @@ interface Kind {
   /** The address the stored text names, where the pick wrote a mention rather than the address
    *  itself: a party's words are `@` and its name, and the reference is inside the link. */
   readonly names?: string;
-  /** What the stored reference reads as: an issue's key, the node's own name, `@` and the name
-   *  for a party. */
+  /** What the stored reference reads as: an issue's key, the node's own name, a post's citation,
+   *  `@` and the name for a party. */
   readonly reads: string;
   /** The issue an issue's reference names, which it draws as its status mark and its key, its
    *  title in its accessible name. */
@@ -179,7 +180,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       kind: "ask",
       opens: (address) => `/issues/${target}/asks/${address.split("/ask/")[1]}`,
       query: "[[warmed",
-      reads: "Should the cache be warmed first?",
+      reads: `${target} · question by ${REFERENCE_AGENT_TITLE}`,
       row: /^Should the cache be warmed first/,
       shape: new RegExp(`^dispatch://${target}/ask/[\\w-]+$`),
     },
@@ -189,7 +190,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       opens: (address) =>
         `/issues/${target}/asks/${address.slice(`dispatch://${target}/ask/`.length).split("#b-")[0]}#b-${blockOf(address)}`,
       query: "[[warmed",
-      reads: "Should the cache be warmed first?",
+      reads: `${target} · question by ${REFERENCE_AGENT_TITLE}`,
       row: /^Should the cache be warmed first\?/,
       shape: new RegExp(`^dispatch://${target}/ask/[\\w-]+#b-[\\w-]+$`),
     },
@@ -197,7 +198,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       kind: "comment",
       opens: (address) => `/issues/${target}/comments/${address.split("/comment/")[1]}`,
       query: "[[halves",
-      reads: "The warm cache halves start-up time.",
+      reads: `${target} · comment by ${REFERENCE_AGENT_TITLE}`,
       row: /^The warm cache halves start-up time/,
       shape: new RegExp(`^dispatch://${target}/comment/[\\w-]+$`),
     },
@@ -207,7 +208,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       opens: (address) =>
         `/issues/${target}/comments/${address.slice(`dispatch://${target}/comment/`.length).split("#b-")[0]}#b-${blockOf(address)}`,
       query: "[[halves",
-      reads: "The warm cache halves start-up time.",
+      reads: `${target} · block of a comment by ${REFERENCE_AGENT_TITLE}`,
       row: /^The warm cache halves start-up time\./,
       shape: new RegExp(`^dispatch://${target}/comment/[\\w-]+#b-[\\w-]+$`),
     },
@@ -216,7 +217,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       opens: (address) => `/issues/${target}/messages/${address.split("/message/")[1]}`,
       // One word: a door closes on the first space typed after it (`readTrigger`).
       query: "[[noon",
-      reads: "The rollout finished at noon.",
+      reads: `${target} · message by ${REFERENCE_AGENT_TITLE}`,
       row: /^The rollout finished at noon/,
       shape: new RegExp(`^dispatch://${target}/message/[\\w-]+$`),
     },
@@ -226,7 +227,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       opens: (address) =>
         `/issues/${target}/messages/${address.slice(`dispatch://${target}/message/`.length).split("#b-")[0]}#b-${blockOf(address)}`,
       query: "[[noon",
-      reads: "The rollout finished at noon.",
+      reads: `${target} · block of a message by ${REFERENCE_AGENT_TITLE}`,
       row: /^The rollout finished at noon\./,
       shape: new RegExp(`^dispatch://${target}/message/[\\w-]+#b-[\\w-]+$`),
     },

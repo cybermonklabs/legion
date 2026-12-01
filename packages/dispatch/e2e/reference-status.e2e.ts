@@ -23,6 +23,7 @@ import {
   expectIssueReference,
   expectStatusMark,
   issueReferenceName,
+  REFERENCE_AGENT_TITLE,
   RENDERED_BODY,
   referenceAgent,
 } from "./reference-surfaces";
@@ -182,8 +183,11 @@ test("an issue reference draws the words written until its summary answers, then
     .toEqual(
       expect.arrayContaining([done, moving, idle].map(({ key }) => `/api/v1/issues/${key}/summary`))
     );
-  // The ask's read answers while the summaries are held, so the body has drawn what it can.
-  await expect(body.getByRole("link", { exact: true, name: question })).toHaveCount(1);
+  // The ask's read answers while the summaries are held, so the body has drawn what it can: the
+  // ask as its citation, which reads no summary.
+  const asked = `${host.key} · question by ${REFERENCE_AGENT_TITLE}`;
+  const commented = `${host.key} · comment by ${REFERENCE_AGENT_TITLE}`;
+  await expect(body.getByRole("link", { exact: true, name: asked })).toHaveCount(1);
   // Until its summary answers, each issue reference stands as the words written, with no mark.
   for (const words of [done.key, written.address, written.page, WORDS]) {
     await expect(body).toContainText(words);
@@ -216,8 +220,8 @@ test("an issue reference draws the words written until its summary answers, then
   await expectTone(worded, "in_progress");
   await expect(worded).toHaveText(WORDS);
   await expect(worded).not.toHaveAttribute("aria-label");
-  // An ask and a comment draw their headlines, with no mark.
-  for (const name of [question, "The queue drains at noon."]) {
+  // An ask and a comment draw their citations, with no mark, their issue's key included.
+  for (const name of [asked, commented]) {
     const other = body.getByRole("link", { exact: true, name });
     await expect(other).toHaveCount(1);
     await expect(other.locator("svg[data-status-glyph]")).toHaveCount(0);

@@ -22,7 +22,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"message, or a block of "+
 			"one, also carries edited_at where the post's author edited it, and deleted_at and deleted_by where its "+
 			"author deleted it: a deleted post's member is not gone and its name is \"\", and a member naming a block "+
-			"of it is gone, with no name and no text_tree. A caller that sent Dispatch-Trees: 1 is also given text_tree "+
+			"of it is gone, with no name and no text_tree. A member naming a comment, a message or an ask, a block of "+
+			"a comment or a message, or a part of an ask also carries author, the actor that made it: a comment's or a "+
+			"message's author, an ask's asker, and for a part of an ask the one that made that part, the answerer for "+
+			"its answer and the asker for its question and each option. A member naming a part of an ask carries "+
+			"ask_part, the part's type: question, option or answer. A member naming an ask or a comment that a project "+
+			"document owns, or a block of one, carries document_name, that document's name. A gone member carries none "+
+			"of the three, and a deleted post's member, which is not gone, carries its author. "+
+			"A caller that sent Dispatch-Trees: 1 is also given text_tree "+
 			"on each member whose kind is block: the block's whole text as the tree a reader is shown, links and references "+
 			"kept and nothing cut, a typed block's being of what stands between its opening line and its closing one, read "+
 			"by the block's kind as GET /api/v1/reference-targets reads it. No ref is 400 INVALID_REFERENCE, as is a "+
@@ -34,9 +41,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"carries is answered gone, and a prefix that two or more items carry answers that member gone with ambiguous: "+
 			"true, which no other member carries, and every other member is answered; this read refuses no prefix. limit 1 "+
 			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
-			"total the count of refs named. The answer carries an ETag over the page, each tree, each "+
-			"ambiguous and each issue's status included; If-None-Match answers 304. This answers no edges: GET /api/v2/references reads one "+
-			"node's edges.", referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
+			"total the count of refs named. The answer carries an ETag over the page, each tree, each ambiguous, each "+
+			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. This answers no "+
+			"edges: GET /api/v2/references reads one node's edges.", referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
 		Handler:  s.listReferenceTargetsV2,
 		Resource: "reference-targets", Kind: kindCollection,
 		Query: referenceTargetsV2Query{},

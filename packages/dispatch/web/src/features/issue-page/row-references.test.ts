@@ -17,9 +17,11 @@ import {
 // from the page's one batched read, and a party from its own read, and asks the server nothing
 // for a reference the page reads.
 
+/** What the page published: an issue's title, and an ask's citation, longer than a chip's
+ *  room. */
 const NAMES = new Map([
   ["dispatch://CORE-7", "The header draws the approval of each step"],
-  ["dispatch://CORE-1/ask/ask-1", "At which width does the\nidentity block condense?"],
+  ["dispatch://CORE-1/ask/ask-1", "CORE-1 · question by release-planner@example.test"],
 ]);
 
 /** The issue the rows belong to. */
@@ -149,7 +151,7 @@ test("a person links to nothing, and reads as their login once named", () => {
   expect(root.querySelector(`[data-row-reference="${person}"]`)?.localName).toBe("span");
 });
 
-test("an issue reads as its status mark and key, its title in its name, and anything else as its target's own words", () => {
+test("an issue reads as its status mark and key, its title in its name, and a post as its citation, whole", () => {
   const [issue, unnamed, ask, tab] = rowReferences(
     "dispatch://CORE-7 dispatch://CORE-9 dispatch://CORE-1/ask/ask-1 dispatch://CORE-7/plan",
     []
@@ -191,11 +193,11 @@ test("an issue reads as its status mark and key, its title in its name, and anyt
     key: undefined,
     words: "dispatch://CORE-9",
   });
-  // The page publishes a name as a link to its target reads it (R8), and a target the row draws
-  // as a chip in place is cut again as a tie's chip cuts it (`chipName`).
+  // The page publishes a name as a link to its target reads it (R8): a post by its citation,
+  // which the row draws whole, where a chip's cut would take its author (`chipName`).
   expect(rowReferenceWords(ask, { names: NAMES, statuses: STATUSES }, ISSUE)).toEqual({
     key: undefined,
-    words: "At which width does the…",
+    words: "CORE-1 · question by release-planner@example.test",
   });
   expect(rowReferenceWords(ask, { names: new Map(), statuses: STATUSES }, ISSUE)).toEqual({
     key: undefined,
@@ -204,13 +206,13 @@ test("an issue reads as its status mark and key, its title in its name, and anyt
 });
 
 // A row and every plain line of the page name a reference by one rule (`rowReferenceNames`),
-// from what the page published: a post the page read as deleted by its deleted line, its actor
-// named as the page names an author, over the name the page published, which names the actor as
-// no registry knows it; a block by the line a chip names it by, over its published name; a whole
-// document by that line alone and never by its published name, its file name, which no chip
-// draws; and anything else by its published name. A reference with none is left out, so it reads
-// as the words its author wrote (`rowReferenceWords`).
-test("a reference is named by its deleted line, else its chip's line, else its published name", () => {
+// from what the page published: a post by its citation, its author and, where the page read it
+// as deleted, the actor of its delete named as the page names an author, over the name the page
+// published, which names them as no registry knows them; a block by the line a chip names it by,
+// over its published name; a whole document by that line alone and never by its published name,
+// its file name, which no chip draws; and anything else by its published name. A reference with
+// none is left out, so it reads as the words its author wrote (`rowReferenceWords`).
+test("a reference is named by its citation, else its chip's line, else its published name", () => {
   const deleted = "dispatch://CORE-1/comment/c-deleted";
   const block = "dispatch://CORE-1/spec#b-r1";
   const notes = "dispatch://CORE-1/artifact/notes";
@@ -218,7 +220,7 @@ test("a reference is named by its deleted line, else its chip's line, else its p
   const unnamed = "dispatch://CORE-9";
   const found = rowReferences(`${deleted} ${block} ${notes} ${issue} ${unnamed}`, []);
   const published = new Map([
-    [deleted, "Deleted by session-1"],
+    [deleted, "CORE-1 · comment by session-2 · Deleted by session-1"],
     [block, "R1. Every node is whole, and so is every row of it"],
     [notes, "notes.md"],
     [issue, "The header draws the approval of each step"],
@@ -227,6 +229,7 @@ test("a reference is named by its deleted line, else its chip's line, else its p
   const names = rowReferenceNames(
     found,
     {
+      cited: new Map([[deleted, { author: { id: "bob", kind: "user" } }]]),
       deleted: new Map([[deleted, { at: "2026-11-05T10:00:00Z", by }]]),
       lines: new Map([[block, "R1. Every node is whole"]]),
     },
@@ -235,7 +238,7 @@ test("a reference is named by its deleted line, else its chip's line, else its p
     (actor) => (actor === undefined ? "nobody" : `the author ${actor.id}`)
   );
   expect([...names]).toEqual([
-    [deleted, "Deleted by the author alice"],
+    [deleted, "CORE-1 · comment by the author bob · Deleted by the author alice"],
     [block, "R1. Every node is whole"],
     [issue, "The header draws the approval of each step"],
   ]);
@@ -429,30 +432,28 @@ test("the pass draws an ambiguous reference as written, and a link it made for o
   expect(earlier.textContent).toBe(drawn);
 });
 
-// R2 of dispatch://INFRA-1523: a row names a post its author edited by its words then
-// ` · edited`, as a link to it reads (`useReferenceLabel`). The page publishes the words alone and
-// the edited references beside them, and a row cuts the words to its 60 characters before it
-// marks what the cut left: a mark written at the end of the name was cut off a name longer than
-// that, and a long edited post read as one nobody edited.
+// A row names a post its author edited by its name then ` · edited`, as a link to it reads
+// (`useReferenceLabel`). The page publishes the name alone and the edited references beside them,
+// and a row marks the name after any cut, so no cut takes the mark. A post's name is its
+// citation, which no cut takes either.
 const EDITED = "dispatch://CORE-1/comment/comment-9";
-const LONG_WORDS = "Hold the deploy until the plan lands and the reviewer has signed off on it";
-const LONG_HEAD = chipWords(LONG_WORDS);
+const LONG_CITATION = "CORE-1 · comment by release-planner@example.test";
 
-test("an edited post whose words are longer than the cut keeps ` · edited` after the cut", () => {
-  expect(LONG_HEAD.length).toBeLessThan(LONG_WORDS.length);
+test("an edited post's citation longer than a chip's room keeps its author and ` · edited` after it", () => {
+  expect(chipWords(LONG_CITATION).length).toBeLessThan(LONG_CITATION.length);
   const [link] = rowReferences(`see ${EDITED}`, []);
   if (link === undefined) throw new Error("the text holds one reference");
-  const names = new Map([[EDITED, LONG_WORDS]]);
+  const names = new Map([[EDITED, LONG_CITATION]]);
   expect(
     rowReferenceWords(link, { edited: new Set([EDITED]), names, statuses: NO_STATUSES }, undefined)
   ).toEqual({
     key: undefined,
-    words: `${LONG_HEAD} · edited`,
+    words: `${LONG_CITATION} · edited`,
   });
-  // A post nobody edited is cut the same way and takes no mark.
+  // A post nobody edited takes no mark.
   expect(rowReferenceWords(link, { names, statuses: NO_STATUSES }, undefined)).toEqual({
     key: undefined,
-    words: LONG_HEAD,
+    words: LONG_CITATION,
   });
   // A target the read has not named reads as the words its writer wrote, unmarked (R8).
   expect(
@@ -473,7 +474,7 @@ test("an edited post whose words are longer than the cut keeps ` · edited` afte
     { edited: new Set([EDITED]), issues: [], names, statuses: NO_STATUSES },
     undefined
   );
-  expect(root.textContent).toBe(`See ${LONG_HEAD} · edited today`);
+  expect(root.textContent).toBe(`See ${LONG_CITATION} · edited today`);
 });
 
 // Each row's words were read again on every draw. A text is read once for each list

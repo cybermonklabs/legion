@@ -67,13 +67,18 @@ interface ResolvedReference {
   /** Whether the editor offered it as a party's mention, which reads as the mention sign and the
    *  party's name and is answered in `EditorReferences.mentions`. */
   readonly mention: boolean;
+  /** Whether its words are an address of its target, rather than a bare key or a `#id`
+   *  (`TextReferenceForm`): only an address reads a post as its citation (`useReferenceLabel`). */
+  readonly address: boolean;
 }
 
-/** What one reference's target answered: its current name, an issue's status, and whether
- *  Dispatch answered that it exists with no name of its own - a session it holds a record of
- *  that the registry does not name. */
+/** What one reference's target answered: its current name where its words are its address
+ *  (`title`), where they point at it by other words, a bare key or a `#id` (`pointer`), an
+ *  issue's status, and whether Dispatch answered that it exists with no name of its own - a
+ *  session it holds a record of that the registry does not name. */
 interface ReferenceName {
   readonly title: string | undefined;
+  readonly pointer: string | undefined;
   readonly status: string | undefined;
   readonly known: boolean;
 }
@@ -81,7 +86,8 @@ interface ReferenceName {
 /** One resolved reference's name, reported upward as its queries answer. The queries are the
  *  ones every other surface reads a reference's title through, so a title the hover card has
  *  already read costs the editor nothing, and the words are the label every link to a reference
- *  shows (`useReferenceLabel`): a deleted post's deleted line, an edited post's ` · edited`. */
+ *  shows (`useReferenceLabel`): a post's citation where its address is written, and its title
+ *  where a `#id` names it; a deleted post's deleted line, an edited post's ` · edited`. */
 function ReferenceTitle({
   onName,
   reference,
@@ -93,12 +99,18 @@ function ReferenceTitle({
 }): null {
   const target = useReferenceTarget(route, { text: false });
   const { known, status } = target;
-  // The editor titles a reference standing as its own address alone, which reads by the naming
-  // rule (`useReferenceLabel`).
-  const { text: title } = useReferenceLabel(route, target);
+  // The editor titles a reference standing as its own words alone, which reads by the naming
+  // rule (`useReferenceLabel`), by whether those words are its address.
+  const { text: title } = useReferenceLabel(route, target, true);
+  const { text: pointer } = useReferenceLabel(route, target, false);
   useEffect(() => {
-    onName(reference, title === undefined && !known ? undefined : { known, status, title });
-  }, [known, onName, reference, status, title]);
+    onName(
+      reference,
+      title === undefined && pointer === undefined && !known
+        ? undefined
+        : { known, pointer, status, title }
+    );
+  }, [known, onName, pointer, reference, status, title]);
   // A reference the text no longer holds takes its name with it.
   useEffect(() => () => onName(reference, undefined), [onName, reference]);
   return null;
@@ -114,7 +126,7 @@ function ReferenceTitle({
  *  mention as the sign and the session's short form, so its author's words never pass for a current
  *  name; every other target is drawn once its title answers, and never without one. */
 function drawnTitle(
-  { mention, reference, route }: ResolvedReference,
+  { address, mention, reference, route }: ResolvedReference,
   name: ReferenceName | undefined
 ): Pick<ReferenceTarget, "label" | "status" | "title"> | undefined {
   const title = name?.title;
@@ -129,8 +141,9 @@ function drawnTitle(
       ? undefined
       : { label: issueReferenceName(key, status, title), status, title: key };
   }
-  if (title !== undefined) {
-    return { title };
+  const drawn = address ? title : name?.pointer;
+  if (drawn !== undefined) {
+    return { title: drawn };
   }
   return name?.known === true ? { title: reference } : undefined;
 }
@@ -169,6 +182,7 @@ export function DocumentReferences({
       const now = current[reference];
       if (
         now?.title === name?.title &&
+        now?.pointer === name?.pointer &&
         now?.status === name?.status &&
         now?.known === name?.known
       ) {
@@ -212,6 +226,7 @@ export function DocumentReferences({
         isPartyRoute(found.route)
       ) {
         mentions.push({
+          address: true,
           length: undefined,
           mention: true,
           reference: found.reference,
@@ -233,6 +248,7 @@ export function DocumentReferences({
         continue;
       }
       found.push({
+        address: reference.form === "address",
         length: reference.named,
         mention: false,
         reference: reference.reference,

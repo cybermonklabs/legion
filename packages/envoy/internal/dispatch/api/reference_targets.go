@@ -64,6 +64,16 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // indexes the empty body, which takes every block out of the post (planEditedItem, in
 // clearDeletedPostBody).
 //
+// A member naming a comment, a message or an ask, a block of a comment or a message, or a part
+// of an ask carries author, the actor that made it as its graph node names its first maker
+// (refs.TargetName): for the answer part of an ask the answerer, and for every other part the
+// asker. A member naming a part of an ask carries ask_part, the part's type. A member naming an
+// ask or a comment a project document owns, or a block of one, carries document_name, the name
+// of that document, which such a reference names by its slug in place of an issue. A gone
+// member carries none of the three, and a deleted post's member, which is not gone, carries its
+// author still. Each is read by the statement that reads the member's name, so none costs a
+// statement of its own.
+//
 // A reference whose item id or block id is written short is read as GET /api/v1/references reads
 // its ?to= (wholeReferences): as the one item that carries the prefix among the items of the
 // owner that the reference names. A prefix that nothing carries leaves the reference as written,
@@ -161,6 +171,7 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 			answer := &answers[index]
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
+			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
 		}
 	}
 	if err := s.blockTrees(ctx, answers, named, trees); err != nil {
@@ -609,19 +620,20 @@ func withoutBlankEnds(lines string) string {
 }
 
 // referenceTargetsETag hashes the answer itself, every member in order: its reference, its kind,
-// whether it is gone, whether it is ambiguous, its post's marks, its name, its status and its
-// tree, each of the last three after its length so no name's own line endings can read as
-// another member's fields. The answer depends on nothing else, so a set whose members all stand
-// as they did is answered 304, and a member renamed, deleted or restored, or an issue whose
-// status moved, changes the tag; for a caller given trees, a block whose text changed anywhere
-// changes the tag, and so does a footnote definition added or removed elsewhere in its document,
-// which changes how the block reads a call of it and not its stored text (calledFootnotes). An
-// edit of a post changes the tag of every member naming it or a block of it, the block the edit
-// left as it was included, and so does its delete. A member gone because its short id is
-// ambiguous and a member gone because its target is deleted never share a tag, so a short id
-// that stops being ambiguous, or starts to be, changes the tag too. A caller given trees and one
-// given none are answered different bodies wherever a block is named, and different tags with
-// them.
+// whether it is gone, whether it is ambiguous, its post's marks, its author, its part type, its
+// document's name, its name, its status and its tree, each of the last five after its length so
+// no name's own line endings can read as another member's fields. The answer depends on nothing
+// else, so a set whose members all stand as they did is answered 304, and a member renamed,
+// deleted or restored changes the tag, as does one whose author, part type or document's name
+// changed, the member of an item of a project document that was renamed among them, and an issue
+// whose status moved; for a caller given trees, a block whose text changed anywhere changes the
+// tag, and so does a footnote definition added or removed elsewhere in its document, which
+// changes how the block reads a call of it and not its stored text (calledFootnotes). An edit of
+// a post changes the tag of every member naming it or a block of it, the block the edit left as
+// it was included, and so does its delete. A member gone because its short id is ambiguous and a
+// member gone because its target is deleted never share a tag, so a short id that stops being
+// ambiguous, or starts to be, changes the tag too. A caller given trees and one given none are
+// answered different bodies wherever a block is named, and different tags with them.
 func referenceTargetsETag(targets []model.ReferenceTarget) string {
 	hash := sha256.New()
 	hashReferenceTargets(hash, targets)
@@ -632,8 +644,9 @@ func referenceTargetsETag(targets []model.ReferenceTarget) string {
 // referenceTargetsETag describes: the tag of each version of the read hashes its members so.
 func hashReferenceTargets(hash io.Writer, targets []model.ReferenceTarget) {
 	for _, target := range targets {
-		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
+		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
 			target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),
+			etagActor(target.Author), len(target.AskPart), target.AskPart, len(target.DocumentName), target.DocumentName,
 			len(target.Name), target.Name, len(target.Status), target.Status, len(target.TextTree), target.TextTree)
 	}
 }
@@ -647,7 +660,8 @@ func etagTime(at *time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-// etagActor is actor as referenceTargetsETag hashes it: "-" for no actor, else its kind and id.
+// etagActor is actor as referenceTargetsETag hashes it, a post's deleter or a member's author:
+// "-" for no actor, else its kind and id.
 func etagActor(actor *model.Actor) string {
 	if actor == nil {
 		return "-"

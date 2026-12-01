@@ -912,11 +912,11 @@ test("an address whose target does not exist projects as the words written", asy
 
 // The projection reads every form the painted line reads, and names each as it does: an issue
 // key and a dashboard address as the issue's key, which the painted line draws after the issue's
-// status mark, and an id written short as the record it names.
+// status mark, and an id written short as the record it names, an ask by its citation.
 test("a bare key, a dashboard address and a short id project as the painted line draws them", async () => {
   answerTheAsk();
   const markdown = `See CORE-1, ${window.location.origin}/issues/CORE-1 and dispatch://CORE-1/ask/2a7f1c90 here.`;
-  const drawn = "See CORE-1, CORE-1 and Ship it? here.";
+  const drawn = "See CORE-1, CORE-1 and CORE-1 · question by session:planner… here.";
   const view = draw(
     <>
       <div data-testid="painted">
