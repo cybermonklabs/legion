@@ -99,8 +99,6 @@ def glob_regex(pattern: str) -> re.Pattern:
 
 
 def dockerignore_filter(path: str | None):
-    """True for a context path the .dockerignore drops: a pattern matches the path or a
-    directory above it, and a later `!` line takes it back."""
     if path is None:
         return lambda _: False
     rules = []
@@ -145,8 +143,7 @@ def docker_lines(text: str) -> list[str]:
 
 
 class DockerfileUnreadable(ValueError):
-    """An instruction of a Dockerfile whose operands a check cannot read; the message says how to
-    write it so a check can."""
+    pass
 
 
 # The white space that ends the word of a Dockerfile instruction: BuildKit's reWhitespace
@@ -156,8 +153,6 @@ INSTRUCTION_WORD_END = re.compile(r"[\t\v\f\r ]+")
 
 
 def _command(instruction: str) -> tuple[str, str]:
-    """(command in upper case, arguments) of one instruction, split as BuildKit's splitCommand
-    splits it (INSTRUCTION_WORD_END)."""
     command, *arguments = INSTRUCTION_WORD_END.split(instruction.strip(), maxsplit=1)
     return command.upper(), "".join(arguments).strip()
 
@@ -186,11 +181,6 @@ def dockerfile_instructions(text: str) -> Iterator[tuple[int, str, str]]:
 
 
 def copy_operands(arguments: str) -> tuple[list[str], str] | None:
-    """(context sources, destination) of a COPY or ADD from its arguments, in its JSON form or its
-    plain form; None for one that reads another stage or an image (`--from`). A URL or a git
-    address is no source of the context. Raises DockerfileUnreadable for malformed JSON, quotes a
-    shell could not read, no source and destination, and a heredoc source, whose content no file of
-    the context holds."""
     if arguments.startswith("["):
         try:
             entries = json.loads(arguments)
@@ -227,11 +217,6 @@ def copy_operands(arguments: str) -> tuple[list[str], str] | None:
 
 
 def bind_mounts(arguments: str) -> list[tuple[str, str | None]]:
-    """(source, target) of each bind mount of a RUN, from its arguments, that reads the context: a
-    `--mount=` of type bind, which is the type when it names none, and with no `from=`. Its source
-    is `source` or `src`, the whole context when it names neither; its target is `target`, `dst` or
-    `destination`, None when it names none. Raises DockerfileUnreadable for quotes a shell could not
-    read."""
     try:
         words = shlex.split(arguments)
     except ValueError as error:
@@ -359,7 +344,6 @@ def written_key(name: yaml.ScalarNode) -> str | None:
 
 
 def mapping_get(node: object, key: str) -> object:
-    """The value of `key` in a composed mapping, or None."""
     if not isinstance(node, yaml.MappingNode):
         return None
     for name, value in node.value:
@@ -369,12 +353,10 @@ def mapping_get(node: object, key: str) -> object:
 
 
 def scalar(node: object) -> str | None:
-    """A composed scalar's text, its blanks at either end taken off, or None for any other node."""
     return node.value.strip() if isinstance(node, yaml.ScalarNode) else None
 
 
 def one_line(text: object) -> str:
-    """A message on one line, for a workflow annotation."""
     return " ".join(str(text).split())
 
 

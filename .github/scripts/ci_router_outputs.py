@@ -285,7 +285,6 @@ def interpolate(text, evaluator):
 
 
 def expression_of(text):
-    """The expression a `${{ }}` value holds, or None for a literal."""
     text = str(text).strip()
     return text[3:-2] if text.startswith("${{") and text.endswith("}}") else None
 
@@ -330,7 +329,6 @@ def run_step(step, env, context):
 
 
 def evaluated_env(step, evaluator):
-    """A step's whole `env:`, every value evaluated by `evaluator` and written as text_of writes it."""
     return {str(name): text_of(interpolate(value, evaluator)) for name, value in (step.get("env") or {}).items()}
 
 
@@ -372,8 +370,6 @@ def run_steps(job, context, filter_outputs, base, given):
 
 
 def started_step(started, chosen, what):
-    """The one step of `started` that `chosen` picks, with the context it started in and whether it
-    ran; refused, naming `what`, when the job holds none or more than one."""
     found = [entry for entry in started if chosen(entry[0])]
     if len(found) != 1:
         raise Refused(f"the changes job holds {len(found)} {what}, not one")
@@ -390,9 +386,6 @@ def step_env(started, chosen, what):
 
 
 def dispatch_inputs(document, event, given):
-    """The `inputs` context: on a workflow_dispatch every input the workflow declares, at its
-    default or the value given (a boolean input as a boolean), and on any other event every
-    declared input as null. Naming an input the workflow does not declare is refused."""
     triggers = document.get("on", document.get(True)) or {}
     declared = ((triggers.get("workflow_dispatch") if isinstance(triggers, dict) else None) or {}).get("inputs") or {}
     inputs = {}
@@ -411,9 +404,6 @@ def dispatch_inputs(document, event, given):
 
 
 def steps_of(workflow, document, job_id, outputs, context, result):
-    """For the workflow job <job_id> of ci.yaml calls, each step whose `if:` reads an input the
-    job fills from the changes job, with whether it runs: (step name, True|False), each condition
-    read by runs(), as the changes job's steps are."""
     caller = (document.get("jobs") or {}).get(job_id)
     if not isinstance(caller, dict) or not str(caller.get("uses", "")).startswith("./"):
         raise Refused(f"job {job_id} of {workflow} calls no workflow of this repository")
