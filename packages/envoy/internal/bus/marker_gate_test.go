@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -73,9 +74,11 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			}
 
 			tc.cutOff(t, admin)
+			cut := consumers.client.Connection()
+			reconnects := cut.Stats().Reconnects
 			srv.Stop(t)
 			srv.Start(t)
-			awaitClientConnected(t, consumers.client)
+			awaitClientConnected(t, consumers.client, cut, reconnects)
 
 			const probe = "ses_after_the_cut"
 			subjects := []string{contracts.LegacyAgentSubject(probe)}
@@ -326,16 +329,38 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	}
 }
 
-// awaitClientConnected waits until client's connection is connected again after a restart.
-func awaitClientConnected(t *testing.T, client *Client) {
+// awaitClientConnected waits until client's connection is up again after a restart and answers
+// JetStream: cut is the connection the client held before the server stopped, which had
+// reconnected reconnects times by then. A CONNECTED status alone is not that fact: cut still
+// reports it until nats.go reads the relay's EOF, and a request sent on it meanwhile is never
+// answered, so the call that sent it waits out its whole bound. So the wait ends once the client's
+// connection is either another one, which the client dialled to replace cut once it closed, or cut
+// with its count risen; that connection is CONNECTED and answers a flush (connectedAgain); and an
+// account info request on it is answered. It gives up 30 s after the restart.
+func awaitClientConnected(t *testing.T, client *Client, cut *natsgo.Conn, reconnects uint64) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	for {
-		if conn := client.Connection(); conn != nil && conn.Status() == natsgo.CONNECTED {
-			return
+		reading := "no connection"
+		if conn := client.Connection(); conn != nil {
+			least := reconnects + 1
+			if conn != cut {
+				// A connection dialled to replace cut counts its reconnects from 0.
+				least = 0
+			}
+			var back bool
+			if reading, back = connectedAgain(conn, least); back {
+				_, err := client.JS().AccountInfo(natsgo.Context(ctx))
+				if err == nil {
+					return
+				}
+				reading = fmt.Sprintf("%s, account info: %v", reading, err)
+			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the client did not connect again within 30 s of the restart")
+			t.Fatalf("the client did not connect again within 30 s of the restart: %s", reading)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
