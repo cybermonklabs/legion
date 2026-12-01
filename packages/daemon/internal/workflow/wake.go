@@ -975,13 +975,15 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 // architect is true where token is issue's own architect and issue takes the wake of a retro's
 // finding (TakesRetroWake: it is the gate root, on the Dispatch chain, of an issue whose retro
 // after a close is open, or ended within the hour Envoy keeps the finding's message,
-// pods.RetroWakeWindow, since the retro's agent reports a moment after it publishes); neither where
-// the claim serves no such retro. It is the one rule of which claims a retro after a close holds
-// the pod for (pods.Standing.RetroHolds), which the workflow's wake of a released claim
-// (wakeReleased), its wake of a gate root's architect a role message names (retroWake) and the
-// outbox's wake for a delivery it holds (internal/daemon's retroHoldsClaim) each read in their own
-// transaction, so they bring the same claims back. Its callers read it only for an issue out of
-// Legion's work.
+// pods.RetroWakeWindow, since the retro's agent reports a moment after it publishes; for a retro's
+// issue out of Legion's work, the nearest issue above it that the daemon records as holding its
+// own gate, whatever the status of the issues between them, so a closed issue between them that
+// never held a gate takes no such wake); neither where the claim serves no such retro. It is the
+// one rule of which claims a retro after a close holds the pod for (pods.Standing.RetroHolds),
+// which the workflow's wake of a released claim (wakeReleased), its wake of a gate root's
+// architect a role message names (retroWake) and the outbox's wake for a delivery it holds
+// (internal/daemon's retroHoldsClaim) each read in their own transaction, so they bring the same
+// claims back. Its callers read it only for an issue out of Legion's work.
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
 	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil {

@@ -364,12 +364,40 @@ func (c *Chains) TopAwaitingPerson(key string) string {
 
 // HoldsOwnGate says whether key holds its own design gate (R15): it is a root, or the daemon
 // records it as having held its gate as a root (Issue.HoldsGate), which an issue that ran as a
-// root keeps once it gets a parent in Legion's work.
+// root keeps once it gets a parent in Legion's work. A root is read by the work status of the
+// issues above key (IsRoot), so an issue out of Legion's work that never held a gate reads as one
+// once every issue above it has left Legion's work too; the tree of an issue out of Legion's work
+// asks recordedGateHolder instead (StateTree).
 func (c *Chains) HoldsOwnGate(key string) bool {
 	if issue, recorded := c.records[key]; recorded && issue.HoldsGate {
 		return true
 	}
 	return c.IsRoot(key)
+}
+
+// recordedGateHolder says whether the daemon records key as holding its own gate whatever the work
+// status of the issues above it, which is what names the tree of an issue out of Legion's work
+// (StateTree): the daemon records key, and key is marked holding its own gate (Issue.HoldsGate,
+// which a root's admission writes and an issue that ran as a root keeps), is a root by its place
+// alone, at the top of its known chain with no issue above it at any status, or is a root in
+// Legion's work (IsRoot), which holds its own gate (R15) and which the next decision pass marks
+// (MarkHoldsGate), so the tree is the same marked or not and the mark moves none. An issue out of
+// Legion's work is no root here by IsRoot, which reads the work status of the issues above it: a
+// closed child that never held a gate of its own reads as a root there once its tree's root closes
+// or stops, and the tree of an issue under it would move off the gate root it had at its close,
+// whose architect its retro's finding goes to.
+func (c *Chains) recordedGateHolder(key string) bool {
+	issue, recorded := c.records[key]
+	switch {
+	case !recorded:
+		return false
+	case issue.HoldsGate:
+		return true
+	case InLegionsWork(*issue):
+		return c.IsRoot(key)
+	}
+	chain := c.Chain(key)
+	return chain.Known() && len(chain.Links) == 0
 }
 
 // StartsAsRoot says whether key's run starts as a root's does (R19 and R20 of
@@ -407,8 +435,11 @@ func (c *Chains) GateRoot(key string) string {
 }
 
 // StateTree is the tree the state names for key (R22's `tree`): its gate root where key is in
-// Legion's work, and otherwise the nearest issue above it that the daemon records and that holds
-// its own gate; else key itself.
+// Legion's work, and otherwise the nearest issue above it that the daemon records as holding its
+// own gate (recordedGateHolder), whatever the status of the issues between them; else key itself.
+// An issue above key that holds no gate of its own is passed over at any status, so a closed
+// child between key and its gate root never names key's tree, whether or not the root is still in
+// Legion's work.
 func (c *Chains) StateTree(key string) string {
 	if c.inWork(key) {
 		if root := c.GateRoot(key); root != "" {
@@ -417,7 +448,7 @@ func (c *Chains) StateTree(key string) string {
 		return key
 	}
 	for _, link := range c.Chain(key).Links {
-		if _, recorded := c.records[link]; recorded && c.HoldsOwnGate(link) {
+		if c.recordedGateHolder(link) {
 			return link
 		}
 	}

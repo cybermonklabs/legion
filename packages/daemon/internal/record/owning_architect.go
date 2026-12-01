@@ -20,9 +20,9 @@ var ErrChainUnknown = errors.New("the Dispatch chain is unknown")
 
 // ErrNoArchitectAbove is a child's close or status change (ChildNotice) whose owner walk, which
 // starts at the issue's parent (NoticeStartsAtParent), ends at the issue itself: no issue above it
-// is in Legion's work and, for an issue out of Legion's work, none above it that the daemon records
-// holds its own gate (Chains.StateTree), so no architect above the issue is there to hear it
-// (NoticeArchitect).
+// is in Legion's work and, for an issue out of Legion's work, none above it is one the daemon
+// records as holding its own gate (Chains.StateTree), so no architect above the issue is there to
+// hear it (NoticeArchitect).
 var ErrNoArchitectAbove = errors.New("no architect stands above the issue")
 
 // NoticeArchitect is the architect claim a notice of kind, about role's claim, on key goes to: the
@@ -109,13 +109,14 @@ func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 // on the Dispatch chain as chains hold it: key's own architect while its claim holds its role
 // (runs), else the nearest issue above it in Legion's work (Chains.Above) whose architect claim
 // does, whatever the status of the issues between them, else key's gate root (Chains.StateTree:
-// for an issue not in Legion's work, the nearest issue above it that the daemon records and that
-// holds its own gate, else the issue itself). Nothing of the stored tree is read, so a change of
-// parent moves the walk with the chain. The daemon starts a child's architect with the child's
-// first phase, and starts a failed one again at the child's next phase start; while a child's
-// architect does not hold its role, which supervise.HoldsRole decides (and the daemon's holdsRole
-// over the machine's live view), the child's notices go on up to the architect above it. An issue
-// whose key makes no claim token has no architect and owns nothing, so the walk passes it.
+// for an issue not in Legion's work, the nearest issue above it that the daemon records as holding
+// its own gate, whatever the status of the issues between them, else the issue itself). Nothing
+// of the stored tree is read, so a change of parent moves the walk with the chain. The daemon
+// starts a child's architect with the child's first phase, and starts a failed one again at the
+// child's next phase start; while a child's architect does not hold its role, which
+// supervise.HoldsRole decides (and the daemon's holdsRole over the machine's live view), the
+// child's notices go on up to the architect above it. An issue whose key makes no claim token has
+// no architect and owns nothing, so the walk passes it.
 //
 // fromParent starts the walk at the issue above key instead, for a notice the architect above the
 // issue must hear (NoticeStartsAtParent): it walks Above alone, and ends at the gate root of

@@ -1927,8 +1927,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   `--json` prints everything the daemon records: `admission` (`cap`, `p0Holders` how many slot holders are P0 and outside `cap`, `p0Bound` the P0 bound in force with configured and live values, `active` the issues holding a slot, `waiting` the issues in the line, `trees` the roots in Legion's work, `blocked`, and `held`), each
   issue under `issues` with its `phase`, `status`, `tree` (the issue's gate root: the nearest issue
   at or above it in Legion's work that holds its own design gate, and for an issue out of Legion's
-  work the nearest issue above it that the daemon records and that holds its own gate, else the
-  issue itself), on a root
+  work the nearest issue above it that the daemon records as holding its own gate, whatever the
+  status of the issues between them, so a closed issue between them that never held a gate is
+  passed over, else the issue itself), on a root
   `treeRuns` (true when the root is in Legion's work and does not wait in the line for a slot it
   does not hold), `repo` and `defaultBranch`, `holdReason`,
   `priority` (the issue's own Dispatch priority, 0 for P0 through 3 for P3, or null for none),

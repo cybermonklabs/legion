@@ -15,9 +15,9 @@ import (
 // gateRootOf is the record of issue's gate root on the Dispatch chain this transaction reads
 // (record.Chains.StateTree, R15 and R22): the nearest issue at or above it in Legion's work that
 // holds its own gate, or, for an issue not in Legion's work, the nearest issue above it that the
-// daemon records and that holds its own gate, else issue itself. It is what a decision about
-// issue's run reads as the tree it runs in, and a question of issue alone, so it reads issue's
-// own chain (record.ReadChainsOf).
+// daemon records as holding its own gate, whatever the status of the issues between them, else
+// issue itself. It is what a decision about issue's run reads as the tree it runs in, and a
+// question of issue alone, so it reads issue's own chain (record.ReadChainsOf).
 func (e *Engine) gateRootOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, error) {
 	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
 	if err != nil {

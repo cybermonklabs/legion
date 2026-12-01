@@ -846,10 +846,12 @@ its retro resumes the kept session in a new pod.
 The retro's task says that the issue is closed. The retro moves the closed issue nowhere. The steps
 of the retro skill that move work back do not apply to it, and the daemon refuses a backward move
 of a closed issue. A requirement that the retro finds unmet goes to the architect of the gate root
-the issue stands under on the Dispatch chain (the nearest issue above it that holds its own design
-gate, or the issue itself where it holds one), which puts it to you as one decision. A requirement
-that another open child of the same parent carries is pending and goes to no one. The retro of an
-open issue whose pull request merged sends its findings in the same way.
+the issue stands under on the Dispatch chain (the nearest issue above it that the daemon records as
+holding its own design gate, whatever the status of the issues between them, so a closed issue
+between them that never held a gate is passed over, or the issue itself where none above it holds
+one), which puts it to you as one decision. A requirement that another open child of the same
+parent carries is pending and goes to no one. The retro of an open issue whose pull request merged
+sends its findings to its gate root in the same way, the issue itself where it holds its own gate.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays

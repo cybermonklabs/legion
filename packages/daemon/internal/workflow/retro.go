@@ -268,10 +268,11 @@ func retroStood(issue record.Issue, run uint64) record.Issue {
 
 // gateRootTopic is the Envoy role topic of the architect of issue's gate root on its Dispatch chain
 // as chains hold it (record.Chains.StateTree: the issue's gate root while it is in Legion's work,
-// and otherwise the nearest issue above it that the daemon records and that holds its own gate,
-// else the issue itself), the role topic prefix and that architect's claim token, as the daemon
-// spells every role topic it publishes to. A retro's agent sends what it finds there (R2 of
-// dispatch://INFRA-5602), whichever architect owns the issue; no stored tree is read (R15, R18).
+// and otherwise the nearest issue above it that the daemon records as holding its own gate,
+// whatever the status of the issues between them, else the issue itself), the role topic prefix
+// and that architect's claim token, as the daemon spells every role topic it publishes to. A
+// retro's agent sends what it finds there (R2 of dispatch://INFRA-5602), whichever architect owns
+// the issue; no stored tree is read (R15, R18).
 func gateRootTopic(issue record.Issue, chains *record.Chains) (string, error) {
 	token, err := stepClaim(issue, chains.StateTree(issue.Key), claim.RoleArchitect)
 	if err != nil {
@@ -513,12 +514,16 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue recor
 // and until when: issue is the gate root, on the Dispatch chain as the copy holds it now
 // (record.Chains.StateTree), of an issue whose retro after a close is open, or ended no earlier
 // than pods.RetroWakeWindow before now (record.Store.RetroWakes), and the moment answered is the
-// latest at which such a retro's hold ends (record.RetroWake.Until). The retros are the record's
-// and the gate root each answers to is the chain's, never a stored tree (R15). It is the one rule
-// of that wake, which the wake of a released claim (RetroWakeOf), the wake of a gate root's
-// architect a role message names (retroWake), the outbox's fence of that wake's start and the send
-// of its task (RetroWakeStands), and the issue's own cleanup and retention end each read, and the
-// store's pod gate reads its same retros (pods.RetroWakeSQL).
+// latest at which such a retro's hold ends (record.RetroWake.Until). For a retro's issue out of
+// Legion's work that gate root is the nearest issue above it that the daemon records as holding
+// its own gate, whatever the status of the issues between them: a closed issue between the two
+// that never held a gate of its own is never it, whether or not the root is still in Legion's
+// work, so the architect the retro's task named at the close is the one that takes the wake. The
+// retros are the record's and the gate root each answers to is the chain's, never a stored tree
+// (R15). It is the one rule of that wake, which the wake of a released claim (RetroWakeOf), the
+// wake of a gate root's architect a role message names (retroWake), the outbox's fence of that
+// wake's start and the send of its task (RetroWakeStands), and the issue's own cleanup and
+// retention end each read, and the store's pod gate reads its same retros (pods.RetroWakeSQL).
 func TakesRetroWake(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, now time.Time) (bool, time.Time, error) {
 	wakes, err := records.RetroWakes(ctx, tx, issue.Project, now)
 	if err != nil || len(wakes) == 0 {
@@ -565,15 +570,16 @@ func RetroWakeStands(ctx context.Context, records record.Store, tx pgx.Tx, issue
 // its close retired, on a message somebody published to its role topic while no live session held
 // it (a listener's role_message report naming held, a claim that is not released, as the
 // listener's report read it: Pods.ClaimByToken): the agent of a retro after a close publishes its
-// findings to the architect of its issue's gate root, and the woken architect gets the message
-// Envoy kept. It wakes nothing for a claim that is not its issue's own architect while that issue
-// takes such a wake (RetroWakeOf: it is the gate root, on the Dispatch chain, of an issue whose
-// retro after a close is open, or ended within the hour Envoy keeps the message), for a claim in
-// any other state (a release's is wakeReleased's, a live one hears the message itself), for an
-// issue back in Legion's work, whose own starts bring its architect back, and where such a wake is
-// already queued. The wake is a start of the architect with the wake's kind, no phase and no run,
-// marked as a retro's wake (record.SuperviseRequest.RetroWake), which the outbox lets past the
-// guard that drops a wake of a claim the daemon suspended.
+// findings to the architect of its issue's gate root (the nearest issue above it that the daemon
+// records as holding its own gate, whatever the status of the issues between them), and the woken
+// architect gets the message Envoy kept. It wakes nothing for a claim that is not its issue's own
+// architect while that issue takes such a wake (RetroWakeOf: it is the gate root, on the Dispatch
+// chain, of an issue whose retro after a close is open, or ended within the hour Envoy keeps the
+// message), for a claim in any other state (a release's is wakeReleased's, a live one hears the
+// message itself), for an issue back in Legion's work, whose own starts bring its architect back,
+// and where such a wake is already queued. The wake is a start of the architect with the wake's
+// kind, no phase and no run, marked as a retro's wake (record.SuperviseRequest.RetroWake), which the
+// outbox lets past the guard that drops a wake of a claim the daemon suspended.
 func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim) error {
 	if held.Role != claim.RoleArchitect ||
 		!(held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon || held.State == supervise.StateRetired) {
