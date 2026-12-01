@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -29,9 +30,9 @@ const embeddingProjectKeyFillLease = "embeddings-project-key-fill"
 // one try for the lease and one read of a one-row table every five minutes for as long as the
 // labelling lasts, which is a dozen round trips an hour.
 //
-// It is a variable only so a test can drive the retry without waiting five minutes, as
-// store.embeddingProjectKeyProgressEvery is a variable only so a test can see a progress line.
-var embeddingProjectKeyFillRetry = 5 * time.Minute
+// The wait runs on the caller's clock (runEmbeddingProjectKeyFillOn), so a test moves a fake to
+// the next try rather than waiting five minutes or shortening the interval.
+const embeddingProjectKeyFillRetry = 5 * time.Minute
 
 // RunEmbeddingProjectKeyFill makes store.FillEmbeddingProjectKeys' pass under
 // embeddingProjectKeyFillLease, and keeps trying for that lease until the labelling is over,
@@ -81,6 +82,13 @@ var embeddingProjectKeyFillRetry = 5 * time.Minute
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
 // statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leases duty.Leases) {
+	runEmbeddingProjectKeyFillOn(ctx, clock.Real(), database, leases)
+}
+
+// runEmbeddingProjectKeyFillOn is RunEmbeddingProjectKeyFill with its wait between tries on c, so
+// a test moves a fake to the next try. It marks ctx as the server's own work, as
+// RunEmbeddingProjectKeyFill says, so a test that calls it fills as the server does.
+func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
 	ctx = store.WithSystemWork(ctx)
 	for {
 		finished, gone := false, false
@@ -106,10 +114,8 @@ func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leas
 		}
 		// The try was skipped or it failed. Jittered, so two processes that booted together do
 		// not try in step for the length of the labelling.
-		select {
-		case <-ctx.Done():
+		if c.Sleep(ctx, duty.Jittered(embeddingProjectKeyFillRetry)) != nil {
 			return
-		case <-time.After(duty.Jittered(embeddingProjectKeyFillRetry)):
 		}
 		// Another process may have finished it while this one waited, and that is this loop's
 		// other way out: one row read, no lease taken, and no "nothing to do" line of a pass that

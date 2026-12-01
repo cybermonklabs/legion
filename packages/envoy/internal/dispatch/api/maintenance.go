@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,7 +45,7 @@ const maintenanceLease = "suggestion-outcomes"
 // rather than on it, finds that interval served; leases is required, as it is of every leased
 // loop (cmd/dispatch exits at boot if the lease pool cannot be opened). The period is interval
 // itself and not MaintenanceSweepInterval: this loop ticks on what its caller asked for. The
-// ticks are duty.RunLeased's, a ticker's: the first one interval after the call, then one each
+// ticks are duty.RunLeasedOn's, a ticker's: the first one interval after the call, then one each
 // interval; the first tick a pass overran comes at once with the moment it was due, and only the
 // ones after it are dropped. Each pass is maintenancePass. The sweeps fail apart: one's failure is
 // logged and the others still run.
@@ -56,8 +57,18 @@ func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	resumeDeliveries func(context.Context) error,
 ) {
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, resumeDeliveries)
+}
+
+// runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
+// moves a fake to the next tick rather than shortening the interval. It marks ctx as the server's
+// own work, as RunMaintenanceSweep says, so a test that calls it runs the passes as the server does.
+func runMaintenanceSweepOn(
+	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
+	resumeDeliveries func(context.Context) error,
+) {
 	ctx = store.WithSystemWork(ctx)
-	duty.RunLeased(ctx, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
+	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		maintenancePass(ctx, pool, resumeDeliveries)
 	})
 }
