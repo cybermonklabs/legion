@@ -150,7 +150,7 @@ func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.Opera
 	}
 	var admitted []natsgrant.Permissions
 	for _, grant := range grants {
-		if scoped, err := scopeGrant(Deps{}, entry, grant); err == nil && guard(scoped) == nil {
+		if scoped, err := scopeGrant(Deps{}, entry, grant, ""); err == nil && guard(scoped) == nil {
 			admitted = append(admitted, scoped)
 		}
 	}

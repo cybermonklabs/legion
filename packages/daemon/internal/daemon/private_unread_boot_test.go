@@ -57,7 +57,7 @@ func TestTheBootStartsTheIntakeWhileAPrivateDispatchFilterIsUnread(t *testing.T)
 			t.Parallel()
 			ctx := context.Background()
 			seed, key := testnkeys.User(t)
-			grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"CAPTURE"}, tokenAccount)
+			grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"CAPTURE"}, tokenAccount, "")
 			if err != nil {
 				t.Fatalf("WithinProjects: %v", err)
 			}

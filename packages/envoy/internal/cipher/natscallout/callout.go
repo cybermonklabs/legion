@@ -624,6 +624,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
+		Name: claims.ConnectOptions.Name,
 	}
 	kind := credentialKind(req)
 	var decision Decision

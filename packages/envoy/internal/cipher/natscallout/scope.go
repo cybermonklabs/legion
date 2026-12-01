@@ -50,8 +50,20 @@ import (
 // gave (heldAccess): Dispatch is never asked inside a decision, which reads only the answers the
 // service holds.
 //
+// The grant is held on connection too, the CONNECT's name (Request.Name): a daemon connection
+// named for one generation of one of those consumers, or of a Dispatch consumer's probe
+// (natsgrant.DaemonGenerationConnection), is granted that one fresh name beside the fixed ones.
+// So a held daemon's token can create one durable for each connection it names for a new
+// generation, with no bound here: the grant bounds a connection, not a daemon, and the durables
+// outlive their connections. Every tenant shares ENVOY_NOTIFICATIONS's max_consumers of 24000
+// (internal/bus, streamMaxConsumers), at which the listener refuses every new session. So no
+// deployment lists a daemon entry with "-" until its alert below that cap is applied, the
+// reference deployment's hub-stream-consumers policy (declared by its pull request 5890;
+// infra/README.md, the generation grant), with the alert's read quoted in the change that lists
+// the entry.
+//
 // Any other entry written with "-", Dispatch's or a listener's, is refused held_to_projects.
-func scopeGrant(deps Deps, entry config.NATSService, grant natsgrant.Permissions) (natsgrant.Permissions, error) {
+func scopeGrant(deps Deps, entry config.NATSService, grant natsgrant.Permissions, connection string) (natsgrant.Permissions, error) {
 	switch {
 	case entry.Kind == config.NATSEdgeListener:
 		return natsgrant.Permissions{}, refuse(labelEdgeListener, "edge listener refused: no grant serves an edge listener: service "+entry.Name())
@@ -72,7 +84,7 @@ func scopeGrant(deps Deps, entry config.NATSService, grant natsgrant.Permissions
 	if err := deps.held.refusal(entry, person, projects); err != nil {
 		return natsgrant.Permissions{}, err
 	}
-	held, err := natsgrant.WithinProjects(grant, projects, entry.Account)
+	held, err := natsgrant.WithinProjects(grant, projects, entry.Account, connection)
 	if err != nil {
 		return natsgrant.Permissions{}, refuse(labelGrantNotHoldable, "grant cannot be held to its projects: service "+entry.Name()+": "+err.Error())
 	}

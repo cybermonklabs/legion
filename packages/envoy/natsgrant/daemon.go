@@ -154,20 +154,23 @@ const (
 )
 
 // WithinProjects is grant, the daemon's (Daemon), held to projects for the daemon whose credential
-// names account: the grant the auth service answers a daemon entry written with "-" with, for the
-// projects its token exchange lists. The grant handed in is not changed, and a subscribe entry's
-// queue group follows each subject that replaces it. Per entry:
+// names account, on a connection named connection (the CONNECT's name; "" adds nothing): the
+// grant the auth service answers a daemon entry written with "-" with, for the projects its token
+// exchange lists. The grant handed in is not changed, and a subscribe entry's queue group follows
+// each subject that replaces it. Per entry:
 //
 //   - _INBOX.>, where every client's replies arrive, becomes InboxPrefix(account)+".>", under
 //     which the daemon takes its JetStream replies and its probes' deliveries;
 //   - a consumer call on the notification stream that reaches every consumer (its consumer token a
 //     wildcard) becomes that call on each consumer of each project's table (DaemonConsumers), in
-//     table order, and on no other: its info, its pull (CONSUMER.MSG.NEXT), its acknowledgements,
-//     and its create, whose subject names the consumer and its one filter, which nats-server holds
-//     the request's body to. After the creates comes the create of each Dispatch consumer's probe
-//     on its consumer's filter, and no other call on a probe: the daemon reads the probe's answer
-//     to the create. A wildcard in a consumer's place would reach every consumer of the stream,
-//     other projects' among them, so the grant names each whole;
+//     table order, then on the generation of one of them that connection is named for (below),
+//     and on no other: its info, its pull (CONSUMER.MSG.NEXT), its acknowledgements, and its
+//     create, whose subject names the consumer and its one filter, which nats-server holds the
+//     request's body to. After the creates comes the create of each Dispatch consumer's probe on
+//     its consumer's filter, then that of the one probe generation connection is named for
+//     (below), and no other call on a probe: the daemon reads the probe's answer to the create. A
+//     wildcard in a consumer's place would reach every consumer of the stream, other projects'
+//     among them, so the grant names each whole;
 //   - the role lanes' delivery exceptions (notifications.envoy.exceptions.notifications.role.>)
 //     are kept in the public form once, and added in the private form of each project
 //     (contracts.PrivateSubject), and of no other project;
@@ -177,6 +180,17 @@ const (
 //
 // The returned publish list also allows deletion of each project's obsolete durables
 // (DaemonEarlierConsumers), by name. It grants no other delete.
+//
+// connection is the name a Legion daemon on fresh consumer names gives the connection it makes
+// every call on one generation on (daemon_generation.go). When it is exactly <name>/<generation>
+// for the name of a consumer of one of the projects' tables and a generation in NUID form, 22
+// letters and digits (DaemonGenerationConnection), the grant holds that one fresh name,
+// <name>~<generation>, as it holds the table's consumers: its create on its consumer's filter, its
+// info, its pull and its acknowledgements, and no probe. When it is exactly <probe>/<generation>
+// for the probe of a Dispatch consumer of those tables, the grant holds the create of
+// <probe>~<generation> on that consumer's filter, and no other call on it. Any other name adds
+// nothing: "", a fixed name alone, a fresh name, a generation that is no NUID, a name of another
+// project's consumer or of no consumer of the table, and every other client's name.
 //
 // So every entry that can reach a subject in the private form, and every filter a create names
 // there, begins private.<P>. of one of projects. Refused, naming the entry: a KV bucket's call; a
@@ -193,8 +207,8 @@ const (
 // direction (OpenDirection): nats-server holds a user to nothing in a direction whose allow list
 // is empty. The daemon's grant held to no project keeps no publish entry, so it is refused rather
 // than answered as a grant that may publish to every subject.
-func WithinProjects(grant Permissions, projects []string, account string) (Permissions, error) {
-	held, err := newHeldScope(projects, account)
+func WithinProjects(grant Permissions, projects []string, account, connection string) (Permissions, error) {
+	held, err := newHeldScope(projects, account, connection)
 	if err != nil {
 		return Permissions{}, err
 	}
@@ -222,14 +236,21 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 }
 
 // heldScope is what WithinProjects holds a grant to: the account that names the reply prefix, the
-// projects sorted with repeats taken out, and every consumer of their tables, project by project.
+// projects sorted with repeats taken out, every consumer of their tables, project by project, and
+// the one generation the connection is named for, if it names one (addGeneration).
 type heldScope struct {
-	account   string
-	projects  []string
+	account  string
+	projects []string
+	// consumers is every consumer of the tables, then the generation of one of them the connection
+	// is named for, on its consumer's filter and with no probe.
 	consumers []DaemonConsumer
+	// freshProbe is the Dispatch consumer whose probe's generation the connection is named for,
+	// with that fresh name as its Probe, and the zero value when the connection names none. The
+	// grant holds that probe's create alone.
+	freshProbe DaemonConsumer
 }
 
-func newHeldScope(projects []string, account string) (heldScope, error) {
+func newHeldScope(projects []string, account, connection string) (heldScope, error) {
 	if account == "" {
 		return heldScope{}, errors.New("natsgrant: the held grant's account is empty, and the account names its reply prefix (InboxPrefix)")
 	}
@@ -241,7 +262,29 @@ func newHeldScope(projects []string, account string) (heldScope, error) {
 		}
 		held.consumers = append(held.consumers, consumers...)
 	}
+	held.addGeneration(connection)
 	return held, nil
+}
+
+// addGeneration adds the one generation connection is named for (generationOf), of a consumer of
+// the tables or of the probe of one: a consumer's generation becomes a consumer of the scope on
+// its consumer's filter, with no probe; a probe's becomes freshProbe. A connection that names no
+// generation of either adds nothing.
+func (h *heldScope) addGeneration(connection string) {
+	for _, consumer := range h.consumers {
+		if fresh, ok := generationOf(consumer.Name, connection); ok {
+			h.consumers = append(h.consumers, DaemonConsumer{Name: fresh, Filter: consumer.Filter})
+			return
+		}
+		if consumer.Probe == "" {
+			continue
+		}
+		if fresh, ok := generationOf(consumer.Probe, connection); ok {
+			h.freshProbe = consumer
+			h.freshProbe.Probe = fresh
+			return
+		}
+	}
 }
 
 // entries is each of entries held to the scope (WithinProjects), in order, with no entry twice.
@@ -318,13 +361,17 @@ func (h heldScope) subjects(entry, subject string) ([]string, error) {
 }
 
 // creates is the create of each consumer of the scope, its subject naming the consumer and its one
-// filter, then the create of each probe on its consumer's filter.
+// filter, then the create of each probe on its consumer's filter, the probe's generation the
+// connection is named for last.
 func (h heldScope) creates() []string {
 	creates := h.consumerCalls(func(c DaemonConsumer) string { return consumerCreate + c.Name + "." + c.Filter })
 	for _, consumer := range h.consumers {
 		if consumer.Probe != "" {
 			creates = append(creates, consumer.ProbeCreateSubject())
 		}
+	}
+	if h.freshProbe.Probe != "" {
+		creates = append(creates, h.freshProbe.ProbeCreateSubject())
 	}
 	return creates
 }

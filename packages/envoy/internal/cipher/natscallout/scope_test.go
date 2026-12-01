@@ -385,7 +385,7 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 	t.Run("a daemon whose person sees PRIV and is a full member is held to PRIV", func(t *testing.T) {
 		decision, err := decide(t, heldAccount)
 		require.NoError(t, err)
-		want, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, heldAccount)
+		want, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, heldAccount, "")
 		require.NoError(t, err)
 		require.Equal(t, Decision{Name: "daemon/" + heldAccount, Grant: want, Expires: now.Add(time.Hour)}, decision)
 	})
@@ -492,6 +492,68 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 	})
 }
 
+// A held daemon's connection named for one generation of one of its consumers,
+// legion-go-PUB-<kind>/<generation> (natsgrant.DaemonGenerationConnection), is granted exactly that
+// fresh name beside its fixed ones: the scope carries the connection's name (Request.Name), read
+// from the CONNECT and so read again at each reconnect. One named for a generation of a Dispatch
+// consumer's probe is granted that probe's create alone. A name with no generation, one of another
+// project's consumer, and the daemon's ordinary name get the held grant alone. The control is the
+// held grant on no connection, which grants no fresh name, so the rows can tell the two apart.
+func TestAHeldDaemonConnectionNamedForAGenerationGetsThatNameAlone(t *testing.T) {
+	now := time.Now()
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	tokens := map[string]platformToken{"pub-daemon-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
+	exchange := map[string][]string{pubDaemonAccount: {"PUB"}}
+	dispatch := &dispatchAnswers{projects: map[string]bool{"PUB": true}}
+	deps := heldDeps(t, tokens, exchange, dispatch, services)
+	const (
+		fresh      = "legion-go-PUB-github~RFuDfoOI3HLgXUdIZvZnZx"
+		freshProbe = "legion-go-PUB-dispatch-probe~RFuDfoOI3HLgXUdIZvZnZx"
+	)
+	held, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PUB"}, pubDaemonAccount, "")
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name string
+		want string
+		// calls is how many entries name want: a consumer's create, info, pull and acks, or a
+		// probe's create alone.
+		calls int
+	}{
+		{name: natsgrant.DaemonGenerationConnection(fresh), want: fresh, calls: 4},
+		{name: natsgrant.DaemonGenerationConnection(freshProbe), want: freshProbe, calls: 1},
+		{name: "legion-go-PUB-github"},
+		{name: natsgrant.DaemonGenerationConnection("legion-go-PRIV-github~RFuDfoOI3HLgXUdIZvZnZx")},
+		{name: "legion-daemon PUB"},
+		{name: ""},
+	} {
+		req := serviceRequest("pub-daemon-token")
+		req.Name = row.name
+		decision, err := Decide(t.Context(), deps, services, req)
+		require.NoError(t, err, "named %q", row.name)
+		want, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PUB"}, pubDaemonAccount, row.name)
+		require.NoError(t, err)
+		require.Equal(t, want, decision.Grant, "named %q", row.name)
+		var named []string
+		for _, entry := range decision.Grant.Publish {
+			if strings.Contains(entry, "~") {
+				named = append(named, entry)
+			}
+		}
+		if row.want == "" {
+			require.Equal(t, held, decision.Grant, "named %q: a name with no generation of PUB gets the held grant alone", row.name)
+			require.Empty(t, named, "named %q", row.name)
+			continue
+		}
+		require.Len(t, named, row.calls, "named %q: the generation's calls: %v", row.name, named)
+		for _, entry := range named {
+			require.Contains(t, entry, row.want, "named %q", row.name)
+		}
+	}
+	generation, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PUB"}, pubDaemonAccount, natsgrant.DaemonGenerationConnection(fresh))
+	require.NoError(t, err)
+	require.NotEqual(t, held, generation, "control: the generation's grant differs from the held one")
+}
+
 // No admission waits on Dispatch: the service asks it at its start and every 20 s after, and a
 // decision reads only the answers it holds. Before the first refresh has answered, PUB's daemon is
 // refused at once, its person's member kind not yet known. Dispatch here answers its first ask
@@ -549,7 +611,7 @@ func TestAnAdmissionNeverWaitsOnDispatch(t *testing.T) {
 	require.Equal(t, 2, kind, "the decision asked Dispatch the person's member kind")
 	close(release)
 	require.NoError(t, got.err)
-	want, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PUB"}, pubDaemonAccount)
+	want, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PUB"}, pubDaemonAccount, "")
 	require.NoError(t, err)
 	require.Equal(t, want, got.decision.Grant)
 }

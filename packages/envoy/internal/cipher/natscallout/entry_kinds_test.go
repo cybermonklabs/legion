@@ -138,7 +138,7 @@ func TestEveryEntryKindGetsItsAnswer(t *testing.T) {
 		},
 		"daemon/-/*": admitted(func(e config.NATSService) natsgrant.Permissions { return natsgrant.DaemonAnswer(e.Account) }),
 		"daemon/-/-": admitted(func(e config.NATSService) natsgrant.Permissions {
-			return must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, e.Account))
+			return must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, e.Account, ""))
 		}),
 		"measure/-/*":             admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.MeasureAnswer() }),
 		"jsread/-/*":              admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.JSReadAnswer() }),
@@ -319,7 +319,7 @@ func TestOnlyDispatchAndTheListenersReachThePrivateProjectsBucket(t *testing.T) 
 	t.Run("control: the check finds each fault it is for", func(t *testing.T) {
 		session := must(natsgrant.Session("ses_a"))
 		daemon := natsgrant.DaemonAnswer(daemonAccount)
-		held := must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, daemonAccount))
+		held := must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, daemonAccount, ""))
 		with := func(grant natsgrant.Permissions, publish, subscribe string) natsgrant.Permissions {
 			grant.Publish, grant.Subscribe = slices.Clone(grant.Publish), slices.Clone(grant.Subscribe)
 			if publish != "" {

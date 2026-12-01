@@ -134,7 +134,7 @@ func heldOnStandIn(t *testing.T, d *standInDispatch) (Deps, func() error) {
 	deps.held = newHeldAccess(deps, services)
 	require.NotNil(t, deps.held)
 	return deps, func() error {
-		_, err := scopeGrant(deps, services[0], natsgrant.Daemon())
+		_, err := scopeGrant(deps, services[0], natsgrant.Daemon(), "")
 		return err
 	}
 }
@@ -280,7 +280,7 @@ func TestACachedNotFoundKeepsTheRefusalOfTheBrokersToken(t *testing.T) {
 	deps.held = newHeldAccess(deps, services)
 	require.NotNil(t, deps.held)
 	decide := func() error {
-		_, err := scopeGrant(deps, services[0], natsgrant.Daemon())
+		_, err := scopeGrant(deps, services[0], natsgrant.Daemon(), "")
 		return err
 	}
 	_, err := d.client.Access(t.Context(), "PUB", entryPerson)

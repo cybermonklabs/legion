@@ -28,7 +28,7 @@ const heldPerson = "ada@example.com"
 // heldRig is a hub whose real auth service holds the daemon's token connection to project CAPTURE:
 // a daemon/-/- entry lists daemonGrantAccount, whose exchange entry lists CAPTURE for heldPerson,
 // whom Dispatch answers sees CAPTURE as a full member, so the service answers the connection with
-// natsgrant.WithinProjects(natsgrant.Daemon(), [CAPTURE], daemonGrantAccount): its table's
+// natsgrant.WithinProjects(natsgrant.Daemon(), [CAPTURE], daemonGrantAccount, ""): its table's
 // consumers alone, no stream call and its replies under its account's prefix. The admin made the
 // notification stream on notifications.> alone, as the earlier release's stream carries no private
 // family. logs is the daemon's log, the connection's refusals among them (natsauth.LogEvents), and
@@ -243,7 +243,7 @@ func TestARepositoryAddedMidRunIsHeardWithNoConsumerCall(t *testing.T) {
 }
 
 // heldGrant is the grant the auth service answers the held daemon with
-// (natsgrant.WithinProjects(natsgrant.Daemon(), [CAPTURE], daemonGrantAccount)), with each entry
+// (natsgrant.WithinProjects(natsgrant.Daemon(), [CAPTURE], daemonGrantAccount, "")), with each entry
 // drop names taken out.
 func heldGrant(t *testing.T, drop ...string) natsgrant.Permissions {
 	t.Helper()
@@ -264,7 +264,7 @@ func heldGrant(t *testing.T, drop ...string) natsgrant.Permissions {
 // heldGrantWithout removes every publish entry matched by drop. Nil keeps the full grant.
 func heldGrantWithout(t *testing.T, drop func(subject string) bool) natsgrant.Permissions {
 	t.Helper()
-	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"CAPTURE"}, daemonGrantAccount)
+	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"CAPTURE"}, daemonGrantAccount, "")
 	if err != nil {
 		t.Fatalf("WithinProjects: %v", err)
 	}

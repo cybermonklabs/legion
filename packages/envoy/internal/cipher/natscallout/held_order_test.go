@@ -82,7 +82,7 @@ func TestADecisionNeverMixesTwoRefreshes(t *testing.T) {
 			const wantRefreshes, wantDecisions, stuck = 5000, 2000000, 5 * time.Minute
 			admitted, decisions := 0, 0
 			for start := time.Now(); refreshes.Load() < wantRefreshes || decisions < wantDecisions; decisions++ {
-				if _, err := scopeGrant(deps, services[0], natsgrant.Daemon()); err == nil {
+				if _, err := scopeGrant(deps, services[0], natsgrant.Daemon(), ""); err == nil {
 					admitted++
 				}
 				if decisions%4096 == 0 && time.Since(start) > stuck {

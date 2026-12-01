@@ -24,7 +24,7 @@ const heldInbox = "_INBOX.system_3aserviceaccount_3alegion-priv_3alegion-daemon.
 // heldGrant is natsgrant.Daemon() held to projects for heldAccount, which WithinProjects must take.
 func heldGrant(t *testing.T, projects ...string) natsgrant.Permissions {
 	t.Helper()
-	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), projects, heldAccount)
+	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), projects, heldAccount, "")
 	require.NoError(t, err, "WithinProjects(Daemon(), %v, %q)", projects, heldAccount)
 	return grant
 }

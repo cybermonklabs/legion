@@ -70,7 +70,7 @@ func heldDaemonGrantCalls(table []natsgrant.DaemonConsumer) map[grantEntry]strin
 
 func requireHeldGrantCalls(t *testing.T, table []natsgrant.DaemonConsumer) {
 	t.Helper()
-	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{heldIntakeProject}, intake.GrantAccount)
+	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{heldIntakeProject}, intake.GrantAccount, "")
 	if err != nil {
 		t.Fatal(err)
 	}

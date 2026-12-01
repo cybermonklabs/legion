@@ -87,7 +87,7 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 		require.NoError(t, err)
 		edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
 		require.NoError(t, err)
-		held, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, daemonAccount)
+		held, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, daemonAccount, "")
 		require.NoError(t, err)
 		for name, grant := range map[string]natsgrant.Permissions{
 			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(),

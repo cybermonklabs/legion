@@ -103,6 +103,11 @@ type Request struct {
 	User, Password string
 	// Host is the client's address, for the log.
 	Host string
+	// Name is the CONNECT's connection name. A held daemon's scope carries it
+	// (natsgrant.WithinProjects), so a daemon connection named for one generation of one of its
+	// consumers is granted that fresh name; no other kind's grant reads it. A reconnect sends it
+	// again and is decided again.
+	Name string
 }
 
 // Decision is the user the service answers a connection with.
@@ -264,7 +269,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 	if err != nil {
 		phase = natsgrant.OperatorPhaseReleased
 	}
-	grant, err := scopeGrant(deps, entry, natsgrant.OperatorAnswer(phase))
+	grant, err := scopeGrant(deps, entry, natsgrant.OperatorAnswer(phase), "")
 	if err != nil {
 		return Decision{}, err
 	}
@@ -428,7 +433,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, expiry)
 	}
-	grant, err := scopeGrant(deps, *entry, serviceGrant(*entry))
+	grant, err := scopeGrant(deps, *entry, serviceGrant(*entry), req.Name)
 	if err != nil {
 		return Decision{}, err
 	}

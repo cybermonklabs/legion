@@ -189,7 +189,7 @@ func TestInboxPrefixIsOneTokenOfTheAccount(t *testing.T) {
 		options := natsgo.GetDefaultOptions()
 		require.NoError(t, natsgo.CustomInboxPrefix(got)(&options), "nats.go takes InboxPrefix(%q)", account)
 		require.False(t, natsserver.SubjectMatchesFilter(natsgo.NewInbox(), got+".>"), "nats.go's own inbox is under InboxPrefix(%q)", account)
-		held, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, account)
+		held, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, account, "")
 		require.NoError(t, err, account)
 		require.Contains(t, held.Subscribe, want+".>", "the held grant subscribes the prefix the daemon uses")
 		require.Contains(t, natsgrant.DaemonAnswer(account).Subscribe, want+".>", "the * daemon's answer subscribes the prefix the daemon uses")
@@ -305,7 +305,7 @@ func TestWithinProjectsRefusesWhatItCannotHold(t *testing.T) {
 			} else {
 				grant.Subscribe = append(grant.Subscribe, row.entry)
 			}
-			got, err := natsgrant.WithinProjects(grant, []string{"PRIV"}, heldAccount)
+			got, err := natsgrant.WithinProjects(grant, []string{"PRIV"}, heldAccount, "")
 			name := direction + " " + strconv.Quote(row.entry)
 			if row.refused != "" {
 				require.ErrorContains(t, err, strconv.Quote(row.entry), name)
@@ -330,7 +330,7 @@ func TestWithinProjectsRefusesWhatItCannotHold(t *testing.T) {
 		"a subscribe deny": {Publish: natsgrant.Daemon().Publish, Subscribe: natsgrant.Daemon().Subscribe, SubscribeDeny: []string{"private.OTHER.>"}},
 	} {
 		deny := slices.Concat(grant.PublishDeny, grant.SubscribeDeny)[0]
-		got, err := natsgrant.WithinProjects(grant, []string{"PRIV"}, heldAccount)
+		got, err := natsgrant.WithinProjects(grant, []string{"PRIV"}, heldAccount, "")
 		require.ErrorContains(t, err, strconv.Quote(deny), name)
 		require.ErrorContains(t, err, "deny", name)
 		require.Equal(t, natsgrant.Permissions{}, got, name)
@@ -341,12 +341,12 @@ func TestWithinProjectsRefusesWhatItCannotHold(t *testing.T) {
 // an empty account, or a project that is no key, would widen a subject the grant names, so each is
 // refused, naming the value.
 func TestWithinProjectsRefusesAScopeItCannotName(t *testing.T) {
-	got, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, "")
+	got, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, "", "")
 	require.ErrorContains(t, err, "account")
 	require.Equal(t, natsgrant.Permissions{}, got)
 
 	for _, project := range notProjectKeys {
-		got, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV", project}, heldAccount)
+		got, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV", project}, heldAccount, "")
 		require.ErrorContains(t, err, "project "+strconv.Quote(project), "project %q", project)
 		require.Equal(t, natsgrant.Permissions{}, got, "project %q", project)
 	}
@@ -355,9 +355,9 @@ func TestWithinProjectsRefusesAScopeItCannotName(t *testing.T) {
 // The order of the projects and a repeat among them change nothing: the held grant names each
 // project's entries once, in the projects' sorted order.
 func TestWithinProjectsReadsProjectsAsASet(t *testing.T) {
-	want, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"OTHER", "PRIV"}, heldAccount)
+	want, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"OTHER", "PRIV"}, heldAccount, "")
 	require.NoError(t, err)
-	got, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV", "OTHER", "PRIV"}, heldAccount)
+	got, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV", "OTHER", "PRIV"}, heldAccount, "")
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 
@@ -400,7 +400,7 @@ func TestWithinProjectsRefusesAGrantHeldToNothingInADirection(t *testing.T) {
 		},
 		"no subscribe entry": {grant: natsgrant.Permissions{Publish: []string{"_INBOX.>"}}, projects: []string{"PRIV"}, direction: "subscribe"},
 	} {
-		got, err := natsgrant.WithinProjects(row.grant, row.projects, heldAccount)
+		got, err := natsgrant.WithinProjects(row.grant, row.projects, heldAccount, "")
 		require.ErrorContains(t, err, "no "+row.direction+" entry", name)
 		require.Equal(t, natsgrant.Permissions{}, got, name)
 	}
@@ -413,7 +413,7 @@ func TestWithinProjectsRefusesAGrantHeldToNothingInADirection(t *testing.T) {
 func TestWithinProjectsLeavesTheGrantItNarrows(t *testing.T) {
 	grant := natsgrant.Daemon()
 	before := natsgrant.Permissions{Publish: slices.Clone(grant.Publish), Subscribe: slices.Clone(grant.Subscribe)}
-	_, err := natsgrant.WithinProjects(grant, []string{"PRIV"}, heldAccount)
+	_, err := natsgrant.WithinProjects(grant, []string{"PRIV"}, heldAccount, "")
 	require.NoError(t, err)
 	require.Equal(t, before, grant)
 
