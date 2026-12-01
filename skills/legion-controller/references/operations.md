@@ -21,7 +21,7 @@ These are the actions on an agent (stop, retry, suspend, resume_agent, compact a
 | `resume_agent` | Starts a suspended agent again in its recorded session with the task it owes. |
 | `stop` | Ends the agent at once, also in a turn, and retires it; only `retry` or its phase's start runs it again. Refused for a tree's root architect: suspend that agent. |
 | `retry` | Starts a failed or stopped agent again in its recorded session, with new launch budgets. A suspended agent takes `resume_agent`. |
-| `compact` | Shortens the session to a summary and sends the task again in the same session and workspace. Use it first for a refusal that a shorter session can clear, such as a context or payload refusal. For a rate limit (HTTP 429) or an outage (HTTP 408, or 500 and above), do not use it: a compaction does not clear it, and the daemon sends the task again. An agent with no process behind its claim (`CLAIM_NOT_RUNNING`) takes `fresh_session`. |
+| `compact` | Shortens the session to a summary and sends the task again in the same session and workspace. Use it only for a refusal that a shorter session can clear, not for a rate limit or an outage (`wakes.md`); an agent with no process behind its claim (`CLAIM_NOT_RUNNING`) takes `fresh_session`. |
 | `fresh_session` | Starts the agent in a new session, leaving the old one and all it knew. Use it for an agent whose claim no process stands behind, or one still refused after `compact`. |
 
 1. Run the operation, read its answer, then read the claim in `read_state`.
