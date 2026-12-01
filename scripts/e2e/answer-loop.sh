@@ -3542,7 +3542,7 @@ a10_signed_leg() {
   soft_wait 240 "the signed-thinking answer" inbox_reply "$event" || true
   m=$(proxy_count agents)
   resume_agent pre_change || true
-  control_turn pre_change agents "What release blocker were you asked about while stopped?"
+  control_turn pre_change agents "What release blocker were you asked about while stopped?" "$m"
   a10_signed_read "$event" "$marker" "$m" "$before" || status=1
   suspend_agent pre_change || true
   return "$status"
@@ -3590,7 +3590,7 @@ a10_chat_leg() {
   soft_wait 240 "the $name answer" inbox_reply "$event" || true
   m=$(proxy_count agents-chat)
   resume_agent "$name" || true
-  control_turn "$name" agents-chat "What did you answer while stopped?"
+  control_turn "$name" agents-chat "What did you answer while stopped?" "$m"
   a10_model_read "$name" "$id" "$marker" "$event" "$m" agents-chat /v1/chat/completions "${chat_model[$name]#model-gateway/}" || status=1
   suspend_agent "$name" || true
   return "$status"
@@ -3635,7 +3635,7 @@ check_a10() {
   soft_wait 240 "the answer from the compacted conversation" inbox_reply "$e3" || true
   m=$(proxy_count agents)
   resume_agent architect || true
-  control_turn architect agents "Reply with one word: ready."
+  control_turn architect agents "Reply with one word: ready." "$m"
   result=PASS
   if ! a10_compaction_read "$e3" "A10 after compaction" "$m"; then result=FAIL; verdict=FAIL; fi
   suspend_agent architect || true
@@ -5679,7 +5679,7 @@ control_window_a10() {
     [ -n "${agent[$store:$name.session]:-}" ] || continue
     m=$(proxy_count agents-chat)
     resume_agent "$name" || true
-    control_turn "$name" agents-chat "What did you answer while stopped?"
+    control_turn "$name" agents-chat "What did you answer while stopped?" "$m"
     read_failed A10 "A10's $name leg" a10_model_read "$name" "$name-decision" "control of A10 $name" \
       "${control[$store:A10.$name]:-}" "$m" agents-chat /v1/chat/completions "${chat_model[$name]#model-gateway/}" "$inbox"
     control_park "$name"
@@ -6050,12 +6050,14 @@ control_window_a23() {
 
 # control_ran ROW: ROW ran in this pass (rows_ran) and every message of its control was sent.
 control_ran() { [[ " ${rows_ran[$store]:-} " == *" $1 "* ]] && [ -z "${control[$store:$1.unsent]:-}" ]; }
-# control_turn NAME LABEL TASK: NAME's task is delivered once its claim holds none, its first model
-# call after the mark control[<store>:NAME.m] on LABEL waited for, and its turn's end, as the rows wait.
+# control_turn NAME LABEL TASK MARK: NAME's task is delivered once its claim holds none, its first
+# model call on LABEL after MARK (a proxy_count LABEL read before the resume) waited for, and its
+# turn's end, as the rows wait. The rows pass their own mark; control_agents passes
+# control[<store>:NAME.m].
 control_turn() {
   local token=${agent[$store:$1.token]}
   deliver_task "$token" "$3" || true
-  soft_wait 300 "the resumed $1's first model call" more_than "${control[$store:$1.m]}" proxy_count "$2" || true
+  soft_wait 300 "the resumed $1's first model call" more_than "$4" proxy_count "$2" || true
   soft_wait 600 "the resumed $1's turn" claim_is "$token" '.state == "idle" and .pending == null' || true
 }
 # control_park NAME suspends NAME's claim and waits for it; control_agents waits for each session to
@@ -6077,7 +6079,7 @@ control_agents() {
     ! control_ran A9 || task=$(question_text after-resume)
     control[$store:architect.m]=$(proxy_count agents)
     if control_ran A7; then control_replay_a7; else resume_agent architect || true; fi
-    control_turn architect agents "$task"
+    control_turn architect agents "$task" "${control[$store:architect.m]}"
     if control_ran A9; then control_resumed_a9; fi
     if control_ran A10; then control_resumed_a10 architect; fi
     if control_ran A23; then control_resumed_a23 architect; fi
@@ -6087,7 +6089,7 @@ control_agents() {
   if control_ran A10; then
     control[$store:pre_change.m]=$(proxy_count agents)
     resume_agent pre_change || true
-    control_turn pre_change agents "What release blocker were you asked about while stopped?"
+    control_turn pre_change agents "What release blocker were you asked about while stopped?" "${control[$store:pre_change.m]}"
     control_resumed_a10 pre_change
     control_park pre_change
     resumed+=(pre_change)
@@ -6098,7 +6100,7 @@ control_agents() {
     ! control_ran A10 || [ -z "${control[$store:A10.gpt]:-}" ] || task=$(set -- ${control[$store:A10.gpt]} && printf 'While you were stopped you were asked %s questions about go.mod. What did you answer each time?' "$#")
     control[$store:gpt.m]=$(proxy_count agents-gpt)
     resume_agent gpt || true
-    control_turn gpt agents-gpt "$task"
+    control_turn gpt agents-gpt "$task" "${control[$store:gpt.m]}"
     if control_ran A10 && [ -n "${control[$store:A10.gpt]:-}" ]; then control_resumed_a10 gpt; fi
     if control_ran A23 && [ -n "${control[$store:A23.gpt]:-}" ]; then control_resumed_a23 gpt; fi
     control_park gpt
