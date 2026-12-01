@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  drainLayoutRequests,
   issueReferenceOf,
   judgeIssueGeometry,
   judgeIssuePair,
@@ -83,6 +84,27 @@ describe("the layout rows' load retry", () => {
       ).rejects.toThrow("chrome-error://chromewebdata/");
       expect(scripted.calls()).toBe(1);
     }
+  });
+});
+
+describe("the layout rows' recording wait", () => {
+  test("keeps checking while the current document has any pending read", async () => {
+    const samples = [
+      ["/api/v1/references", "/api/github/rest/actions/runs"],
+      ["/api/github/rest/actions/runs"],
+      [],
+    ];
+    await drainLayoutRequests(async () => samples.shift() ?? []);
+    expect(samples).toEqual([]);
+  });
+
+  test("ends at the bound even if a read is still pending", async () => {
+    let reads = 0;
+    await drainLayoutRequests(async () => {
+      reads += 1;
+      return ["/api/v1/references"];
+    }, 0);
+    expect(reads).toBe(1);
   });
 });
 

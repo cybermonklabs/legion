@@ -20,6 +20,7 @@ import type { Preset } from "../web/src/features/issue-page/page-words";
 import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { expectTimeout } from "./expect-timeout";
+import { showPhoneOptions } from "./inbox-filter";
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { hasReadingPane } from "./reading-pane";
@@ -492,6 +493,7 @@ const createIssueOpen: LayoutState = {
 
 const inboxViewOpen: LayoutState = {
   act: async (page) => {
+    await showPhoneOptions(page);
     await page.locator("[data-inbox-view]").click(STATE_WAIT);
     await page.getByRole("menu", { exact: true, name: "View" }).waitFor(STATE_WAIT);
   },

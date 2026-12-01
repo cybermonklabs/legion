@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { expect, type Page } from "@playwright/test";
 
+import { expectTimeout } from "./expect-timeout";
 import {
   compareIssueBoxes,
   type IssueBox,
@@ -437,6 +439,23 @@ async function loadSettled(
   await waitForRouteSettled(page, route, inFlight);
 }
 
+/** Before replacing (or closing) a document, give its pending responses time to finish their
+ *  bodies for the HAR recorder. The CDP tracker counts until loadingFinished/loadingFailed,
+ *  not just until response headers arrive, and leaves out requests from replaced documents.
+ *  This wait is for recording, not a layout assertion. */
+export async function drainLayoutRequests(
+  inFlight: InFlightRequests,
+  timeout = expectTimeout
+): Promise<void> {
+  const deadline = performance.now() + timeout;
+  while ((await inFlight()).length > 0) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return;
+    // Pace checks while requests are still in flight, without sleeping past the deadline.
+    await sleep(Math.min(50, remaining));
+  }
+}
+
 /** A web font that lands after the wait widens every line it sets. */
 async function waitForLayoutFonts(page: Page): Promise<void> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -572,6 +591,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       });
       failures.push(...judgeIssueGeometry(place, open));
       if (reference === undefined || open.snapshot === undefined) continue;
+      await drainLayoutRequests(inFlight);
 
       stage = `the Details-closed reference at ${reference.width} px`;
       await page.setViewportSize({ height: HEIGHT, width: reference.width });
@@ -593,6 +613,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
         type: "read-error",
       });
     } finally {
+      await drainLayoutRequests(inFlight);
       state?.after?.(page);
     }
   }

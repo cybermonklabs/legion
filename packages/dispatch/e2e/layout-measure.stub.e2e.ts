@@ -640,7 +640,7 @@ test("the width rule reads the column's content edges beside the rails and panel
   ]);
 });
 
-test("the width rule finds length caps but not percentages, auto widths, chips or marked boxes @pr", async ({
+test("the width rule finds length caps on blocks and table wrappers, not inline text or table parts @pr", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1920 });
@@ -650,8 +650,24 @@ test("the width rule finds length caps but not percentages, auto widths, chips o
       <div style="padding: 0 20px; border: 2px solid">
         <div id="capped" style="max-width: 60rem">Capped block</div>
         <div id="fixed" style="width: 600px">Fixed block</div>
+        <span id="inline-prose" style="max-width: 600px; font: 16px monospace">${"words ".repeat(15)}</span>
         <div style="width: 80%; max-width: 95%">Bubble</div>
-        <table style="width: 100%"><tr><td>Table</td></tr></table>
+        <table style="width: 100%; table-layout: fixed">
+          <thead><tr><th style="width: 550px">Header</th><th>Second header</th></tr></thead>
+          <tbody><tr><td style="width: 550px">Cell</td><td>Second cell</td></tr></tbody>
+        </table>
+        <table style="width: 900px"><tr><td>A narrower native table</td></tr></table>
+        <div role="table" style="width: 900px">
+          <div role="rowgroup"><div role="row" style="width: 800px">
+            <div role="cell" style="width: 550px">A narrower ARIA table</div>
+          </div></div>
+        </div>
+        <div role="grid" style="width: 900px">
+          <div role="row"><div role="gridcell" style="width: 550px">An ARIA grid cell</div></div>
+        </div>
+        <div data-control="table-shell" style="max-width: 800px; overflow-x: auto">
+          <table style="width: 900px"><tr><td>Table in a capped wrapper</td></tr></table>
+        </div>
         <div style="display: flex"><div style="width: auto">Intrinsic width ${"word ".repeat(30)}</div></div>
         <span style="display: inline-block; width: 100px">Chip</span>
         <div data-keeps-width style="max-width: 800px"><div style="width: 600px">Kept</div></div>
@@ -659,9 +675,14 @@ test("the width rule finds length caps but not percentages, auto widths, chips o
       </div>
     </main>
   `);
+  // The inline text is wider than its declared max-width, but narrower than its parent.
+  const prose = await page.locator("#inline-prose").boundingBox();
+  expect(prose?.width).toBeGreaterThan(600);
+  expect(prose?.width).toBeLessThan(1828);
   expect((await page.evaluate(measureWidths, {})).caps).toEqual([
     { parentWidth: 1828, selector: '[id="capped"]', width: 960 },
     { parentWidth: 1828, selector: '[id="fixed"]', width: 600 },
+    { parentWidth: 1828, selector: '[data-control="table-shell"]', width: 800 },
   ]);
 });
 
@@ -738,15 +759,16 @@ async function checkDetailsControlsFixture(page: Page): Promise<void> {
     <style>
       body { margin: 0; }
       button, [role="button"] { box-sizing: border-box; width: 100px; height: 28px; }
-      [data-issue-header], [data-filter-row] { position: relative; height: 32px; }
+      [data-issue-header] { display: contents; }
+      [data-filter-row] { position: relative; height: 32px; top: 32px; }
       [data-testid="header"] { position: absolute; top: 0; left: 0; }
       [data-testid="view"] { position: absolute; top: -32px; left: 100px; }
       aside { position: fixed; top: 0; bottom: 0; left: 200px; width: 384px; }
     </style>
     <main data-issue-page>
-      <div data-issue-header>
+      <header data-issue-header>
         <button data-testid="header"><span role="button">Nested</span></button>
-      </div>
+      </header>
       <div data-filter-row><button data-testid="view">View</button></div>
     </main>
     <aside data-testid="desktop-margin-shell" data-details>Details</aside>
@@ -787,6 +809,22 @@ async function checkDetailsControlsFixture(page: Page): Promise<void> {
       },
       width: 1,
     },
+  ]);
+  // A boxless scope with no drawn controls, or with its marker removed, still fails.
+  const hiddenHeader = await page.addStyleTag({
+    content: '[data-testid="header"] { display: none; }',
+  });
+  expect((await page.evaluate(measureIssueGeometry, options)).missing).toEqual([
+    "[data-issue-header]",
+  ]);
+  await hiddenHeader.evaluate((style) => {
+    style.parentNode?.removeChild(style);
+  });
+  await page.locator("[data-issue-header]").evaluate((header) => {
+    header.removeAttribute("data-issue-header");
+  });
+  expect((await page.evaluate(measureIssueGeometry, options)).missing).toEqual([
+    "[data-issue-header]",
   ]);
 }
 

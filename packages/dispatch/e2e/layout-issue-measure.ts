@@ -103,14 +103,25 @@ export function measureIssueGeometry({
       '[role~="button"], [role~="link"], [role~="tab"], [role~="textbox"], [role~="combobox"], ' +
       '[role~="checkbox"], [role~="radio"], [role~="switch"], [role~="menuitem"], ' +
       '[role~="menuitemcheckbox"], [role~="menuitemradio"], [role~="spinbutton"], [role~="slider"]';
-    const scopes = "[data-issue-header], [data-filter-row]";
-    for (const scope of scopes.split(", ")) {
-      if (drawn(root.querySelector(scope)) === undefined) missing.push(scope);
+    const scopes = ["[data-issue-header]", "[data-filter-row]"];
+    const controlBox = (el: Element): DOMRect | undefined => {
+      const rect = drawn(el);
+      return rect !== undefined && rect.width > 0 && rect.height > 0 ? rect : undefined;
+    };
+    for (const scope of scopes) {
+      const el = root.querySelector(scope);
+      // The issue header is display: contents: its controls draw, but it has no box of its own.
+      if (
+        el === null ||
+        (drawn(el) === undefined && ![...el.querySelectorAll(controlSelector)].some(controlBox))
+      ) {
+        missing.push(scope);
+      }
     }
     const placed = new Map<Element, DOMRect>();
-    for (const el of root.querySelectorAll(`:is(${scopes}) :is(${controlSelector})`)) {
-      const rect = drawn(el);
-      if (rect === undefined || rect.width === 0 || rect.height === 0) continue;
+    for (const el of root.querySelectorAll(`:is(${scopes.join(", ")}) :is(${controlSelector})`)) {
+      const rect = controlBox(el);
+      if (rect === undefined) continue;
       // Keep the outer drawn control only. A wrapper with no box cannot stand for its child.
       let nested = false;
       for (let at = el.parentElement; at !== null && at !== root; at = at.parentElement) {

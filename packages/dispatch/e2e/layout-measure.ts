@@ -231,22 +231,28 @@ export function measureWidths({
       (details?.width ?? 0),
   };
 
-  // Visit in document order so all descendants of an excluded ancestor inherit its exclusion.
-  const outsideFlow = new Set<Element>();
+  // A data table sizes its own columns and cells. Exclude its subtree, not the page block
+  // that wraps it, which can still cap the column's content (as on Pipeline).
+  const tableSelector = "table, [role~='table'], [role~='grid']";
+  const excluded = new Set<Element>();
   for (const el of column.querySelectorAll("*")) {
     const parent = el.parentElement;
     if (parent === null) continue;
     const style = getComputedStyle(el);
     if (
-      outsideFlow.has(parent) ||
+      excluded.has(parent) ||
+      el.matches(tableSelector) ||
       el.hasAttribute("data-keeps-width") ||
       style.position === "absolute" ||
       style.position === "fixed" ||
       style.cssFloat !== "none"
     ) {
-      outsideFlow.add(el);
+      excluded.add(el);
       continue;
     }
+    // Length caps do not set a non-replaced inline box's width (e.g. an Answers option's
+    // prose span). A display: contents element has no box, but its children still count.
+    if (style.display === "inline" || style.display === "contents") continue;
     const box = boxOf(el);
     if (box === undefined || box.width < 480) continue;
     // A display:contents wrapper has no parent content box of its own.
