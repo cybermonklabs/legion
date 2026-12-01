@@ -1851,7 +1851,8 @@ func claimLabels(_ claim.Role) map[string]string {
 
 // sandboxLocator is a recorded role process locator in its claim's pod's one container.
 func sandboxLocator(token claim.Token, uid string) runtime.Locator {
-	role, ok := token.Role()
+	slot, ok := token.Slot()
+	role := claim.Role(slot)
 	if !ok {
 		panic("test token has no role")
 	}

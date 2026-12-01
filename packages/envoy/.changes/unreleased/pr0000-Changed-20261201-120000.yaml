@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Envoy reads Legion's role grammar and claim tokens from one package, `internal/legionclaim`,
+  which replaces `internal/legionrole`. A claim token ends in the name of its agent, which
+  `legionclaim.CutClaimToken` answers beside the token's project and issue. Legion's six roles
+  are `legionclaim.Roles`, which was `legionagents.Roles`. Every reader of a role or a token takes
+  the same names as before.
+time: 2026-12-01T12:00:00.000000000Z
+custom:
+  Issue: pr0000

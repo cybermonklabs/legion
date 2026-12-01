@@ -77,7 +77,8 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	bundles := appauth.NewBundles(r.gitHubCredential)
 	for _, entry := range r.trackedProcesses() {
 		token := entry.locator.Claim
-		role, ok := token.Role()
+		slot, ok := token.Slot()
+		role := claim.Role(slot)
 		if !ok {
 			continue
 		}
