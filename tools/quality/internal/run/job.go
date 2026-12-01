@@ -717,10 +717,13 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 		}
 		cmd.Wrap, cmd.Env = wrap, append(cmd.Env, brokerEnv...)
 	}
+	// The slot is held until the step's end is logged, so the log never shows more steps running
+	// than the slots allow.
 	e.slots <- struct{}{}
+	release := sync.OnceFunc(func() { <-e.slots })
+	defer release()
 	e.logf("▶ %s: %s", js.n.display, s.Display())
 	out, err := proc.RunCommand(js.ctx, cmd)
-	<-e.slots
 	if err != nil {
 		res.Status, res.Reason = StepIncomplete, err.Error()
 		return stepEffect{outcome: ResultCancelled, reason: res.Reason}
@@ -770,6 +773,7 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 	if res.Status != StepPassed {
 		e.logf("    %s", proc.LastLines(out.Stdout+out.Stderr, 20))
 	}
+	release()
 	return effect
 }
 
@@ -1079,10 +1083,11 @@ func (e *executor) remoteIn(js *jobState, s *Step, c Contexts, res *StepResult, 
 	full := e.environment(js, s, "", nil, env, extraPath)
 	res.Command = s.Uses
 	res.Started = time.Now()
-	e.logf("▶ %s: %s", js.n.display, s.Display())
 	e.slots <- struct{}{}
+	release := sync.OnceFunc(func() { <-e.slots })
+	defer release()
+	e.logf("▶ %s: %s", js.n.display, s.Display())
 	got, err := impl(js.ctx, ActionCall{Uses: s.Uses, With: with, Env: full, Workspace: e.opts.Workspace, Home: e.opts.Home, RunnerTemp: js.temp, Job: js.n.display})
-	<-e.slots
 	res.Finished = time.Now()
 	res.Seconds = res.Finished.Sub(res.Started).Seconds()
 	effect := stepEffect{outputs: got.Outputs, env: got.Env, path: got.Path, tools: got.Tools, outcome: ResultSuccess}
@@ -1101,5 +1106,6 @@ func (e *executor) remoteIn(js *jobState, s *Step, c Contexts, res *StepResult, 
 	}
 	effect.reason = res.Reason
 	e.logf("%s %s: %s (%s, %.1fs) %s", mark(res.Status), js.n.display, s.Display(), res.Status, res.Seconds, res.Reason)
+	release()
 	return effect
 }

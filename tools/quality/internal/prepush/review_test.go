@@ -1,10 +1,13 @@
 package prepush
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -286,4 +289,46 @@ func TestUnreadStepsAreDecidedAlikeInAJobAndAnAction(t *testing.T) {
 			t.Errorf("%s: the step that reads the outcomes is %+v, want passed", name, r)
 		}
 	}
+}
+
+// With one slot, the log shows at most one step started and not yet ended: a remote action is
+// logged as started only once it holds its slot, as a script is.
+func TestTheLogShowsAStepStartedOnlyWhenItStarts(t *testing.T) {
+	job := func(id string) string {
+		return "  " + id + ":\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: prepare\n      - name: Set up " + id + "\n        uses: actions/setup-node@820762786026740c76f36085b0efc4a31fe5020\n      # prepush: check\n      - name: Check " + id + "\n        run: echo " + id + "\n"
+	}
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": routerWorkflow + job("a") + job("b") + job("c")})
+	var log bytes.Buffer
+	var mu sync.Mutex
+	executeAs(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 1, func(o *run.ExecOptions, _ *run.Contexts) {
+		o.Log = &lockedWriter{w: &log, mu: &mu}
+		o.Actions["actions/setup-node"] = func(context.Context, run.ActionCall) (run.ActionEffect, error) {
+			time.Sleep(200 * time.Millisecond)
+			return run.ActionEffect{}, nil
+		}
+	})
+	inflight, most := 0, 0
+	for _, line := range strings.Split(log.String(), "\n") {
+		switch {
+		case strings.HasPrefix(line, "▶ "):
+			inflight++
+		case strings.HasPrefix(line, "✓ "), strings.HasPrefix(line, "✗ "), strings.HasPrefix(line, "… "):
+			inflight--
+		}
+		most = max(most, inflight)
+	}
+	if most > 1 {
+		t.Fatalf("with one slot the log shows %d steps started at once:\n%s", most, log.String())
+	}
+}
+
+type lockedWriter struct {
+	w  io.Writer
+	mu *sync.Mutex
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
