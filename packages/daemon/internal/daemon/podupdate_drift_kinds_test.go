@@ -1,9 +1,10 @@
 package daemon
 
 // The round decision reads the kind of each reason a pod's drift gives (runtime.DriftKind), never
-// its phrase: a pod whose drift is only of kinds that drain keeps working on its old image and
-// settings however long, and only a kind that breaks opens an update round (dispatch://INFRA-4754
-// R1, R3, R4). A round still open at a boot over drift that only drains ends with no replacement.
+// its phrase: a pod whose drift is only of kinds that drain and that no start waits on keeps
+// working on its old image and settings however long, and only a kind that breaks, or one a start
+// waits on (podupdate_waiting_start_test.go), opens an update round (dispatch://INFRA-4754 R1, R3,
+// R4). A round still open at a boot over drift that only drains ends with no replacement.
 
 import (
 	"context"
@@ -23,11 +24,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// kindsThat is every declared kind that drains, or every one that breaks, in declared order.
+// kindsThat is every declared kind that drains, or every one that breaks, in declared order, less
+// each kind a start waits on (runtime.DriftKind.StartWaits): such a kind drains and opens a round
+// at once all the same, so it is neither a kind that opens no round nor one whose round's reasons
+// carry the mark of a drift that breaks (podupdate_waiting_start_test.go).
 func kindsThat(drain bool) []runtime.DriftKind {
 	var kinds []runtime.DriftKind
 	for _, d := range runtime.DriftDeclarations() {
-		if d.Drains == drain {
+		if d.Drains == drain && !d.StartWaits {
 			kinds = append(kinds, d.Kind)
 		}
 	}
@@ -70,9 +74,9 @@ func (r *podUpdateRig) wantNoRound(what string) {
 	}
 }
 
-// A pod whose drift is of one kind that drains opens no round, whichever kind it is: the kinds
-// that drain are iterated as data, so a decision that opens a round for any one of them fails here
-// for that kind.
+// A pod whose drift is of one kind that drains opens no round, whichever kind it is of those no
+// start waits on (kindsThat): the kinds that drain are iterated as data, so a decision that opens a
+// round for any one of them fails here for that kind.
 func TestADrainingDriftOpensNoRound(t *testing.T) {
 	t.Parallel()
 	for _, kind := range kindsThat(true) {
@@ -455,7 +459,7 @@ func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.
 	group := claimsOf(claims, podUpdateIssue)
 	now := rig.clock.Now()
 	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
-	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, &sweep, rig.s.roundClockAt(now, nil))
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, nil, &sweep, rig.s.roundClockAt(now, nil))
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over drift that breaks its pod, which nothing holds")
 	}
@@ -486,7 +490,7 @@ func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
 	group := claimsOf(claims, podUpdateIssue)
 	now := rig.clock.Now()
 	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
-	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, &sweep, rig.s.roundClockAt(now, nil))
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, nil, &sweep, rig.s.roundClockAt(now, nil))
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over a repository the issue's record has left, a drift that breaks the pod")
 	}

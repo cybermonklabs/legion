@@ -123,3 +123,54 @@ func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
 		want(t, tx, id, "the reset write of a row queued again", nil)
 	})
 }
+
+// The read of when each start's wait for its pod began dates each role whose start waits by its
+// row's awaits_pod_since, the moment its first try that waits ended, and by nothing else: the
+// checker's row, queued at the store's now(), began to wait at first, and its second try, which
+// waits too, keeps that moment; the critic's began to wait at second; and the tester's, whose last
+// error reads as the same wait but whose try did not end in one, is dated by nothing, as
+// StartsWaitingForPod lists it nowhere. The roles the read dates are the roles StartsWaitingForPod
+// lists. The control is the read dating each wait by its row's created_at in place of its
+// awaits_pod_since.
+func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	first := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	second := first.Add(time.Minute)
+	inTx(t, st, func(tx pgx.Tx) {
+		checker := queueWaitingChecker(t, records, tx, first)
+		triedOnce(t, records, tx, checker, second, podWaitText, &second)
+		for _, start := range []struct {
+			role        claim.Role
+			awaitsPodAt *time.Time
+		}{{role: "critic", awaitsPodAt: &second}, {role: claim.RoleTester}} {
+			id, err := records.EnqueueID(ctx, tx, podWaitStart(t, start.role, "Do the step.", second))
+			must(t, err)
+			triedOnce(t, records, tx, id, second, podWaitText, start.awaitsPodAt)
+		}
+
+		since, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
+		must(t, err)
+		want := map[claim.Role]time.Time{"checker": first, "critic": second}
+		if len(since) != 1 || len(since[podWaitIssue]) != len(want) {
+			t.Fatalf("the waits for their pod of the starts of LEGION began %v, want %s's checker at %s and critic at %s alone",
+				since, podWaitIssue, first, second)
+		}
+		for role, at := range want {
+			if got, ok := since[podWaitIssue][role]; !ok || !got.Equal(at) {
+				t.Errorf("the %s's wait for its pod began %v, want %s, when its first try that waits ended", role, got, at)
+			}
+		}
+		waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION")
+		must(t, err)
+		if len(waiting[podWaitIssue]) != len(since[podWaitIssue]) {
+			t.Fatalf("the starts of %s that wait for their pod are %v, and the read dates %v; want the same roles", podWaitIssue, waiting[podWaitIssue], since[podWaitIssue])
+		}
+		for _, role := range waiting[podWaitIssue] {
+			if _, dated := since[podWaitIssue][role]; !dated {
+				t.Errorf("the %s's start waits for its pod, and the read dates no wait of it", role)
+			}
+		}
+	})
+}

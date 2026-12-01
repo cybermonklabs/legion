@@ -38,8 +38,9 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 // holds. Where that read finds such work, or fails, the round keeps the pod and ends with no
 // replacement (roundKeeps, keepPodForRound), and the open phase's worker or the issue's architect
 // is told (recordPodKept). The request opens its round over a pod an earlier round kept as well,
-// over which the walk opens none for drift its roles keep working under; that round's read keeps
-// the pod again where it still finds work. No drift is needed for any of that: a round open over the pod its claims
+// over which the walk opens none for drift its roles keep working under, and none for a start that
+// waits on it while that keep stands (podKeepStands); that round's read keeps the pod again where it
+// still finds work. No drift is needed for any of that: a round open over the pod its claims
 // record goes on, drift or no drift, until it replaces or keeps its pod, or the pod is gone
 // (reconcileIssuePodUpdate).
 //
@@ -171,7 +172,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
-	_, byIssue := s.podUpdateGroups(claims)
+	_, byIssue := s.supervisor.podUpdateGroups(claims)
 	group := byIssue[issue]
 	if len(group) == 0 {
 		return refusePodUpdate(api.PodUpdateNoClaim,

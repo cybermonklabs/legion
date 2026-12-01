@@ -3548,6 +3548,10 @@ type Store interface {
 	// the issue's pod was built before the deployment defined them (its awaits_pod_since is set,
 	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
 	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
+	// StartsWaitingForPodSince is, for each issue of project and each role StartsWaitingForPod
+	// lists, when that role's wait began: the oldest awaits_pod_since of its start rows that wait,
+	// the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
+	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string]map[claim.Role]time.Time, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
