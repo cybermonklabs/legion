@@ -24,12 +24,12 @@ import (
 
 // shippedContracts are the contracts this change ships, which a test of the shipped floor runs
 // under.
-var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor, FirstFloor: api.DaemonAPIFirstFloor}
+var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 
 // testContracts are what every rig's runtime runs under unless a test sets its own (testOptions):
 // the shipped floor, under a daemon contract of the tests' own, so a pod a rig makes records a
 // number no bump of DaemonAPIVersion moves, and the manifest goldens stay what they pin.
-var testContracts = Contracts{Daemon: 300, Floor: api.DaemonAPIFloor, FirstFloor: api.DaemonAPIFirstFloor}
+var testContracts = Contracts{Daemon: 300, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 
 // facetCase is one facet of the four drift sources, the recorded shape that cannot be read, or
 // the floor, moved alone: the configuration the pod is built under (before), the one the restarted
@@ -338,7 +338,7 @@ func recordedAt(t *testing.T, contract string, contracts Contracts) (*rig, *Runt
 func TestANewPodRecordsItsMakersContract(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.Contracts = Contracts{Daemon: api.DaemonAPIVersion() + 3, Floor: api.DaemonAPIFloor, FirstFloor: api.DaemonAPIFirstFloor}
+		o.Contracts = Contracts{Daemon: api.DaemonAPIVersion() + 3, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 	}))
 	loc := g.spawn(workerSpec(t))
 	held, recorded := g.sandbox(loc.Sandbox.Name).Spec.PodTemplate.Metadata.Annotations[contractAnnotation]
@@ -369,10 +369,13 @@ func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 }
 
 // A pod-shape record written before this change, which carries no contract, reads as no record:
-// it gives neither the floor kind nor the kind of a recorded shape that cannot be read.
+// under a floor at the first floor, which a pod with no record counts as made at, it gives neither
+// the floor kind nor the kind of a recorded shape that cannot be read. (Under the shipped floor,
+// which stands above the first floor, such a pod is below the floor:
+// TestTheShippedFloorIsTheReviewersOwnClone.)
 func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
 	t.Parallel()
-	g, r2, loc := recordedAt(t, "", shippedContracts)
+	g, r2, loc := recordedAt(t, "", Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFirstFloor, FirstFloor: api.DaemonAPIFirstFloor})
 	for _, reason := range driftReasonsOf(t, g, r2, loc) {
 		if reason.Kind == runtime.DriftFloor || reason.Kind == runtime.DriftUnreadableShape {
 			t.Errorf("a pod whose record carries no contract gives %+v, want neither the floor's kind nor the unreadable shape's", reason)
@@ -394,19 +397,21 @@ func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
 	}
 }
 
-// Under the constants this change ships, the floor and the first floor are each the one literal
-// number this test writes, and neither DaemonAPIVersion: so a pod with no record and a pod
-// recorded at that number give no floor kind.
-func TestTheShippedFloorIsTheFirstFloor(t *testing.T) {
+// Under the constants this change ships, the floor is the number this build gives the entry of
+// the reviewer's own clone, above the first floor and at most DaemonAPIVersion: so a pod with no
+// record, and a pod recorded at the first floor, give the floor kind, and a pod recorded at the
+// floor gives none.
+func TestTheShippedFloorIsTheReviewersOwnClone(t *testing.T) {
 	t.Parallel()
 	const first = 293
-	if api.DaemonAPIFloor != first || api.DaemonAPIFirstFloor != first {
-		t.Fatalf("the shipped floor is %d and the first floor %d, want both %d", api.DaemonAPIFloor, api.DaemonAPIFirstFloor, first)
+	if floor := api.DaemonAPIFloor(); floor <= first || floor > api.DaemonAPIVersion() || api.DaemonAPIFirstFloor != first {
+		t.Fatalf("the shipped floor is %d, the first floor %d and the daemon %d; want the floor above the first floor %d and at most the daemon",
+			floor, api.DaemonAPIFirstFloor, api.DaemonAPIVersion(), first)
 	}
-	for _, contract := range []string{"", strconv.Itoa(first)} {
+	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(api.DaemonAPIFloor()): false} {
 		g, r2, loc := recordedAt(t, contract, shippedContracts)
-		if got := floorReasons(driftReasonsOf(t, g, r2, loc)); len(got) > 0 {
-			t.Errorf("a pod recorded at %q under the shipped contracts gives %+v, want no floor kind", contract, got)
+		if got := floorReasons(driftReasonsOf(t, g, r2, loc)); (len(got) == 1) != below {
+			t.Errorf("a pod recorded at %q under the shipped contracts gives %+v, want the floor kind: %v", contract, got, below)
 		}
 	}
 }

@@ -572,9 +572,11 @@ type IssueVolumeReader interface {
 // the close of a left pod with a live claim make it before they take the pod, and take it only
 // when the read finds no work: nothing keeps a copy of work a taken pod's workspace held. The role
 // named must be one whose process runs in the issue's pod:
-// its shim reads the workspace with the jj it already works with. The read keeps nothing of the
-// work; the one thing it writes is jj's snapshot of the working copy (Conn.WorkspaceWork). A
-// runtime whose processes share no workspace implements nothing here.
+// its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
+// clone of its own, which holds none of that workspace's work, so a read through the reviewer is
+// made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The read keeps
+// nothing of the work; the one thing it writes is jj's snapshot of the working copy
+// (Conn.WorkspaceWork). A runtime whose processes share no workspace implements nothing here.
 type WorkspaceWorkReader interface {
 	WorkspaceWork(ctx context.Context, issue string, role claim.Role) (WorkspaceWork, error)
 }
@@ -839,6 +841,14 @@ func (k Known) Validate() error {
 // one that owns its issue (internal/daemon's specs reads it on the owner walk), which is the
 // claim's own exactly where the launch is a root architect's: supervise records it on the claim
 // (Claim.LaunchOwner), and no runtime reads it; "" for the controller's launch, which names none.
+// ReviewHead is the commit a reviewer's launch is given to review, the head of the issue's pull
+// request the daemon records (internal/daemon's specs reads it): a pod's reviewer is told it as
+// workspace.ReviewHeadEnv, and its role-init refuses to start it where its own clone cannot stand
+// there (workspace.ProvisionReviewClone); "" for every other role and for a reviewer whose issue
+// the daemon records no head for. The tmux runtime ignores it: the daemon makes a tmux reviewer's
+// clone itself, at that head, before the launch. It is the head of this launch alone: a reviewer
+// whose record's head has moved since is started again, on its session, by a launch that reads
+// the head again (supervise's ReviewHeadMoved).
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -861,6 +871,7 @@ type SpawnSpec struct {
 	IssueTrailer      string
 	Backend           Backend
 	Owner             claim.Token
+	ReviewHead        string
 }
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the

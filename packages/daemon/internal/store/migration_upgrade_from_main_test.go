@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -205,14 +206,15 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 	}
 }
 
-// thisBranchsMigrationsMainLacks are the versions this head embeds that main at 2099ee27 has not
+// thisBranchsMigrationsMainLacks are the versions this head embeds that main at a4e7a55b has not
 // recorded, read off that commit as releaseDatabase says:
 // dispatch://INFRA-4730's three (20261122154644, 20261122154645 and 20261126035722), the earlier
 // union of the kind lists (20261128030241) and the decline work key (20261129055642), every one of
-// them below main's newest, 20261129140936, and the merge's kind check after the merge holds
+// them below main's newest, 20261130050204, and the merge's kind check after the merge holds
 // (20261130080806), which stands above main's newest. Every other embedded version is one main's
 // run applied, #6133's told columns of step_starts (20261128211638), #6207's removal of the merge
-// holds (20261129041016) and #6233's pull request conflict notice (20261129140936) among them.
+// holds (20261129041016), #6233's pull request conflict notice (20261129140936) and #6377's claim
+// review launch (20261130050204) among them.
 // 20261122154645 and 20261128030241 rewrite outbox_kind_check over the rows main's daemon left,
 // and 20261130080806 rewrites it last without merge_holds_changed and with retention_end, as it
 // does on every database this release upgrades.
@@ -242,7 +244,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // the rows the upgrade meets are rows main's daemon writes. After the upgrade the outbox takes a
 // retention_end row and refuses a merge_holds_changed row: 20261130080806's list, which names
 // retention_end and omits merge_holds_changed, is the last word of the check. The upgrade moves
-// the store's schema version from the one main's daemon announced, 20261129140936, to
+// the store's schema version from the one main's daemon announced, 20261130050204, to
 // 20261130080806, which the release's first boot announces (20261130080806's file says why).
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
@@ -632,6 +634,15 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // mark, and a boot with its marker, among its rows, and lacks INFRA-4730's three, below its
 // newest, 20261127204213, and nothing else; its upgrade moves the store's schema version to
 // 20261130080806, above main's newest.
+// The merge of main a4e7a55b brought #6377's claim review launch (20261130050204): the columns
+// review_launch_head and review_launch_generation of claims, null on every row it finds, and no
+// outbox kind. It stands above every version of main's an earlier merge brought and below the
+// kind check after the merge holds. No database of an earlier merge recorded it, and it stands
+// above the newest of each: each lacks it, above its newest. One that main at a4e7a55b migrated
+// holds it, a reviewer's claim with the head its launch was given and a claim no reviewer launch
+// gave one among its rows, and lacks INFRA-4730's three, the union of the kind lists and the
+// decline work key, below its newest, 20261130050204; its upgrade moves the store's schema
+// version to 20261130080806, above main's newest.
 // Store.Migrate asks each embedded migration whether its own version is recorded (apply) and
 // never compares it with the newest, so each upgrade applies the versions that database lacks,
 // below its newest and above it alike, and leaves every embedded version recorded once.
@@ -685,7 +696,12 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // 20261130080806, takes retention_end and refuses merge_holds_changed. Main's database at 2099ee27
 // holds an acceptance's open run with the told columns of 20261128211638 set and a queued
 // owner-step notice, as #6133's daemon writes them (record's MarkOwnerStepTold and
-// MarkOwnerStepEnded, workflow's tellOwner), and the upgrade keeps both as they were.
+// MarkOwnerStepEnded, workflow's tellOwner), and the upgrade keeps both as they were. Main's
+// database at a4e7a55b holds a reviewer's claim with the head its launch was given and that
+// launch's generation, as #6377's daemon writes them (store's upsertClaim), and a claim with
+// neither, as every row from before 20261130050204 holds, and the upgrade keeps both, which the
+// claim store reads back as that recorded launch and as no recorded launch, and moves the schema
+// version to 20261130080806.
 //
 // Each database is built from the migrations numbered up to its own newest alone, but those it
 // lacks, so a migration added after this test still finds the database that release left, and the
@@ -1377,6 +1393,55 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				}
 				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
 					t.Errorf("schema version after upgrading main at 2099ee27 = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
+				}
+				keepsMainsStateRows(t, store)
+			},
+		},
+		{
+			name:   "main at a4e7a55b",
+			newest: claimReviewLaunchVersion,
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion,
+				kindsAfterTheStateEventsVersion, declineWorkKeyVersion},
+			seed: func(t *testing.T, store *Store) {
+				queueKinds(t, store)
+				// #6377's claim write records the head a reviewer's launch was given and that
+				// launch's generation (claims.review_launch_head and review_launch_generation,
+				// store's upsertClaim); a row from before 20261130050204 holds null in both.
+				for _, seed := range []string{
+					`insert into claims (token, project, tree, issue, role, generation, session, session_file, state, failure,
+						launch_failures, prompt_failures, prompt_retires, uncertain_streak, review_launch_head, review_launch_generation)
+						values ('legion-legion-legion-714-reviewer', 'legion', 'LEGION-714', 'LEGION-714', 'reviewer', 3, 'ses-714', '', 'idle', '',
+							0, 0, 0, 0, 'sha-714', 3)`,
+					`insert into claims (token, project, tree, issue, role, generation, session, session_file, state, failure,
+						launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+						values ('legion-legion-legion-714-implementer', 'legion', 'LEGION-714', 'LEGION-714', 'implementer', 2, 'ses-715', '', 'idle', '',
+							0, 0, 0, 0)`,
+				} {
+					if _, err := store.pool.Exec(ctx, seed); err != nil {
+						t.Fatalf("write a reviewer's launch head as main's daemon at a4e7a55b did: %v", err)
+					}
+				}
+			},
+			check: func(t *testing.T, store *Store) {
+				for _, want := range []struct {
+					token      claim.Token
+					head       string
+					generation uint64
+				}{
+					{"legion-legion-legion-714-reviewer", "sha-714", 3},
+					{"legion-legion-legion-714-implementer", "", 0},
+				} {
+					got, found, err := store.ReadClaim(ctx, want.token)
+					if err != nil || !found {
+						t.Fatalf("read claim %s after the upgrade: found %v, %v", want.token, found, err)
+					}
+					if got.ReviewLaunchHead != want.head || got.ReviewLaunchGeneration != want.generation {
+						t.Errorf("claim %s after the upgrade records the launch head %q at %d, want %q at %d, as main's daemon wrote it",
+							want.token, got.ReviewLaunchHead, got.ReviewLaunchGeneration, want.head, want.generation)
+					}
+				}
+				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
+					t.Errorf("schema version after upgrading main at a4e7a55b = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},

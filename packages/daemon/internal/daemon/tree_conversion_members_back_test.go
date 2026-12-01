@@ -20,7 +20,7 @@ import (
 
 // releaseBeforeMigrations are this release's own migrations, the ones main, the release before the
 // one that stores no tree, does not carry, as `comm` reads the up.sql files of this tree against
-// those of main's tip (whose newest is 20261129140936). A store migrated with every migration but
+// those of main's tip (whose newest is 20261130050204). A store migrated with every migration but
 // these is the store main leaves.
 var releaseBeforeMigrations = []int{20261122154644, 20261122154645, 20261126035722, 20261128030241, 20261129055642, 20261130080806}
 

@@ -27,14 +27,15 @@
 -- newest migration it recorded (store.SchemaVersion), which each boot's state event carries
 -- (stateevent.Boot), and Dispatch reads a daemon whole at a boot whose schema version differs from
 -- the one it read last (its state intake's movesSchema). A database main migrated at 73fb109d
--- records 20261129140936_pull_request_conflict_notice as its newest, above this branch's earlier
--- 20261128030241 and 20261129055642. Standing above 20261129140936 makes this version the schema
--- version the first boot announces on every database this release upgrades, so Dispatch reads the
--- daemon whole on that boot and holds the chain's trees (record.ObservedTrees, R22 of
+-- records 20261129140936_pull_request_conflict_notice as its newest, and one main migrated at
+-- a4e7a55b records #6377's 20261130050204_claim_review_launch, each above this branch's earlier
+-- 20261128030241 and 20261129055642. Standing above both makes this version the schema version
+-- the first boot announces on every database this release upgrades, so Dispatch reads the daemon
+-- whole on that boot and holds the chain's trees (record.ObservedTrees, R22 of
 -- dispatch://INFRA-3320) from then on.
 --
--- It carries no way back: main's release at 73fb109d writes no kind this list leaves out. A
--- rollback to that release keeps this version recorded, so the earlier daemon's boot announces
+-- It carries no way back: main's releases at 73fb109d and a4e7a55b write no kind this list leaves
+-- out. A rollback to either keeps this version recorded, so the earlier daemon's boot announces
 -- 20261130080806 still and Dispatch reads it whole at no boot; the guide's way back says how its
 -- trees are read again (docs/kubernetes.md, "Rolling back the release that stores no tree").
 alter table outbox drop constraint if exists outbox_kind_check;

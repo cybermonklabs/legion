@@ -98,7 +98,9 @@ func (c checkOwed) Unwrap() error { return c.error }
 // claim of the issue has retired — a claim whose retirement the runtime refused still runs there
 // — and then forgets the workspace in the shared clone under the issue's turn and the clone's
 // store lock, in the order a provision takes them (provisionWorkspace), so it never runs under
-// that issue's provision. A retired claim's relaunch provisions the workspace again.
+// that issue's provision, and removes the reviewer's own clone of the issue with it
+// (workspace.RemoveReviewClone). A retired claim's relaunch provisions the workspace again, and a
+// reviewer's its clone (ensureReviewClone).
 func (r *outbox) removeRetainedWorkspace(ctx context.Context, issue record.Issue) error {
 	if r.podsProvision() || issue.RetainedUntil == nil {
 		return nil
@@ -128,6 +130,15 @@ func (r *outbox) removeRetainedWorkspace(ctx context.Context, issue record.Issue
 	defer releaseStore()
 	if err := r.remove(ctx, working, store); err != nil {
 		return fmt.Errorf("remove the workspace of %s: %w", issue.Key, err)
+	}
+	// The reviewer's own clone goes with the workspace, under the same turn: it is the issue's,
+	// and a reviewer relaunched after this provisions it again (ensureReviewClone).
+	review, err := workspace.ReviewLocation(r.stateDir, repo, issue.Key)
+	if err != nil {
+		return fmt.Errorf("locate the review clone of %s: %w", issue.Key, err)
+	}
+	if err := workspace.RemoveReviewClone(review); err != nil {
+		return fmt.Errorf("remove the review clone of %s: %w", issue.Key, err)
 	}
 	return nil
 }

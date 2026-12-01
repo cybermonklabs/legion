@@ -135,6 +135,7 @@ func samples(t *testing.T) map[string][]Event {
 		"GateRootMoved":        {GateRootMoved{}},
 		"RecordedDeath":        {RecordedDeath{}},
 		"StallBackstop":        {StallBackstop{}},
+		"ReviewHeadMoved":      {ReviewHeadMoved{}},
 		"TurnPastBound":        {TurnPastBound{}},
 		"PodUpdateSignalled":   {PodUpdateSignalled{}},
 		"RequestSpawn":         {RequestSpawn{}},
@@ -332,6 +333,8 @@ func fenced(ev Event, c Claim) Event {
 		return RecordedDeath{Claim: c.Token, Generation: c.Generation}
 	case StallBackstop:
 		return StallBackstop{Claim: c.Token, Bound: time.Hour, Deadline: epoch.Add(-time.Hour)}
+	case ReviewHeadMoved:
+		return ReviewHeadMoved{Claim: c.Token, Generation: c.Generation, Head: "head-2"}
 	case TurnPastBound:
 		return TurnPastBound{Claim: c.Token, Bound: time.Hour, TurnStart: c.LastTurnStart}
 	case PodUpdateSignalled:

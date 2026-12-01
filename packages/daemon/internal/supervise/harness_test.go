@@ -662,7 +662,8 @@ func (s *memStore) history() []Claim {
 
 // testSpecs answers every launch with the same environment, or with the error it was told to,
 // names the repository it was told every launch works (none, until names) and the architect it
-// was told owns the claim's issue (none, until addresses), and records the claim each launch was
+// was told owns the claim's issue (none, until addresses), gives a reviewer the head it was told
+// (runtime.SpawnSpec.ReviewHead, none until setReviewHead), and records the claim each launch was
 // built for.
 type testSpecs struct {
 	err        error
@@ -670,12 +671,13 @@ type testSpecs struct {
 	claims     []Claim
 	repository ghrepo.Repository
 	owner      claim.Token
+	reviewHead string
 }
 
 func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, error) {
 	s.mu.Lock()
 	s.claims = append(s.claims, copyClaim(c))
-	repository, owner := s.repository, s.owner
+	repository, owner, head := s.repository, s.owner, s.reviewHead
 	s.mu.Unlock()
 	if s.err != nil {
 		return runtime.SpawnSpec{}, s.err
@@ -684,6 +686,7 @@ func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, er
 		Env:        map[string]string{"LEGION_ISSUE": c.Issue},
 		Repository: repository,
 		Owner:      owner,
+		ReviewHead: head,
 	}, nil
 }
 
@@ -703,6 +706,14 @@ func (s *testSpecs) addresses(owner claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.owner = owner
+}
+
+// setReviewHead is the head every launch built from here on gives a reviewer, as the daemon's own
+// spec builder gives it the head the record holds for the issue's pull request at that launch.
+func (s *testSpecs) setReviewHead(head string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reviewHead = head
 }
 
 // last is the claim the latest launch was built for.
