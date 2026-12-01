@@ -604,6 +604,82 @@ func TestAFreshTakeOverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSetti
 	}
 }
 
+// A recover of a replace a crashed holder left open keeps a newer build's settings as a replace
+// does. The current carries the configuration generation after this build's, with an ack wait and a
+// pending bound this build does not set; once its holder stops, the row is left as a holder that
+// crashed after reserving its replace of the current leaves it, with a candidate it never created
+// and the start saved at the current's floor + 1. The next process's take-over finishes that
+// replace (Names' recover), and the generation it creates carries the newer build's settings and
+// delivers every message published since the stop, as the replace of
+// TestAFreshTakeOverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettings does. A recover
+// that never reads the current creates the generation with this build's settings.
+func TestAFreshRecoverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettings(t *testing.T) {
+	newerGeneration := strconv.Itoa(consumerConfigGeneration + 1)
+	const newerAckWait, newerMaxAckPending = 7 * time.Minute, 9
+	for _, kind := range durableKinds {
+		t.Run(kind.logical, func(t *testing.T) {
+			logs := captureIntakeLogs(t)
+			hub, pool := freshRig(t, 0)
+			first := startDurableProcess(t, hub, pool, kind, freshNames)
+			current := awaitDelivering(t, hub, pool, kind.logical)
+			_, js := hub.admin(t)
+			info, err := js.ConsumerInfo(bus.Stream, current)
+			if err != nil {
+				t.Fatalf("read the current %s: %v", current, err)
+			}
+			newer := info.Config
+			newer.Metadata = bus.OwnMetadata(info.Config.Metadata, 1)
+			newer.Metadata[generationKey] = newerGeneration
+			newer.AckWait, newer.MaxAckPending = newerAckWait, newerMaxAckPending
+			if _, err := js.UpdateConsumer(bus.Stream, &newer); err != nil {
+				t.Fatalf("give the current %s the newer build's settings: %v", current, err)
+			}
+			sent := hub.publish(t, kind, 3)
+			awaitHandled(t, sent, first)
+
+			first.stop()
+			stopped, err := js.ConsumerInfo(bus.Stream, current)
+			if err != nil {
+				t.Fatalf("read the current %s after its holder stopped: %v", current, err)
+			}
+			records := dispatchRecords(t, pool)
+			record, revision, err := records.Read(t.Context(), kind.logical)
+			if err != nil {
+				t.Fatalf("read %s's row: %v", kind.logical, err)
+			}
+			record.Start = stopped.AckFloor.Stream + 1
+			record.Op = &consumernames.Op{
+				Kind: consumernames.OpReplace, Owner: "a holder that crashed", Old: current,
+				Candidate: kind.logical + "~CrashedHoldersCandidate0", CreateWithin: time.Second,
+				ReservedAt: time.Now().Add(-time.Minute),
+			}
+			if _, err := records.Write(t.Context(), kind.logical, record, revision); err != nil {
+				t.Fatalf("leave %s's replace of %s open: %v", kind.logical, current, err)
+			}
+			sent = hub.publish(t, kind, 3)
+			second := startDurableProcess(t, hub, pool, kind, freshNames)
+			waitFor(t, 40*time.Second, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
+				return fmt.Sprintf("no generation replaced %s, a newer build's current, after the open replace: record %+v; logged %q",
+					current, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
+			})
+			next := awaitDelivering(t, hub, pool, kind.logical)
+			if !strings.HasPrefix(next, kind.logical+"~") || next == current {
+				t.Fatalf("the record selects %q after %s, want the next fresh generation of %s", next, current, kind.logical)
+			}
+			created, err := js.ConsumerInfo(bus.Stream, next)
+			if err != nil {
+				t.Fatalf("read the next generation %s: %v", next, err)
+			}
+			if created.Config.Metadata[generationKey] != newerGeneration || created.Config.AckWait != newerAckWait || created.Config.MaxAckPending != newerMaxAckPending {
+				t.Errorf("the recover created %s at generation %q, ack_wait %s, max_ack_pending %d, want the newer build's %q %s %d",
+					next, created.Config.Metadata[generationKey], created.Config.AckWait, created.Config.MaxAckPending, newerGeneration, newerAckWait, newerMaxAckPending)
+			}
+			sent = append(sent, hub.publish(t, kind, 3)...)
+			awaitHandled(t, sent, second)
+		})
+	}
+}
+
 // Race regression, lost selection state: with the table, its sentinel or the durable's row
 // missing, or the cutover not run or rolled back, the fresh take-over refuses before it creates
 // anything, says so at ERROR naming the durable and why, and never falls back to the fixed name.
