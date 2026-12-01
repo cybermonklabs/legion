@@ -49,7 +49,17 @@
 #                                   lowers a CPU request that equals its limit opts a timed run out
 #                                   with a pod-template label of its own, which goes here; the cache
 #                                   container's request is read back after admission and the run
-#                                   refused if it is not its limit.
+#                                   refused if it is not its limit. Two labels are required of
+#                                   every run: owner=<login>, the login of the person who answers
+#                                   for the run, which has no default, and project=<key>, the key
+#                                   of the project the run is for, which this adds as
+#                                   project=$LEGION_PROJECT where no label gives it and
+#                                   LEGION_PROJECT is set. A `label=` line of --job-settings gives
+#                                   either as a flag does. Each of the two values is a lower-case
+#                                   letter first, then only lower-case letters, digits, _ and -, at
+#                                   most 63 characters: a run that lacks either, or whose value
+#                                   breaks that rule, is refused before anything reads or writes
+#                                   the cluster.
 #   --annotation <key=value>        repeatable: an annotation on both, the same way (the cost
 #                                   annotations go here).
 #   --job-settings <file>           the deployment's selector, storage class, namespace, labels and
@@ -139,7 +149,7 @@
 #
 #   log=$(mktemp "${TMPDIR:-/tmp}/repository-cache-burst.XXXXXX")
 #   flock "$log" setsid -f bash scripts/e2e/repository-cache-burst-job.sh \
-#     --image <digest> --namespace <namespace> --job-settings <file> \
+#     --image <digest> --namespace <namespace> --job-settings <file> --label owner=<login> \
 #     > "$log" 2>&1 < /dev/null
 #   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
 set -euo pipefail
@@ -180,6 +190,7 @@ usage: scripts/e2e/repository-cache-burst-job.sh --image <ref>@sha256:<64 hex>
                                                  --node-selector <key=value>[,<key=value>…]
                                                  --storage-class <name>
                                                  [--namespace <namespace>] [--job-settings <file>]
+                                                 --label owner=<login> [--label project=<key>]
                                                  [--label <key=value>]… [--annotation <key=value>]…
                                                  [--service-account <name>] [--disk <quantity>]
                                                  [--fetch-cpu <quantity>] [--fetch-memory <quantity>]
@@ -193,7 +204,11 @@ usage: scripts/e2e/repository-cache-burst-job.sh --image <ref>@sha256:<64 hex>
   --namespace        the namespace to run in; the default is the one the pod's credential names.
   --job-settings     a file of `<name>=<value>` lines holding the deployment's node-selector,
                      storage-class, namespace, service-account, label and annotation values.
-  --label            a label on the Job and on its pod template; repeatable.
+  --label            a label on the Job and on its pod template; repeatable. owner=<login>, the
+                     login of the person who answers for the run, is required, and so is
+                     project=<key> where LEGION_PROJECT is unset; a label= line of --job-settings
+                     gives either too. Each of the two values is a lower-case letter first, then
+                     only lower-case letters, digits, _ and -, at most 63 characters.
   --annotation       an annotation on the Job and on its pod template; repeatable.
   --service-account  the pod's ServiceAccount (default none: the namespace's default account).
   --disk             the disk volume's size (default 120Gi).
@@ -208,7 +223,8 @@ usage: scripts/e2e/repository-cache-burst-job.sh --image <ref>@sha256:<64 hex>
                      this pod may create a Job, else kubectl's own schema), create nothing, and exit.
 
 The values of the first three, of --namespace, of --service-account and of the labels and
-annotations are the deployment's own; this public repository carries none of them.
+annotations but owner and project are the deployment's own; this public repository carries none of
+them.
 
 exit statuses: 0 every check held; 1 the Job ran and a check did not hold; 2 the harness could not
 run, or the run proved nothing; 3 the Job reached no verdict inside its deadline.
@@ -347,18 +363,36 @@ map_yaml() { # map_yaml <indent> <field> [<key=value>…]: one map field's YAML,
     printf '%s  %s: %s\n' "$indent" "${pair%%=*}" "$(yaml_quote "${pair#*=}")"
   done
 }
+# owner and project, two of these labels, are required of every run and held to the rule of a label
+# value, which is stricter than the label check below: owner, the login of the person who answers
+# for the run, has no default, and project is LEGION_PROJECT where no label gives it. A label= line
+# of --job-settings gives either as --label does. A value is refused, never rewritten, when it
+# breaks the rule.
+owner_project_shape='^[a-z][a-z0-9_-]{0,62}$'
+owner_project_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
 declare -A seen=()
 for pair in "${labels[@]}"; do
   [[ $pair == *=* ]] || refuse "the label $pair is no key=value pair"
   key=${pair%%=*}
   [[ $key =~ $qualified ]] || refuse "the label key $key is no label key"
   [ "$key" != "$run_label_key" ] || refuse "the label $run_label_key is this harness's own"
+  case "$key" in
+    owner | project)
+      [[ ${pair#*=} =~ $owner_project_shape ]] || refuse "--label $pair (or a label= line of --job-settings) breaks the rule of a label value: $owner_project_rule"
+      ;;
+  esac
   if ! [[ ${pair#*=} =~ $label_value ]] || [ "${#pair}" -gt $((${#key} + 64)) ]; then
     refuse "the label value of $key is no label value: at most 63 letters, digits, -, _ and ."
   fi
   [ -z "${seen[label:$key]:-}" ] || refuse "the label $key is given twice"
   seen[label:$key]=1
 done
+[ -n "${seen[label:owner]:-}" ] || refuse "--label owner=<login> (or a label=owner=<login> line of --job-settings) is required: the login of the person who answers for the run, written as the label owner on the Job and on its pod template; it has no default"
+if [ -z "${seen[label:project]:-}" ]; then
+  [ -n "${LEGION_PROJECT:-}" ] || refuse "--label project=<key> (or a label=project=<key> line of --job-settings) is required where LEGION_PROJECT is unset or empty: the key of the project the run is for, written as the label project on the Job and on its pod template"
+  [[ $LEGION_PROJECT =~ $owner_project_shape ]] || refuse "LEGION_PROJECT=$LEGION_PROJECT breaks the rule of a label value: $owner_project_rule"
+  labels+=("project=$LEGION_PROJECT")
+fi
 for pair in "${annotations[@]}"; do
   [[ $pair == *=* ]] || refuse "the annotation $pair is no key=value pair"
   key=${pair%%=*}

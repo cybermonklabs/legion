@@ -473,7 +473,7 @@
     },
     {
       "script": "leak-guard-image-job.sh",
-      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with the base branch's digest as the negative control (--control); it starts one Job of that image and nothing of its own"
+      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step), the deployment's compute class (--node-selector), the login of the person who answers for the run (--owner, with no default) and the key of the project the run is for (--project, else LEGION_PROJECT), which it writes as the labels owner and project, with the base branch's digest as the negative control (--control); it starts one Job of that image and nothing of its own"
     },
     {
       "script": "leak-guard-image-probe.sh",
@@ -481,7 +481,7 @@
     },
     {
       "script": "pack-memory-job.sh",
-      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), go and a checkout of the head measured, whose role git block it builds with go run, the worker image digest to measure (--image, from the Worker Image run's Record digest step), and the deployment's compute class, storage class, labels and annotations (--node-selector, --storage-class, --label, --annotation); it starts one gVisor Job of that image, an hour or more on the default repository, and nothing of its own"
+      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), go and a checkout of the head measured, whose role git block it builds with go run, the worker image digest to measure (--image, from the Worker Image run's Record digest step), the deployment's compute class, storage class, labels and annotations (--node-selector, --storage-class, --label, --annotation), and the labels owner and project of the run (--label owner=<login>, the login of the person who answers for the run, with no default, and --label project=<key>, else LEGION_PROJECT); it starts one gVisor Job of that image, an hour or more on the default repository, and nothing of its own"
     },
     {
       "script": "pack-memory-probe.sh",
@@ -489,7 +489,7 @@
     },
     {
       "script": "repository-cache-burst-job.sh",
-      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), kubectl, jq and a checkout of the head measured, whose double of Cloud Storage it writes into the Job's command, the worker image digest to test (--image, from the Worker Image run's Record digest step), and the deployment's compute class, storage class, labels and annotations (--node-selector, --storage-class, --label, --annotation, or --job-settings); it starts one gVisor Job of that image with a disk volume of 120Gi and 16 CPU for its fetchers by default, about ten minutes on the default repository (nodejs/node), and nothing of its own"
+      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), kubectl, jq and a checkout of the head measured, whose double of Cloud Storage it writes into the Job's command, the worker image digest to test (--image, from the Worker Image run's Record digest step), the deployment's compute class, storage class, labels and annotations (--node-selector, --storage-class, --label, --annotation, or --job-settings), and the labels owner and project of the run (--label owner=<login>, the login of the person who answers for the run, with no default, and --label project=<key>, else LEGION_PROJECT, either also a label= line of --job-settings); it starts one gVisor Job of that image with a disk volume of 120Gi and 16 CPU for its fetchers by default, about ten minutes on the default repository (nodejs/node), and nothing of its own"
     },
     {
       "script": "repository-cache-burst-probe.sh",

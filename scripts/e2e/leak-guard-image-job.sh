@@ -99,6 +99,16 @@
 #                                    class that admits no sandbox is refused at the create, the
 #                                    policy naming every class and the runtimeClassName it takes,
 #                                    and nothing of the arm is left.
+#   --owner <login>                  the login of the person who answers for the run, written as
+#                                    the label `owner` on each arm's Job and on its pod template.
+#                                    It has no default.
+#   --project <key>                  the key of the project the run is for, written as the label
+#                                    `project` beside it. `LEGION_PROJECT` gives it where this
+#                                    flag does not, and one of the two is required. Each of the two
+#                                    values is a lower-case letter first, then only lower-case
+#                                    letters, digits, _ and -, at most 63 characters: a run that
+#                                    lacks either, or whose value breaks that rule, is refused
+#                                    before anything reads or writes the cluster.
 #   --namespace <namespace>          optional: the namespace to run in. The default is the one the
 #                                    pod's own credential names, read from
 #                                    /var/run/secrets/kubernetes.io/serviceaccount/namespace.
@@ -133,7 +143,7 @@
 #
 #   log=$(mktemp "${TMPDIR:-/tmp}/leak-guard.XXXXXX")
 #   flock "$log" setsid -f bash scripts/e2e/leak-guard-image-job.sh \
-#     --image <head digest> --node-selector <key=value> \
+#     --image <head digest> --node-selector <key=value> --owner <login> \
 #     > "$log" 2>&1 < /dev/null
 #   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
 #
@@ -142,10 +152,11 @@
 # processors, `activeDeadlineSeconds` on the Job and on its pod template, `ttlSecondsAfterFinished`
 # on the Job, no service account and no projected token, and one `emptyDir` and nothing else. It
 # carries no Service and no reachability label, because nothing reaches it: it is read by its log,
-# which is what that rule is for ("a workload that asks to be reachable"). Its security context is
-# the worker container's, as dispatch://INFRA-257's solutions page prescribes for a Job on this
-# image: uid, gid and fsGroup 1000, no privilege escalation, every capability dropped and the
-# RuntimeDefault seccomp profile.
+# which is what that rule is for ("a workload that asks to be reachable"). Its labels are the run
+# label `leak-guard-run`, on the Job alone, and `owner` and `project`, on the Job and on its pod
+# template. Its security context is the worker container's, as dispatch://INFRA-257's solutions
+# page prescribes for a Job on this image: uid, gid and fsGroup 1000, no privilege escalation, every
+# capability dropped and the RuntimeDefault seccomp profile.
 set -euo pipefail
 
 # How long the Job may run, how long it is kept after it ends, and how long this script waits. The
@@ -163,6 +174,9 @@ namespace_file=/var/run/secrets/kubernetes.io/serviceaccount/namespace
 
 image=""
 control=""
+owner=""
+project=${LEGION_PROJECT:-}
+project_input="LEGION_PROJECT=$project"
 namespace=""
 node_selector=${LEAK_GUARD_NODE_SELECTOR:-}
 prefix=infra-1527-leak-guard-
@@ -171,7 +185,8 @@ positional=0
 
 usage() {
   cat <<'USAGE'
-usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
+usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex> --owner <login>
+                                           [--project <key>]
                                            [--control <ref>@sha256:<64 hex>]
                                            [--node-selector <key=value>[,<key=value>…]]
                                            [--namespace <namespace>] [--prefix <name->]
@@ -187,6 +202,12 @@ usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex>
   --node-selector the deployment's compute class, which the namespace's admission requires. Read
                   it from the deployment's own declaration; this public repository carries no
                   value of it. LEAK_GUARD_NODE_SELECTOR sets it too.
+  --owner         the login of the person who answers for the run, written as the label owner on
+                  the Job and on its pod template; required, with no default.
+  --project       the key of the project the run is for, written as the label project beside it;
+                  LEGION_PROJECT gives it where this flag does not, and one of the two is required.
+                  Each of the two values is a lower-case letter first, then only lower-case
+                  letters, digits, _ and -, at most 63 characters.
   --namespace     the namespace to run in; the default is the one the pod's credential names.
   --prefix        the Job's metadata.generateName, ending in a hyphen.
   --dry-run       render the manifest, validate it with kubectl, create nothing, and exit.
@@ -212,6 +233,10 @@ while [ $# -gt 0 ]; do
     --control=*) control=${1#--control=}; shift ;;
     --namespace) [ $# -ge 2 ] || refuse "--namespace takes a value"; namespace=$2; shift 2 ;;
     --namespace=*) namespace=${1#--namespace=}; shift ;;
+    --owner) [ $# -ge 2 ] || refuse "--owner takes a value"; owner=$2; shift 2 ;;
+    --owner=*) owner=${1#--owner=}; shift ;;
+    --project) [ $# -ge 2 ] || refuse "--project takes a value"; project=$2; project_input="--project $2"; shift 2 ;;
+    --project=*) project=${1#--project=}; project_input="--project $project"; shift ;;
     --node-selector) [ $# -ge 2 ] || refuse "--node-selector takes a value"; node_selector=$2; shift 2 ;;
     --node-selector=*) node_selector=${1#--node-selector=}; shift ;;
     --prefix) [ $# -ge 2 ] || refuse "--prefix takes a value"; prefix=$2; shift 2 ;;
@@ -241,6 +266,15 @@ if [ -n "$control" ]; then
   [ "$control" != "$image" ] || refuse "the control is the image under test; the control is the base branch's image from before the change"
 fi
 [ -n "$node_selector" ] || refuse "no --node-selector: the namespace's admission requires the deployment's compute class, which is in the deployment's own declaration"
+# The person who answers for the run and the project it is for, the labels owner and project on
+# each arm's Job and on its pod template. The owner has no default; the project is LEGION_PROJECT
+# where --project does not give it. A value is refused, never rewritten, when it breaks the rule.
+label_shape='^[a-z][a-z0-9_-]{0,62}$'
+label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+[ -n "$owner" ] || refuse "--owner <login> is required: the login of the person who answers for the run, written as the label owner on the Job and on its pod template; it has no default"
+[[ $owner =~ $label_shape ]] || refuse "--owner $owner breaks the rule of a label value: $label_rule"
+[ -n "$project" ] || refuse "--project <key> is required where LEGION_PROJECT is unset or empty: the key of the project the run is for, written as the label project on the Job and on its pod template"
+[[ $project =~ $label_shape ]] || refuse "$project_input breaks the rule of a label value: $label_rule"
 case "$prefix" in
   *-) ;;
   *) refuse "the prefix $prefix does not end in a hyphen; the API server appends five characters to it" ;;
@@ -352,15 +386,21 @@ metadata:
   # The API server names the run: five characters it appends at the create, so no name this script
   # picks can be one another workload of the namespace already holds.
   generateName: ${prefix}${1}-
-  # On the Job's own metadata and never on its pod template, so no pod carries it and it can never
-  # be read as the namespace's reachability label.
+  # The run label is on the Job's own metadata and never on its pod template, so no pod carries it
+  # and it can never be read as the namespace's reachability label. owner and project are on both.
   labels:
     leak-guard-run: "${3}"
+    owner: "${owner}"
+    project: "${project}"
 spec:
   activeDeadlineSeconds: ${job_deadline}   # on the Job; at most 43200
   ttlSecondsAfterFinished: ${job_ttl}      # at most 86400
   backoffLimit: 0                          # one attempt: a second run would prove the same thing twice
   template:
+    metadata:
+      labels:
+        owner: "${owner}"
+        project: "${project}"
     spec:
       restartPolicy: Never
       activeDeadlineSeconds: ${job_deadline} # on the pod template too; a manifest with one alone is refused
