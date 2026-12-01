@@ -316,7 +316,8 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 		return strings.Replace(statement, mainAt4975SearchKeywordLegs, searchSplitRankFreeLegs, 1)
 	}
 	headMeaning := func(scope meaningProjectScope) string {
-		return searchQOpener(12) + searchQueryMeaningBody(searchSplitRankFreeLegs, searchRankFusedSQL, "", searchMeaningSeenParam, scope)
+		return searchQOpener(12) + searchPlacedQueryMeaningBody(searchSplitRankFreeLegs, "",
+			searchKinds(0).placement(searchOneProject, searchSince), searchMeaningSeenParam, scope)
 	}
 	return map[string]map[string]searchSplitSQL{
 		searchSplitMain: {
@@ -327,7 +328,8 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 		},
 		searchSplitHead: {
 			searchShapeKeyword: {searchQuery,
-				searchQOpener(9) + searchQueryBody(searchSplitRankFreeLegs, searchRankFusedSQL, "", searchSeenParam)},
+				searchQOpener(9) + searchPlacedQueryBody(searchSplitRankFreeLegs, "",
+					searchKinds(0).placement(searchOneProject, searchSince), searchSeenParam)},
 			searchShapeMeaningEvery:  {searchQueryMeaning, headMeaning(meaningEveryProject)},
 			searchShapeMeaningScoped: {searchQueryMeaningScoped, headMeaning(meaningOneProject)},
 			searchShapeMeaningJoined: {searchQueryMeaningJoined, headMeaning(meaningOneProjectJoined)},

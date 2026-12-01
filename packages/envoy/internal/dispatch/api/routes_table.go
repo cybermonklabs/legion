@@ -476,23 +476,32 @@ func searchDescription(declares string) string {
 }
 
 // searchRankDescription is how both search routes' descriptions say a search of the present
-// scores a hit (searchRankFusedSQL). It is written from the constants the statement is built
-// with, so the fit that moves them moves this text with them.
+// scores a hit (searchRankFusedSQL) and places the issues on that list (searchPlacement). It is
+// written from the constants the statement is built with, so the fit that moves them moves this
+// text with them.
 func searchRankDescription() string {
 	return fmt.Sprintf("The score is reciprocal rank fusion of two lists, each one list across every kind: the keyword list, "+
 		"ordered by the keyword leg's length-normalised rank, and the meaning list, ordered by the meaning leg's cosine. "+
 		"A hit scores %g/(%d + its place on the keyword list) plus %g/(%d + its place on the meaning list), a list that "+
-		"does not hold it adding nothing, and %g more for an issue the q names by key; the answer gives that score as "+
-		"the hit's rank. ",
-		searchRankFusionKeywordWeight, searchRankFusionK, searchRankFusionMeaningWeight, searchRankFusionK, searchOwnKeyLead)
+		"does not hold it adding nothing; the answer gives that score as the hit's rank. Before the page is cut, an "+
+		"issue whose own documents are on that list, and which ranks below the best of them or is not on it, stands "+
+		"directly above that document with that document's rank, and its snippet is the passage that document matched; "+
+		"the document keeps its own hit, and a comment, an ask or a message moves no issue. An issue is added this way "+
+		"only where the search ranks issues, the caller may see the issue, the project and the filters keep it, and it "+
+		"holds no word or phrase the q excludes; it then counts in total and reachable. The issues the q names by key "+
+		"stand above every other hit, as below, "+
+		"each with its own score as its rank. ",
+		searchRankFusionKeywordWeight, searchRankFusionK, searchRankFusionMeaningWeight, searchRankFusionK)
 }
 
 // searchAsOfRankDescription is how the /api/v1 search routes' description says a search at a
-// past time scores a hit: by main's weighted sum, which its statements keep (searchFusedSQL).
+// past time scores a hit: by main's weighted sum, which its statements keep (searchFusedSQL),
+// with no placement.
 func searchAsOfRankDescription() string {
 	return fmt.Sprintf("A search at a past time (as_of) scores a hit by a weighted sum instead: %g times its "+
-		"keyword leg's rank plus %g times its meaning leg's cosine, divided by %d. ",
-		searchKeywordWeight, searchMeaningWeight, searchFusionK+1)
+		"keyword leg's rank plus %g times its meaning leg's cosine, divided by %d, and %g more for an issue the q "+
+		"names by key; it stands no issue above its documents. ",
+		searchKeywordWeight, searchMeaningWeight, searchFusionK+1, searchOwnKeyLead)
 }
 
 // searchCountCapText is contracts.SearchCountCap as the search routes' descriptions write it,

@@ -615,11 +615,13 @@ type meaningDocumentArmStatement struct {
 	// search's three statements; the related-item check's arm is not named apart there.
 	mainArm string
 	// unscored says the statement is search's own, which fuses its lists by rank (RB4 of
-	// dispatch://INFRA-5537/spec, searchRankFusedSQL) where main's takes a weighted sum: its whole
-	// answer is held to main's as a set of rows with the score left out (unscoredRowText), over
-	// the one page that holds every row it reaches, since RB4 changes the order and the scores and
-	// nothing else. The related-item check's statements fuse as main's do, and are held to main's
-	// row for row.
+	// dispatch://INFRA-5537/spec, searchRankFusedSQL) where main's takes a weighted sum, and places
+	// each issue above its own documents (RB5, searchPlacement), which main's does not: its whole
+	// answer is held to main's as a set of rows with the score left out, over the one page that
+	// holds every row it reaches, since RB4 changes the order and the scores and nothing else, and
+	// with each issue the placement moved held to main's row of it (placedAgainstMain). The
+	// related-item check's statements fuse and page as main's do, and are held to main's row for
+	// row.
 	unscored  bool
 	project   string
 	since     *time.Time
@@ -808,8 +810,9 @@ func (f meaningDocumentDateFixture) requireDocumentsAndDates(t *testing.T, rows 
 // an updated_since between two versions' dates. Then it runs each whole statement, this build's
 // and main's, under the settings the route runs meaning statements under
 // (searchScanSettings with searchMeaningScan and the statement bound), and compares the answers row
-// for row, or for search's three, which fuse by rank (RB4), as sets of rows with the score left
-// out (meaningDocumentArmStatement.unscored).
+// for row, or for search's three, which fuse by rank (RB4) and place each issue above its own
+// documents (RB5), as sets of rows with the score left out and with the placement accounted for
+// (meaningDocumentArmStatement.unscored).
 //
 // The statements are search's three meaning statements and the related-item check's six, which
 // share searchQueryMeaningBody and so the arm. For search's three, the arm cut from main's
@@ -842,24 +845,31 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
 			settings := searchScanSettings(searchMeaningScan, searchStatementBound)
-			read := documentSearchRows
+			wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.main, statement.arguments, settings)
+			gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.live, statement.arguments, settings)
+			gotRows, wantRows := gotAnswer.rows, wantAnswer.rows
 			if statement.unscored {
-				read = documentSearchUnscoredRows
-			}
-			wantAnswer := read(t, ctx, fixture.database, statement.main, statement.arguments, settings)
-			gotAnswer := read(t, ctx, fixture.database, statement.live, statement.arguments, settings)
-			if statement.unscored {
-				if len(gotAnswer) >= searchDefaultLimit {
+				if len(gotAnswer.items) >= searchDefaultLimit {
 					t.Fatalf("this build's statement filled its page of %d rows, so the page may not hold every row it reaches:\n%s",
-						searchDefaultLimit, strings.Join(gotAnswer, "\n"))
+						searchDefaultLimit, strings.Join(gotAnswer.rows, "\n"))
 				}
-				slices.Sort(wantAnswer)
-				slices.Sort(gotAnswer)
+				// Each issue's title holds the word, so with no updated_since every issue owning a
+				// document on the list is on it too, and the placement moves an issue the fusion ranks
+				// below its document and adds none; with one, no issue is on the list, since each
+				// issue's updated_at is before it, and none is added.
+				var added int
+				gotRows, wantRows, added = placedAgainstMain(t, gotAnswer.values, wantAnswer.values, statement.since == nil)
+				if added != 0 || gotAnswer.total != wantAnswer.total || gotAnswer.reachable != wantAnswer.reachable {
+					t.Errorf("this build's statement added %d issues and answered total %d and reachable %d, want none added and main's %d and %d",
+						added, gotAnswer.total, gotAnswer.reachable, wantAnswer.total, wantAnswer.reachable)
+				}
+				slices.Sort(wantRows)
+				slices.Sort(gotRows)
 			}
-			if !slices.Equal(gotAnswer, wantAnswer) {
-				t.Errorf("this build's statement answered\n%s\nwant main's\n%s", strings.Join(gotAnswer, "\n"), strings.Join(wantAnswer, "\n"))
+			if !slices.Equal(gotRows, wantRows) {
+				t.Errorf("this build's statement answered\n%s\nwant main's\n%s", strings.Join(gotAnswer.rows, "\n"), strings.Join(wantAnswer.rows, "\n"))
 			}
-			answer := strings.Join(wantAnswer, "\n")
+			answer := strings.Join(wantAnswer.rows, "\n")
 			if !slices.ContainsFunc(fixture.documents, func(document meaningDocumentDateDocument) bool {
 				return strings.Contains(answer, document.id)
 			}) {

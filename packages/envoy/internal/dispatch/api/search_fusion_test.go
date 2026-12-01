@@ -31,6 +31,8 @@ type fusionItem struct {
 // first, the document second and the comment third. The fourth, an ask, holds no word of it.
 // Their vectors (angledVector) put the comment nearest the query, then the ask, the document and
 // last the issue, each above searchMeaningFloor, and nothing else the fixture writes is near it.
+// The document is its project's own, not an issue's, so the placement moves no issue
+// (searchPlacement) and the page lists the items as the fusion scores them.
 //
 // The test reads each list's order where it can know it apart from the fusion: the keyword list's
 // from the keystroke tier's answer (keywords_only=true), which is that one list alone, and the
@@ -52,7 +54,7 @@ func TestSearchFusesTheTwoListsByRank(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "FUSE", issueTitle, issueSpec)
 	host := createSearchIssue(t, handler, "FUSE", "Harbour logbook", "Nothing of note.")
-	document := uploadSearchDocument(t, handler, host, "notes.md", "# Notes\n\nThe quillon, the quillon and the quillon again.\n")
+	document := createProjectDocument(t, handler, "FUSE", "notes.md", "# Notes\n\nThe quillon, the quillon and the quillon again.\n")
 	comment := createThreadComment(t, handler, host, map[string]any{"body": "One quillon was chipped."}, "alice")
 	ask := createSearchAsk(t, handler, host, "Which steel for the guard?", "Spring steel", "Mild steel")
 
@@ -70,8 +72,8 @@ func TestSearchFusesTheTwoListsByRank(t *testing.T) {
 		{"ask " + ask, 0.8},
 	}
 
-	// The keyword list: the keystroke tier ranks that one list alone, and holds every item that
-	// shares the query's word and no other.
+	// The keyword list: the keystroke tier ranks that one list alone, which no issue moves on, and
+	// holds every item that shares the query's word and no other.
 	keywordList := searchRowsOf(searchResponse(t, handler, "q="+query+"&keywords_only=true"))
 	if want := []string{items[0].key, items[1].key, items[2].key}; !slices.Equal(slices.Sorted(slices.Values(keywordList)), slices.Sorted(slices.Values(want))) {
 		t.Fatalf("the keyword list holds %v, want the three items that hold %q, %v", keywordList, query, want)

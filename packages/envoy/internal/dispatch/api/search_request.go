@@ -41,11 +41,12 @@ import (
 // every search runs alone; it holds the rarest words of a query that matched nothing
 // (searchRarestWords) on the one second run such a query is given, and the statement then
 // searches for those words alone (searchQOpener). excluded is the terms the query negates, each a
-// -word or a -"quoted phrase", which the statement ANDs onto that OR (readSearchQuery,
-// excludedWords), set with broaden and empty whenever broaden is: the query as typed needs none of
-// it, because websearch_to_tsquery is already reading each such term in $1 itself. keywordsOnly is
-// the request's own ?keywords_only=true: the search runs the keyword statement and makes no
-// embedding call, whatever embedder the deployment configured (runSearch). trees is whether the
+// -word or a -"quoted phrase" (readSearchQuery, excludedWords), which a search of the present
+// binds on every run (runSearch) and a search at a cut binds on none: the broadened run ANDs them
+// onto that OR, the query as typed reads each such term in $1 itself, and the placement holds each
+// issue it adds to them (searchPlacement). keywordsOnly is the request's own ?keywords_only=true:
+// the search runs the keyword statement and makes no embedding call, whatever embedder the
+// deployment configured (runSearch). trees is whether the
 // caller reads display trees (wantsDisplayTrees), which each hit's snippet is cut and marked into
 // beside its text (scanSearchRows); the answerer's own search reads a hit's title and href alone
 // and asks for none. countNone is the request's own ?count=none: its answer carries no count
@@ -377,7 +378,7 @@ func searchKeyForms(q string) (key string, number int) {
 // searchKeysIn is the keys words hold, read inside each word wherever a key stands in it
 // (searchIssueKeyInWordPattern) and spelled as searchKeyForms spells a key - the project upper
 // case, the number without its leading zeros, so infra-012 is INFRA-12 - in the order the words
-// name them, each once: that order is the order the page lists them in (searchPageAndTailSQL),
+// name them, each once: that order is the order the page lists them in (searchPlacement),
 // and a key written twice is still one issue. It reads no table, for the reason searchKeyForms
 // reads none: the issue arm matches the keys against issues' primary key, so a word that only
 // looks like a key, such as gpt-4 or utf-8, matches no issue and leads nothing.
@@ -397,9 +398,9 @@ func searchKeysIn(words []string) []string {
 }
 
 // searchOwnIssueKeys is the issues the query names by key, in the order they lead the page
-// (searchOwnKeyLead, searchPageAndTailSQL). A query that is wholly one key or one number is read
-// as that first (searchKeyForms). A key form names one issue and needs no read of its own: the
-// issue arm matches the key it is given, and matches nothing when no issue holds it. A number
+// (searchPlacement, and at a cut searchOwnKeyLead). A query that is wholly one key or one number
+// is read as that first (searchKeyForms). A key form names one issue and needs no read of its own:
+// the issue arm matches the key it is given, and matches nothing when no issue holds it. A number
 // alone names the issue of that number in each project, which only this one read can answer, and
 // only a query that is a bare number ever pays for it; numberScope is the project it is read in,
 // which names that project's issue alone, and without one every matching issue, in project order.
@@ -460,8 +461,9 @@ func searchQOpenerArguments(parameters searchParameters) []any {
 	if keys == nil {
 		keys = []string{}
 	}
-	// Both of the fallback's own values are empty for the query as typed, which is what has the
-	// statement read $1 as the whole of the query (searchQOpener).
+	// broaden is empty for the query as typed, which is what has the statement read $1 as the
+	// whole of the query (searchQOpener); excluded is read beside it on the broadened run alone, and
+	// by the placement on every run that binds it (searchPlacement).
 	broaden := ""
 	if len(parameters.broaden) > 0 {
 		broaden = strings.Join(parameters.broaden, " or ")

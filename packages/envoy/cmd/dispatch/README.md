@@ -5088,7 +5088,13 @@ A hit both lists find scores the sum of both terms, which is above what either l
 A search at a past time (`as_of`) keeps the weighted sum search ranked by before (`searchFusedSQL`): the keyword leg's rank times `searchKeywordWeight` (1) plus the cosine times `searchMeaningWeight` (0.4), divided by 61.
 No kind is ranked ahead of another, in the legs or in the page: a kind leads only by scoring highest.
 Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
-An issue the query names by key leads the page by `searchOwnKeyLead`, which is above every score the legs can reach together.
+In a search of the present the issues the query names by key lead the page by their place, not by their score: their `rank` is the score the fusion gives them (`searchPlacement`).
+A search at a past time puts them first by `searchOwnKeyLead`, which it adds to their score and which is above every score the legs can reach together.
+Before the page is cut, a search of the present also places each issue whose own documents, the issue's and not a project's, are on the fused list (`searchPlacement`): an issue that ranks below the best of them, or that is not on the list, stands directly above that document with that document's `rank`, and its snippet is the passage that document matched.
+The document keeps its own hit, an issue that ranks above its best document stays where it ranks, and comments, asks and messages keep their hits and move no issue.
+An issue the list does not hold is added only where the search's kinds hold `issue`, the reader may see the issue, the issue passes `project`, `status`, `author` (its creator) and `updated_since` (its own `updated_at`) as an issue hit passes them, and its own text holds none of the words and phrases the query excludes, since a `-word` appears in no match; it then counts in `reachable`, and in `total` unless the query matched it already.
+The placement orders the whole list before the page is cut from it, so consecutive `offset`s still walk each hit once.
+A search at a past time places no issue, and neither does the related-item check.
 A query that is one issue key is read in each form a person writes it (`searchKeyForms`): `INFRA-1042`, `infra-1042`, `INFRA 1042` with a space where the hyphen is, and the number alone.
 Only the first two match an issue's own vector, which holds its key as one hyphenated lexeme (`'infra' <-> '-1042'`), so the statement is given the keys themselves (`q.own_keys`) and its issue arm matches an issue named by key as well as one its tsquery finds.
 The number alone names the issue of that number in the project the request reads it in, or in every project at once, and then every one of them heads the list, in project order, before any other row.
@@ -5100,7 +5106,7 @@ A number alone is the one form that costs a read of its own (`searchOwnIssueKeys
 In a search of the present a key in its hyphen form, in any case, also names its issue wherever it stands among the query's plain words (`searchKeysIn`): `CORE-12 follow-up`, a pasted link such as `dispatch://CORE-12/spec`, or `CORE-12 CORE-9`, which names both.
 Beside other words, `INFRA 1042` and a number alone name no issue, since there they are far more often a version, a count or a date (`linux 5 kernel`, `deploy 3 now`).
 A key inside a `-word` or a negated `-"phrase"` names nothing, since the person asked to leave it out, and a word that only looks like a key, such as `gpt-4`, matches no issue and leads nothing.
-The issues a query names lead the page in the order the query names them, and the issues of a number alone lead it in project order (`searchPageAndTailSQL`).
+The issues a query names lead the page in the order the query names them, and the issues of a number alone lead it in project order (`searchPlacement`; at a past time `searchPageAndTailSQL`, by key).
 A key lifts no filter: an issue that `project`, `kind`, `status`, `author` or `updated_since` leaves out is not on the page.
 A search at a past time (`as_of`) reads the whole query alone, so there only a query that is one key or one number names an issue.
 Each leg keeps its best `contracts.SearchKindDepth` (100) hits:

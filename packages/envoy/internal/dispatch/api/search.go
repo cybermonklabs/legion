@@ -78,15 +78,16 @@ const (
 	// found by its spec alone, and a hit at the floor (0.10) beside the weakest keyword hit
 	// there is, so meaning fills what the words miss without displacing an exact match.
 	searchMeaningWeight = 0.4
-	// searchOwnKeyLead is what naming an issue by key (q.own_keys) is worth: every issue the
-	// query names leads the page, since ts_rank_cd scores its own key no higher than the title of
-	// another issue citing it (TestSearchListsAnIssueFirstForItsOwnKey), and an issue named beside
-	// words it does not hold matches none of them (TestSearchLeadsWithEveryIssueTheQueryNamesByKey).
-	// 1 is above every score the lists can reach together: (searchRankFusionKeywordWeight +
-	// searchRankFusionMeaningWeight) / (searchRankFusionK + 1), about 0.033, in a search of the
-	// present, and (searchKeywordWeight + searchMeaningWeight) / (searchFusionK + 1), about
-	// 0.023, at a cut. So the lead is absolute rather than one more term to be outweighed. Among
-	// themselves the named issues stand in the order the query names them (searchPageAndTailSQL).
+	// searchOwnKeyLead is what naming an issue by key (q.own_keys) is worth in main's weighted sum
+	// (searchFusedSQL), which a search at a cut runs: every issue the query names leads that page,
+	// since ts_rank_cd scores its own key no higher than the title of another issue citing it
+	// (TestSearchListsAnIssueFirstForItsOwnKey). 1 is above every score the two legs can reach
+	// together there, (searchKeywordWeight + searchMeaningWeight) / (searchFusionK + 1), about
+	// 0.023, so the lead is absolute rather than one more term to be outweighed, and among
+	// themselves the named issues stand by key (searchPageAndTailSQL). A search of the present adds
+	// nothing to a named issue's score: its placement puts the issues the query names first, in the
+	// order the query names them, so the rank such an issue answers is its fused score
+	// (searchPlacement).
 	searchOwnKeyLead = 1.0
 	// searchBroadenWords is how many of a query's own words the fallback searches for when the
 	// query as typed answers nothing at all (searchRarestWords): its rarest words, and no more of
@@ -136,13 +137,14 @@ const (
 // message, each matched against q.tsq and ranked by rank of its own search column - shared
 // verbatim by searchQueryBody's "kinds" CTE and searchQueryMeaningBody's "kinds" CTE, where it is
 // unioned with the five meaning_* CTEs below it - this, the fused CTE (searchRankFusedSQL, or at a
-// cut searchFusedSQL) and searchPageAndTailSQL are the whole of the duplication between the two
-// queries. rank is search's ts_rank_cd (searchKeywordLegsSQL) or the related-item check's
-// coordination rank (relatedCoordinationRank). Every arm carries 'keyword' as its own list
-// column, which the shared fused CTE reads to tell this list's rows from the meaning list's; in
-// the keyword-only query it is the only value the column ever takes. Every arm carries q's three
-// filters (searchRowFilters) in the arm itself, so a filtered search reads its own matches as
-// deep as any other search reads, rather than a page of unfiltered ones with the rest struck out.
+// cut searchFusedSQL), the placement (searchPlacement) and the page (searchPageSelect) are the
+// whole of the duplication between the two queries. rank is search's ts_rank_cd
+// (searchKeywordLegsSQL) or the related-item check's coordination rank (relatedCoordinationRank).
+// Every arm carries 'keyword' as its own list column, which the shared fused CTE reads to tell
+// this list's rows from the meaning list's; in the keyword-only query it is the only value the
+// column ever takes. Every arm carries q's three filters (searchRowFilters) in the arm itself, so
+// a filtered search reads its own matches as deep as any other search reads, rather than a page of
+// unfiltered ones with the rest struck out.
 //
 // The issue arm is two arms, not one: the issues q.tsq finds, and the issues the query names by
 // key (q.own_keys, searchOwnIssueKeys). A key is indexed with its project ('infra' <-> '-1042'),
@@ -234,16 +236,14 @@ func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchP
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, ` + rank("i.search") + ` as r
     from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + projects.of("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
+   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + searchIssueFilters(projects, window) + `
   union all
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          true, ` + rank("i.search") + `
     from q, unnest(q.own_keys) as named(key), issues i
-   where i.key = named.key and ` + projects.of("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
+   where i.key = named.key and ` + searchIssueFilters(projects, window) + `
   union all
 ` + searchDocumentKeywordLegIn(rank, projects, window) + `
   union all
@@ -310,6 +310,14 @@ func searchRowFilters(status, author, written string, window searchWindow) strin
      and (q.updated_to is null or ` + written + ` < q.updated_to)`
 	}
 	return filters
+}
+
+// searchIssueFilters is the project narrowing and the three filters an issue row passes: the two
+// issue arms' (searchKeywordLegsIn), and the placement's for an issue it adds to the list
+// (searchPlacement), so an added issue passes exactly what an issue the arms find passes. Its
+// status is its own, its author its creator and its time its updated_at.
+func searchIssueFilters(projects searchProjectScope, window searchWindow) string {
+	return projects.of("i.project_key") + searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
 }
 
 // searchDocumentKeywordLeg is searchKeywordLegs' document arm, written apart from the four arms
@@ -388,18 +396,19 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // searchRankFusionMeaningWeight / ($8 + its meaning place), where $8 is searchRankFusionK
 // (searchQueryBase) and a list that does not hold the item adds nothing. An item both lists found
 // therefore scores above what either list alone gives it, the two lists' scales never meet, and
-// no kind is ranked ahead of another here or in the page, which orders by this score alone, then
-// recency, then id (searchPageAndTailSQL). What a row's place in its own kind still decides is
-// depth, how many of a kind's rows reach legs at all ($7, contracts.SearchKindDepth).
+// no kind is ranked ahead of another here or in the placement, which orders by this score, then
+// recency, then id, but for the issues it moves (searchPlacement). What a row's place in its own
+// kind still decides is depth, how many of a kind's rows reach legs at all ($7,
+// contracts.SearchKindDepth).
 //
 // An item with more than one row on one list takes its best one (distinct on), so it holds one
-// place there. Places are numbered by the list's score, then recency, then id: the order the page
-// gives rows of one score, so a keyword-only search, whose body has one list, orders its page as
-// main's weighted sum (searchFusedSQL) ordered it. own is no score and takes no place: an issue
-// the query names by key stands on the keyword list where its rank puts it, so naming an issue
-// moves no other item's place, and it leads the page by searchOwnKeyLead added to its score
-// instead, with own_lead carrying that fact out of the score so the page can order such issues
-// among themselves, by their place in q.own_keys (searchPageAndTailSQL).
+// place there. Places are numbered by the list's score, then recency, then id: the order the
+// placement keeps rows of one score in, so a keyword-only search, whose body has one list, orders
+// its rows as main's weighted sum (searchFusedSQL) ordered them. own is no score and takes no
+// place: an issue the query names by key stands on the keyword list where its rank puts it, so
+// naming an issue moves no other item's place, and its score is the fusion's alone. own_lead says
+// beside the score that the query names the issue, and the placement puts such issues first, in
+// their order in q.own_keys (searchPlacement).
 //
 // It takes relatedFusedSQL's form, with places across every kind where that one numbers each
 // kind's rows apart (pos). k is read from $8, the parameter every statement of search already
@@ -409,8 +418,7 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // the placeholder constants, the scale rank has been published on since LEGION-386.
 var searchRankFusedSQL = fmt.Sprintf(`fused as (
   select kind, id, bool_or(own) as own_lead,
-         sum((case list when 'keyword' then %[1]g else %[2]g end)::float8 / ($8 + place))
-           + case when bool_or(own) then %[3]g else 0 end as score
+         sum((case list when 'keyword' then %[1]g else %[2]g end)::float8 / ($8 + place)) as score
     from (
       select kind, id, list, own,
              row_number() over (partition by list order by r desc, updated_at desc, id) as place
@@ -419,10 +427,10 @@ var searchRankFusedSQL = fmt.Sprintf(`fused as (
             from legs
            order by kind, id, list, r desc
         ) best
-    ) placed
+    ) places
    group by kind, id
 ),
-`, searchRankFusionKeywordWeight, searchRankFusionMeaningWeight, searchOwnKeyLead)
+`, searchRankFusionKeywordWeight, searchRankFusionMeaningWeight)
 
 // searchFusedSQL is main's weighted sum, the "fused" CTE search's statements at a cut keep
 // (searchAsOfQuery, searchAsOfMeaningQuery): one scored list across every kind, rather than five
@@ -453,6 +461,115 @@ var searchFusedSQL = fmt.Sprintf(`fused as (
 ),
 `, searchKeywordWeight, searchMeaningWeight, searchOwnKeyLead)
 
+// searchPlacement is RB5's placement (dispatch://INFRA-5537/spec#b-rb5-issue-leads): the one step
+// between a search of the present's fused list and its page, in each of search's own statements of
+// the present (searchPlacedQueryBody, searchPlacedQueryMeaningBody). It orders the whole list
+// before the page is cut from it, so consecutive offsets walk each row once and no row stands on
+// two pages. The related-item check's statements and every statement at a cut have no such step,
+// and page the fused list in main's order (searchPageAndTailSQL).
+//
+// The order it gives the list (sql):
+//
+//   - The issues the query names by key first (own_lead), in the order searchOwnIssueKeys answers
+//     them, the order the query names them in. Such an issue is on the list only where the key arm
+//     put it there, which applies the project, the three filters and the reader's visibility, and
+//     its rank is its fused score: the lead is a place, not a score.
+//   - Every other row in the fused list's order, by the score, then recency, then id (at), but
+//     for an issue whose own documents are on the list - documents of that issue, which a
+//     project's are not - and which ranks below the best of them or is not on the list at all: it
+//     stands directly above that document. Its row then carries that document's rank as its score,
+//     and that document's latest version as the text its snippet is cut from (passage,
+//     searchPlacedTexts), so it shows the passage the document matched; the document keeps its own
+//     row. An issue that ranks above its best own document stays where it ranks, and so does an
+//     issue the query names, which stands above every document already. A comment, an ask and a
+//     message keep their rows and move no issue.
+//   - An issue that is not on the list is added only where adds holds, which is where the search
+//     ranks issues at all (searchKinds.placement); where the reader may see it, by the predicate
+//     meaning_issue_candidates binds (refs.VisibleKind); where it passes the project and the
+//     three filters as an issue the issue arms find passes them (searchIssueFilters); and where
+//     its own vector holds none of the words and phrases the query excludes (RB1: a -word appears
+//     in no match), read from the parameter the statement binds them at (excluded,
+//     searchExcludedParam) as websearch_to_tsquery reads them, `-beta` as !'beta'. An issue on
+//     the list already passed that test, since it matched the query. An added issue is then one
+//     more row reachable, and one more match in total unless the query matches it (unmatched):
+//     an issue the keyword list matched below the depth it is read to ($7) is a match already,
+//     which kinds holds and total counts.
+//
+// listed numbers the fused list in its order (at); own_documents is each issue's best own document
+// on it; placed is the list after the placement, numbered in its order (place), which the page is
+// cut from and lists rows in (searchPlacedPageAndTail). An issue the placement moves or adds takes
+// its document's at and stands before it (lifted), so place is total: at numbers the list without
+// a tie, and a document lifts at most one issue, its own.
+//
+// projects and window are the statement's own, which its legs narrow by (searchProjectScope,
+// searchWindow).
+type searchPlacement struct {
+	projects searchProjectScope
+	window   searchWindow
+	adds     bool
+}
+
+// sql is the placement's CTEs over legsSource, the CTE that holds one row of each item fused
+// scores (the keyword body's legs, the meaning body's legs_unique), for a statement that binds the
+// words and phrases its query excludes at excluded and the acting credential at seen.
+func (p searchPlacement) sql(legsSource string, excluded, seen int) string {
+	added := ""
+	if p.adds {
+		added = `
+      union all
+      select 'issue', i.key, null::uuid, null::uuid, i.key, null::text, null::text[],
+             i.title, i.status, null::text, null::text, null::text, i.updated_at,
+             d.score, false, d.artifact_id, d.at, true, not (i.search @@ q.tsq or i.key = any(q.own_keys))
+        from own_documents d join issues i on i.key = d.issue_key, q
+       where not exists (select 1 from listed l where l.kind = 'issue' and l.id = d.issue_key)
+         and ` + refs.VisibleKind("issue", "i.key", searchParam(seen)) + ` and ` + searchIssueFilters(p.projects, p.window) + `
+         and (` + searchParam(excluded) + ` = '' or i.search @@ websearch_to_tsquery('english', ` + searchParam(excluded) + `))`
+	}
+	return `listed as (
+  select l.kind, l.issue_key, l.owner_artifact_id, l.artifact_id, l.id, l.block_id, l.covers,
+         l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
+         f.score, f.own_lead, row_number() over (order by f.score desc, l.updated_at desc, l.id) as at
+    from ` + legsSource + ` l join fused f using (kind, id)
+),
+own_documents as (
+  select distinct on (issue_key) issue_key, artifact_id, score, at
+    from listed
+   where kind = 'document' and issue_key is not null
+   order by issue_key, at
+),
+placed as (
+  select p.*, row_number() over (order by case when p.own_lead then array_position((select own_keys from q), p.id) end,
+                                          p.at, p.lifted desc) as place
+    from (
+      select l.kind, l.issue_key, l.owner_artifact_id, l.artifact_id, l.id, l.block_id, l.covers,
+             l.issue_title, l.issue_status, l.owner_project, l.owner_slug, l.owner_name, l.updated_at,
+             coalesce(d.score, l.score) as score, l.own_lead, d.artifact_id as passage,
+             coalesce(d.at, l.at) as at, d.at is not null as lifted, false as unmatched
+        from listed l
+        left join own_documents d on l.kind = 'issue' and not l.own_lead and d.issue_key = l.id and d.at < l.at` + added + `
+    ) p
+),
+`
+}
+
+// searchPlacedTotals is a placed statement's totals: total, matched - the body's own count of
+// what the query matches - and each issue the placement added that the query does not match; and
+// reachable, every row of the placed list.
+func searchPlacedTotals(matched string) string {
+	return searchTotals(matched+` + (select count(*) from placed where unmatched)`, `(select count(*) from placed)`)
+}
+
+// searchPlacedPageAndTail is a placed statement's page and the select that lists it: the page is
+// cut from placed in the placement's order (place) and lists its rows in that order, each hit's
+// snippet cut from searchPlacedTexts.
+func searchPlacedPageAndTail(seen int) string {
+	return searchPageSelect(`page as (
+  select * from placed
+   order by place
+   limit $3 offset $6
+)`, searchPlacedTexts, "r.place", seen)
+}
+
 // windowOwnerUUID and windowItemUUID read the item a window belongs to out of the window's own
 // id, "<owner key>#<the first block it covers>": the owner key is the id up to the first #, and
 // it is the artifact id for a document's window and "<kind>/<uuid>" for a comment's, a message's
@@ -466,34 +583,27 @@ var (
 	windowItemUUID  = store.CanonicalUUID(`split_part(split_part(e.id, '#', 1), '/', 2)`)
 )
 
-// searchPageAndTailSQL is the "page the fused ranking, then stitch back the snippet" tail shared
-// by searchQuery and searchQueryMeaning - the other half of the LEGION-549 round-5 dedup above:
-// identical but for legsSource, the name of the CTE each query's own ranked/fused machinery hands
-// it - searchQuery's single-list legs, or searchQueryMeaning's legs_unique (one representative
-// row per (kind, id) after scoring the keyword and the meaning list together, searchRankFusedSQL,
-// or at a cut searchFusedSQL).
-// legsSource is always one of those two Go identifiers below, never caller input, so there is no
-// SQL injection surface in formatting it directly into the query text.
+// searchPageAndTailSQL is the "page the fused ranking, then stitch back the snippet" tail of
+// main's statements, which the related-item check's two bodies (searchQueryBody,
+// searchQueryMeaningBody) and search's statements at a cut keep - the other half of the LEGION-549
+// round-5 dedup above: identical but for legsSource, the name of the CTE each body's own
+// ranked/fused machinery hands it - the keyword body's single-list legs, or the meaning body's
+// legs_unique (one representative row per (kind, id) after scoring the keyword and the meaning
+// list together). legsSource is always one of those two Go identifiers below, never caller input,
+// so there is no SQL injection surface in formatting it directly into the query text. Search's own
+// statements of the present page the list their placement orders instead (searchPlacement,
+// searchPlacedPageAndTail), through the same select (searchPageSelect).
 //
-// In every statement of the present the page orders first by the place in q.own_keys of an issue
-// the query names by key (array_position), then by the fused score, then by the key of such an
-// issue (own_lead), then by recency, then by id, and no kind is named in it: a kind leads only by
+// The page orders by the fused score, then by the key of an issue the query names by key
+// (own_lead), then by recency, then by id, and no kind is named in it: a kind leads only by
 // scoring highest. id breaks what is left, so the order is total and consecutive offsets walk the
-// reachable rows once while the corpus holds still. The two own_lead terms order nothing but those
-// issues: for every other row each is null, which an ascending order puts last, and every issue
-// they do order already stands above every other row by searchOwnKeyLead, so the place changes the
-// order of no other row. What it changes is the order among the named issues, which the score
-// alone put by how well each matched the query's words and then by key: it puts them in the order
-// searchOwnIssueKeys answers them, the order the query names them in, and for a number alone,
-// which names one issue of each project, project order. The page CTE joins no q, so it reads
-// q.own_keys through a scalar subquery, which runs once for the statement, and the select that
-// lists the page orders by the same terms, so the rows a page holds are the rows it lists, in
-// that order.
-//
-// The statements at a cut keep main's order (searchPageAndTailReading's shown): the score, then
-// the key of a named issue, then recency, then id. A search at a cut names more than one issue
-// only for a number alone (searchOwnIssueKeys), and their ids are their keys, so ordering them by
-// id is ordering them by project key there too.
+// reachable rows once while the corpus holds still, and the select that lists the page orders by
+// the same terms, so the rows a page holds are the rows it lists, in that order. A named issue
+// leads such a page at a cut by its score (searchOwnKeyLead, searchFusedSQL), and among the named
+// issues by id: a search at a cut names more than one issue only as a number alone
+// (searchOwnIssueKeys), and their ids are their keys, so ordering them by id is ordering them by
+// project key. The related-item check names no issue (relatedQOpener binds own_keys empty), so
+// own_lead orders nothing there.
 //
 // The page also names the block a meaning hit matched (hit.block_id, INFRA-370). A meaning leg
 // matched one window of an owner's blocks, and that window covers a run of them (r.covers); the
@@ -533,11 +643,31 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
-      when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
+` + searchPresentItemTexts + `    end as text
+  ) txt on true
+`
+
+// searchPresentItemTexts is the arms of searchPresentTexts and searchPlacedTexts that read each
+// kind but an issue: a document's latest version, and a comment's, an ask's and a message's
+// present text.
+var searchPresentItemTexts = `      when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
       when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
-    end as text
+`
+
+// searchPlacedTexts is searchPresentTexts for the page a placement ordered (searchPlacement): an
+// issue that stands above one of its own documents (passage) is cut from that document's latest
+// version, the text the document's own hit is cut from, so the two show one passage; every other
+// hit's text is as searchPresentTexts reads it.
+var searchPlacedTexts = `  -- searchPresentTexts, but an issue the placement stood above one of its own documents
+  -- (r.passage) reads that document's latest version, as the document's own row does, and shows
+  -- the passage the document matched.
+  left join lateral (
+    select case r.kind
+      when 'issue' then case when r.passage is null then r.issue_title
+                             else (select v.markdown from artifact_versions v where v.artifact_id = r.passage order by v.number desc limit 1) end
+` + searchPresentItemTexts + `    end as text
   ) txt on true
 `
 
@@ -545,29 +675,34 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
 // hit of the page the text its snippet is cut from (txt.text): searchPresentTexts, or at a cut
 // searchAsOfTexts. texts, like legsSource, is always this package's own text, never a request's.
 //
-// shown is empty for every statement of the present, and the page is the CTE `page`, whose order
-// and the select's lead with the issues the query names by key, by their place in q.own_keys. At
-// a cut it is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this
+// shown is empty for the related-item check's statements, and the page is the CTE `page`. At a
+// cut it is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this
 // text follows with nothing but the select, defines `page` over it, with the columns a hit only
-// shows read for the page's own rows. Both orders then have no place term, so the text at a cut
-// is the text main's statements at a cut ran, byte for byte (searchPageAndTailSQL).
+// shows read for the page's own rows. The order is main's either way, so the text at a cut is the
+// text main's statements at a cut ran, byte for byte (searchPageAndTailSQL).
 func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
+	page := "page"
+	if shown != "" {
+		page = searchAsOfRankedPage
+	}
+	return searchPageSelect(fmt.Sprintf(`%[2]s as (
+  select l.*, f.score, f.own_lead
+    from %[1]s l join fused f using (kind, id)
+   order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
+   limit $3 offset $6
+)%[3]s`, legsSource, page, shown), texts, "r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id", seen)
+}
+
+// searchPageSelect is a statement's page and the select that lists it: page, the CTE text that
+// cuts the page into `page`, then the select, which lists each row of the page in order, the
+// page's own order - the totals, each hit's columns and owner, its snippet cut from texts, and the
+// block a meaning hit matched, as searchPageAndTailSQL describes them. seen is the parameter the
+// acting credential is bound at.
+func searchPageSelect(page, texts, order string, seen int) string {
 	visibleBlock := refs.VisibleEnd(`case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
 		true, searchParam(seen))
-	page := "page"
-	pageLead := "case when f.own_lead then array_position((select own_keys from q), l.id) end, "
-	selectLead := "case when r.own_lead then array_position(q.own_keys, r.id) end, "
-	if shown != "" {
-		page = searchAsOfRankedPage
-		pageLead, selectLead = "", ""
-	}
-	return fmt.Sprintf(`%[4]s as (
-  select l.*, f.score, f.own_lead
-    from %[1]s l join fused f using (kind, id)
-   order by %[6]sf.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
-   limit $3 offset $6
-)%[5]s
+	return fmt.Sprintf(`%[1]s
 select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 'issue' else 'document' end,
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
@@ -612,8 +747,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
- order by %[7]sr.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown, pageLead, selectLead)
+ order by %[4]s
+`, page, texts, visibleBlock, order)
 }
 
 // searchQuery scores every kind of content on one list, so a page holds the query's best matches
@@ -624,20 +759,22 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // Filtering to pos <= $7 (contracts.SearchKindDepth) then keeps each kind's best $7 as legs,
 // which is how deep a kind is read and no longer where it is ranked: fused (searchRankFusedSQL)
 // places what survives of every kind on the one keyword list by each row's own rank and scores it
-// by that place, and the page orders the issues the query names by key first, in the order the
-// query names them, then every row by that score, then the key of a named issue (own_lead, which
-// orders nothing else), then recency, then id, which makes the order total, so consecutive
-// offsets cover the reachable rows once while the corpus holds still. A kind's one weak match
-// therefore no longer outranks the second of fifty strong ones in another kind, and no kind leads
-// a tie by being named first. An issue the query names by key leads the page (searchOwnKeyLead),
-// since ts_rank_cd scores its own key no higher than the title of another issue citing it. legs
-// and fused carry no row's text, so the union, the window and the fused score cost nothing per
-// kind's full body; only the page's own rows pay for one lateral fetch of their text and, after
-// that, a snippet. totals is joined outside the page, so a page past the end still answers how
-// many rows the query matches. This is the keyword-only fallback (LEGION-549 degraded mode); the
-// related-item check runs its body, with its keyword arms ranked by relatedCoordinationRank, over
-// its own q and with the owners it leaves out filtered out of kinds (searchKindsCTE), and scored
-// by its own fused CTE (relatedFusedSQL).
+// by that place, and the placement (searchPlacement) orders that whole list before the page is cut
+// from it: the issues the query names by key first, in the order the query names them, then every
+// row by that score, then recency, then id, which makes the order total, with an issue that ranks
+// below the best of its own documents, or that the list does not hold, moved or added directly
+// above that document. Consecutive offsets therefore cover the reachable rows once while the
+// corpus holds still. A kind's one weak match no longer outranks the second of fifty strong ones
+// in another kind, and no kind leads a tie by being named first. An issue the query names by key
+// leads by its place and not by its score, since ts_rank_cd scores its own key no higher than the
+// title of another issue citing it. legs and fused carry no row's text, so the union, the window
+// and the fused score cost nothing per kind's full body; only the page's own rows pay for one
+// lateral fetch of their text and, after that, a snippet. totals is joined outside the page, so a
+// page past the end still answers how many rows the query matches. This is the keyword-only
+// fallback (LEGION-549 degraded mode); the related-item check runs main's keyword body
+// (searchQueryBody), with its keyword arms ranked by relatedCoordinationRank, over its own q and
+// with the owners it leaves out filtered out of kinds (searchKindsCTE), scored by its own fused CTE
+// (relatedFusedSQL) and paged with no placement (searchPageAndTailSQL).
 //
 // Parameters: $1 q, $2 project (empty for every project), $3 limit, $4 firstTerm,
 // $5 headlineOptions, $6 offset, $7 contracts.SearchKindDepth, $8 searchRankFusionK, then
@@ -648,10 +785,14 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // Until forms each of them with the date window's end at $15, updated_to (searchWindow), and the
 // acting credential at $16.
 var (
-	searchQuery             = searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchRankFusedSQL, "", searchSeenParam)
-	searchQuerySeveral      = searchQOpener(9) + searchQueryBody(searchKeywordLegsSeveralSQL, searchRankFusedSQL, "", searchSeenParam)
-	searchQueryUntil        = searchQOpenerIn(9, searchUntil) + searchQueryBody(searchKeywordLegsUntilSQL, searchRankFusedSQL, "", searchSeenParamUntil)
-	searchQuerySeveralUntil = searchQOpenerIn(9, searchUntil) + searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchRankFusedSQL, "", searchSeenParamUntil)
+	searchQuery = searchQOpener(9) +
+		searchPlacedQueryBody(searchKeywordLegsSQL, "", searchKinds(0).placement(searchOneProject, searchSince), searchSeenParam)
+	searchQuerySeveral = searchQOpener(9) +
+		searchPlacedQueryBody(searchKeywordLegsSeveralSQL, "", searchKinds(0).placement(searchSeveralProjects, searchSince), searchSeenParam)
+	searchQueryUntil = searchQOpenerIn(9, searchUntil) +
+		searchPlacedQueryBody(searchKeywordLegsUntilSQL, "", searchKinds(0).placement(searchOneProject, searchUntil), searchSeenParamUntil)
+	searchQuerySeveralUntil = searchQOpenerIn(9, searchUntil) +
+		searchPlacedQueryBody(searchKeywordLegsSeveralUntilSQL, "", searchKinds(0).placement(searchSeveralProjects, searchUntil), searchSeenParamUntil)
 )
 
 // searchSeenParam and searchMeaningSeenParam are where each of search's own two queries binds
@@ -659,12 +800,16 @@ var (
 // included, so neither query's numbering moved. An Until form's opener binds a seventh, the date
 // window's end, and the credential comes after it (searchSeenParamUntil,
 // searchMeaningSeenParamUntil), as searchQueryArguments appends it. The related-item check numbers
-// its own (related_statements.go).
+// its own (related_statements.go). searchExcludedParam and searchMeaningExcludedParam are where
+// they bind the words and phrases the query excludes: the second of the opener's own six, from $9
+// and from $12 (searchQOpener), which the placement reads too (searchPlacement).
 const (
 	searchSeenParam             = 15
 	searchSeenParamUntil        = searchSeenParam + 1
 	searchMeaningSeenParam      = 18
 	searchMeaningSeenParamUntil = searchMeaningSeenParam + 1
+	searchExcludedParam         = 10
+	searchMeaningExcludedParam  = 13
 )
 
 // searchQOpener opens searchQuery and searchQueryMeaning: their q, the query text read as
@@ -685,7 +830,10 @@ const (
 // AND's own lexemes would otherwise be counted a second time by ts_rank_cd and rank the
 // fallback's rows by the words it dropped. The words the query excludes are ANDed onto that OR
 // ($base+1), since ORing the words back in without them would return the rows a -word left out;
-// a query that excludes nothing binds the empty string and takes the shorter form.
+// a query that excludes nothing binds the empty string and takes the shorter form. A search of
+// the present binds the words it excludes for the query as typed too, where tsq reads $1 alone
+// and so reads none of them, because the placement holds an issue it adds to them
+// (searchPlacement); a search at a cut binds them empty, as main's did.
 func searchQOpener(base int) string {
 	return searchQOpenerIn(base, searchSince)
 }
@@ -802,6 +950,19 @@ func (k searchKinds) exclusion() string {
 	return "kind in (" + strings.Join(left, ", ") + ")"
 }
 
+// ranks reports whether the set ranks kind, one of searchIndexedKinds: whether it leaves the
+// kind's bit clear.
+func (k searchKinds) ranks(kind string) bool {
+	return k&(1<<slices.Index(searchIndexedKinds[:], kind)) == 0
+}
+
+// placement is the placement (searchPlacement) of a statement over this set whose legs narrow by
+// projects and window: it adds an issue no list found only where the set ranks issues, since an
+// issue row of a search for documents alone would be a row of a kind the search left out.
+func (k searchKinds) placement(projects searchProjectScope, window searchWindow) searchPlacement {
+	return searchPlacement{projects: projects, window: window, adds: k.ranks("issue")}
+}
+
 // searchStatements is one set's statements: searchQuery's text and each of the three
 // searchQueryMeaning texts, every one of them over that set's kinds alone, and beside them the
 // forms /api/v2's search runs over the same kinds: over several projects (searchQuerySeveral and
@@ -833,33 +994,36 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 // Until forms themselves: its exclusion is empty, and searchKindsCTE writes the arms as they
 // stand for an empty one, so the bytes the pool prepares for a search naming no kind are the
 // bytes the tests read by name. Each binds the acting credential where its search binds it
-// (searchSeenParam, searchMeaningSeenParam, and their Until forms), and each fuses its lists by
-// rank (searchRankFusedSQL).
+// (searchSeenParam, searchMeaningSeenParam, and their Until forms), each fuses its lists by
+// rank (searchRankFusedSQL), and each places the set's issues on the fused list before its page
+// (searchKinds.placement), over the projects and the window its legs narrow by.
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
 	pair.once.Do(func() {
 		exclude := k.exclusion()
-		pair.keyword = searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchRankFusedSQL, exclude, searchSeenParam)
-		pair.keywordSeveral = searchQOpener(9) + searchQueryBody(searchKeywordLegsSeveralSQL, searchRankFusedSQL, exclude, searchSeenParam)
+		pair.keyword = searchQOpener(9) +
+			searchPlacedQueryBody(searchKeywordLegsSQL, exclude, k.placement(searchOneProject, searchSince), searchSeenParam)
+		pair.keywordSeveral = searchQOpener(9) +
+			searchPlacedQueryBody(searchKeywordLegsSeveralSQL, exclude, k.placement(searchSeveralProjects, searchSince), searchSeenParam)
 		pair.keywordUntil = searchQOpenerIn(9, searchUntil) +
-			searchQueryBody(searchKeywordLegsUntilSQL, searchRankFusedSQL, exclude, searchSeenParamUntil)
+			searchPlacedQueryBody(searchKeywordLegsUntilSQL, exclude, k.placement(searchOneProject, searchUntil), searchSeenParamUntil)
 		pair.keywordSeveralUntil = searchQOpenerIn(9, searchUntil) +
-			searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchRankFusedSQL, exclude, searchSeenParamUntil)
-		meaning := func(legs string, scope meaningProjectScope) string {
+			searchPlacedQueryBody(searchKeywordLegsSeveralUntilSQL, exclude, k.placement(searchSeveralProjects, searchUntil), searchSeenParamUntil)
+		meaning := func(legs string, projects searchProjectScope, scope meaningProjectScope) string {
 			return searchQOpener(12) +
-				searchQueryMeaningBody(legs, searchRankFusedSQL, exclude, searchMeaningSeenParam, scope)
+				searchPlacedQueryMeaningBody(legs, exclude, k.placement(projects, searchSince), searchMeaningSeenParam, scope)
 		}
-		meaningUntil := func(legs string, scope meaningProjectScope) string {
+		meaningUntil := func(legs string, projects searchProjectScope, scope meaningProjectScope) string {
 			return searchQOpenerIn(12, searchUntil) +
-				searchQueryMeaningBodyIn(legs, searchRankFusedSQL, exclude, searchMeaningSeenParamUntil, scope, searchUntil)
+				searchPlacedQueryMeaningBody(legs, exclude, k.placement(projects, searchUntil), searchMeaningSeenParamUntil, scope)
 		}
-		pair.meaningEvery = meaning(searchKeywordLegsSQL, meaningEveryProject)
-		pair.meaningScoped = meaning(searchKeywordLegsSQL, meaningOneProject)
-		pair.meaningJoined = meaning(searchKeywordLegsSQL, meaningOneProjectJoined)
-		pair.meaningSeveral = meaning(searchKeywordLegsSeveralSQL, meaningSeveralProjects)
-		pair.meaningSeveralJoined = meaning(searchKeywordLegsSeveralSQL, meaningSeveralProjectsJoined)
-		pair.meaningJoinedUntil = meaningUntil(searchKeywordLegsUntilSQL, meaningOneProjectJoined)
-		pair.meaningSeveralJoinedUntil = meaningUntil(searchKeywordLegsSeveralUntilSQL, meaningSeveralProjectsJoined)
+		pair.meaningEvery = meaning(searchKeywordLegsSQL, searchOneProject, meaningEveryProject)
+		pair.meaningScoped = meaning(searchKeywordLegsSQL, searchOneProject, meaningOneProject)
+		pair.meaningJoined = meaning(searchKeywordLegsSQL, searchOneProject, meaningOneProjectJoined)
+		pair.meaningSeveral = meaning(searchKeywordLegsSeveralSQL, searchSeveralProjects, meaningSeveralProjects)
+		pair.meaningSeveralJoined = meaning(searchKeywordLegsSeveralSQL, searchSeveralProjects, meaningSeveralProjectsJoined)
+		pair.meaningJoinedUntil = meaningUntil(searchKeywordLegsUntilSQL, searchOneProject, meaningOneProjectJoined)
+		pair.meaningSeveralJoinedUntil = meaningUntil(searchKeywordLegsSeveralUntilSQL, searchSeveralProjects, meaningSeveralProjectsJoined)
 	})
 	return pair
 }
@@ -869,11 +1033,11 @@ func searchParam(number int) string {
 	return "$" + strconv.Itoa(number)
 }
 
-// searchQueryBody is searchQuery after its q, over keywordLegs (searchKeywordLegs), fused (the
-// "fused" CTE scoring what the legs matched, searchRankFusedSQL, searchFusedSQL or
-// relatedFusedSQL) and without or with an exclusion (searchKindsCTE): every CTE it reads q from
-// and the page. seen is the parameter the acting credential is bound at, which every caller
-// numbers after its own.
+// searchQueryBody is main's keyword body after its q, which the related-item check runs: over
+// keywordLegs (searchKeywordLegs), fused (the "fused" CTE scoring what the legs matched,
+// relatedFusedSQL, or main's weighted sum searchFusedSQL) and without or with an exclusion
+// (searchKindsCTE), every CTE it reads q from and main's page (searchPageAndTailSQL). seen is the
+// parameter the acting credential is bound at, which every caller numbers after its own.
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
 	return searchQueryBodyReading(keywordLegs, fused, exclude, searchPresentTexts, "", seen)
 }
@@ -881,6 +1045,22 @@ func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
 // searchQueryBodyReading is searchQueryBody with the page's texts and shown
 // (searchPageAndTailReading).
 func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int) string {
+	return searchKeywordList(keywordLegs, exclude, seen) + fused +
+		searchTotals(searchKeywordTotal, searchFusedReachable) + searchPageAndTailReading("legs", texts, shown, seen)
+}
+
+// searchPlacedQueryBody is searchQuery after its q: the keyword list over keywordLegs
+// (searchKeywordLegs) without or with an exclusion (searchKindsCTE), fused by rank
+// (searchRankFusedSQL), placed (placement, searchPlacement), counted, and paged from the placed
+// list. seen is the parameter the acting credential is bound at.
+func searchPlacedQueryBody(keywordLegs, exclude string, placement searchPlacement, seen int) string {
+	return searchKeywordList(keywordLegs, exclude, seen) + searchRankFusedSQL + placement.sql("legs", searchExcludedParam, seen) +
+		searchPlacedTotals(searchKeywordTotal) + searchPlacedPageAndTail(seen)
+}
+
+// searchKeywordList is the keyword body's kinds, its rows numbered within each kind (pos) with
+// each kind's count of every match (matches), and legs, each kind's best $7.
+func searchKeywordList(keywordLegs, exclude string, seen int) string {
 	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
@@ -889,11 +1069,24 @@ func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, se
 legs as (
   select * from ranked where pos <= $7
 ),
-` + fused + `totals as (
-  select (select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind) as total,
-         (select count(*) from fused) as reachable
+`
+}
+
+// searchKeywordTotal is the keyword body's count of its matches, each kind's every match summed,
+// and searchFusedReachable the count of the rows fused scores, which main's page can reach.
+const (
+	searchKeywordTotal   = `(select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind)`
+	searchFusedReachable = `(select count(*) from fused)`
+)
+
+// searchTotals is the totals CTE both bodies count in, total and reachable each a scalar
+// subquery: joined outside the page, so a page past the end still answers both.
+func searchTotals(total, reachable string) string {
+	return `totals as (
+  select ` + total + ` as total,
+         ` + reachable + ` as reachable
 ),
-` + searchPageAndTailReading("legs", texts, shown, seen)
+`
 }
 
 // searchWindowLimit is the LIMIT a window arm's candidate CTE takes, searchWindowCandidates as
@@ -1144,8 +1337,10 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // picks one representative row's owner/text-location columns per (kind, id) - both lists' rows
 // carry the same ones, read from the same underlying issue/document/comment/ask/message -
 // preferring the row that names a window, since only that row knows which blocks the hit covers,
-// before the page is cut and joined back to fused's score. total is every distinct (kind, id)
-// either list matched, not a sum of list sizes, so an id both lists reach is counted once.
+// before the placement (searchPlacement) orders the fused list those rows and fused's score give
+// and the page is cut from it. total is every distinct (kind, id) either list matched, not a sum
+// of list sizes, so an id both lists reach is counted once, and each issue the placement added
+// that the query does not match; reachable is every row of the placed list.
 //
 // Parameters: $1 q, $2 project, $3 limit, $4 firstTerm, $5 headlineOptions, $6 offset,
 // $7 contracts.SearchKindDepth, $8 searchRankFusionK, $9 the query's embedding (a vector literal),
@@ -1158,17 +1353,22 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // Until forms, the joined shapes a search naming the date window's end runs
 // (meaningStatementFor), take $18 updated_to (searchWindow) and the acting credential at $19.
 var (
-	searchQueryMeaning       = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchRankFusedSQL, "", searchMeaningSeenParam, meaningEveryProject)
-	searchQueryMeaningScoped = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchRankFusedSQL, "", searchMeaningSeenParam, meaningOneProject)
-	searchQueryMeaningJoined = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchRankFusedSQL, "", searchMeaningSeenParam, meaningOneProjectJoined)
+	searchQueryMeaning = searchQOpener(12) + searchPlacedQueryMeaningBody(searchKeywordLegsSQL, "",
+		searchKinds(0).placement(searchOneProject, searchSince), searchMeaningSeenParam, meaningEveryProject)
+	searchQueryMeaningScoped = searchQOpener(12) + searchPlacedQueryMeaningBody(searchKeywordLegsSQL, "",
+		searchKinds(0).placement(searchOneProject, searchSince), searchMeaningSeenParam, meaningOneProject)
+	searchQueryMeaningJoined = searchQOpener(12) + searchPlacedQueryMeaningBody(searchKeywordLegsSQL, "",
+		searchKinds(0).placement(searchOneProject, searchSince), searchMeaningSeenParam, meaningOneProjectJoined)
 
-	searchQueryMeaningSeveral       = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchRankFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjects)
-	searchQueryMeaningSeveralJoined = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSeveralSQL, searchRankFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjectsJoined)
+	searchQueryMeaningSeveral = searchQOpener(12) + searchPlacedQueryMeaningBody(searchKeywordLegsSeveralSQL, "",
+		searchKinds(0).placement(searchSeveralProjects, searchSince), searchMeaningSeenParam, meaningSeveralProjects)
+	searchQueryMeaningSeveralJoined = searchQOpener(12) + searchPlacedQueryMeaningBody(searchKeywordLegsSeveralSQL, "",
+		searchKinds(0).placement(searchSeveralProjects, searchSince), searchMeaningSeenParam, meaningSeveralProjectsJoined)
 
-	searchQueryMeaningJoinedUntil = searchQOpenerIn(12, searchUntil) +
-		searchQueryMeaningBodyIn(searchKeywordLegsUntilSQL, searchRankFusedSQL, "", searchMeaningSeenParamUntil, meaningOneProjectJoined, searchUntil)
-	searchQueryMeaningSeveralJoinedUntil = searchQOpenerIn(12, searchUntil) +
-		searchQueryMeaningBodyIn(searchKeywordLegsSeveralUntilSQL, searchRankFusedSQL, "", searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, searchUntil)
+	searchQueryMeaningJoinedUntil = searchQOpenerIn(12, searchUntil) + searchPlacedQueryMeaningBody(searchKeywordLegsUntilSQL, "",
+		searchKinds(0).placement(searchOneProject, searchUntil), searchMeaningSeenParamUntil, meaningOneProjectJoined)
+	searchQueryMeaningSeveralJoinedUntil = searchQOpenerIn(12, searchUntil) + searchPlacedQueryMeaningBody(searchKeywordLegsSeveralUntilSQL, "",
+		searchKinds(0).placement(searchSeveralProjects, searchUntil), searchMeaningSeenParamUntil, meaningSeveralProjectsJoined)
 )
 
 // meaningProjectScope is which of the three shapes of the meaning statement is being composed,
@@ -1240,11 +1440,26 @@ func (scope meaningProjectScope) joined() bool {
 	return scope == meaningOneProjectJoined || scope == meaningSeveralProjectsJoined
 }
 
-// searchQueryMeaningBody is searchQueryMeaning after its q, over keywordLegs (searchKeywordLegs),
-// fused (searchRankFusedSQL, searchFusedSQL or relatedFusedSQL, as searchQueryBody takes it),
-// without or with an exclusion (searchKindsCTE), and scoped to one project - on the row's own
-// column or on the owner each arm joins - or to every one, each arm keeping a date window of its
-// start alone. seen is the parameter the acting credential is bound at.
+// searchQueryMeaningBody is main's meaning body after its q, which the related-item check runs:
+// over keywordLegs (searchKeywordLegs), fused (relatedFusedSQL, or main's weighted sum
+// searchFusedSQL, as searchQueryBody takes it), without or with an exclusion (searchKindsCTE),
+// and scoped to one project - on the row's own column or on the owner each arm joins - or to every
+// one, each arm keeping a date window of its start alone, and paged as main's statements page
+// (searchPageAndTailSQL). seen is the parameter the acting credential is bound at.
+func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
+	return searchMeaningArms(scope, searchSince, seen) + searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen)
+}
+
+// searchPlacedQueryMeaningBody is searchQueryMeaning after its q: the meaning arms of scope, each
+// keeping placement's window as keywordLegs keeps it, and the page of a placed statement
+// (searchMeaningPlacedPage). seen is the parameter the acting credential is bound at.
+func searchPlacedQueryMeaningBody(keywordLegs, exclude string, placement searchPlacement, seen int, scope meaningProjectScope) string {
+	return searchMeaningArms(scope, placement.window, seen) + searchMeaningPlacedPage(keywordLegs, exclude, placement, seen)
+}
+
+// searchMeaningArms is a meaning statement's five meaning arms of scope, each keeping window
+// (searchWindow): each kind's candidates nearest to the query's embedding and their projection
+// onto the keyword legs' row shape.
 //
 // Each candidate CTE binds the predicate of its own node kind besides the one searchKindsCTE
 // binds over every arm: a candidate CTE cuts to its own limit by distance before anything
@@ -1256,13 +1471,7 @@ func (scope meaningProjectScope) joined() bool {
 // artifacts once for each embedding row. The probe's `limit 1` keeps Postgres from pulling the
 // subquery up into that join, and it changes no answer, since artifact_id is document_search's
 // key.
-func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return searchQueryMeaningBodyIn(keywordLegs, fused, exclude, seen, scope, searchSince)
-}
-
-// searchQueryMeaningBodyIn is searchQueryMeaningBody with each meaning arm keeping window
-// (searchWindow), as keywordLegs must keep it too.
-func searchQueryMeaningBodyIn(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow) string {
+func searchMeaningArms(scope meaningProjectScope, window searchWindow, seen int) string {
 	return `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
@@ -1318,7 +1527,7 @@ meaning_ask_candidates as (
    order by distance
    ` + searchWindowLimit + `
 ),
-` + searchMeaningMessageProjection + searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen)
+` + searchMeaningMessageProjection
 }
 
 // searchMeaningSimilarity converts the distance carried through the candidate limit
@@ -1370,12 +1579,28 @@ var (
 `
 )
 
-// searchMeaningRankedPage is a meaning statement after its meaning arms: kinds, the keyword legs
-// unioned with the five meaning arms; each list's ranking and depth; fused, as the caller scores;
-// one row per item; the totals; and the page, its snippets cut from texts and the columns a hit
-// shows read by shown (searchPageAndTailReading). seen is the parameter the acting credential is
-// bound at.
+// searchMeaningRankedPage is a meaning statement of main's after its meaning arms: kinds, the
+// keyword legs unioned with the five meaning arms; each list's ranking and depth; fused, as the
+// caller scores; one row per item; the totals; and main's page, its snippets cut from texts and
+// the columns a hit shows read by shown (searchPageAndTailReading). seen is the parameter the
+// acting credential is bound at.
 func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int) string {
+	return searchMeaningList(keywordLegs, exclude, seen) + fused + searchMeaningUnique +
+		searchTotals(searchMeaningTotal, searchFusedReachable) + searchPageAndTailReading("legs_unique", texts, shown, seen)
+}
+
+// searchMeaningPlacedPage is searchQueryMeaning after its meaning arms: the same lists, fused by
+// rank (searchRankFusedSQL), one row per item, placed (placement, searchPlacement), counted, and
+// paged from the placed list. seen is the parameter the acting credential is bound at.
+func searchMeaningPlacedPage(keywordLegs, exclude string, placement searchPlacement, seen int) string {
+	return searchMeaningList(keywordLegs, exclude, seen) + searchRankFusedSQL + searchMeaningUnique +
+		placement.sql("legs_unique", searchMeaningExcludedParam, seen) + searchPlacedTotals(searchMeaningTotal) + searchPlacedPageAndTail(seen)
+}
+
+// searchMeaningList is a meaning statement's kinds, the keyword legs unioned with the five
+// meaning arms, each list's rows numbered within each kind (pos), and legs, each list's best $7
+// of each kind.
+func searchMeaningList(keywordLegs, exclude string, seen int) string {
 	return searchKindsCTE(keywordLegs+`
   union all select * from meaning_issue
   union all select * from meaning_document
@@ -1388,18 +1613,22 @@ func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, s
 legs as (
   select * from ranked where pos <= $7
 ),
-` + fused + `legs_unique as (
+`
+}
+
+// searchMeaningUnique is a meaning statement's legs_unique, one row of each item the legs hold,
+// and searchMeaningTotal its count of what the query matches, every distinct item either list
+// matched.
+const (
+	searchMeaningUnique = `legs_unique as (
   select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
     from legs
    order by kind, id, (window_id is null), r desc
 ),
-totals as (
-  select (select count(*) from (select distinct kind, id from kinds) u) as total,
-         (select count(*) from fused) as reachable
-),
-` + searchPageAndTailReading("legs_unique", texts, shown, seen)
-}
+`
+	searchMeaningTotal = `(select count(*) from (select distinct kind, id from kinds) u)`
+)
 
 // searchMeaningCommentArm is searchQueryMeaningBody's comment arm. It is two arms, not one,
 // and which of them is scope's: the arm this change buys, below, under meaningOneProject and
@@ -1970,6 +2199,12 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 			}
 		}
 	}
+	// The words and phrases the query excludes: the placement holds each issue it adds to them
+	// (searchPlacement), and the broadened run below ANDs them onto its words (searchQOpener). A
+	// search at a cut places nothing and never broadens, and binds them empty, as main's did.
+	if parameters.versions == nil {
+		parameters.excluded = reading.excludedWords()
+	}
 	started := time.Now()
 	response, err := run(ctx, parameters)
 	if err != nil {
@@ -1983,7 +2218,6 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 		}
 		if len(words) > 0 {
 			parameters.broaden = words
-			parameters.excluded = reading.excludedWords()
 			if response, err = run(ctx, parameters); err != nil {
 				return model.SearchResponse{}, searchFailed(ctx, err)
 			}

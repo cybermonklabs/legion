@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -415,6 +416,61 @@ func TestAKeystrokeSearchCallsNoEmbedder(t *testing.T) {
 			route.results(t, corpus.handler, searchCallersQuery(false))
 			if made := embedder.queryCalls(callersQuery) - before; made != 1 {
 				t.Errorf("the full search asked for %d query embeddings, want exactly one", made)
+			}
+		})
+	}
+}
+
+// TestAKeystrokeSearchPlacesTheNamedIssueAndTheOwnIssue holds the keystroke tier of every route of
+// the search to RB5's placement (INFRA-5537 RB8 and RB5; cb-callers' keystroke row): the answer
+// orders the keyword list and then places it (searchPlacement), with no embedding and no list
+// fused beside it. Over the callers' corpus, CALL gains an issue the query names by key, which
+// holds no other word of the query and so ranks last on the keyword list, below at least three
+// items; and an issue whose spec holds the query's word beside that key once, at weight C, and
+// whose plan holds both four times, at D, so the keyword list puts that plan above that issue. A
+// comment holds both once. The keystroke answer must list the named issue in the first 3 and the
+// other issue directly above its plan, with the plan's rank, and every other row in the keyword
+// list's order: in that tier each row's rank is its own place on that list,
+// searchRankFusionKeywordWeight / (searchRankFusionK + place), so the rows the placement did not
+// move stand in falling rank, and the named issue's rank says how many items the list put above
+// it.
+func TestAKeystrokeSearchPlacesTheNamedIssueAndTheOwnIssue(t *testing.T) {
+	t.Parallel()
+	corpus := newSearchCallersCorpus(t, searchCallersEmbedder())
+	named := createSearchIssue(t, corpus.handler, callersProject, "Tripod legs", callersSpec)
+	cited := "The " + callersQuery + " stand for " + named + "."
+	stand := createSearchIssue(t, corpus.handler, callersProject, "Survey stand", cited)
+	plan := uploadSearchDocument(t, corpus.handler, stand, "plan.md", "# Plan\n\n"+strings.Repeat(cited+" ", 4)+"\n").ID
+	if comment := dispatchRequest(t, corpus.handler, http.MethodPost, "/api/v1/issues/"+corpus.strong+"/comments",
+		map[string]any{"body": "The " + callersQuery + " for " + named + " is level."}, "alice"); comment.Code != http.StatusCreated {
+		t.Fatalf("create the comment: status=%d body=%s", comment.Code, comment.Body.String())
+	}
+	query := url.Values{"q": {named + " " + callersQuery}, "project": {callersProject}, "keywords_only": {"true"}}
+	for _, route := range searchCallerRoutes {
+		t.Run("GET "+route.path, func(t *testing.T) {
+			results := route.results(t, corpus.handler, query)
+			rows := searchRowsOf(model.SearchResponse{Results: results})
+			lead := slices.Index(rows, "issue "+named)
+			if lead < 0 || lead >= 3 {
+				t.Fatalf("results = %v, want the issue %s, which the query names, in the first 3", rows, named)
+			}
+			if place := math.Round(searchRankFusionKeywordWeight/results[lead].Rank) - searchRankFusionK; place < 4 {
+				t.Fatalf("the named issue scored %v, its place %v on the keyword list, want a place below three items at least (results %v)",
+					results[lead].Rank, place, rows)
+			}
+			lifted := slices.Index(rows, "issue "+stand)
+			if lifted < 0 || lifted+1 == len(rows) || rows[lifted+1] != "document "+plan || results[lifted].Rank != results[lifted+1].Rank {
+				t.Fatalf("results = %v, want the issue %s directly above its plan %s, with the plan's rank", rows, stand, plan)
+			}
+			for previous, index := -1, 0; index < len(results); index++ {
+				if index == lead || index == lifted {
+					continue
+				}
+				if previous >= 0 && results[index].Rank >= results[previous].Rank {
+					t.Fatalf("the %s scored %v below the %s's %v, want every row the placement did not move in the keyword list's order (results %v)",
+						rows[index], results[index].Rank, rows[previous], results[previous].Rank, rows)
+				}
+				previous = index
 			}
 		})
 	}

@@ -190,7 +190,21 @@ func TestTheOldestBestMatchLeadsEveryKindUnderEachFilter(t *testing.T) {
 						t.Errorf("total = %d, not more than contracts.SearchKindDepth (%d): the filter keeps too few matches for a list to choose "+
 							"among them", counted(answer.Total), contracts.SearchKindDepth)
 					}
-					if len(answer.Results) == 0 || answer.Results[0].Kind != kind.kind || answer.Results[0].ID != oldest {
+					// The oldest document sits on the first issue, which holds no document's word: a
+					// search of the present that ranks issues stands that issue directly above it, with
+					// its rank (searchPlacement), and the document comes second. At the cut, or for
+					// documents alone, nothing is placed and the document leads.
+					lead := answer.Results
+					if kind.kind == "document" && filter.route != everyMatchAtCut &&
+						(len(query["kind"]) == 0 || slices.Contains(query["kind"], "issue")) {
+						if len(lead) < 2 || lead[0].Kind != "issue" || lead[0].ID != fixture.oldest["issue"] || lead[0].Rank != lead[1].Rank {
+							t.Errorf("the page leads with %v, want the oldest document's issue %s directly above it, with its rank",
+								searchRowsOf(answer), fixture.oldest["issue"])
+						} else {
+							lead = lead[1:]
+						}
+					}
+					if len(lead) == 0 || lead[0].Kind != kind.kind || lead[0].ID != oldest {
 						place := slices.IndexFunc(answer.Results, func(result model.SearchResult) bool {
 							return result.Kind == kind.kind && result.ID == oldest
 						})

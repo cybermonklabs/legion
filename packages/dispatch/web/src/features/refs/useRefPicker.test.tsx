@@ -19,6 +19,7 @@ import type {
   SearchResponse,
   SearchResult,
 } from "../../api/types";
+import { placedIssueHits } from "../search/search-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
 import {
@@ -1043,6 +1044,21 @@ test("a hit's row reads its snippet as its plain words", async () => {
   await user.click(comment);
   await user.keyboard("#relay");
   await waitFor(() => expect(drawnRows()).toContain("Comments: I saw the relay drop @Planner"));
+});
+
+// Dispatch stands an issue directly above one of its own documents, with that document's matched
+// passage as its snippet (`placedIssueHits`). The picker names the issue's row by the issue's
+// title, as it names every issue hit, and the document's row by the document's name, so the
+// passage the two share names neither row.
+test("an issue placed above its own document is named by its title, and its document by its name", async () => {
+  const user = userEvent.setup();
+  renderHost({ searchAnswer: async () => searchResponse(placedIssueHits) });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard("#capstan");
+  await waitFor(() => expect(drawnRows()).toContain("Issues: Harbour crane maintenance"));
+  expect(drawnRows()).toContain("Documents: plan.md");
 });
 
 // The head of a block, which its node's `part_of` backlink carries with its tree, is drawn the

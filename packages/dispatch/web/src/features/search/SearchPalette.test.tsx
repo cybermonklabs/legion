@@ -42,7 +42,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
 import { SearchPalette } from "./SearchPalette";
-import { searchAnswer } from "./search-fixture";
+import { placedIssueHits, searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
 
@@ -483,6 +483,40 @@ test("renders document-owned results under the document and opens their discussi
     expect(screen.getByTestId("current-route").textContent).toBe(
       "/projects/CORE/documents/navigation-design?comment=comment-2"
     );
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// Dispatch stands an issue directly above one of its own documents, with that document's rank
+// and matched passage (`placedIssueHits`). The issue's row is an issue hit all the same: its kind
+// is the issue's, it names no document, it opens the issue, and its snippet draws the passage
+// beside the document's own row in the issue's group.
+test("an issue placed above its own document draws as an issue hit showing the document's passage", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(placedIssueHits));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "capstan");
+    await waitFor(() =>
+      expect(screen.getAllByText("capstan", { selector: "mark" })).toHaveLength(2)
+    );
+    const [issueRow, documentRow] = screen.getAllByRole("option");
+    if (issueRow === undefined || documentRow === undefined)
+      throw new Error("the palette listed fewer than two options");
+    expect(screen.getAllByRole("group")).toHaveLength(1);
+    expect(issueRow.getAttribute("data-dispatch-ref")).toBe("dispatch://LEGION-4");
+    expect(documentRow.getAttribute("data-dispatch-ref")).toBe("dispatch://LEGION-4/artifact/plan");
+    expect(within(issueRow).getByText("issue")).toBeTruthy();
+    expect(within(issueRow).queryByText("plan.md")).toBeNull();
+    expect(within(documentRow).getByText("plan.md")).toBeTruthy();
+    expect(within(issueRow).getByText("capstan", { selector: "mark" })).toBeTruthy();
+    await user.click(issueRow);
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-4");
   } finally {
     search.mockRestore();
     view.unmount();

@@ -74,3 +74,38 @@ export function fakeSearchResponse(
   // is `body`'s to check, and `body` refuses one that is missing rather than hiding it here.
   return merged as SearchResponse;
 }
+
+/** The owner both rows of `placedIssueHits` belong to: the issue itself. */
+const placedIssueOwner = {
+  key: "LEGION-4",
+  kind: "issue",
+  status: "todo",
+  title: "Harbour crane maintenance",
+} as const;
+
+/** An issue hit that Dispatch's placement stood directly above one of the issue's own documents
+ * (Go's `searchPlacement`, RB5 of dispatch://INFRA-5537/spec), then that document's own hit, as a
+ * search of the present answers them. The issue's row keeps the shape of every issue hit - kind
+ * `issue`, the issue's own `href`, no `block_id` and no `artifact` - and carries the document's
+ * rank; its snippet is the passage the document matched. */
+export const placedIssueHits: readonly SearchResult[] = [
+  {
+    href: "/issues/LEGION-4",
+    id: "LEGION-4",
+    issue: { key: "LEGION-4", status: "todo", title: "Harbour crane maintenance" },
+    kind: "issue",
+    owner: placedIssueOwner,
+    rank: 1 / 61,
+    snippet: "Grease the <mark>capstan</mark> before the season.",
+  },
+  {
+    artifact: { name: "plan.md", slug: "plan" },
+    href: "/issues/LEGION-4/artifacts/plan?q=capstan",
+    id: "document-4",
+    issue: { key: "LEGION-4", status: "todo", title: "Harbour crane maintenance" },
+    kind: "document",
+    owner: placedIssueOwner,
+    rank: 1 / 61,
+    snippet: "Grease the <mark>capstan</mark> before the season.",
+  },
+];

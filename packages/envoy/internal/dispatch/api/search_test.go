@@ -552,18 +552,21 @@ func TestSearchLeadsWithEveryIssueTheQueryNamesByKey(t *testing.T) {
 			t.Fatalf("results = %v, want %v first", listed, want)
 		}
 	}
-	// namesNone fails t unless the page lists the issue first first and no result scores the lead
-	// an issue the query names takes (searchOwnKeyLead).
+	// namesNone fails t unless the page lists the issue first first and no result stands above one
+	// that outscores it. The placement stands no row above a row that outscores it but an issue
+	// the query names, whose rank is its own fused score (searchPlacement); an issue it stands
+	// above its own document takes that document's rank. So a page whose ranks never rise names
+	// no issue, and one that names an issue lists it first.
 	namesNone := func(t *testing.T, body model.SearchResponse, first string) {
 		t.Helper()
 		listed := searchRowsOf(body)
 		if len(listed) == 0 || listed[0] != "issue "+first {
 			t.Fatalf("results = %v, want the issue %s, which holds every word of the query, first", listed, first)
 		}
-		for _, result := range body.Results {
-			if result.Rank >= searchOwnKeyLead {
-				t.Fatalf("the %s %s scored %v, a named issue's lead, though the query names no issue (results %v)",
-					result.Kind, result.ID, result.Rank, listed)
+		for index := 1; index < len(body.Results); index++ {
+			if above, result := body.Results[index-1], body.Results[index]; result.Rank > above.Rank {
+				t.Fatalf("the %s %s scored %v and stands below the %s %s, which scored %v: only an issue the query names stands above a row that outscores it, though the query names no issue (results %v)",
+					result.Kind, result.ID, result.Rank, above.Kind, above.ID, above.Rank, listed)
 			}
 		}
 	}

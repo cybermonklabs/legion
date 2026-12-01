@@ -3168,6 +3168,9 @@ export const dispatchToolSpecs = [
       "when they are the whole query, and with as_of only a query that is one key lists its issue " +
       "first. A key inside an -excluded term lists nothing, and a key does not override project or " +
       "kind: an issue they leave out is not listed. " +
+      "An issue that ranks below one of its own documents, or that only its documents match, is " +
+      "listed directly above the best of those documents, with that document's matched passage as " +
+      "its snippet, unless it holds an -excluded term; with as_of it is not moved. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +

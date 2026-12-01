@@ -259,7 +259,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then "+
-	"recency, then id. limit 1 to %d (default %d) and offset. "+
+	"recency, then id, but for the issues a q names by key and the issues that stand above their own documents, as "+
+	"above. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters and a from not before to are 400 INVALID_QUERY, and a q over "+
 	"%d characters 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. ",

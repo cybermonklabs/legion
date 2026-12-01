@@ -6,7 +6,7 @@ import {
   type SearchResult,
 } from "@legion/contracts";
 import { type SearchAnswerRead, searchAnswer } from "../search-answer";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchResponse, placedIssueHits } from "./fake-search-response";
 
 const hit: SearchResult = {
   kind: "comment",
@@ -435,6 +435,26 @@ describe("searchAnswer: an edited post's hit", () => {
     expect(searchText(hit)).toEqual([
       askHeader,
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+    ]);
+  });
+});
+
+describe("searchAnswer: an issue placed above its own document", () => {
+  // Dispatch stands an issue directly above one of its own documents, with that document's rank
+  // and matched passage as its snippet (`placedIssueHits`). Its line is an issue hit's - the
+  // issue's key, status and title, its kind with no document's name, and the issue's own link -
+  // with the passage, and the document's own line follows it.
+  test("prints the issue's line with the document's passage, then the document's line", () => {
+    const { text } = searchAnswer(
+      fakeSearchResponse(placedIssueHits),
+      "capstan",
+      undefined,
+      "http://dispatch.test"
+    );
+    expect(text.split("\n")).toEqual([
+      '2 results for "capstan" (0 ms)',
+      "LEGION-4 [todo] Harbour crane maintenance - issue: Grease the **capstan** before the season. -> http://dispatch.test/issues/LEGION-4",
+      "LEGION-4 [todo] Harbour crane maintenance - document plan.md: Grease the **capstan** before the season. -> http://dispatch.test/issues/LEGION-4/artifacts/plan?q=capstan",
     ]);
   });
 });
