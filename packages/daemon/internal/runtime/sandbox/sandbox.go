@@ -1213,7 +1213,14 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 // the workspace it already works in, so a claim with no locator, one whose pod is not the recorded
 // one, and one with no connection are each a refusal rather than a workspace with nothing
 // unpushed. The budget is runtime.UnpushedReadTimeout.
+//
+// The reviewer's shim reads its own clone of the issue, not the issue workspace (WorkspaceWork's
+// paragraph on the reviewer), so a read through the reviewer is refused before any connection is
+// made: its answer would leave out every other role's unpushed work.
 func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, role claim.Role) (runtime.UnpushedWork, error) {
+	if role == claim.RoleReviewer {
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: the reviewer's shim reads its own clone of the issue, not the issue workspace", read.Issue)
+	}
 	conn, loc, err := r.runningRoleConn(ctx, read.Issue, role)
 	if err != nil {
 		return runtime.UnpushedWork{}, err

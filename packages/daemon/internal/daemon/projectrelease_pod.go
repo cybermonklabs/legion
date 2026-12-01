@@ -27,8 +27,9 @@ import (
 // readAll reads every pod the release reads at once and answers each pod's read by its place in
 // pods: the dry run's reads, which ask nothing after them. A pod classified with no running role
 // is read through its launcher (launcherRead), as the release reads it before its delete, and
-// every other pod it reads through a running role, or through its launcher where no role process
-// runs by then (readPod). The release reads each pod on that pod's own goroutine (takePod).
+// every other pod it reads through a running role other than the reviewer, or through its launcher
+// where only the reviewer runs or no role process runs by then (readPod). The release reads each
+// pod on that pod's own goroutine (takePod).
 func (r *projectReleaser) readAll(ctx context.Context, run *releaseRun, pods []*releasePod) []releaseRead {
 	reads := make([]releaseRead, len(pods))
 	var wg sync.WaitGroup
@@ -52,29 +53,38 @@ func (r *projectReleaser) readAll(ctx context.Context, run *releaseRun, pods []*
 	return reads
 }
 
-// readPod is the dry run's one read of a read pod: through one running role's shim (read), or,
+// readPod is the dry run's one read of a read pod: through the shim of one running role other
+// than the reviewer, or through the pod's launcher where only the reviewer runs there (read), or,
 // where no role process runs there by then, through the pod's launcher (launcherRead), as the
-// release reads at the end a pod no read through a role reached.
+// release reads at the end a pod no read through a role reached. A launcher read that read made,
+// answered or not, is not made again.
 func (r *projectReleaser) readPod(ctx context.Context, issue string) releaseRead {
-	if read := r.read(ctx, issue); read.read {
+	if read := r.read(ctx, issue); read.read || read.launcher {
 		return read
 	}
 	return r.launcherRead(ctx, issue)
 }
 
-// read reads issue's workspace through one running role's shim, the first by token, with what
-// the shim tells the issue's own commits by (unpushedRead). A pod where no role process runs now
-// is unread here; one no such read reaches is read through its launcher before its delete
-// (launcherRead). A shim that refused, a read that failed, and a read the daemon could not make are
-// a refusal, which asks the pod's roles, whose text keeps the start of the error's, and the log the
-// whole of it, in parts that name the issue and the role read (keepWhole), at each read refused;
-// the parts name no release, since a dry run's reads have none.
+// read reads issue's workspace through one running role's shim, the first by token that is not
+// the reviewer's, with what the shim tells the issue's own commits by (unpushedRead). The
+// reviewer's shim reads its own clone of the issue, not the issue workspace
+// (internal/runtime/sandbox's WorkspaceWork), so a pod where only the reviewer runs is read
+// through its launcher (launcherRead). A pod where no role process runs now is unread here; one no
+// such read reaches is read through its launcher before its delete (launcherRead). A shim that
+// refused, a read that failed, and a read the daemon could not make are a refusal, which asks the
+// pod's roles, whose text keeps the start of the error's, and the log the whole of it, in parts
+// that name the issue and the role read (keepWhole), at each read refused; the parts name no
+// release, since a dry run's reads have none.
 func (r *projectReleaser) read(ctx context.Context, issue string) releaseRead {
 	running := runningClaims(r.issueViews(issue))
 	if len(running) == 0 {
 		return releaseRead{}
 	}
-	role := running[0].Role
+	i := slices.IndexFunc(running, func(c supervise.ClaimView) bool { return c.Role != claim.RoleReviewer })
+	if i < 0 {
+		return r.launcherRead(ctx, issue)
+	}
+	role := running[i].Role
 	request, err := r.unpushedRead(ctx, issue)
 	var work runtime.UnpushedWork
 	if err == nil {
@@ -186,12 +196,13 @@ func launcherReason(read releaseRead) string {
 }
 
 // asks is whether read, with claims as they stand, is a pod the release asks: its workspace holds
-// unpushed work, its shim refused, a role of it is in a turn, or a role of it holds the pod by its
-// activity report (background), as an update round's replacement is held since
-// cybermonklabs/legion#4556. It answers that hold too, read only of a pod that nothing else asks,
-// so it names a role only where the hold is why the pod is asked.
+// unpushed work, its read was refused, through a role's shim or through the pod's launcher, a role
+// of it is in a turn, or a role of it holds the pod by its activity report (background), as an
+// update round's replacement is held since cybermonklabs/legion#4556. A read not made and not
+// refused, of a pod where no role process ran, asks nothing. It answers that hold too, read only
+// of a pod that nothing else asks, so it names a role only where the hold is why the pod is asked.
 func (r *projectReleaser) asks(ctx context.Context, read releaseRead, claims []supervise.ClaimView) (bool, backgroundHold) {
-	if !read.read {
+	if !read.read && read.refusal == "" {
 		return false, backgroundHold{}
 	}
 	if read.work.Commits > 0 || read.refusal != "" || inTurn(claims) {

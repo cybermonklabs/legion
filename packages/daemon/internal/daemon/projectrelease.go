@@ -93,14 +93,16 @@ const releaseAskUnreached = "the ask reached no session of its running roles by 
 const releaseNoRoleAtLastRead = "no role process ran at the last read"
 
 // releaseLauncherRead is the reason a pod's line gives when no read through a role's shim reached
-// a role process of it and the release read it through its launcher instead (launcherRead): the
-// line's count is then the launcher's, the commits under a working copy or a local bookmark
-// (workspace.WorkRevset), which is narrower than a shim's read of the issue's unpushed work.
-const releaseLauncherRead = "no role process ran in it, so its launcher read its workspace (workspace-work), which counts only the commits under a working copy or a local bookmark, not the issue's unpushed work as a role's shim reads it"
+// a role process of it that works in the issue workspace, which the reviewer's does not (read),
+// and the release read it through its launcher instead (launcherRead): the line's count is then
+// the launcher's, the commits under a working copy or a local bookmark (workspace.WorkRevset),
+// which is narrower than a shim's read of the issue's unpushed work.
+const releaseLauncherRead = "no role process that works in the issue workspace ran in it, so its launcher read its workspace (workspace-work), which counts only the commits under a working copy or a local bookmark, not the issue's unpushed work as a role's shim reads it"
 
-// releaseLauncherUnread opens the reason a deleted_unread pod's line gives: no role process ran in
-// it, and its launcher did not answer the read or refused it, whose error follows (launcherRead).
-const releaseLauncherUnread = "no role process ran in it, and its launcher did not read its workspace (workspace-work): "
+// releaseLauncherUnread opens the reason a deleted_unread pod's line gives: no role process that
+// works in the issue workspace ran in it, and its launcher did not answer the read or refused it,
+// whose error follows (launcherRead).
+const releaseLauncherUnread = "no role process that works in the issue workspace ran in it, and its launcher did not read its workspace (workspace-work): "
 
 // releaseNoMachine is the refusal written for a claim the release asks a suspension of that the
 // daemon supervises no machine for (suspend, hold).

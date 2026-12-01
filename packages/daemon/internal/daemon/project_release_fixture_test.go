@@ -190,13 +190,14 @@ func (s *releaseRecord) ForgetPodReplacement(_ context.Context, _, issue, operat
 // that acts scripts (readAct), and records the issue it deleted; each other Sandbox's delete
 // records its name, and each release of the controller's claim records the claim and answers
 // releaseErr; with deleteErr set, each delete of either kind is refused with it, once an issue
-// pod's authorize and settle said yes. Each read of an issue pod's workspace is recorded (reads)
-// and refused, with readErr where it is set, and each read through a pod's launcher is recorded
-// (launcherReads) and answers launcherWork where it is set, launcherErr where that is set, and a
-// refusal otherwise, as a pod with no launcher connected answers. The runtime's store lists the
-// Sandboxes after storeListFails lists of it that fail, each with storeListErr where it is set,
-// and the API server lists the same Sandboxes as its store after listFails lists of it that fail;
-// storeLists and lists count the lists asked of each.
+// pod's authorize and settle said yes. Each read of an issue pod's workspace is recorded (reads),
+// with the role it was asked of (readRoles), and refused, with readErr where it is set, and each
+// read through a pod's launcher is recorded (launcherReads) and answers launcherWork where it is
+// set, launcherErr where that is set, and a refusal otherwise, as a pod with no launcher
+// connected answers. The runtime's store lists the Sandboxes after storeListFails lists of it
+// that fail, each with storeListErr where it is set, and the API server lists the same Sandboxes
+// as its store after listFails lists of it that fail; storeLists and lists count the lists asked
+// of each.
 type releasePods struct {
 	sandboxes      []runtime.ProjectSandbox
 	storeListFails int
@@ -215,6 +216,7 @@ type releasePods struct {
 	removed       []string
 	released      []claim.Token
 	reads         []runtime.UnpushedRead
+	readRoles     []claim.Role
 	launcherReads []string
 	storeLists    int
 	lists         int
@@ -290,9 +292,10 @@ func (p *releasePods) ProjectSandboxesFromAPI(context.Context) ([]runtime.Projec
 	return p.sandboxes, nil
 }
 
-func (p *releasePods) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, _ claim.Role) (runtime.UnpushedWork, error) {
+func (p *releasePods) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, role claim.Role) (runtime.UnpushedWork, error) {
 	p.mu.Lock()
 	p.reads = append(p.reads, read)
+	p.readRoles = append(p.readRoles, role)
 	p.mu.Unlock()
 	if p.readErr != nil {
 		return runtime.UnpushedWork{}, p.readErr

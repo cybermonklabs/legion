@@ -20,11 +20,12 @@ import (
 // settle of replacement records (settleReplacements), each pod a release would ask with the roles
 // it would ask, by the release's own decision (asks), a role whose activity report holds the pod
 // included, and each claim a release would stop. A pod in which no role process runs is read
-// through its launcher, as the release reads it before its delete, and asks no one (readAll). The
-// stop set is read from the store as the release's own transaction reads it
-// (store.ProjectReleaseStopSet). A claim of a pod a release would leave is held for an operator,
-// which no boot starts, and any other the next boot would start unless it leaves it stopped as the
-// release's own line reads that (bootLeaves).
+// through its launcher, as the release reads it before its delete, and asks no one (readAll); a
+// pod where only the reviewer runs is read through its launcher too, and its reviewer is asked as
+// the release asks it. The stop set is read from the store as the release's own transaction reads
+// it (store.ProjectReleaseStopSet). A claim of a pod a release would leave is held for an
+// operator, which no boot starts, and any other the next boot would start unless it leaves it
+// stopped as the release's own line reads that (bootLeaves).
 func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.ProjectReleaseResponse, error) {
 	startedAt := r.now().UTC()
 	sandboxes, err := r.pods.ProjectSandboxes(ctx)
@@ -52,10 +53,10 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 			left[pod.sandbox.Issue] = true
 			continue
 		}
-		if !reads[i].launcher {
-			views := r.issueViews(pod.sandbox.Issue)
+		views := r.issueViews(pod.sandbox.Issue)
+		if running := runningClaims(views); len(running) > 0 {
 			if asked, _ := r.asks(ctx, reads[i], views); asked {
-				for _, c := range runningClaims(views) {
+				for _, c := range running {
 					line.Asked = append(line.Asked, api.ReleasedAsk{Role: c.Role})
 				}
 			}

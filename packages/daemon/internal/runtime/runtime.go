@@ -589,7 +589,8 @@ type ProjectPods interface {
 	// as the runtime's store holds them, so a Sandbox the store has not heard of yet is in it.
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
 	// ReadUnpushed has role's shim read the issue's unpushed work in the workspace of read.Issue
-	// (Conn.ReadUnpushed), under UnpushedReadTimeout.
+	// (Conn.ReadUnpushed), under UnpushedReadTimeout. A read through the reviewer is refused, since
+	// its shim reads its own clone of the issue, not the issue workspace.
 	ReadUnpushed(ctx context.Context, read UnpushedRead, role claim.Role) (UnpushedWork, error)
 	// DeleteProjectSandbox deletes the repository cache's or the image probe's Sandbox name, as
 	// the runtime's own deletes of those do: under the pod's launch turn, fenced to the Sandbox

@@ -102,13 +102,16 @@ const (
 	// ReleaseWaiting: the release has not ended this Sandbox yet.
 	ReleaseWaiting ReleaseOutcome = "waiting"
 	// ReleaseDeletedClean: deleted, its last read finding nothing unpushed; for a pod no role
-	// process ran in at any read, that read is its launcher's, whose narrower count the reason names.
+	// process that works in the issue workspace ran in at any read, that read is its launcher's,
+	// whose narrower count the reason names.
 	ReleaseDeletedClean ReleaseOutcome = "deleted_clean"
-	// ReleaseDeletedUnread: deleted unread: no role process ran in it at any read, and its launcher
-	// did not answer the read or refused it, which the reason gives.
+	// ReleaseDeletedUnread: deleted unread: no role process that works in the issue workspace ran
+	// in it at any read, and its launcher did not answer the read or refused it, which the reason
+	// gives.
 	ReleaseDeletedUnread ReleaseOutcome = "deleted_unread"
 	// ReleaseDeletedLost: deleted with the work its last read found unpushed; for a pod no role
-	// process ran in at any read, that read is its launcher's, whose narrower count the reason names.
+	// process that works in the issue workspace ran in at any read, that read is its launcher's,
+	// whose narrower count the reason names.
 	ReleaseDeletedLost ReleaseOutcome = "deleted_lost"
 	// ReleaseDeletedReadRefused: deleted with its workspace unread at the end: its shim refused
 	// the last read, or no role process ran at the last read while an earlier read reached one.
