@@ -94,13 +94,13 @@ type WindowReconcile struct {
 	broker     *events.Broker
 	// clock is the time the reconcile reads and waits on: each query's time and the pace's wait
 	// after it (query, githubapp.GraphQLWait), the deadline of a Pass and of a Refresh
-	// (windowPassTimeout), a pass's time in its log line, Run's due times, its retries and its
-	// woken loop's timer and gaps (duty.WokenLoop.Clock), and a head row's refresh, its moment and
-	// the waits between its page reads' tries (headRow). clock.Real, which NewWindowReconcile
-	// gives it; a test sets a clocktest.Fake, on which a wait or a deadline passes only where the
-	// test moves the fake. The write fences read the database's clock instead (windowClock), which
-	// every event write stamps, and the write after a failed read (markReviewsUnread,
-	// markApprovalsUnread, readQueue) keeps its bound of a second on the real clock.
+	// (windowPassTimeout), the bound of a second on the write after a failed read
+	// (markReviewsUnread, markApprovalsUnread, readQueue), a pass's time in its log line, Run's due
+	// times, its retries and its woken loop's timer and gaps (duty.WokenLoop.Clock), and a head
+	// row's refresh, its moment and the waits between its page reads' tries (headRow). clock.Real,
+	// which NewWindowReconcile gives it; a test sets a clocktest.Fake, on which a wait or a
+	// deadline passes only where the test moves the fake. The write fences read the database's
+	// clock instead (windowClock), which every event write stamps.
 	clock clock.Clock
 	// share is the GraphQL time a minute the reconcile paces itself to (githubapp.GraphQLWait),
 	// WindowGraphQLTimePerMinute; a test of the pace replaces it with another share to show what
@@ -358,7 +358,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 // writes on a context of its own, as markReviewsUnread does, and leaves updated_at as it is: the
 // mark is no read of the pull request, and only an answered read clears it.
 func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...string) error {
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	_, err := r.pool.Exec(writeCtx, `
 		update pull_request_window_facts f set unread = `+unreadEdit("$2", "$3")+`
@@ -823,7 +823,7 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 	if len(numbers) == 0 {
 		return nil
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	_, err := r.pool.Exec(writeCtx, `
 		update pull_request_window_facts set unread = `+unreadEdit("$3", "$4")+`
