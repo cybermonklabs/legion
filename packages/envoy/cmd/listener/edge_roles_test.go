@@ -639,7 +639,8 @@ func TestAnEdgeEchoJudgesAnUnreadStoredForwardByTheEarlierHolderItWentTo(t *test
 	item.SourceSession = sender
 	recorder := httptest.NewRecorder()
 	send := &roleSend{w: recorder, record: &requestRecord{logger: rig.harness.config.logger, line: "listener publish", laneKey: "topic"}, d: rig.deps, ctx: t.Context(),
-		scope: scope, item: item, sender: senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item), role: role, arrived: time.Now()}
+		scope: scope, item: item, sender: senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item), role: role, arrived: time.Now(),
+		form: answerOf(rig.deps.view(), roleProject(role))}
 	send.hold(roles.Resolution{State: roles.Live, Holder: sender, HolderState: session.Live,
 		Entry: session.SessionEntry{SessionID: sender, MachineID: "shared-listener", SelfSubscribed: true, Title: sender, Projects: []string{"PRIV"}}})
 	if send.shown.Holder != sender {

@@ -128,7 +128,7 @@ func wakeReportEnvelope(logger *logging.Logger, report wakeReport, eventID, dedu
 }
 
 // publishWakeReport publishes one report on subject - bus.LegionWakeTopic, or its private form for
-// a role of a closing or private project (roleWakeSubject) - retrying until the stream
+// a role of a closing or private project (reportRoleWake) - retrying until the stream
 // acknowledges it, the server refuses it under the listener's grant (bus.ErrPublishDenied, which
 // the server gives again however often it is sent, so a retry would only hold one of
 // wakeReportsInFlight's slots until the budget ran out), the whole report's budget runs out, or ctx
@@ -208,14 +208,16 @@ func publishWithinBudget(budget context.Context, client *bus.Client, subject str
 	return err
 }
 
-// roleWakeSubject is the subject the routes' wake report of role is stored on (reportRoleWake):
-// bus.LegionWakeTopic in the form of role's project as view reads it (inForm, roleProject), so the
-// wake of a role of a closing or private project is stored on private.<P>.notifications.legion.wake
-// (D8 of dispatch://INFRA-6179), its envelope's topic still bus.LegionWakeTopic. It is
-// listenerDeliveryHandlerConfig.roleForm of that topic for a caller that holds the view alone; the
-// sweep, which holds the configuration, asks roleForm.
-func roleWakeSubject(view *privateProjects, role string) string {
-	return inForm(view, roleProject(role), bus.LegionWakeTopic)
+// roleWakeAnswer is the view's one answer for the project of role's wake report, role's own
+// project (answerOf, roleProject): the wake of a role of a closing or private project is stored on
+// private.<P>.notifications.legion.wake, its envelope's topic still bus.LegionWakeTopic, and one of
+// a project the view cannot tell is not stored at all until the view can, since the Legion
+// daemon's wake durable filters on the public form alone (packages/daemon/internal/intake,
+// legionWakeSubject): a wake stored in the private form of a project that turns out public would
+// wake nothing. The routes defer such a report to the view's answer (reportRoleWake), and the
+// sweep leaves it to its next pass (raiseKeptRoleWake).
+func roleWakeAnswer(view *privateProjects, role string) projectAnswer {
+	return answerOf(view, roleProject(role))
 }
 
 // sweptRoleWakeID is the message id and the dedupe key of the sweep's wake report of role at now:
@@ -226,7 +228,8 @@ func sweptRoleWakeID(role string, now time.Time) string {
 }
 
 // publishSweptRoleWake publishes role's wake report from the sweep (raiseKeptRoleWake), dated now,
-// the listener's clock, on subject (bus.LegionWakeTopic in the form of role's project, roleForm):
+// the listener's clock, on subject (bus.LegionWakeTopic in the form of role's project,
+// roleWakeAnswer):
 // one attempt, bounded by wakeReportAttempt and by lifetime, under the message id and the dedupe
 // key of the interval now falls in (sweptRoleWakeID), and an event id made from that key
 // (keyedEventID), so the stream stores one report for a role in each interval across every
@@ -313,12 +316,19 @@ func (r *wakeReporter) report(logger *logging.Logger, subject string, report wak
 // reportRoleWake reports that a message was published to role, no live session held it, and no
 // daemon took it. The role is the claim token a Legion role topic is named by, which is what the
 // daemon matches its own released claims on. The report is stored in the form of role's project
-// (roleWakeSubject), as the message it is raised for is.
+// (roleWakeAnswer), as the message it is raised for is. While the view cannot tell that project
+// the report is held and made once the view answers (privateProjects.whenAnswered), one for a
+// role however many messages raised it meanwhile, as the daemon takes one wake of a released role.
 func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string) {
 	if d == nil || role == "" {
 		return
 	}
-	d.wakes.report(logger, roleWakeSubject(d.view(), role), wakeReport{Kind: wakeKindRole, Role: role})
+	answer := roleWakeAnswer(d.view(), role)
+	if answer.unknown() {
+		d.view().whenAnswered(answer.project, "wake."+role, func() { reportRoleWake(d, logger, role) })
+		return
+	}
+	d.wakes.report(logger, answer.form(bus.LegionWakeTopic), wakeReport{Kind: wakeKindRole, Role: role})
 }
 
 // reportAgentWake reports, off the send route's answer, that a message was sent to the agent

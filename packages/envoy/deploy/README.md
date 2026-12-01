@@ -328,6 +328,7 @@ With no confirmation for 30 seconds it logs `private projects: no confirmation o
 - every Slack event, since only the copy can say whose channel it is.
 
 The relay meanwhile holds each message of a closing or private project unacknowledged, and every message to a limited member's session, and relays them once the copy is confirmed again (`private projects: the bucket is confirmed again; …` at INFO).
+A role message due to be forwarded to its role's holder meanwhile is kept on the role's kept lane instead (`listener kept role message for the role's next holder` with `"reason":"project_unconfirmed"`) and forwarded to the holder once the copy is confirmed again; a role's wake report, a delivery exception and a hand-off to a stopped Legion agent's daemon wait for that confirmation too.
 A value of the bucket that is no record of its key is logged at ERROR with its key and revision and changes nothing the listener holds.
 A start serves no `/v1` request and no webhook before the view's first answer, a refusal, a missing bucket or the copy's first read, and answers them `503` `service starting` until then.
 

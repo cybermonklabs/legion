@@ -137,18 +137,27 @@ func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role str
 }
 
 // seeingHolder is resolved, a resolution of a role whose messages take project's form ("" for
-// none), with a live holder whose stored record does not see project as view answers it
-// (projectAnswer.seenBy), a project that answers private or unknown, read as a holder that is not
-// live: Lapsed, its holder, record and state as the resolution read them. So a role message such a
-// holder would never get - its token stopped listing the project, or the project's value stopped
-// naming its person, after it claimed the role, or the view cannot tell yet - is kept for the
-// role's next holder, as a role with no live holder is (roleKeptReason), its kept copy is handed to
-// no such holder, and no hand-off or 200 names it. Every other resolution is returned as it is.
+// none), with a live holder whose stored record does not see project as view answers it now
+// (answerOf, projectAnswer.seeing). A resolution that found no live holder asks the view nothing.
 func seeingHolder(view *privateProjects, project string, resolved roles.Resolution) roles.Resolution {
-	if resolved.State != roles.Live || project == "" {
+	if resolved.State != roles.Live {
 		return resolved
 	}
-	if answer := view.project(project); !answer.public() && !answer.seenBy(resolved.Entry.Projects, resolved.Entry.Person) {
+	return answerOf(view, project).seeing(resolved)
+}
+
+// seeing is resolved, a resolution of a role whose messages take the form of a's project, with a
+// live holder whose stored record does not see that project (seenBy), one that answers private or
+// unknown, read as a holder that is not live: Lapsed, its holder, record and state as the
+// resolution read them. So a role message such a holder would never get - its token stopped
+// listing the project, or the project's value stopped naming its person, after it claimed the
+// role, or the view cannot tell yet - is kept for the role's next holder, as a role with no live
+// holder is (roleKeptReason), its kept copy is handed to no such holder, and no hand-off or 200
+// names it. Every other resolution is returned as it is. A caller that forwards to the holder it
+// returns stores the forward in the form of the same answer (form), so no forward is stored in the
+// private form of a project the view could not tell: an unknown answer returns no live holder.
+func (a projectAnswer) seeing(resolved roles.Resolution) roles.Resolution {
+	if resolved.State == roles.Live && !a.public() && !a.seenBy(resolved.Entry.Projects, resolved.Entry.Person) {
 		resolved.State = roles.Lapsed
 	}
 	return resolved

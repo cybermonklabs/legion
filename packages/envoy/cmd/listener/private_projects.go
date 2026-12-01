@@ -180,6 +180,9 @@ type privateProjects struct {
 	listeners []func(privateProjectsChange)
 	// pending is the changes applied under mu and not yet handed to the listeners.
 	pending []privateProjectsChange
+	// waiting is what the listener's writers deferred until the view answers a project public or
+	// private (whenAnswered), by the key each waits under.
+	waiting map[string]answerWait
 }
 
 // newPrivateProjects is a view that has had no answer yet; start begins it.
@@ -374,6 +377,10 @@ type projectAnswer struct {
 
 // public reports whether the project's messages take the public form.
 func (a projectAnswer) public() bool { return a.state == projectPublic }
+
+// unknown reports whether the view cannot tell the project public or private now, so nothing of it
+// is stored where only one form is read (whenAnswered).
+func (a projectAnswer) unknown() bool { return a.state == projectUnknown }
 
 // form is subject, a notification subject in its public form, in the form of the project's
 // messages: subject itself for a public project, and its private form,
@@ -625,21 +632,88 @@ func (v *privateProjects) notifyLocked(change privateProjectsChange) {
 	v.pending = append(v.pending, change)
 }
 
-// deliver hands every pending change to the listeners, outside mu.
+// deliver hands every pending change to the listeners, outside mu, and then runs what waited for
+// an answer the view now gives (whenAnswered). Every step that can turn a project from unknown to
+// public or private ends here: a change of a key, a settle, the end of a carry, a read the copy
+// completed and a probe that confirmed it.
 func (v *privateProjects) deliver() {
 	v.mu.Lock()
-	if len(v.pending) == 0 {
+	if len(v.pending) == 0 && len(v.waiting) == 0 {
 		v.mu.Unlock()
 		return
 	}
 	pending, listeners := v.pending, slices.Clone(v.listeners)
 	v.pending = nil
+	answered := v.answeredLocked()
 	v.mu.Unlock()
 	for _, change := range pending {
 		for _, f := range listeners {
 			f(change)
 		}
 	}
+	if len(answered) > 0 {
+		go func() {
+			for _, run := range answered {
+				run()
+			}
+		}()
+	}
+}
+
+// answerWaitLimit is how many waits the view holds at once (whenAnswered). What waits is one entry
+// for each role whose kept lane or takeover record holds a copy of a project the view cannot tell,
+// and one for each wake report and delivery exception deferred meanwhile, so the limit is far
+// above what the view's fail-closed time gathers. Past it a wait is refused and logged.
+const answerWaitLimit = 4096
+
+// answerWait is one thing a writer deferred until the view can tell project (whenAnswered).
+type answerWait struct {
+	project string
+	run     func()
+}
+
+// whenAnswered runs run once the view answers project public or private, on a goroutine that is
+// not the caller's: at once when the view answers it now, and otherwise after the change or the
+// confirmation from which it does (deliver). It is how a writer defers a copy whose reader reads
+// one form only, which it must not store in either form while the view cannot tell the project:
+// run makes the copy again from the view's answer then, and defers it again should the view have
+// stopped answering meanwhile. key names what waits, so the same thing deferred twice waits once,
+// under its latest run. Nothing here outlasts the process: what a restart loses is a wake report
+// or a delivery exception, and a kept lane's walk, which every listener's sweep makes again
+// (sweepKeptRoleLanes). It reports false, having logged it, for a wait past answerWaitLimit, which
+// is not held.
+func (v *privateProjects) whenAnswered(project, key string, run func()) bool {
+	v.mu.Lock()
+	if !v.projectLocked(project).unknown() {
+		v.mu.Unlock()
+		go run()
+		return true
+	}
+	if _, waits := v.waiting[key]; !waits && len(v.waiting) >= answerWaitLimit {
+		v.mu.Unlock()
+		v.logger.Error("private projects: too many copies wait for the view to tell their project, so one more is not held",
+			slog.String("bucket", privatebucket.Bucket), slog.String("project", project), slog.String("waiting", key), slog.Int("limit", answerWaitLimit))
+		return false
+	}
+	if v.waiting == nil {
+		v.waiting = map[string]answerWait{}
+	}
+	v.waiting[key] = answerWait{project: project, run: run}
+	v.mu.Unlock()
+	return true
+}
+
+// answeredLocked takes out of the waits, under mu, each one whose project the view answers public
+// or private now, and returns what they run, in the order of their keys.
+func (v *privateProjects) answeredLocked() []func() {
+	var answered []func()
+	for _, key := range slices.Sorted(maps.Keys(v.waiting)) {
+		if wait := v.waiting[key]; !v.projectLocked(wait.project).unknown() {
+			answered = append(answered, wait.run)
+			delete(v.waiting, key)
+		}
+	}
+	return answered
 }
 
 // run is the view's loop: the first open, then a tick every ProbeEvery and an open after each
@@ -800,7 +874,8 @@ func (v *privateProjects) settle(state privateProjectsState, cause error) {
 // probe confirms watcher's copy when the bucket's stream answers while the copy follows its
 // bucket and the stream's last sequence is at most the newest revision the copy has applied. A
 // stream that is gone settles the view missing, or lost when the view holds a key (settle); a read
-// the hub left unanswered confirms nothing.
+// the hub left unanswered confirms nothing. A confirmation changes no key, so it tells the
+// listeners nothing, and it runs what waited for the view to answer again (deliver).
 func (v *privateProjects) probe(watcher *kvwatch.Watcher) {
 	ctx, cancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
 	defer cancel()
@@ -824,6 +899,7 @@ func (v *privateProjects) probe(watcher *kvwatch.Watcher) {
 	}
 	v.mu.Unlock()
 	v.logRestored(restored)
+	v.deliver()
 }
 
 // answeredAgain is an open that moved a watched copy: its read confirms it when it completes.

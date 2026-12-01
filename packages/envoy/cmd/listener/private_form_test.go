@@ -123,8 +123,8 @@ const (
 //     privatebucket.ProbeEvery of the creation (beyond the time this process was held up, and
 //     testwait.LateSlack for the view's read), and a publish of NEW made then is stored private.
 //
-// The negative control is the writers' one decision, inForm, made to keep every subject public:
-// every row but stream_carries_private_families (the stream's own subjects) and
+// The negative control is the writers' one decision, projectAnswer.form, made to keep every
+// subject public: every row but stream_carries_private_families (the stream's own subjects) and
 // watch_silent_fails_closed (the view's fail-closed answer) fails.
 func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 	t.Parallel()

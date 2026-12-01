@@ -602,7 +602,11 @@ const takeoverRecordRefresh = 15 * time.Minute
 //
 // A read or a copy that failed ends the pass with the record written at the frame it stopped at,
 // under the same rule; a failed read of where to start ends it with nothing written, and the next
-// pass reads again.
+// pass reads again. A handover pass also ends, with no error and its record at that frame, at a
+// message to the replaced session whose project the view of envoy_private_projects cannot tell:
+// its copy goes to the successor's agent subject, which that session's consumer reads in one
+// form, so it is made once the view answers, by the handover that answer starts
+// (handOverWhenAnswered) or the sweep's next pass, and every frame behind it waits with it.
 func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord) (bus.StoredTakeoverRecord, bool, error) {
 	record := stored.Record
 	successor, handover := bus.TakeoverSuccessor(stored.Subject)
@@ -769,8 +773,26 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenDirectCopy:
 			// The copy takes the form of the message's project, which the subject it was
 			// stored on names (privateProjectOf): a send that named a closing or private
-			// project went to that project's form, and its copy goes there too.
-			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence, privateProjectOf(message.Subject)); err != nil {
+			// project went to that project's form, and its copy goes there too. The successor's
+			// consumer reads that form only where its filter holds it, so while the view cannot
+			// tell the project the pass stops at this frame, its record at the frame, and the
+			// role is handed over again once the view answers (handOverWhenAnswered).
+			project := privateProjectOf(message.Subject)
+			answer := answerOf(cfg.privateProjects, project)
+			if answer.unknown() {
+				handOverWhenAnswered(cfg, record.Role, project, "taken", runTakenRoleDrain)
+				cfg.logger.Info("listener handover pass stopped at a message to the replaced session whose project the view cannot tell; it goes on once the view answers",
+					slog.String("role", record.Role),
+					slog.String("previous_session_id", record.Previous),
+					slog.String("session_id", successor),
+					slog.String("project", project),
+					slog.Int("copied", copied),
+					slog.Int("handed_over", handed),
+					slog.Uint64("next", next))
+				record.Next = next
+				return settle(record, true, nil)
+			}
+			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence, answer); err != nil {
 				return stop(err)
 			}
 			handed++

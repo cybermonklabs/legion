@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -277,20 +278,44 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 	return roleKeepDrainMax
 }
 
-// inForm is subject, a notification subject in its public form, in the form of project's
-// messages as view answers project at the write (projectAnswer.form): subject itself for no
-// project ("") and for a project that answers public, and its private form,
-// private.<project>.<subject> (contracts.PrivateSubject), for one that answers private or unknown,
-// since a copy is never refused and so takes the private form while the view cannot tell. It is
-// the one place a writer of the listener decides a message's form: the message's own subject and
-// every copy of it - its forward, its kept copy, the kept lane's cursor and expiry notice, its
-// takeover and handover records, its hand-off, its wake and its exception report. The envelope's
-// own topic stays the public subject whatever the form.
-func inForm(view *privateProjects, project, subject string) string {
+// answerOf is view's one answer for project (privateProjects.project), and a public answer for no
+// project (""), whose messages take the public form and which every session sees. A writer that
+// makes a copy takes it once and decides both things by it: whether the copy is made now, and the
+// form it is stored in (projectAnswer.form).
+func answerOf(view *privateProjects, project string) projectAnswer {
 	if project == "" {
-		return subject
+		return projectAnswer{state: projectPublic}
 	}
-	return view.project(project).form(subject)
+	return view.project(project)
+}
+
+// errProjectUnconfirmed is the answer of a writer that made no copy because the view of
+// envoy_private_projects cannot tell the copy's project and the copy's reader reads one form only:
+// the Legion hand-off (handOffToLegion) and the delivery exception (publishDeliveryException).
+// Nothing was published, and the caller keeps the message, gives it back to the stream, or holds
+// the copy until the view answers (privateProjects.whenAnswered).
+var errProjectUnconfirmed = errors.New("the view of " + privatebucket.Bucket + " cannot tell the message's project, so a copy read in one form only is not stored yet")
+
+// inForm is subject, a notification subject in its public form, in the form of project's
+// messages as view answers project at the write (answerOf, projectAnswer.form): subject itself for
+// no project ("") and for a project that answers public, and its private form,
+// private.<project>.<subject> (contracts.PrivateSubject), for one that answers private or unknown.
+// The envelope's own topic stays the public subject whatever the form.
+//
+// It is the form of what a reader of both forms reads, which is therefore safe in the private form
+// while the view cannot tell the project: a role's kept copy, takeover copy and withdrawal mark
+// (walkKeptRole reads the kept lane with bus.NextInEitherForm), the kept lane's cursor
+// (bus.Client.ReadKeptRoleCursor), a kept copy's expiry notice (Dispatch's outbox reads it with
+// bus.NextInEitherForm), and a role's takeover and handover records (bus.Client.TakeoverRecords).
+// A copy whose reader reads one form only is never stored while its project answers unknown: its
+// writer takes the answer itself (answerOf) and keeps or defers the copy until the view can tell.
+// Those are a role message's forward to its holder's agent subject, a direct message handed over
+// to a successor's and a kept copy's dead letter to its sender's (a session's consumer filters on
+// a project's private form only as the view answered when its filter was last written), the Legion
+// hand-off, the role wake and the delivery exception (the Legion daemon reads the wake and the
+// exception in the public form alone).
+func inForm(view *privateProjects, project, subject string) string {
+	return answerOf(view, project).form(subject)
 }
 
 // roleProject is the project role, a role's claim key (store.RoleClaimKeyOf), works for
@@ -306,22 +331,28 @@ func roleProject(role string) string {
 
 // roleForm is subject in the form of role's project as cfg's view reads it now (inForm,
 // roleProject): the form of what a role's lane holds that is the role's and no one message's, the
-// kept lane's cursor and the role's takeover and handover records, and of its wake.
+// kept lane's cursor and the role's takeover and handover records, each read in either form.
 func (cfg listenerDeliveryHandlerConfig) roleForm(role, subject string) string {
 	return inForm(cfg.privateProjects, roleProject(role), subject)
 }
 
-// copyForm is subject in the form of a copy of one message to role (D8 of dispatch://INFRA-6179:
-// every copy of a message takes that message's form). project is the project the subject the
-// message arrived on, or the copy was stored on, names in its private form (privateProjectOf), ""
-// for a public one, and for a send the project its sender names. A copy of a message that named a
-// project - its forward to the holder, its kept copy, its dead letter, its expiry notice, its
-// takeover and handover copies, its hand-off and its exception report - takes that project's form
-// (inForm), whatever role it is for, a role of no project among them; one that named none takes
-// the form of role's own project (formProject). What is the role's and not one message's - the
-// kept lane's cursor and the takeover record - always takes roleForm.
+// copyForm is subject in the form of a copy of one message to role, for a copy a reader of both
+// forms reads (inForm): every copy of a message takes that message's form. project is the project
+// the subject the message arrived on, or the copy was stored on, names in its private form
+// (privateProjectOf), "" for a public one, and for a send the project its sender names. A copy of
+// a message that named a project - its kept copy, its takeover copy and its withdrawal mark -
+// takes that project's form, whatever role it is for, a role of no project among them; one that
+// named none takes the form of role's own project (formProject). What is the role's and not one
+// message's - the kept lane's cursor and the takeover record - always takes roleForm.
 func (cfg listenerDeliveryHandlerConfig) copyForm(role, project, subject string) string {
-	return inForm(cfg.privateProjects, formProject(role, project), subject)
+	return cfg.copyAnswer(role, project).form(subject)
+}
+
+// copyAnswer is the view's one answer for the project of a copy of one message to role
+// (formProject, answerOf): the answer a copy whose reader reads one form only is made or deferred
+// by, and takes its form from.
+func (cfg listenerDeliveryHandlerConfig) copyAnswer(role, project string) projectAnswer {
+	return answerOf(cfg.privateProjects, formProject(role, project))
 }
 
 // formProject is the project whose form a message to role takes: project, the one the message
@@ -447,6 +478,22 @@ func (message deliveryMessage) storedSeq() uint64 {
 	return message.metadata.Sequence.Stream
 }
 
+// redelivers reports whether the stream delivers this message again when it is given back: a
+// durable message below the stream's last delivery (consumerMaxDeliver). A core message, a durable
+// one at its last delivery and one whose metadata will not parse have no next delivery.
+func (message deliveryMessage) redelivers() bool {
+	return message.mode == durableDelivery && message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver
+}
+
+// holdForView gives this message back to the stream unacknowledged, to be delivered and judged
+// again, for a copy of it that waits for the view of envoy_private_projects to tell its project:
+// after the delay its deliveries earn on the ladder by which the session relay holds a frame of
+// such a project (relayNakDelayFor, sessionRelays.holdPrivateFrame). Its caller asks redelivers
+// first, so the message is a durable one with a delivery left.
+func (message deliveryMessage) holdForView() {
+	message.finalizeAfter(relayNakDelayFor(relayNakDelay, message.metadata.NumDelivered))
+}
+
 // finalize makes core delivery's loss-on-failure semantics explicit: only a
 // durable JetStream message receives an acknowledgement or retry request. A role-lane message is
 // core NATS, sent once to whoever was subscribed, so nothing acknowledges or retries it.
@@ -544,7 +591,7 @@ func isExceptionsTopic(topic string) bool {
 
 // deliveryExceptionEnvelope builds one exception envelope keyed to the original topic: its topic
 // is the exception lane of item's own topic (bus.ExceptionSubject), the public form whatever form
-// the exception is published in (exceptionSubject). It is the one place the shape the Legion
+// the exception is published in (exceptionProject). It is the one place the shape the Legion
 // daemon's consumer decodes (packages/daemon/internal/daemon/notice_exceptions.go,
 // roleLaneException) is written, so the delivery path (publishDeliveryException) and the publish
 // route's unheld-role refusal (publishRefusalException, role_lane_refusal.go) cannot drift apart.
@@ -595,36 +642,44 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 	return exception, nil
 }
 
-// exceptionSubject is the subject item's delivery exception is published on: the exception lane
-// (bus.ExceptionSubject) of item's topic in the form of project, the message's own (copyForm), or
-// for none the project that topic names (topicProject, inForm), so the exception of a closing or
-// private project's message is reported in that project's form,
-// private.<P>.notifications.envoy.exceptions.<topic>, while the exception envelope's own topic is
-// the public lane (deliveryExceptionEnvelope).
-func exceptionSubject(view *privateProjects, item contracts.Envelope, project string) string {
-	if project == "" {
-		project = topicProject(item.Topic)
-	}
-	return bus.ExceptionSubject(inForm(view, project, item.Topic))
+// exceptionProject is the project whose form item's delivery exception takes: project, the
+// message's own, or for none the project item's topic names (topicProject), so the exception of a
+// closing or private project's message is reported in that project's form,
+// private.<P>.notifications.envoy.exceptions.<topic> (bus.ExceptionSubject), while the exception
+// envelope's own topic is the public lane (deliveryExceptionEnvelope).
+func exceptionProject(item contracts.Envelope, project string) string {
+	return cmp.Or(project, topicProject(item.Topic))
 }
 
 // publishDeliveryException publishes item's delivery exception for reason on its exception
-// subject in the form view reads item's project in (exceptionSubject), on the transport that
-// subject takes (publishOn, bus.Client.UsesCoreTransport): the stream stores the lane of a team
-// topic, and a role lane's exception keeps core NATS in either form, since no stream subject
-// captures it. Every fanout refusal took core NATS until team topics were stored, which keeps
-// nothing: the report of a team message reached only a reader subscribed at that moment, where the
-// stream's copy reaches a session's consumer whenever that session comes back. No message on an
-// agent subject raises one: the session's own consumer delivers it (agentSubjectDelivery).
+// subject in the form view answers item's project in at this write (exceptionProject, answerOf),
+// on the transport that subject takes (publishOn, bus.Client.UsesCoreTransport): the stream stores
+// the lane of a team topic, and a role lane's exception keeps core NATS in either form, since no
+// stream subject captures it. Every fanout refusal took core NATS until team topics were stored,
+// which keeps nothing: the report of a team message reached only a reader subscribed at that
+// moment, where the stream's copy reaches a session's consumer whenever that session comes back.
+// No message on an agent subject raises one: the session's own consumer delivers it
+// (agentSubjectDelivery).
+//
+// While the view cannot tell that project it publishes nothing and answers errProjectUnconfirmed:
+// the Legion daemon subscribes the role lanes' exceptions in the public form alone
+// (packages/daemon/internal/daemon, noticeExceptionSubjects), and a session's consumer reads a
+// stored lane's in the one form its filter holds, so an exception published in the private form of
+// a project that turns out public would reach no reader. Its caller holds the report until the
+// view answers, or gives the message back to the stream (applyDeliveryOutcome).
 //
 // It runs inside a delivery handler, which has no request deadline of its own, so it keeps the
 // publish's own bound and carries the original payload whatever its size.
 func publishDeliveryException(client *bus.Client, view *privateProjects, item contracts.Envelope, project, reason, recipientSession string) error {
+	answer := answerOf(view, exceptionProject(item, project))
+	if answer.unknown() {
+		return errProjectUnconfirmed
+	}
 	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, 0)
 	if err != nil {
 		return err
 	}
-	if _, err := publishOn(context.Background(), client, exceptionSubject(view, item, project), exception); err != nil {
+	if _, err := publishOn(context.Background(), client, bus.ExceptionSubject(answer.form(item.Topic)), exception); err != nil {
 		return fmt.Errorf("publish delivery exception: %w", err)
 	}
 	return nil
@@ -641,7 +696,7 @@ type deliveryOutcome struct {
 	// outcome has none (e.g. a role that was never assigned a holder).
 	sessionID string
 	// project is the project the message's arrival named (deliveryMessage.project), "" for one
-	// that named none: the form its exception is published in (exceptionSubject).
+	// that named none: the form its exception is published in (exceptionProject).
 	project string
 	// metricStatus is the messagesDelivered "delivery_status" label; ""
 	// skips the increment entirely.
@@ -659,6 +714,12 @@ type deliveryOutcome struct {
 	// outcome is otherwise applied as it would be had the exception gone out.
 	exceptionReason string
 	fanoutRefusal   bool
+	// redelivers says the stream delivers the outcome's message again when it is given back
+	// (deliveryMessage.redelivers). An outcome that owes an exception whose project the view
+	// cannot tell is then not applied at all, and asks for the retry, so the message is judged
+	// again once the view answers; with nothing to redeliver it, the exception is held until the
+	// view answers (reportDeliveryException).
+	redelivers bool
 	// exceptionFailureClearsAttempt: an exception-publish failure clears the
 	// attempt-cache entry, independent of (and possibly in addition to)
 	// clearAttempt below.
@@ -679,8 +740,16 @@ type deliveryOutcome struct {
 // applyDeliveryOutcome performs the bookkeeping every delivery attempt
 // shares — metrics, duration, logging, exception publication, and
 // attempt/dedupe cache updates — and reports whether the attempt should be
-// retried (NAKed).
+// retried (NAKed). An outcome that owes a delivery exception of a project the view cannot tell,
+// for a message the stream delivers again (deliveryOutcome.redelivers), does none of it and asks
+// for the retry: the message is given back, as the session relay holds a frame of such a project,
+// and its next delivery judges it afresh.
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
+	reports := outcome.exceptionReason != "" && !isExceptionsTopic(item.Topic) && (isControlTopic(item.Topic) || outcome.fanoutRefusal)
+	if reports && outcome.redelivers && cfg.edge.publishesException(item) && answerOf(cfg.privateProjects, exceptionProject(item, outcome.project)).unknown() {
+		cfg.logger.DeliveryLog(slog.LevelDebug, "listener gave a message back: its delivery exception waits for the view to tell its project", outcome.sessionID, item.Topic, item.EventID, "project_unconfirmed")
+		return true
+	}
 	if outcome.recordAttempt {
 		cfg.attemptCache.Record(item.DedupeKey, outcome.sessionID)
 	}
@@ -693,15 +762,8 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 	if outcome.log != nil {
 		outcome.log(cfg.logger)
 	}
-	if outcome.exceptionReason != "" && !isExceptionsTopic(item.Topic) && (isControlTopic(item.Topic) || outcome.fanoutRefusal) {
-		if !cfg.edge.publishesException(item) {
-			cfg.edge.withhold(cfg.logger, item, outcome.exceptionReason)
-		} else if err := publishDeliveryException(cfg.client, cfg.privateProjects, item, outcome.project, outcome.exceptionReason, outcome.sessionID); err != nil {
-			cfg.logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
-			if outcome.exceptionFailureClearsAttempt {
-				cfg.attemptCache.Clear(item.DedupeKey, outcome.sessionID)
-			}
-		}
+	if reports {
+		reportDeliveryException(cfg, item, outcome)
 	}
 	if outcome.clearAttempt {
 		cfg.attemptCache.Clear(item.DedupeKey, outcome.sessionID)
@@ -712,8 +774,34 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 	return outcome.retry
 }
 
+// reportDeliveryException publishes the delivery exception outcome owes for item
+// (publishDeliveryException), or, at an edge listener whose grant does not publish its lane,
+// withholds it. One whose project the view cannot tell is held until the view answers that
+// project and reported then, in the form of that answer (privateProjects.whenAnswered): the
+// message it reports was core NATS or at its last delivery, so nothing brings it back to be
+// judged again. A publish that failed is logged, and clears the attempt where the outcome says so.
+func reportDeliveryException(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) {
+	if !cfg.edge.publishesException(item) {
+		cfg.edge.withhold(cfg.logger, item, outcome.exceptionReason)
+		return
+	}
+	err := publishDeliveryException(cfg.client, cfg.privateProjects, item, outcome.project, outcome.exceptionReason, outcome.sessionID)
+	if errors.Is(err, errProjectUnconfirmed) {
+		waits := "exception." + item.EventID + "." + outcome.sessionID + "." + outcome.exceptionReason
+		if cfg.privateProjects.whenAnswered(exceptionProject(item, outcome.project), waits, func() { reportDeliveryException(cfg, item, outcome) }) {
+			return
+		}
+	}
+	if err != nil {
+		cfg.logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
+		if outcome.exceptionFailureClearsAttempt {
+			cfg.attemptCache.Clear(item.DedupeKey, outcome.sessionID)
+		}
+	}
+}
+
 // applyMessageOutcome is applyDeliveryOutcome of an outcome of a message of project, the project
-// its arrival named ("" for none), whose exception takes that project's form (exceptionSubject).
+// its arrival named ("" for none), whose exception takes that project's form (exceptionProject).
 func applyMessageOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, project string, outcome deliveryOutcome) bool {
 	outcome.project = project
 	return applyDeliveryOutcome(cfg, item, outcome)
@@ -1333,7 +1421,10 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 // a closing or private project (deliveryMessage.project) is for the followers that see that
 // project alone, read from each one's stored record (entrySees, D7 of dispatch://INFRA-6179): any
 // other follower is no recipient of it, counted nowhere, sent no exception and asking no retry,
-// and a refusal reported to one that sees it takes the project's form.
+// and a refusal reported to one that sees it takes the project's form. A refusal whose exception
+// would take the form of a project the view cannot tell is reported in neither form: the message
+// is given back to the stream and judged again at its next delivery (applyDeliveryOutcome,
+// holdForView), and at the stream's last delivery the exception is held until the view answers.
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
 	if len(items) == 0 {
@@ -1346,7 +1437,9 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 	}
 	mode, modeErr := payloadDeliveryMode(item.Payload)
 
-	var failed bool
+	// held says a refusal's exception waits for the view to tell its project, so the message is
+	// given back to be judged again (applyDeliveryOutcome, holdForView).
+	var failed, held bool
 	var deadDeliveries int
 	for _, interest := range items {
 		if skipLeftOutInterest(cfg.logger, interest, item.Topic) {
@@ -1407,7 +1500,11 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 			// made -- and one of a session whose own consumer holds the message records nothing
 			// either: the relay of that consumer carries it, not this path.
 			recorded := target != nil && !relayed
-			applyMessageOutcome(cfg, item, message.project, fanoutRefusalOutcome(interest.SessionID, item, verdict, mode, recorded))
+			refusal := fanoutRefusalOutcome(interest.SessionID, item, verdict, mode, recorded)
+			refusal.redelivers = message.redelivers()
+			if applyMessageOutcome(cfg, item, message.project, refusal) {
+				held = true
+			}
 			continue
 		}
 		if relayed {
@@ -1449,10 +1546,14 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 	if deadDeliveries > 0 {
 		cfg.logger.Info("listener skipped dead session deliveries", slog.String("topic", item.Topic), slog.Int("count", deadDeliveries))
 	}
-	if failed {
+	switch {
+	case failed:
 		cfg.messagesNAKed.Inc()
 		message.finalize(true)
-	} else {
+	case held:
+		cfg.messagesNAKed.Inc()
+		message.holdForView()
+	default:
 		message.finalize(false)
 	}
 }

@@ -1625,7 +1625,8 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// the view answers unknown is the 503 private_projects_unconfirmed, before the sender
 		// limit's take (refuseUnknown), one it answers private is stored in the private form, and a
 		// public one, or a topic that names no project (a team topic), in the public form. A role
-		// topic's copies take the form the role's project answers when each is written (roleForm).
+		// topic's copies take the form the role's project answers when each is made, and a copy
+		// read in one form only is not made while that answer is unknown (sendToRole).
 		answer := d.topicAnswer(request.Topic)
 		if refuseUnknown(w, answer, record) {
 			return

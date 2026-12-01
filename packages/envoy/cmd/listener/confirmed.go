@@ -191,6 +191,11 @@ type roleSend struct {
 	optedOut bool
 	arrived  time.Time
 	holder   string
+	// form is the view's answer for the role's project by which the send's latest resolution read
+	// its holder (resolve), and so the form every forward to that holder is stored and read back
+	// in (agentSubject). A resolution reads no holder live by an answer of unknown, so the send
+	// stores no forward while the view cannot tell the project.
+	form projectAnswer
 	// shown is the resolution that named holder as this send's answers name it (shownHolder,
 	// edgeScope.holderConfirmed): the resolution itself on every listener but the edge, and at the
 	// edge the resolution of a role no claim holds for a holder the scope does not show, which the
@@ -383,15 +388,27 @@ func (s *roleSend) keepTellsNobody() bool {
 // message is handed off (missConfirmed).
 //
 // Either way a live holder that does not see the role's closing or private project is read as no
-// live holder (seeingHolder, D10 of dispatch://INFRA-6179): the message is kept for the role's
-// next holder, as for a role with no live holder, and never forwarded to a session that would not
-// get it.
+// live holder (projectAnswer.seeing): the message is kept for the role's next holder, as for a
+// role with no live holder, and never forwarded to a session that would not get it. The view's
+// answer a live holder was read by is kept as the form of the send's forwards (form), so the
+// holder a forward goes to and the form it is stored in rest on one answer, and a project the
+// view cannot tell has no live holder to forward to. A resolution that found no live holder asks
+// the view nothing.
 func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
+	var (
+		resolved roles.Resolution
+		err      error
+	)
 	if s.keepTellsNobody() {
-		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
+		resolved, err = roles.ResolveHolder(ctx, leaderRoleClaims{s.d.registry}, leaderHolderSessions{s.d.sessions, s.d.clk()}, s.role)
+	} else {
+		resolved, err = roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
 	}
-	resolved, err := roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
-	return seeingHolder(s.d.view(), roleProject(s.role), resolved), err
+	if resolved.State == roles.Live {
+		s.form = answerOf(s.d.view(), roleProject(s.role))
+		resolved = s.form.seeing(resolved)
+	}
+	return resolved, err
 }
 
 // noHolder answers a role with no live holder. A Legion role whose newest session's daemon
@@ -850,12 +867,14 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
 // form.
 //
-// Every copy of the message a send makes is stored in the form of the role's project as the view
-// of envoy_private_projects reads it at that write (roleForm, D8 of dispatch://INFRA-6179): its
-// forward on private.<P>.notifications.agent.<holder> for a role of a closing or private project
-// (agentSubject), its kept copy (keepForNextHolder), its hand-off (handOffToLegion), its wake
-// (reportRoleWake) and its refusal exception (publishRefusalException); the forwarded envelope's
-// topic stays the role topic.
+// The send's forward to its holder is stored in the form of the role's project as the view of
+// envoy_private_projects answered it when that holder was resolved (resolve, agentSubject): on
+// private.<P>.notifications.agent.<holder> for a role of a closing or private project, and never
+// while the view cannot tell the project, which reads no holder live, so such a send is kept or
+// handed off as a role with no live holder is. Its kept copy takes the form the view reads at that
+// write (keepForNextHolder), which the kept lane's walk reads in either form; its hand-off, its
+// wake and its refusal exception wait for an answer (handOffToLegion, reportRoleWake,
+// publishRefusalException). The forwarded envelope's topic stays the role topic.
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
@@ -991,9 +1010,9 @@ func (s *roleSend) forwarded() contracts.Envelope {
 	return forwarded
 }
 
-// agentSubject is recipient's agent subject in the form of this send's role's project
-// (roleForm): where the send's forward to recipient is stored, and read back (heldCopy,
-// answeredLateForward).
+// agentSubject is recipient's agent subject in the form of this send's role's project as the
+// send's latest resolution read it (resolve): where the send's forward to recipient is stored, and
+// read back (heldCopy, answeredLateForward).
 func (s *roleSend) agentSubject(recipient string) string {
-	return s.d.delivery.roleForm(s.role, contracts.LegacyAgentSubject(recipient))
+	return s.form.form(contracts.LegacyAgentSubject(recipient))
 }

@@ -70,8 +70,9 @@ type legionHandoffTarget struct {
 }
 
 // legionHandoff hands a stopped Legion agent's message to its daemon. A nil one hands nothing off.
-// privateProjects is the listener's view of envoy_private_projects, which says the form each
-// hand-off is stored in (inForm); newLegionHandoff takes it and refuses a hand-off without one.
+// privateProjects is the listener's view of envoy_private_projects, whose answer for a message's
+// project says whether its hand-off is made now and the form it is stored in (handOffToLegion);
+// newLegionHandoff takes it and refuses a hand-off without one.
 type legionHandoff struct {
 	client          *bus.Client
 	registry        *store.Registry
@@ -157,9 +158,14 @@ type legionHandedOff struct {
 //
 // The hand-off is stored in the form of the message's project (target.project, and for a role
 // token's target that names none, the role's own project) as the view of envoy_private_projects
-// reads it (inForm, D8 of dispatch://INFRA-6179): a closing or private project's message is handed
-// off on private.<P>.notifications.legion.<legion_project>.agents.<session>, and every other
-// message on listenerwire.LegionHandoffSubject itself.
+// answers it at this write (answerOf): a closing or private project's message is handed off on
+// private.<P>.notifications.legion.<legion_project>.agents.<session>, and every other message on
+// listenerwire.LegionHandoffSubject itself. While the view cannot tell that project nothing is
+// handed off, and the answer is errProjectUnconfirmed: a hand-off is the message's one copy, and
+// a daemon's consumer of its project's hand-offs would read the one form its project takes, so a
+// hand-off stored in the private form of a project that turns out public would reach no reader.
+// The caller keeps the message or gives it back instead (handOffForRequest,
+// offerAgentDeliveryToLegion).
 func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandoffTarget) (*legionHandedOff, error) {
 	if !h.mayHandOff(target) {
 		return nil, nil
@@ -210,7 +216,11 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if err != nil {
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
-	subject := inForm(h.privateProjects, formProject(target.roleToken, target.project), listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID))
+	answer := answerOf(h.privateProjects, formProject(target.roleToken, target.project))
+	if answer.unknown() {
+		return nil, errProjectUnconfirmed
+	}
+	subject := answer.form(listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID))
 	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
@@ -245,8 +255,10 @@ func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 // verdict on the hand-off's publish, a publish that failed included (senderCharge.published), and
 // makes *item the answer of the hand-off it published (answerHandedOff), reading a copy the stream
 // already held through this listener's bus client. It answers the hand-off, nil with *item
-// untouched when nothing was handed off, and duplicate as answerHandedOff answers it. The error is
-// a hand-off whose publish failed, or whose copy could not be read back: each caller refuses on it
+// untouched when nothing was handed off, a message whose project the view cannot tell among them
+// (errProjectUnconfirmed), which the caller then keeps or refuses as it does with no hand-off, and
+// duplicate as answerHandedOff answers it. The error is a hand-off whose publish failed, or whose
+// copy could not be read back: each caller refuses on it
 // as it refuses a publish of its own that failed, and otherwise builds its own answer. A hand-off
 // the bus refused before it sent anything, because the deployed stream, as the bus client last
 // read its subjects, does not capture its subject (bus.ErrSubjectNotDeployed), as while a hub
@@ -256,6 +268,9 @@ func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
 	target.envelope = *item
 	handed, err = h.handOffToLegion(ctx, target)
+	if errors.Is(err, errProjectUnconfirmed) {
+		return nil, false, nil
+	}
 	if err != nil {
 		record.charge.published(bus.StoredAck{}, err)
 		return nil, false, err
@@ -450,8 +465,8 @@ const legionHandedOffDeliveryStatus = "handed_off"
 // session whose interest row names this listener and outlives the session entry it was written
 // beside, which is the shape every Legion agent that ran here leaves behind, reaches it the same
 // way: session.HandleAgentMessage answers its gone record AgentNoRecord, as it answers a session
-// no interest names. It records the outcome and finalizes the message itself for the two answers
-// it owns, so one line, one counter and one disposal serve the decision:
+// no interest names. It records the outcome and finalizes the message itself for the three
+// answers it owns, so one line, one counter and one disposal serve the decision:
 //
 //   - a hand-off that was published is the whole answer: handed_off, the dedupe key recorded and
 //     the message ACKed, with no exception - the daemon answers it from the agent's own
@@ -466,7 +481,14 @@ const legionHandedOffDeliveryStatus = "handed_off"
 //     (deliveryMessage.finalize does nothing to one), so there the message ends with the ERROR
 //     line alone. A hand-off the bus refused because the deployed stream, as the bus client last
 //     read its subjects, does not capture its subject (bus.ErrSubjectNotDeployed) is such a
-//     failure.
+//     failure;
+//   - a hand-off not made because the view of envoy_private_projects cannot tell the message's
+//     project (errProjectUnconfirmed) gives the message back to the stream, unacknowledged, as the
+//     session relay holds a frame of such a project (deliveryMessage.holdForView): its
+//     attempt-cache entry is cleared, so its next delivery decides it again, and the hand-off is
+//     made once the view answers. No wake is reported meanwhile, which would resume an agent
+//     whose daemon is to answer. At the stream's last delivery, where nothing redelivers the
+//     message, it is no outcome of its own, and the session's wake is reported.
 //
 // It answers false when nothing was handed off - no registry entry for the session, a project
 // that does not answer, a session that is not gone, a message that opted out, a registry that
@@ -491,6 +513,15 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 	}
 	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID, project: project})
 	switch {
+	case errors.Is(err, errProjectUnconfirmed):
+		if !message.redelivers() {
+			return false
+		}
+		cfg.logger.DeliveryLog(slog.LevelDebug, "listener gave an agent message back: its hand-off waits for the view to tell its project", sessionID, item.Topic, item.EventID, "project_unconfirmed",
+			slog.String("project", project))
+		cfg.attemptCache.Clear(item.DedupeKey, sessionID)
+		cfg.messagesNAKed.Inc()
+		message.holdForView()
 	case err != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

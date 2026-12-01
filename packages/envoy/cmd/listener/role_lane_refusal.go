@@ -40,10 +40,13 @@ const refusalExceptionBound = 64 << 10
 // so this detached call adds no second one. Nothing waits for it, nothing retries it, and a failure
 // is logged (exceptionPublishFailedLine) and nothing more.
 //
-// The exception is published on its exception subject in the form view reads the role's project
-// in (exceptionSubject): a role of a closing or private project's refusal is reported on
-// private.<P>.notifications.envoy.exceptions.notifications.role.<role>, over core NATS as its
-// public lane is (bus.RoleLane), and its envelope's topic stays the public lane.
+// The exception is published on its exception subject in the form view answers the role's project
+// in at this write (exceptionProject, answerOf): a role of a closing or private project's refusal
+// is reported on private.<P>.notifications.envoy.exceptions.notifications.role.<role>, over core
+// NATS as its public lane is (bus.RoleLane), and its envelope's topic stays the public lane. While
+// the view cannot tell that project nothing is published, since the daemon's consumer reads the
+// public lane alone (publishDeliveryException): the report is held and raised once the view
+// answers (privateProjects.whenAnswered), in the form of that answer.
 //
 // edge is the edge listener's grant, nil on every other listener: an edge listener publishes the
 // exception only where its grant holds the lane, a role subject of one of its projects, and
@@ -57,12 +60,19 @@ func publishRefusalException(client *bus.Client, logger *logging.Logger, edge *e
 		edge.withhold(logger, item, reason)
 		return
 	}
+	answer := answerOf(view, exceptionProject(item, ""))
+	if answer.unknown() {
+		view.whenAnswered(answer.project, "exception."+item.EventID+"."+result.Holder+"."+reason, func() {
+			publishRefusalException(client, logger, edge, view, item, result)
+		})
+		return
+	}
 	exception, err := deliveryExceptionEnvelope(item, reason, result.Holder, refusalExceptionBound)
 	if err != nil {
 		logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
 		return
 	}
-	subject := exceptionSubject(view, item, "")
+	subject := bus.ExceptionSubject(answer.form(item.Topic))
 	go func() {
 		if _, err := publishOn(context.Background(), client, subject, exception); err != nil {
 			logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))

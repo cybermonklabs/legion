@@ -464,11 +464,12 @@ func messageToSession(frame roleFrame, session string) bool {
 // process under another publish (bus.ErrDuplicateInProcess) is published again until the answer
 // names that publish's copy (publishPastInProcess).
 //
-// project is the project of the message, which the subject it was stored on names (the private
-// form's project, "" for the public form): the copy is stored in that project's form as the view
-// reads it now (inForm, D8 of dispatch://INFRA-6179), on private.<P>.notifications.agent.<successor>
-// for a closing or private project's message, its envelope's topic still the public subject.
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64, project string) error {
+// form is the view's answer for the project of the message, which the subject it was stored on
+// names (the private form's project, none for the public form): the copy is stored in that
+// answer's form, on private.<P>.notifications.agent.<successor> for a closing or private project's
+// message, its envelope's topic still the public subject. The pass that calls it makes no copy
+// while the view cannot tell that project (runTakeoverPass), so form is public or private.
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64, form projectAnswer) error {
 	item := frame.envelope()
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
@@ -476,7 +477,7 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, seq)
 	}
-	subject := inForm(cfg.privateProjects, project, handed.Topic)
+	subject := form.form(handed.Topic)
 	msgID := handedOverMsgID(subject, handed.EventID)
 	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
 		return cfg.keepPublish(ctx, subject, handed, msgID)

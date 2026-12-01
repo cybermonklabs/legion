@@ -127,9 +127,13 @@ func (f *roleForwarder) enqueue(forward roleForward) {
 // the lane keeps or refuses a message on that resolution: a takeover's copy reads the previous
 // holder's subject for its record's life, and a forward started on a fresher resolution is stored
 // where that copy reads it. Each forward is stored on the holder's agent subject in the form of
-// the message (copyForm, D8 of dispatch://INFRA-6179): the project its arrival named, and for a
-// message that arrived public its role's project, so a role message of a closing or private
-// project goes to private.<P>.notifications.agent.<holder>, with the role topic in its envelope.
+// the message (copyAnswer): the project its arrival named, and for a message that arrived public
+// its role's project, so a role message of a closing or private project goes to
+// private.<P>.notifications.agent.<holder>, with the role topic in its envelope. The view's answer
+// for that project is taken once, as the publish starts, and decides both things: a project the
+// view cannot tell then has its message kept and no forward made (keepUnconfirmed), since the
+// holder's consumer reads the private form of a project only as the view answered when its filter
+// was last written.
 func (f *roleForwarder) publish(sessionID string) {
 	for {
 		f.mu.Lock()
@@ -153,7 +157,12 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		role, _ := roleOfLaneTopic(forward.item.Topic)
-		subject := f.cfg.copyForm(role, forward.project, contracts.LegacyAgentSubject(forward.sessionID))
+		answer := f.cfg.copyAnswer(role, forward.project)
+		if answer.unknown() {
+			f.keepUnconfirmed(forward, role)
+			continue
+		}
+		subject := answer.form(contracts.LegacyAgentSubject(forward.sessionID))
 		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), roleForwardTimeout)
 		if err != nil {
 			f.finish(forward, err)
@@ -164,6 +173,30 @@ func (f *roleForwarder) publish(sessionID string) {
 			f.finish(forward, lateForwardFailure(f.cfg, forward, err))
 		}()
 	}
+}
+
+// keepUnconfirmed ends forward, a forward to role's holder whose message's project the view cannot
+// tell as its publish starts, with no forward: the message is kept on the role's kept lane for the
+// role's holder, as the lane keeps one for a role with no live holder (keepRoleLaneMessage), under
+// roleKeptUnconfirmed with that holder named on the kept line, and the walk the keep starts stops
+// at the copy and forwards it once the view answers its project (walkKeptRole). The attempt the
+// resolution recorded is cleared first, so that walk offers the copy to the holder rather than
+// passing it over as one already on its way. A keep that kept nothing is reported delivery_failed,
+// as the lane reports a lapsed holder whose keep failed.
+func (f *roleForwarder) keepUnconfirmed(forward roleForward, role string) {
+	item, sessionID := forward.item, forward.sessionID
+	f.cfg.attemptCache.Clear(item.DedupeKey, sessionID)
+	if !keepRoleLaneMessage(f.cfg, role, forward.project, item, roleKeptUnconfirmed, sessionID) {
+		applyMessageOutcome(f.cfg, item, forward.project, deliveryOutcome{
+			sessionID:    sessionID,
+			metricStatus: "failed",
+			log: func(logger *logging.Logger) {
+				logger.DeliveryLog(slog.LevelWarn, "listener role forward was not made while the view cannot tell the message's project, and the message was not kept", sessionID, item.Topic, item.EventID, "failed")
+			},
+			exceptionReason: "delivery_failed",
+		})
+	}
+	f.release()
 }
 
 // lateForwardFailure is err, or the failure of a forward the stream stored later than its

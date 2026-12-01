@@ -745,7 +745,7 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 	item.DedupeKey = strings.TrimPrefix(item.DedupeKey, roleForwardDedupePrefix)
 	recorder := httptest.NewRecorder()
 	send := &roleSend{w: recorder, record: &requestRecord{logger: edge.logger, line: "listener publish", laneKey: "topic", item: &item},
-		d: deps, ctx: t.Context(), item: item, role: role, arrived: time.Now()}
+		d: deps, ctx: t.Context(), item: item, role: role, arrived: time.Now(), form: projectAnswer{state: projectPublic}}
 	send.hold(roles.Resolution{State: roles.Live, Holder: a})
 	if _, _, answered := send.standing(t.Context(), frame.seq); !answered {
 		t.Fatalf("the edge listener's send settled the late frame %d itself and answered nothing, want the 503 of a frame it cannot settle", frame.seq)
