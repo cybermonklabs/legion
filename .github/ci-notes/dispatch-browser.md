@@ -208,12 +208,11 @@ other consumers need only the dashboard. Adding the frontend build after the Go 
 put both on the path to every shard. A separate job leaves the Go build and the job that fills
 its cache identical. A queue wait or a slow artifact transfer can still delay a consumer.
 
-The artifact is the build directory itself, and every download names
-`packages/dispatch/web/dist` as its path: actions/upload-artifact makes the one directory it is
-given the archive's root, so the archive holds `index.html` and `assets/` and no `dist/` above
-them, and a download into `packages/dispatch/web` would scatter the bundle beside the SPA's
-sources. The name carries no `github.run_attempt`, for the reason the binaries artifact's name
-carries none (.github/ci-notes/dispatch-browser.md#why-the-binaries-artifacts-name-holds-no-run-attempt).
+The archive contains `index.html` and `assets/` at its root, not inside a `dist/` directory.
+The placement step therefore moves the completed download directory whole to
+`packages/dispatch/web/dist`. Unpacking it into `packages/dispatch/web` would scatter the
+bundle beside the SPA's sources. The artifact name carries no `github.run_attempt`, for
+the [same reason as the binaries artifact](#why-the-binaries-artifacts-name-holds-no-run-attempt).
 
 It builds the one bundle every lane serves and no second one. `web/dist-b`, a second build of
 this source under another build id, is read by the two-process job's rows alone, so that job
@@ -239,12 +238,11 @@ measure the producer itself before using either estimate as its usual run time.
 
 ## What a job that runs rows downloads in place of a dashboard build
 
-The dashboard job's `web/dist`, in place of the `bun run build:web` each of these jobs made: the
-shard, alone, two-process, embedder and visual jobs each download it into
-`packages/dispatch/web/dist`, the path their servers read the pages from
-(`packages/dispatch/e2e/harness-processes.ts#webDistOf`, which run-server.sh hands the server as
-DISPATCH_WEB_DIST). The step names that path because the archive's root is the directory the
-upload was given, not a `dist/` inside it.
+The shard, alone, two-process, embedder and visual jobs download the primary dashboard
+instead of running `bun run build:web`. The action writes to
+`packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
+`dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
+`packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
 
 The first read uses `actions/download-artifact` and has a two-minute limit. In
 [run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
