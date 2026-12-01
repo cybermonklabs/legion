@@ -37,9 +37,9 @@ change is reached through — the installed pi-envoy plugin's delivery pump unde
 listener — was not used: on 2026-09-13 at 19:00Z Sami asked for the smoke rig to be shut down:
 "Please shutdown the goddamn legion smoke. It's pointless and it has led to destructive actions
 twice now." (relayed verbatim in
-https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554). Every worker was then
-barred from any smoke rig, scratch or stand-in daemon, throwaway NATS container or tmux server,
-throwaway OMP profile or scratch plugin tree, and `scripts/smoke-delivery.sh`, and
+https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554). An order then barred
+every worker from any smoke rig, scratch or stand-in daemon, throwaway NATS container or tmux
+server, throwaway OMP profile or scratch plugin tree, and `scripts/smoke-delivery.sh`, and
 `~/.omp/profiles/legion` / `~/.omp/plugins` stayed the operator's own. The
 issue does **not** go back to the tester: the gap is real, the bar left no surface that could close
 it, and the
