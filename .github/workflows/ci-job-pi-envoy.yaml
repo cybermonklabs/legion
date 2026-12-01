@@ -30,14 +30,14 @@ jobs:
     # (run 44807153227); over its 139 green merge-group runs from 2026-11-26T23:42Z to
     # 2026-11-29T08:18Z, its other steps at most 65 s, its clock over its steps at most 8 s (job
     # 141038861861 of run 46164194522) and its test step's longest, 420 s (job 140445867641 of
-    # run 45981231693). That is 94, 8 and 420 s, 522 s. The test script's one guard is at least six
-    # times the slowest askgate.test.ts row at its rung under the calibrated load, 98 295 ms (the
-    # markdown-upload row at the 240 rung, Job infra-6557-r3-mdu240-l7l5j; package.json's "//"),
-    # 590 s. 19 minutes is the smallest whole minute whose room for one hang, 1 140 s less those
-    # 522 s, 618 s, holds 590 s, and the guard, 600 s, fits inside it. A slower step lowers the guard.
-    timeout-minutes: 19
+    # run 45981231693). That is 94, 8 and 420 s, 522 s, which leaves one hang 378 s of the 15
+    # minutes. The test script's one guard is six times the slowest askgate.test.ts row at its rung
+    # under the calibrated load, or this room where the room is less: six times 98 295 ms (the
+    # markdown-upload row at the 240 rung, Job infra-6557-r3-mdu240-l7l5j; package.json's "//") is
+    # 590 s, so the guard is the room, 375 s, just inside it. A slower step lowers the guard.
+    timeout-minutes: 15
     env:
-      JOB_TIMEOUT_MINUTES: 19 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The NATS server extensions/card-delivery-omp.test.ts delivers Envoy cards and a person's Send
     # through (LEGION_TEST_NATS_URL on the test step): the 2.10 image the envoy-client job pulls,
     # pinned by digest as this file's other service images are.
