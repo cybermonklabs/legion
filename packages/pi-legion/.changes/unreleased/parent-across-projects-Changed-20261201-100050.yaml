@@ -2,14 +2,10 @@ kind: Changed
 body: |-
   The `legion` tool's text says that a `sign_off` that accepts the issue, and every `close_root`,
   writes `retro` or `done` in Dispatch before the daemon records it, and records nothing where that
-  write is refused or not made. It names the three causes of `409 ISSUE_CHANGED` (a move someone
-  other than the daemon made that the daemon has not taken yet, a move after the daemon's read, and
-  a change under each of its three writes) and its condition: act again once `read_record` shows a
-  move the refusal names, and only where the act still stands for the issue. It names
-  `502 DISPATCH_FAILED`, a `502` under Dispatch's own code such as `ISSUE_CLOSED`, and the
-  `close_root` refused `409 SIGNOFF_CHILD_OPEN` under Dispatch's parent status rule while any child
-  of the root is not done, in any project. Where it tells the architect to end open children, it
-  says that a child of another project is not the architect's to release or end.
+  write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`, or a `502` that
+  carries `DISPATCH_FAILED` or Dispatch's own code. The architect does what the refusal's own
+  message says. Where the text tells the architect to end open children, it says that a child of
+  another project is not the architect's to release or end.
 time: 2026-12-01T10:00:50Z
 custom:
     Issue: parent-across-projects

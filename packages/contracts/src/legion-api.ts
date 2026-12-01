@@ -3038,16 +3038,9 @@ export const LegionEscalateRequest = z.strictObject({
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
  * children and the start it holds, before any of those (R11). A sign-off that accepts the issue
  * writes `retro` in Dispatch before the daemon records it, and the daemon records nothing where
- * that write is refused or not made: `409 SIGNOFF_CHILD_OPEN` while a child of another project is
- * open under the issue, naming each with its project and status; `409 ISSUE_CHANGED` for a move of
- * the issue that someone other than the daemon made and the daemon has not taken yet (naming who),
- * for a move after the daemon's read of the issue (naming the status Dispatch shows), and for a
- * change of the issue under each of the daemon's three writes; `502 DISPATCH_FAILED` where Dispatch
- * cannot be reached or read, or does not settle the write; and a `502` under Dispatch's own code,
- * such as `ISSUE_CLOSED`, where Dispatch refuses the write with that code. After
- * `SIGNOFF_CHILD_OPEN` the architect signs off again once each child it names is done or in
- * icebox; after `ISSUE_CHANGED`, once `read_record` shows a move the refusal names, and only where
- * the acceptance still stands for the issue. */
+ * that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`, or a `502`
+ * that carries `DISPATCH_FAILED` or Dispatch's own code. The architect does what the refusal's
+ * own message says. */
 export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3057,11 +3050,9 @@ export const LegionSignOffRequest = z.strictObject({
  * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in
  * the same order (`SIGNOFF_CHILD_IN_WORKFLOW`, `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`,
  * `SIGNOFF_CHILD_OPEN`). It writes `done` in Dispatch before the daemon records the close, and
- * that write is refused as the sign-off's is, with nothing recorded (`409 SIGNOFF_CHILD_OPEN`,
- * `409 ISSUE_CHANGED`, `502 DISPATCH_FAILED`, a `502` under Dispatch's own code). Where Dispatch's
- * parent status rule is on, Dispatch also refuses the `done` while any child of the root is not
- * done, in any project, a child in icebox included, and the daemon answers that
- * `409 SIGNOFF_CHILD_OPEN`, naming each such child. */
+ * the daemon records nothing where that write is refused or not made, with the sign-off's answers
+ * (`409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`, or a `502` that carries `DISPATCH_FAILED` or
+ * Dispatch's own code). The architect does what the refusal's own message says. */
 export const LegionRootCloseRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

@@ -10,13 +10,14 @@ body: |-
   moment; and Dispatch refuses the write while a child of another project is open under the issue
   (any status but `done` and `icebox`, as `record.ChildOpen` reads it), also a child filed after
   the last controller tick.
-  The daemon answers that refusal `409 SIGNOFF_CHILD_OPEN`, naming each such child with its
-  project and status, and records nothing. Where Dispatch's parent status rule is on, it judges a
-  `done` by that rule first and refuses it `409 PARENT_STATUS_CONFLICT` while any child is not
-  done, in any project, an iceboxed child of another project included; the daemon's Dispatch client
-  reads that refusal's `relation: child` entries as the children that hold the write, and the route
-  answers it the same way, `409 SIGNOFF_CHILD_OPEN` naming them, recording nothing and writing
-  nothing back. Before it writes, the route compares the status
+  The daemon answers that refusal `409 SIGNOFF_CHILD_OPEN`, naming each such child Dispatch lists
+  with its project and status, and records nothing. Where Dispatch's parent status rule is on, it
+  judges a `done` by that rule first and refuses it `409 PARENT_STATUS_CONFLICT` while any child is
+  not done, in any project, an iceboxed child of another project included; the daemon's Dispatch
+  client reads that refusal's `relation: child` entries as the children that hold the write, and
+  where it lists one the route answers it the same way, `409 SIGNOFF_CHILD_OPEN` naming them,
+  recording nothing and writing nothing back; where it lists none, the route answers it as any
+  other refusal of Dispatch's, a `502` under its code. Before it writes, the route compares the status
   Dispatch shows with what its record has taken: where Dispatch shows a status past the newest
   event the record applied that is neither the status that event showed nor the one the daemon
   holds the issue at, and the issue's event log after that event holds a status change someone
@@ -63,7 +64,9 @@ body: |-
   fact or its write back. A write Dispatch did not settle within the act is answered
   `502 DISPATCH_FAILED`, its set-back left to the outbox. A coded refusal keeps its
   code, and a refusal that names no code, such as a proxy's 5xx, answers `502 DISPATCH_FAILED`.
-  While Dispatch cannot be reached, `sign_off` and
+  A read of the issue that fails, before the write or after Dispatch refused it `ISSUE_CHANGED`,
+  answers `502 DISPATCH_FAILED` whatever code the read carries. Each refusal's message names its
+  cause and what the architect does next. While Dispatch cannot be reached, `sign_off` and
   `close_root` answer a coded `502` (`DISPATCH_FAILED`) and record nothing; the plugin does not
   retry a coded 502, so the architect calls again. The reason of a `close_root` is posted by the
   close's status row after the status, which Dispatch takes on a closed issue. The event of the
