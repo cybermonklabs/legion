@@ -1477,53 +1477,55 @@ test("a backlink_count frame calls its subscription's handler", () => {
   }
 });
 
-test("a refused backlink_count view leaves the page on the event feed", () => {
-  jest.useFakeTimers();
-  const feed = eventFeed();
-  const count = backlinkCountView();
-  const stopFeed = live.subscribeEvents(feed.handlers);
-  const stopCount = live.subscribeBacklinkCount("ACME-1", count.handlers);
-  try {
-    const socket = sockets.latest();
-    socket.open();
-    startFeed(socket, "10");
-    const { sub } = backlinkSubscription(socket, "ACME-1");
-    socket.receive({
-      type: "error",
-      sub,
-      code: "NOT_FOUND",
-      message: "no issue ACME-1",
-    });
-    expect(count.refusals).toEqual([{ code: "NOT_FOUND", message: "no issue ACME-1" }]);
-    expect(count.notices).toBe(0);
+// A reader with no right to the issue is refused the view, and an older build that knows no
+// backlink_count view refuses it during a roll: in both, the page keeps its socket.
+for (const refusal of [
+  { code: "NOT_FOUND", message: "no issue ACME-1" },
+  { code: "INVALID_FRAME", message: "unknown view kind backlink_count" },
+] as const) {
+  test(`a refused backlink_count view leaves the page on the event feed (${refusal.code})`, () => {
+    jest.useFakeTimers();
+    const feed = eventFeed();
+    const count = backlinkCountView();
+    const stopFeed = live.subscribeEvents(feed.handlers);
+    const stopCount = live.subscribeBacklinkCount("ACME-1", count.handlers);
+    try {
+      const socket = sockets.latest();
+      socket.open();
+      startFeed(socket, "10");
+      const { sub } = backlinkSubscription(socket, "ACME-1");
+      socket.receive({ type: "error", sub, ...refusal });
+      expect(count.refusals).toEqual([refusal]);
+      expect(count.notices).toBe(0);
 
-    // The socket and the event feed stay: the page reads the issue as it did before the view.
-    expect(socket.closedWith).toBeUndefined();
-    const event = { id: 11, type: "issue.updated" } as unknown as LiveEventFrame["event"];
-    const events = socket.subscribed("events").sub;
-    socket.receive({ type: "event", sub: events, id: "11", event });
-    expect(feed.events).toEqual([{ id: "11", event }]);
+      // The socket and the event feed stay: the page reads the issue as it did before the view.
+      expect(socket.closedWith).toBeUndefined();
+      const event = { id: 11, type: "issue.updated" } as unknown as LiveEventFrame["event"];
+      const events = socket.subscribed("events").sub;
+      socket.receive({ type: "event", sub: events, id: "11", event });
+      expect(feed.events).toEqual([{ id: "11", event }]);
 
-    // A reconnect sends the feed again and not the refused view, which the page no longer holds.
-    restart(socket);
-    sockets.latest().open();
-    const subscribedKinds = () =>
-      sockets
-        .latest()
-        .subscribes()
-        .map((frame) => frame.view.kind);
-    expect(subscribedKinds()).toEqual(["events"]);
-    // Nor later: no retry of the refused view waits to be sent on the open socket.
-    jest.advanceTimersByTime(10_000);
-    expect(subscribedKinds()).toEqual(["events"]);
-    stopCount();
-    expect(sockets.latest().unsubscribes()).toEqual([]);
-    expect(count.refusals).toHaveLength(1);
-  } finally {
-    stopCount();
-    stopFeed();
-  }
-});
+      // A reconnect sends the feed again and not the refused view, which the page no longer holds.
+      restart(socket);
+      sockets.latest().open();
+      const subscribedKinds = () =>
+        sockets
+          .latest()
+          .subscribes()
+          .map((frame) => frame.view.kind);
+      expect(subscribedKinds()).toEqual(["events"]);
+      // Nor later: no retry of the refused view waits to be sent on the open socket.
+      jest.advanceTimersByTime(10_000);
+      expect(subscribedKinds()).toEqual(["events"]);
+      stopCount();
+      expect(sockets.latest().unsubscribes()).toEqual([]);
+      expect(count.refusals).toHaveLength(1);
+    } finally {
+      stopCount();
+      stopFeed();
+    }
+  });
+}
 
 test("a handshake that never finishes is replaced after 45 s, and the event feed hears of the gap", () => {
   jest.useFakeTimers();

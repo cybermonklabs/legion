@@ -23,9 +23,9 @@ export function blockedByControlName(issueKey: string, blockerCount: number): st
 
 /** The accessible name of Referenced by's control: its label and the issue's `referenced_by_count`
  *  when a count is known (`Referenced by (N)`), or its label alone (`Referenced by`) when the
- *  background fill has not stored a count yet (`null` or `undefined`). */
-export function referencedByControlName(count: number | null | undefined): string {
-  return count === undefined || count === null
+ *  background fill has not stored a count yet (`null`). */
+export function referencedByControlName(count: number | null): string {
+  return count === null
     ? PROPERTY_LABELS.referenced_by
     : `${PROPERTY_LABELS.referenced_by} (${count})`;
 }

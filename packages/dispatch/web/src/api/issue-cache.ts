@@ -8,6 +8,12 @@ import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } f
 export const ISSUE_PAGE_COUNT_FORMS = ["stored", "stored_or_live"] as const;
 export type IssuePageCountForm = (typeof ISSUE_PAGE_COUNT_FORMS)[number];
 
+/** The count form the reader's issue page sends: the new page's `stored`, today's page's
+ *  `stored_or_live`. */
+export function issuePageCountForm(newPage: boolean): IssuePageCountForm {
+  return newPage ? "stored" : "stored_or_live";
+}
+
 /** Query key for one issue page's own count-form read (`issuePageQuery`). Kept apart from the
  *  shared live-count entry `["issue", key]` so the pages and the Inbox never overwrite each
  *  other's `referenced_by_count`. */
@@ -35,7 +41,7 @@ export function isIssueDetailKey(queryKey: QueryKey): boolean {
     (queryKey.length === 2 ||
       (queryKey.length === 4 &&
         third === "page" &&
-        (fourth === "stored" || fourth === "stored_or_live")))
+        ISSUE_PAGE_COUNT_FORMS.some((form) => form === fourth)))
   );
 }
 

@@ -16,18 +16,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
+import { issuePageCountForm } from "../../api/issue-cache";
 import { issuePageQuery, whoAmIQuery } from "../../api/queries";
 import { usePageAddress } from "../../lib/page-address";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  documentRouteOf,
-  parseIssuePath,
-  unknownToShell,
-} from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, documentRouteOf } from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
+import { issueOfPage } from "./bar-scope";
 
 /** How many recent items the browser keeps, which is also how many the bar lists: enough to hold
  *  a morning's work, short enough that the list a person opens is still one glance. */
@@ -105,15 +101,12 @@ export function useRecordRecents(): void {
   const login = useQuery(whoAmIQuery()).data?.login;
   const address = usePageAddress();
   // Where the reader draws today's page, an address of the new issue page alone is no issue's,
-  // so a visit there records nothing, as on `main` (`unknownToShell`).
+  // so a visit there records nothing, as on `main` (`issueOfPage`, `unknownToShell`).
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(address.pathname, newPage)
-    ? undefined
-    : parseIssuePath(address.pathname, address.search);
-  const issueKey = issueRoute?.key;
+  const issueKey = issueOfPage(address.pathname, address.search, newPage);
   const documentRoute = documentRouteOf(address.pathname, address.search);
   const issue = useQuery({
-    ...issuePageQuery(issueKey, newPage ? "stored" : "stored_or_live"),
+    ...issuePageQuery(issueKey, issuePageCountForm(newPage)),
     enabled: issueKey !== undefined,
   });
   const artifact = useProjectArtifact(documentRoute);

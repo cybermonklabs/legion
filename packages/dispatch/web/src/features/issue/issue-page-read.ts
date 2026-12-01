@@ -31,7 +31,7 @@ export interface IssuePageRead {
 
 export const IssuePageReadContext = createContext<IssuePageRead | undefined>(undefined);
 
-export interface IssueReadOptions {
+interface IssueReadOptions {
   readonly enabled?: boolean;
   readonly refetchOnWindowFocus?:
     | boolean
@@ -67,13 +67,13 @@ export function useIssueRead(key: string | undefined, options?: IssueReadOptions
  * refetched immediately when the page resumes. A refused view (denied/unknown issue, or an older
  * build during a roll) leaves the page on the event feed's refreshes.
  */
-export function useBacklinkCountNotice(issueKey: string | undefined): void {
+function useBacklinkCountNotice(issueKey: string | undefined): void {
   const queryClient = useQueryClient();
 
   useEffect(() => {
     if (issueKey === undefined) return;
     let active = true;
-    let pendingWhileHidden = false;
+    // Set while a notice waits for the hidden page to come back.
     let unfocus: (() => void) | undefined;
 
     const refetchNow = () => {
@@ -98,21 +98,16 @@ export function useBacklinkCountNotice(issueKey: string | undefined): void {
     const onNotice = () => {
       if (!active) return;
       if (!focusManager.isFocused()) {
-        pendingWhileHidden = true;
-        if (unfocus === undefined) {
-          unfocus = focusManager.subscribe((focused) => {
-            if (!focused) return;
-            unfocus?.();
-            unfocus = undefined;
-            if (pendingWhileHidden) {
-              pendingWhileHidden = false;
-              refetchNow();
-            }
-          });
-        }
+        unfocus ??= focusManager.subscribe((focused) => {
+          if (!focused) return;
+          unfocus?.();
+          unfocus = undefined;
+          refetchNow();
+        });
         return;
       }
-      pendingWhileHidden = false;
+      unfocus?.();
+      unfocus = undefined;
       refetchNow();
     };
 
@@ -123,7 +118,6 @@ export function useBacklinkCountNotice(issueKey: string | undefined): void {
 
     return () => {
       active = false;
-      pendingWhileHidden = false;
       unfocus?.();
       unfocus = undefined;
       unsubscribe();

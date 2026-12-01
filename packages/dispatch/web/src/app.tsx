@@ -14,6 +14,7 @@ import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-r
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
+import { issuePageCountForm } from "./api/issue-cache";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
@@ -621,18 +622,18 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // and every other reader's issue page, keeps the shell below exactly as it was.
   const [issuePageChoice] = useIssuePageChoice();
   const newIssuePage = issuePageChoice === "outline";
+  const issueRoute = parseIssuePath(location.pathname, location.search);
   const marginIssueKey = unknownToShell(location.pathname, newIssuePage)
     ? undefined
-    : parseIssuePath(location.pathname, location.search)?.key;
+    : issueRoute?.key;
   const marginIssuePageRead = useMemo<IssuePageRead | undefined>(
     () =>
       marginIssueKey === undefined
         ? undefined
-        : { form: newIssuePage ? "stored" : "stored_or_live", key: marginIssueKey },
+        : { form: issuePageCountForm(newIssuePage), key: marginIssueKey },
     [marginIssueKey, newIssuePage]
   );
-  const issueFrame =
-    newIssuePage && parseIssuePath(location.pathname, location.search) !== undefined;
+  const issueFrame = newIssuePage && issueRoute !== undefined;
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
   // Whether Details is open, held for the issue it was opened on: every load opens it closed, and

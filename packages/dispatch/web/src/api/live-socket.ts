@@ -508,11 +508,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         break;
       case "backlink_count":
         // The same: the issue is one this caller may not read, or the process serves no such
-        // view. The page drops the subscription and stays on the event feed, which refreshes the
-        // issue as it did before the view.
+        // view, an older build's during a roll included. The page drops the subscription and
+        // stays on the event feed, which refreshes the issue as it did before the view, so the
+        // socket stays too: a reconnect would not send the dropped view again.
         remove(sub, false);
         sub.handlers.onRefused(frame.code, frame.message);
-        break;
+        return;
       case "events":
         // Dispatch holds no subscription it refused either, but the page never gives the feed up:
         // it is sent again after a backoff of its own, and its next start reports the gap.

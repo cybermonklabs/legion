@@ -107,10 +107,9 @@ export function drawsEdge(edge: GraphEdge): boolean {
 /** The edges a list of what references `reference` shows of a read's `edges`: those it draws
  *  (`drawsEdge`), and with `page` none whose citing item - the node, or the ask, comment or
  *  message a block of one belongs to (`blockItem`) - is an ask, comment or message of the issue
- *  `reference` names, since the new page's outline is that issue's conversation. One function, so
- *  a control that counts the list counts the rows the list shows. Undefined while there is no
- *  read. */
-export function listedEdges<E extends GraphEdge>(
+ *  `reference` names, since the new page's outline is that issue's conversation. Undefined while
+ *  there is no read. */
+function listedEdges<E extends GraphEdge>(
   edges: readonly E[] | null | undefined,
   reference: string,
   page: boolean
