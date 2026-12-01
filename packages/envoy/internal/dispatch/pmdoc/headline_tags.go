@@ -68,8 +68,10 @@ func (tag headlineTag) viewEnd() int {
 // (headlineView), and the answer is the range [at, end) of source it stands at, with placed, the
 // source's own text of that range holding each sentinel where headline holds it. ok is false
 // when source holds no tag or its view does not hold plain either, and then SearchSnippet reads
-// the headline alone, its fallback. The view is built only here, after the plain search of the
-// source failed, so a source ts_headline wrote as it stands costs nothing more.
+// the headline alone, its fallback. The view is built only here, and SearchSnippet asks for it
+// only where the plain search of the source found no place for the headline or found one that
+// takes a byte of a tag, so a headline that stands in its source clear of every tag costs no
+// view.
 //
 // A sentinel stands between two bytes of the view, and a dropped tag can stand there too. A start
 // sentinel marks what follows it, so it goes before the source of the view's next byte, past the

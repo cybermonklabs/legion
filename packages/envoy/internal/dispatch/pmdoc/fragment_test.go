@@ -394,6 +394,97 @@ func TestASearchSnippetNotInItsSourceIsReadAlone(t *testing.T) {
 	}
 }
 
+// A cut reads alone what its source reads in a line, so it can draw as code a text the source
+// does not, and the snippet is then whole lines of the source, with the headline set back in
+// them and nothing taken out: the smallest run of lines around the cut that draws no code the
+// source does not (snippetLines). Each headline is a window of its source's words as ts_headline
+// writes them, with the match marked.
+//
+// In the first four sources the run is the cut's block, the lines around the cut from one blank
+// line to the next. In the first the comment that starts the line makes the line a block of HTML,
+// which the code span after it is text of, and the cut alone reads that span as code. In the
+// second the three backticks stand in the middle of a line, where they are text, and the cut that
+// starts with them reads a fenced code block. In the third the comment holds a backtick, which is
+// none to the display read: it pairs the backtick after the comment with the one before `a*` and
+// draws the space between them as code, where the cut alone draws `a*`. In the fourth the cut ends
+// inside a fenced code block that holds a blank line, so it draws that block's first line as a
+// code block's whole text, and its block is the paragraph with the whole code block under it.
+//
+// In the last three the block, read alone, draws code the source does not. In the fifth the
+// comment that opens a block of HTML stands two lines above the cut's paragraph, past a blank
+// line, and the block of HTML runs to the line that holds `-->`, which is that paragraph: the run
+// starts at the line that opens the comment, and holds neither paragraph around it. In the sixth
+// such a block of HTML ends in a line that starts with three backticks, which text.CodeRanges
+// reads as a fence's opening line and the next ``` as its closing one, where the display read
+// opens a fenced code block at that next ``` and closes it under the cut's paragraph: the
+// paragraph is code in the source and prose to the widening, no run from the source's first line
+// passes before it holds the closing fence, and the run is the fenced code block. In the seventh
+// nothing closes the comment that starts the source and the cut's paragraph ends it, so no run
+// shorter than the whole source draws no code.
+func TestASearchSnippetThatWouldDrawNewCodeIsWholeLinesOfItsSource(t *testing.T) {
+	t.Parallel()
+	const (
+		window = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen " +
+			"fifteen sixteen seventeen eighteen nineteen twenty"
+		rest = " and the rest of the line"
+	)
+	marked := func(word string) string { return snippetStart + word + snippetStop }
+	between := func(lines string) string {
+		return "The paragraph before it.\n\n" + lines + "\n\nThe paragraph after it."
+	}
+	for _, test := range []struct{ name, source, headline, want string }{
+		{
+			name:     "a code span in a line that is a block of HTML",
+			source:   between("<!--x--> `y-z` " + window + rest),
+			headline: "`" + marked("y") + "-z` " + window,
+			want:     "<!--x--> `" + marked("y") + "-z` " + window + rest,
+		},
+		{
+			name:     "three backticks in the middle of a line",
+			source:   between("end ``` *CORE-1* ] " + window + rest),
+			headline: "``` *" + snippetCore1 + "* ] " + window,
+			want:     "end ``` *" + snippetCore1 + "* ] " + window + rest,
+		},
+		{
+			name:     "a comment that holds a backtick before the cut",
+			source:   between("x <!-- `-->` `a*` " + window + rest),
+			headline: "`" + marked("a") + "*` " + window,
+			want:     "x <!-- `-->` `" + marked("a") + "*` " + window + rest,
+		},
+		{
+			name:     "a cut that ends inside a fenced code block",
+			source:   between("Run " + window + " on the host:\n```sh\nmake zqai\n\nmake check\n```"),
+			headline: strings.TrimPrefix(window, "one ") + " on the host:\n```sh\nmake " + marked("zqai"),
+			want:     "Run " + window + " on the host:\n```sh\nmake " + marked("zqai") + "\n\nmake check\n```",
+		},
+		{
+			name:     "a paragraph in a block of HTML that a comment opens above a blank line",
+			source:   between("<!--\n\n`-->` `y-z` " + window + rest),
+			headline: "`" + marked("y") + "-z` " + window,
+			want:     "<!--\n\n`-->` `" + marked("y") + "-z` " + window + rest,
+		},
+		{
+			name: "a paragraph in a fenced code block that opens above it and closes below it",
+			source: between("<!-- a note\n\n```--> closes it\n\n```\n\n`y-z` " + window + rest +
+				"\n\nmore of the code\n\n```"),
+			headline: "`" + marked("y") + "-z` " + window,
+			want:     "```\n\n`" + marked("y") + "-z` " + window + rest + "\n\nmore of the code\n\n```",
+		},
+		{
+			name:     "a paragraph that ends a source a comment opens and nothing closes",
+			source:   "<!-- a draft that nothing closes\n\n`y-z` " + window + rest,
+			headline: "`" + marked("y") + "-z` " + window,
+			want:     "<!-- a draft that nothing closes\n\n`" + marked("y") + "-z` " + window + rest,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
+			}
+		})
+	}
+}
+
 // inCodeSpan checks that word reads as code text in an inline code mark, and is no link.
 func inCodeSpan(word string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {

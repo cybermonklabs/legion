@@ -32,7 +32,9 @@ var (
 // run the parser would read as literal text anyway (`Use ** for bold`, `2 * 3`, `snake_case`) is
 // the author's and stays, and nothing inside a code span or a tag (cutSpans) is ever a delimiter
 // or a link's syntax. Where the balanced text's display read would draw as code a text the cut's
-// own does not, the cut comes back as it stands.
+// own does not, the cut comes back as it stands, and a search snippet that would still draw as
+// code a text its source does not is the cut's block of the source, or the whole source
+// (SearchSnippet).
 //
 // This began as the port of the browser's own balancer, which the palette ran on a snippet
 // before the server read one. That reading is gone from the browser with the rest of its
@@ -77,6 +79,31 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // Anywhere else the result is balanced when it is a cut of the source, and answered as it is when
 // it is the whole of it.
 //
+// A cut draws as code no text that its source does not. Each text is read as a reader is shown
+// it (ReadForDisplay with DisplayLatest), without the sentinels, which are in the cut and not in
+// the source. Where the balanced cut draws as code - a text an inline code mark marks, or a code
+// block's text - a text that the cut's own read does not draw as code, the answer is the cut as
+// it stands, as BalanceCutMarkdown answers it. Where that answer draws as code a text that the
+// whole source does not, the answer is whole lines of the source, with the headline set back in
+// them and nothing taken out: the smallest run of lines around the cut that draws no such text
+// (snippetLines). That is the cut's block, the lines around the cut from one blank line to the
+// next, where the block draws none; a longer run where the block, read alone, draws one too;
+// and the whole source only where no shorter run that snippetLines tries draws none.
+//
+// The cut can draw code the source does not because it reads alone what the source reads in its
+// line: a code span after a comment that starts the line is the text of a block of HTML in the
+// source and code in the cut; three backticks in the middle of a line are text there and open a
+// fenced code block where the cut starts with them; and a backtick inside a comment is none to
+// the display read, which pairs the two after it otherwise than the cut does. The block can
+// because a block of HTML holds blank lines: a comment that starts a line runs to the line that
+// holds its `-->`, and a paragraph between the two is the comment's text in the source and a
+// paragraph of its own when it is read alone, so the run starts at the line that opens the
+// comment (TestASearchSnippetThatWouldDrawNewCodeIsWholeLinesOfItsSource).
+//
+// The rule costs one read of the answer for every cut; one of the source, which is the text
+// ts_headline read, where the answer draws some code; and one of each run tried where the answer
+// draws code that the source does not, which are at most twice as many as the source's lines.
+//
 // The headline is found by the text ts_headline writes for the source: the source's own, but for
 // each tag its parser reads, which it writes as one space (placeTaggedHeadline), so
 // "zqai <img src=x> kept", which comes back as "zqai   kept" for zqai, is set back with its tag.
@@ -84,7 +111,8 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
 func SearchSnippet(headline, source, start, stop string) string {
-	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
+	unmarked := strings.NewReplacer(start, "", stop, "")
+	plain := unmarked.Replace(headline)
 	at := -1
 	if plain != "" {
 		at = strings.Index(source, plain)
@@ -125,7 +153,25 @@ func SearchSnippet(headline, source, start, stop string) string {
 	if from == 0 && to == len(source) {
 		return snippet
 	}
-	return BalanceCutMarkdown(snippet)
+	// Each text is read once at most: the balanced cut; the cut, where the balanced cut is another
+	// text and draws some code; the source, where the answer draws some code; and the runs of
+	// lines snippetLines tries, where the answer draws code the source does not.
+	answer := balanceCut(snippet)
+	drawn := displayCodeTexts(unmarked.Replace(answer))
+	if answer != snippet && len(drawn) > 0 {
+		if cut := displayCodeTexts(unmarked.Replace(snippet)); drawsNewCode(drawn, cut) {
+			answer, drawn = snippet, cut
+		}
+	}
+	if len(drawn) == 0 {
+		return answer
+	}
+	held := displayCodeTexts(source)
+	if !drawsNewCode(drawn, held) {
+		return answer
+	}
+	linesFrom, linesTo := snippetLines(source, from, to, code, held)
+	return source[linesFrom:at] + headline + source[end:linesTo]
 }
 
 // widenSnippet widens [from, to) within source until nothing moves: to the edges of the
@@ -175,6 +221,145 @@ func snippetSpace(char byte) bool {
 		return true
 	}
 	return false
+}
+
+// snippetLines is the lines of source that answer for the cut [from, to) where the cut draws as
+// code a text that held, every text the whole source draws as code (displayCodeTexts), does not
+// hold: the smallest run of whole lines around the cut whose own read draws no such text, of the
+// runs it tries. It tries them in this order and answers the first that passes:
+//
+//   - the cut's block (snippetBlock);
+//   - the block grown upward, one line at a time, to the source's first line;
+//   - the run from the source's first line to the block's end grown downward, one line at a
+//     time, to the source's last line, where it is the whole source, which passes with no read;
+//   - the first of those that passes, with its start moved down again: to the block's first
+//     line, and then up from there, one line at a time.
+//
+// So the answer is the smallest run that passes of those that end where the block ends, and
+// where none of them passes, of those that end where the shortest passing run from the source's
+// first line ends. The whole source is the answer only where no run of either kind passes.
+//
+// The order is upward first because what makes a block read otherwise alone than in its source
+// stands above it in every shape a differential of 40,000 generated sources found (INFRA-6924):
+// a block of HTML that a comment opened lines before and that holds blank lines. The run that
+// passes then starts at the line that opens the comment, and no shorter run of whole lines
+// around the block passes. The last two steps are for a block whose read hangs on lines below
+// it too, as the lines of a fenced code block do that text.CodeRanges does not read as one. A
+// run starts and ends with a line that is not blank, so no run is tried for a blank line; one is
+// tried for a line inside what text.CodeRanges reads as a code block, since the display read may
+// read those lines otherwise. The runs tried are at most twice as many as the source's lines,
+// and each is read once.
+func snippetLines(source string, from, to int, code []text.CodeRange, held []string) (int, int) {
+	from, to = snippetBlock(source, from, to, code)
+	passes := func(from, to int) bool {
+		return from == 0 && to == len(source) || !drawsNewCode(displayCodeTexts(source[from:to]), held)
+	}
+	if passes(from, to) {
+		return from, to
+	}
+	top := from
+	for above := snippetLineAbove(source, top); above < top; above = snippetLineAbove(source, top) {
+		if top = above; passes(top, to) {
+			return top, to
+		}
+	}
+	bottom, passed := to, false
+	for below := snippetLineBelow(source, bottom); below > bottom && !passed; below = snippetLineBelow(source, bottom) {
+		bottom = below
+		passed = passes(top, bottom)
+	}
+	if !passed {
+		return 0, len(source)
+	}
+	for start := from; start > top; start = snippetLineAbove(source, start) {
+		if passes(start, bottom) {
+			return start, bottom
+		}
+	}
+	return top, bottom
+}
+
+// snippetLineAbove is where the nearest line above the line that starts at start, of those that
+// are not blank, starts. It is start where only blank lines stand above it.
+func snippetLineAbove(source string, start int) int {
+	for at := start; at > 0; {
+		end := at - 1
+		at = strings.LastIndexByte(source[:end], '\n') + 1
+		if !snippetBlank(source[at:end]) {
+			return at
+		}
+	}
+	return start
+}
+
+// snippetLineBelow is where the nearest line below the line that ends at end, of those that are
+// not blank, ends. It is end where only blank lines stand below it.
+func snippetLineBelow(source string, end int) int {
+	for at := end; at < len(source); {
+		start := at + 1
+		at = snippetLineEnd(source, start)
+		if !snippetBlank(source[start:at]) {
+			return at
+		}
+	}
+	return end
+}
+
+// snippetBlock is the block of source that holds [from, to): the lines around it from the nearest
+// blank line before it to the nearest after it, or to an end of source where no blank line stands
+// on that side, and every code block of code it holds a part of, so that it splits none. A fenced
+// code block holds blank lines of its own and may stand right under a paragraph, so the lines
+// past a code block's edge are read on to the next blank line too, until nothing moves.
+func snippetBlock(source string, from, to int, code []text.CodeRange) (int, int) {
+	for {
+		start, end := from, to
+		from = strings.LastIndexByte(source[:from], '\n') + 1
+		for from > 0 {
+			previous := strings.LastIndexByte(source[:from-1], '\n') + 1
+			if snippetBlank(source[previous : from-1]) {
+				break
+			}
+			from = previous
+		}
+		// The range's last line is the one that holds its last byte.
+		lineEnd := snippetLineEnd(source, to-1)
+		for lineEnd < len(source) {
+			next := snippetLineEnd(source, lineEnd+1)
+			if snippetBlank(source[lineEnd+1 : next]) {
+				break
+			}
+			lineEnd = next
+		}
+		to = max(to, lineEnd)
+		for _, block := range code {
+			if block.Start >= to {
+				break
+			}
+			if !block.Block || block.End <= from {
+				continue
+			}
+			if last := snippetCodeEnd(source, block); last > from {
+				from, to = min(from, block.Start), max(to, last)
+			}
+		}
+		if from == start && to == end {
+			return from, to
+		}
+	}
+}
+
+// snippetBlank reports whether line, a line of a source without its line feed, is blank: it holds
+// only spaces and tabs, and the carriage return of a line that ends in CR LF, which the display
+// read reads as a line feed alone (LineFeeds).
+func snippetBlank(line string) bool {
+	return strings.Trim(line, " \t\r") == ""
+}
+
+// snippetCodeEnd is where the last line of the code block block that is not blank ends in
+// source. The block's range runs on past that line's line feed, and past the blank lines under a
+// fence that nothing closes, which are no lines of a block or a run of the source.
+func snippetCodeEnd(source string, block text.CodeRange) int {
+	return snippetLineEnd(source, len(strings.TrimRight(source[:block.End], " \t\r\n")))
 }
 
 // codeBlockHolding is the fenced or indented code block of code that holds the byte at offset.
@@ -288,6 +473,19 @@ func countWords(text string) int {
 // takes the URL out; the mend of a `[` can leave the backslash before it right before a backtick,
 // which it then escapes (TestABalancedCutThatWouldDrawNewCodeComesBackAsItWasCut).
 func BalanceCutMarkdown(fragment string) string {
+	balanced := balanceCut(fragment)
+	if balanced == fragment {
+		return balanced
+	}
+	if drawn := displayCodeTexts(balanced); len(drawn) > 0 && drawsNewCode(drawn, displayCodeTexts(fragment)) {
+		return fragment
+	}
+	return balanced
+}
+
+// balanceCut is fragment without what the balancer takes out of it (BalanceCutMarkdown), before
+// any read of what it draws as code: the caller reads it, and answers the cut where it must.
+func balanceCut(fragment string) string {
 	text := mendCutLink(fragment, cutOpenLinkDestination)
 	text = mendCutLink(text, cutOpenLinkText)
 	text = mendCutLink(text, cutClosedLinkTail)
@@ -357,27 +555,14 @@ func BalanceCutMarkdown(fragment string) string {
 		}
 		removals = slices.Insert(removals, at, cutRemoval{start: start, stop: stop})
 	}
-	balanced := withoutRemovals(text, outsideTags(text, removals))
-	if balanced == fragment || !drawsNewCode(balanced, fragment) {
-		return balanced
-	}
-	return fragment
+	return withoutRemovals(text, outsideTags(text, removals))
 }
 
-// drawsNewCode reports whether the display read of balanced (ReadForDisplay) draws as code a text
-// that the display read of fragment does not draw as code. fragment is read only where balanced
-// draws some code.
-func drawsNewCode(balanced, fragment string) bool {
-	drawn := displayCodeTexts(balanced)
-	if len(drawn) == 0 {
-		return false
-	}
-	held := make(map[string]bool)
-	for _, code := range displayCodeTexts(fragment) {
-		held[code] = true
-	}
+// drawsNewCode reports whether drawn, every text one display read draws as code
+// (displayCodeTexts), holds a text that held, every text another read draws as code, does not.
+func drawsNewCode(drawn, held []string) bool {
 	for _, code := range drawn {
-		if !held[code] {
+		if !slices.Contains(held, code) {
 			return true
 		}
 	}
