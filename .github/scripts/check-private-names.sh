@@ -138,9 +138,8 @@
 # dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
 # claude_envoy_names job; and over each release's rendered changelog entries, the file its publish
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
-# in release-notes-names.yaml's job (which release.yaml's legion_names, pi_envoy_names and
-# pi_legion_names and release-envoy-listener.yaml's release_names call) and release.yaml's
-# claude_envoy_names job. Each of those steps maps PRIVATE_NAME_TERMS from its job's Environment.
+# in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
+# PRIVATE_NAME_TERMS from its own `release` Environment.
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository in
 # ci-job-lint.yaml's private-names job, which ci.yaml's lint job calls; over the built site in
 # docs-site.yaml's private-names job, which ci.yaml's docs job and docs-pages.yaml's build job
