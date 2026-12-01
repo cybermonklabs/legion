@@ -15,6 +15,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { documentEditor } from "./editor";
+import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import {
   askControls,
@@ -747,6 +748,17 @@ test("on a phone the strip of an approval of one document keeps its chip, which 
       .soft(keyUnderChip, "at 390 px the strip's approval chip covers the item's key")
       .toBe(false);
     await expect(strip.locator("[data-request-awaits]")).toHaveCount(0);
+
+    await page.setViewportSize({ height: 664, width: 320 });
+    await nextFrames(page);
+    // Two rendering frames let the open strip lay out at the new viewport width.
+    const more = await strip.locator("[data-inbox-more]").evaluate((button) => ({
+      right: button.getBoundingClientRect().right,
+      width: window.innerWidth,
+    }));
+    expect
+      .soft(more.right, "at 320 px the strip's More ends past the screen")
+      .toBeLessThanOrEqual(more.width + 0.5);
     await chip.click();
     await expect(page.getByRole("dialog", { name: "Reviews" })).toBeVisible();
   } finally {
@@ -955,11 +967,12 @@ test("an approval whose Verification changed since its request is approved from 
 // waiting document and its version, on one line beside the item's key. Row 802 reads it with the
 // key PAIR-1 and a Verification document at version 2; this row reads it with a key of ten
 // characters, as long as INFRA-6757 or LEGION-123, and a Verification document at version 12, as
-// a long review reaches, at 390 px and at 360 px, a phone's width the suite reads elsewhere
-// (`agents.e2e.ts`, "at 360 px").
+// a long review reaches, at 390, 360 and 320 px. At 320 px the mark's name may end in an
+// ellipsis, but its version stays whole and all controls fit inside the screen
+// (dispatch://INFRA-6757/comment/d30eb92c-bc8b-4839-9173-00cb6c0b2766).
 const LONG_KEY_PROJECT = "INFRAXYZ";
 
-// SLOW(>=2s): a request of two documents seeded through fourteen writes, then read at two widths.
+// SLOW(>=2s): a request of two documents seeded through fourteen writes, then read at three widths.
 test("on a phone the strip's mark covers no part of a ten-character key and names a two-digit version whole @phone @phone-only", async ({
   browser,
 }) => {
@@ -993,15 +1006,16 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    for (const width of [390, 360]) {
+    for (const width of [390, 360, 320]) {
       await test.step(`${width} px`, async () => {
         await page.setViewportSize({ height: 664, width });
         await page.goto(INBOX);
         await selectRow(page, askId);
         const strip = readingView(page).locator("[data-inbox-reading-bar]");
-        await expect(strip.locator("[data-request-awaits]")).toHaveText(
-          "Verification v12 awaits you"
-        );
+        const mark = strip.locator("[data-request-awaits]");
+        const markText = "Verification v12 awaits you";
+        await expect(mark).toHaveText(markText);
+        await expect(mark).toHaveAttribute("title", markText);
         // The mark is drawn, waited for above, and the strip draws nothing more after it.
         const fit = await strip.evaluate((bar) => {
           const title = bar.querySelector("[data-inbox-reading-title]");
@@ -1046,15 +1060,47 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
               range.getBoundingClientRect().right > clipOf(node) + 0.5 ||
               holder.scrollWidth > holder.clientWidth + 0.5;
           }
-          return { keyUnderMark, versionCut };
+          // The document's name, read as the version is: its characters drawn whole inside every
+          // box that clips them, and no ellipsis in the element that holds them.
+          let nameCut = true;
+          const nameText = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
+          for (let node = nameText.nextNode(); node !== null; node = nameText.nextNode()) {
+            const at = node.textContent?.indexOf("Verification") ?? -1;
+            const holder = node.parentElement;
+            if (at < 0 || holder === null || holder.closest(".sr-only") !== null) continue;
+            range.setStart(node, at);
+            range.setEnd(node, at + "Verification".length);
+            nameCut =
+              range.getBoundingClientRect().right > clipOf(node) + 0.5 ||
+              holder.scrollWidth > holder.clientWidth + 0.5;
+          }
+          const controls = ["Back", "Previous", "Next", "More"].map((name) => {
+            const control = bar.querySelector(`[data-inbox-${name.toLowerCase()}]`);
+            if (control === null) throw new Error(`the strip lost its ${name} control`);
+            const { left, right } = control.getBoundingClientRect();
+            return { name, onScreen: left >= 0 && right <= window.innerWidth + 0.5 };
+          });
+          return { controls, keyUnderMark, nameCut, versionCut };
         });
-        // Soft: each width reports both faults, and the row reads 360 px after a fault at 390.
+        // Soft assertions report each fault without skipping the narrower widths.
         expect
           .soft(fit.keyUnderMark, `at ${width} px the strip's mark covers the item's key`)
           .toBe(false);
         expect
           .soft(fit.versionCut, `at ${width} px the strip's mark cuts the document's version`)
           .toBe(false);
+        // At 390 and 360 px the line holds the mark whole; at 320 px its name may end in an
+        // ellipsis, its version whole (dispatch://INFRA-6757/comment/d30eb92c-bc8b-4839-9173-00cb6c0b2766).
+        if (width !== 320) {
+          expect
+            .soft(fit.nameCut, `at ${width} px the strip's mark cuts the document's name`)
+            .toBe(false);
+        }
+        for (const { name, onScreen } of fit.controls) {
+          expect
+            .soft(onScreen, `at ${width} px the strip's ${name} ends past the screen`)
+            .toBe(true);
+        }
       });
     }
   } finally {
