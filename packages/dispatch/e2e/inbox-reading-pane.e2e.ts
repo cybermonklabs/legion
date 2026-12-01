@@ -815,7 +815,10 @@ test("on a phone the reading view answers a decision block, steps and approves a
   }
 });
 
-/** Reads the room for visible text after every clipping ancestor up to the phone strip. */
+/** The first drawn text in `element` that its clipping boxes, up to the phone strip, cut with no
+ *  room left for its first letter and an ellipsis (`cutText`), or null; and whether the first
+ *  drawn text has that room (`firstLetterAndEllipsisFits`). A text drawn whole, cut after at
+ *  least its first letter and "…", or hidden whole passes. */
 function readStripText(element: Element): {
   cutText: string | null;
   firstLetterAndEllipsisFits: boolean;
@@ -1087,16 +1090,15 @@ test("an approval whose Verification changed since its request is approved from 
         if (mark === null || title === null || previous === null || more === null) {
           throw new Error("the strip lost its mark, its title or one of its controls");
         }
-        // The shown name: the mark's first text that is drawn, past its sr-only words and any
-        // aria-hidden ghost the strip measures its minimum by (`visibility: hidden`).
+        // The shown name: the mark's first text that is drawn, past its sr-only words. The
+        // strip's sizing copies are generated content, so they add no text node to skip.
         const walker = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
         let shownText = walker.nextNode();
         while (
           shownText !== null &&
           (!shownText.textContent?.trim() ||
             shownText.parentElement === null ||
-            shownText.parentElement.closest(".sr-only") !== null ||
-            getComputedStyle(shownText.parentElement).visibility !== "visible")
+            shownText.parentElement.closest(".sr-only") !== null)
         ) {
           shownText = walker.nextNode();
         }
