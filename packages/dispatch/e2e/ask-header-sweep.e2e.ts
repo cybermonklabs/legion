@@ -16,7 +16,7 @@ import {
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
 } from "../web/src/features/margin/margin-width";
-import { relativeTimeLabel } from "../web/src/features/refs/Timestamp";
+import { relativeTimeLabel } from "../web/src/features/refs/relative-time";
 import {
   answerAsk,
   createAsk,

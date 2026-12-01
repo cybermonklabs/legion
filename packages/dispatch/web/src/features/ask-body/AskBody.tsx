@@ -1,4 +1,4 @@
-import { dispatchWritingBox } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
@@ -11,22 +11,24 @@ import { useTooltips } from "../../components/tooltips";
 import {
   growingField,
   inlineWarningText,
+  pageKindBullet,
+  pageKindTag,
+  pageStateText,
+  primaryButtonDisabled,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   linkHoverText,
   linkText,
   pageInkFill,
   pageInkText,
-  pageKindBullet,
-  pageKindTag,
   pageLineBorder,
   pageMutedText,
-  pageStateText,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
   secondaryButton,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";

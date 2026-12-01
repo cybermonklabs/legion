@@ -3,12 +3,8 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import type { Ask } from "../../api/types";
-import {
-  dangerText,
-  surfaceBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";

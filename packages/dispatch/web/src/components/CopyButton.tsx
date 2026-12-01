@@ -3,16 +3,8 @@ import { createPortal } from "react-dom";
 
 import { focusOnDocument } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  pageFailedText,
-  pageMutedText,
-  pageRowAct,
-  pageStatusDoneText,
-  successText,
-} from "../theme/classes";
+import { pageFailedText, pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
+import { dangerText, linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
 import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
 import { useTooltips } from "./tooltips";
 

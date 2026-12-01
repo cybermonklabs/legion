@@ -9,7 +9,7 @@ import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { AskBlockCard } from "../doc/AskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
-import { relativeTimeLabel } from "../refs/Timestamp";
+import { relativeTimeLabel } from "../refs/relative-time";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHeader, askStateLabel } from "./AskHeader";
 

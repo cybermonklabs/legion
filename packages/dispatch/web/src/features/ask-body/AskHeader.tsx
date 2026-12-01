@@ -6,19 +6,21 @@ import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import {
   askBlockPill,
-  badgeBlocking,
   badgeHigh,
   badgeLow,
   badgeMed,
   pageFailedText,
   pageLabelChip,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
+} from "../../theme/classes";
+import {
+  badgeBlocking,
+  pageQuietText,
   surfaceBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askUrgency } from "../inbox/ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";

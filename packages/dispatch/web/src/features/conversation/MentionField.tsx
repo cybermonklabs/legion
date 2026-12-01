@@ -20,14 +20,16 @@ import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   focusBorder,
-  inputClasses,
   pageHairBorder,
-  pageInkText,
-  pageMutedText,
   pagePaperBg,
   textPrimaryOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/classes";
+import {
+  inputClasses,
+  pageInkText,
+  pageMutedText,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";

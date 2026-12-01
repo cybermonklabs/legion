@@ -13,15 +13,13 @@ import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
+import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
-  askUrgencyAccent,
   card,
-  pageHairBorder,
-  pagePaperBg,
   pageQuietText,
   textMutedHoverToSecondary,
   textMutedOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AskBody } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { AskUrgencyNotch, useNotchRoom } from "../ask-body/AskHeader";

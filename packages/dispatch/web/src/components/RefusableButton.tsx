@@ -1,15 +1,13 @@
 import { type MouseEventHandler, type ReactNode, useId } from "react";
 
+import { pagePaperBg, pageSend, primaryButton } from "../theme/classes";
 import {
   pageInkFill,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
-  pageSend,
-  primaryButton,
   secondaryButton,
   secondaryButtonCompact,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { useTooltips } from "./tooltips";
 
 /** Each look whole, refused or not: the `refused:` variant (`styles.css`) paints `disabled` and

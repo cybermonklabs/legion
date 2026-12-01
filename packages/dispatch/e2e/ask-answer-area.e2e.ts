@@ -2,7 +2,7 @@
  *  back from the fake Envoy, and the decision-block rows answer inside the live document. */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
-import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/features/refs/Timestamp";
+import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/features/refs/relative-time";
 import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
 import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
