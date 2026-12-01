@@ -155,7 +155,7 @@ func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client
 			t.Fatalf("read the fixture's delivery rank: %+v, %v", answer, err)
 		}
 		id := fmt.Sprintf("rank-fixture:%s:%p:%d", ask.Project, a, ask.ID)
-		fact := intake.RankDecisionRead{Ask: ask, Answer: answer.Decision, At: time.Now()}
+		fact := intake.RankDecisionRead{Ask: ask, Answer: answer.Decision}
 		if _, err := intake.ApplyFact(ctx, pool, "fixture", id, fact, append(handlers, a)...); err != nil {
 			t.Fatalf("apply the fixture's delivery rank: %v", err)
 		}

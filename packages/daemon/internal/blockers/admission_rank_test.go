@@ -35,19 +35,23 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 	changed.Bands = []record.RankBand{{Band: "all", Returned: []string{second}, Starting: []string{first}}}
 	foreign := decision
 	foreign.Project = "OTHER"
+	// since is the start of the wait a judgement reports where no unread state is stored: taken
+	// from the stored decision (its deadline once expired, else its read), and zero with none.
 	for _, tc := range []struct {
 		name   string
 		state  record.RankState
 		reason string
+		since  time.Time
 	}{
 		{name: "no decision", reason: "since the daemon started"},
-		{"current", record.RankState{Decision: &decision}, ""},
-		{"stored unread", record.RankState{Decision: &decision, Unread: &unread}, unread.Reason},
-		{"changed part", record.RankState{Decision: &changed}, "line changed"},
-		{"different project", record.RankState{Decision: &foreign}, "line changed"},
-		{"at expiry", record.RankState{Decision: &atExpiry}, ""},
-		{"past expiry", record.RankState{Decision: &expired}, "hidden inputs"},
-		{"new decision clears unread", record.RankState{Decision: &decision}, ""},
+		{"current", record.RankState{Decision: &decision}, "", time.Time{}},
+		{"stored unread", record.RankState{Decision: &decision, Unread: &unread}, unread.Reason, time.Time{}},
+		{"changed part", record.RankState{Decision: &changed}, "line changed", changed.ReadAt},
+		{"different project", record.RankState{Decision: &foreign}, "line changed", foreign.ReadAt},
+		// A decision is expired at its deadline, the judgement's own moment here.
+		{"at expiry", record.RankState{Decision: &atExpiry}, "hidden inputs", now},
+		{"past expiry", record.RankState{Decision: &expired}, "hidden inputs", now.Add(-time.Second)},
+		{"new decision clears unread", record.RankState{Decision: &decision}, "", time.Time{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.state.Decision != nil {
@@ -90,7 +94,7 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 				}
 				wantUnread := tc.state.Unread
 				if !current && wantUnread == nil {
-					wantUnread = &record.RankUnread{Reason: facts.RankReason, Since: now}
+					wantUnread = &record.RankUnread{Reason: facts.RankReason, Since: tc.since}
 				}
 				if !reflect.DeepEqual(block.Rank.Unread, wantUnread) {
 					t.Errorf("rank unread = %v, want %v", block.Rank.Unread, wantUnread)

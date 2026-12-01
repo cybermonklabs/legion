@@ -38,6 +38,21 @@ func publishingStore() *record.Postgres {
 	return records
 }
 
+// seedBootUnread stores the unread state a daemon's boot writes before its first pass judges
+// anything (Reconcile's bootRankInput), at the test clock. A case that seeds its records and
+// judges a first block with no boot then judges the block a booted daemon would: one whose wait
+// is dated by that write, not the zero time of records no daemon booted over (blockers'
+// admissionRank), which the first pass that asks for a read would move.
+func seedBootUnread(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutRankState(context.Background(), tx, testProject,
+			record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonBoot, Since: fixedNow}}); err != nil {
+			t.Fatalf("seed the boot's unread rank state: %v", err)
+		}
+	})
+}
+
 // admissionEvents is every state_admission row the outbox holds, in the order they were queued
 // (outboxEvents).
 func admissionEvents(t *testing.T, pool *pgxpool.Pool) []record.StateAdmission {
@@ -164,6 +179,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		admission := publishingAdmission(t, 1)
 		seedWaiting(t, pool, first, "A")
 		seedMirror(t, pool, first, "todo")
+		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
 
 		changed(t, pool, admission, 1, func() { tick(t, pool, admission, "tick") })
@@ -178,6 +194,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedWaiting(t, pool, second, "B")
 		seedMirror(t, pool, first, "todo")
 		seedMirror(t, pool, second, "todo")
+		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
 		assertWaiting(t, pool, []string{first, second})
 
@@ -307,6 +324,7 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		admission := publishingAdmission(t, 1)
 		seedWaiting(t, pool, first, "A")
 		seedMirror(t, pool, first, "todo")
+		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
 		published(t, pool, admission, []string{first}, 1)
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})

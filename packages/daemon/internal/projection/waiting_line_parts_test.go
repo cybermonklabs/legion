@@ -154,8 +154,9 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Project without a decision: %v", err)
 	}
+	// No rank row and no decision: the wait is dated at the zero time, never the projection's clock.
 	if rank := got.Admission.Rank; rank == nil || rank.Order == nil || len(rank.Order) != 0 ||
-		rank.ReadAt != nil || rank.Setting != "" || rank.Unread == nil || rank.Unread.Reason == "" || !rank.Unread.Since.Equal(projectedAt) {
+		rank.ReadAt != nil || rank.Setting != "" || rank.Unread == nil || rank.Unread.Reason == "" || !rank.Unread.Since.IsZero() {
 		t.Fatalf("admission.rank = %+v, want a never-read decision", rank)
 	}
 	if len(got.Admission.Waiting) != len(line) {

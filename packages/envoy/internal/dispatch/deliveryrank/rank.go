@@ -17,7 +17,12 @@ const (
 	BoardRankAlone Setting = "board_rank_alone"
 )
 
-// ParseSetting accepts the two stored settings. The database read supplies the default for null.
+// SettingColumn is the SQL of a project's setting with its default, for a query that reads the
+// projects table as p: a project with no stored value reads priority_first.
+const SettingColumn = "coalesce(p.rank_order, 'priority_first')"
+
+// ParseSetting accepts the two stored settings. The database read supplies the default for null
+// (SettingColumn).
 func ParseSetting(value string) (Setting, error) {
 	switch setting := Setting(value); setting {
 	case PriorityFirst, BoardRankAlone:

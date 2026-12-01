@@ -6,8 +6,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ProjectUpdated carries the setting and sequence from a Dispatch project event.
-// Like ForeignIssue, it uses the Dispatch envelope's event ID for deduplication.
+// ProjectUpdated carries the setting and sequence from a Dispatch project event. The project's own
+// daemon and every daemon whose decision read its setting hear the event, so its processed-event
+// id is rankEventID, scoped by the daemon's own project.
 type ProjectUpdated struct {
 	Project   string
 	Seq       int64
@@ -19,10 +20,10 @@ func (ProjectUpdated) namedIssue() (string, bool) { return "", false }
 // ForeignIssue is a rank input, not a record of an issue this daemon runs. It names no issue
 // for IssueOf, so the mirror and workflow do not treat it as an observation of their own work.
 type ForeignIssue struct {
-	Key, Project string
-	Seq          int64
-	Status       string
-	Blockers     []string
+	Key      string
+	Seq      int64
+	Status   string
+	Blockers []string
 }
 
 func (ForeignIssue) namedIssue() (string, bool) { return "", false }
@@ -41,7 +42,6 @@ type RankDecisionRead struct {
 	Ask    RankAsk
 	Answer *record.RankDecision
 	Unread string
-	At     time.Time
 }
 
 func (RankDecisionRead) namedIssue() (string, bool) { return "", false }

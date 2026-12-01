@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -107,7 +108,7 @@ type projectV2 struct {
 // the one $1 names, $2 of them from $3.
 const projectV2Query = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
-			p.created_at, p.default_assignee, coalesce(p.rank_order, 'priority_first')
+			p.created_at, p.default_assignee, ` + deliveryrank.SettingColumn + `
 		from projects p` + projectOpenAsksJoin + `
 		where $1::text is null or p.key = $1
 		order by p.key

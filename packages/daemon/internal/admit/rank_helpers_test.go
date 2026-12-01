@@ -36,7 +36,7 @@ func drainRank(t testing.TB, pool store.TxPool, a *Admission) {
 			return
 		}
 		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer, At: a.now()})
+		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
 		if taken, _ := a.RankDecision(); taken != ask.ID {
 			t.Fatalf("fixture's decision for %+v was discarded: %+v", ask, readTestRank(t, pool, a).Unread)
 		}
@@ -67,19 +67,13 @@ func applyTestRank(t testing.TB, pool store.TxPool, a *Admission, fact intake.Ra
 func seedFixtureRank(t testing.TB, pool store.TxPool, a *Admission) {
 	t.Helper()
 	ctx := context.Background()
-	ask := intake.RankAsk{Project: a.project}
+	var ask intake.RankAsk
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		judged, err := a.finalJudgement(ctx, tx)
 		if err != nil {
 			return err
 		}
-		for _, entry := range judged.line {
-			if entry.Part == record.PartReturned {
-				ask.Returned = append(ask.Returned, entry.Issue.Key)
-			} else {
-				ask.Starting = append(ask.Starting, entry.Issue.Key)
-			}
-		}
+		ask = rankAskOf(a.project, judged.line)
 		return nil
 	}); err != nil {
 		t.Fatal(err)

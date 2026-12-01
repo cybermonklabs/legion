@@ -23,12 +23,13 @@ type Answer struct {
 	Unread       *Unread
 }
 
-// BuildAnswer assembles the parts for the exact project, setting and key lists
-// of a load. It preserves returned order and orders new starts within each band.
-func BuildAnswer(project string, setting Setting, returned, starting []string, loaded Loaded) Answer {
+// BuildAnswer assembles the parts for the exact project and key lists of a load, under the
+// setting the load read. It preserves returned order and orders new starts within each band.
+func BuildAnswer(project string, returned, starting []string, loaded Loaded) Answer {
 	if loaded.Unread != nil {
 		return Answer{Project: project, Unread: loaded.Unread}
 	}
+	setting := loaded.Setting
 	answer := Answer{
 		Project: project, Setting: setting, Bands: []BandEntries{},
 		ReadSet: loaded.readSet, HiddenInputs: loaded.hiddenInputs,

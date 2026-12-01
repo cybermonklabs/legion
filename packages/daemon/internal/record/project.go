@@ -1338,9 +1338,11 @@ func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
 	return slotted && root.Phase == phase.Admitted && !root.Lingers() && InWorkflow(root) && AtWork(root, gate)
 }
 
-// WaitingLineBand is the wording shipped for the returned part of a priority-first line.
-// It states a placement, never a position: which place it gives an issue depends on
-// what else waits. The texts that state the line's order carry this fragment word for word — the
+// WaitingLineBand is the wording shipped for where the line puts an issue whose work came back,
+// under either setting: in its band of Dispatch's decision (one of priority first's, or board
+// rank alone's one band), in that band's first part, oldest first (OrderLine). It states a
+// placement, never a position: which place it gives an issue depends on what else waits. The
+// texts that state the line's order carry this fragment word for word — the
 // daemon's own comments, the architect's skills and the operator's guides — and workflow's
 // TestTheShippedWordsNameTheWaitingLineBand reads it from here and holds the files it lists to
 // it. That test reads whether a file carries the words, never whether the sentence around them

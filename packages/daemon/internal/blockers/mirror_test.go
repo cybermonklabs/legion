@@ -89,7 +89,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.DispatchAskOpened{}, intake.DispatchAskRestored{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{}, intake.ProjectResumed{},
 		intake.ProjectUpdated{Project: testProject, Seq: 4},
-		intake.ForeignIssue{Key: "OTHER-1", Project: "OTHER", Seq: 4, Status: "todo", Blockers: []string{"LEGION-900"}},
+		intake.ForeignIssue{Key: "OTHER-1", Seq: 4, Status: "todo", Blockers: []string{"LEGION-900"}},
 		intake.RankDecisionRead{}, intake.RankExpired{},
 		intake.P0BoundChanged{},
 		intake.PullRequestOpened{}, intake.PullRequestSynchronized{}, intake.PullRequestReview{}, intake.PullRequestChecks{},

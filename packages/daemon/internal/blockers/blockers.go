@@ -470,16 +470,16 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	case facts.RankState.Unread != nil:
 		facts.RankReason = facts.RankState.Unread.Reason
 	case decision == nil:
-		facts.RankReason = "No delivery rank decision has been read since the daemon started."
+		facts.RankReason = record.RankReasonNoDecision
 	case decision.Project != project:
-		facts.RankReason = "The line changed since Dispatch read its delivery rank decision."
-	case decision.HiddenInputs && facts.Now.After(decision.ReadAt.Add(record.HiddenRankTTL)):
-		facts.RankReason = "The delivery rank decision expired because it depends on hidden inputs."
+		facts.RankReason = record.RankReasonLineChanged
+	case decision.Expired(facts.Now):
+		facts.RankReason = record.RankReasonExpired
 	default:
 		if ordered, ok := record.OrderLine(line, *decision); ok {
 			line, facts.RankCurrent = ordered, true
 		} else {
-			facts.RankReason = "The line changed since Dispatch read its delivery rank decision."
+			facts.RankReason = record.RankReasonLineChanged
 		}
 	}
 	rows, err = loadMissing(ctx, tx, store, project, Judged(issues, record.WaitingIssues(line)), rows)

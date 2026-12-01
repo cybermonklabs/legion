@@ -3,8 +3,6 @@ package api
 import (
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
@@ -40,19 +38,8 @@ func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx := r.Context()
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	projects, err := legion.ListAdmissionBlocks(r.Context(), pool)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	projects, err := legion.ListAdmissionBlocks(ctx, tx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

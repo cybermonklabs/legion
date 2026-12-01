@@ -55,7 +55,7 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 		var want Fact
 		eventID := ""
 		if watched {
-			want, eventID = ForeignIssue{Key: "OTHER-7", Project: "OTHER", Seq: 31, Status: "todo", Blockers: []string{"CAPTURE-3"}}, "rank:CAPTURE:dispatch-301"
+			want, eventID = ForeignIssue{Key: "OTHER-7", Seq: 31, Status: "todo", Blockers: []string{"CAPTURE-3"}}, "rank:CAPTURE:dispatch-301"
 		}
 		if err != nil || calls != 1 || got.EventID != eventID || !reflect.DeepEqual(got.Fact, want) {
 			t.Errorf("watched %t: decoded %+v, calls %d, error %v; want %v and one call", watched, got, calls, err, want)

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const rankRetryBase = time.Second
@@ -29,14 +28,11 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
 			projects = slices.DeleteFunc(slices.Sorted(maps.Keys(decision.ReadSet.Projects)), func(project string) bool {
 				return project == w.dispatchProject // the durable always hears its own project
 			})
-			expires = time.Time{}
+			expiryID, expires = id, decision.Deadline()
 			if slices.Equal(projects, subscribed) {
 				retryFilters = time.Time{}
 			} else if retryFilters.IsZero() {
 				retryFilters = time.Now()
-			}
-			if decision.HiddenInputs {
-				expiryID, expires = id, decision.ReadAt.Add(record.HiddenRankTTL)
 			}
 		}
 		if !retryFilters.IsZero() && !time.Now().Before(retryFilters) {
@@ -101,11 +97,11 @@ func waitForRank(ctx context.Context, wake <-chan struct{}, deadlines ...time.Ti
 	return true
 }
 
+// fetchDeliveryRank reads the ask's decision from Dispatch. The client's own request timeout
+// bounds the call.
 func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.RankAsk) intake.RankDecisionRead {
-	readCtx, cancel := context.WithTimeout(ctx, issueRead)
-	defer cancel()
-	answer, err := w.dispatch.DeliveryRank(readCtx, ask.Project, ask.Returned, ask.Starting)
-	fact := intake.RankDecisionRead{Ask: ask, At: w.clockNow()}
+	answer, err := w.dispatch.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting)
+	fact := intake.RankDecisionRead{Ask: ask}
 	switch {
 	case errors.Is(err, dispatch.ErrNoDeliveryRankRoute):
 		fact.Unread = "Dispatch has no delivery-rank route: it runs a release before the reader release"

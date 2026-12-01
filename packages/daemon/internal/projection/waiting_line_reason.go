@@ -16,14 +16,14 @@ import (
 // waitingForRank is the reason for a member without a current decision.
 const waitingForRank = "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
 
-// waitingLineReason describes the member's wait and its place within the part.
-// The two lengths count members of its own band.
-func waitingLineReason(entry record.LineEntry, partLength, otherPart int) string {
+// waitingLineReason describes the member's wait and its place within the part. partLength counts
+// the members of its own band and part, and returnedLength the returned part of its own band.
+func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) string {
 	if entry.Band == "" {
 		return waitingForRank
 	}
 	placed, band := "", ""
-	if entry.Band != "all" {
+	if entry.Band != record.BandAll {
 		placed = priorityPlaced(entry) + " "
 		band = " " + bandWords(entry.Priority)
 	}
@@ -79,17 +79,17 @@ func waitingLineReason(entry record.LineEntry, partLength, otherPart int) string
 		switch {
 		case entry.Holds:
 			return "It has not started. " + place + "." + holdsItsSlot
-		case otherPart == 0:
+		case returnedLength == 0:
 			return "It has not started. " + place + "."
 		}
 		stand := "stand"
-		if otherPart == 1 {
+		if returnedLength == 1 {
 			stand = "stands"
 		}
-		// The returned part of its own band alone stands ahead of it there: otherPart counts
+		// The returned part of its own band alone stands ahead of it there: returnedLength counts
 		// that band's returned part and no other band's.
 		return fmt.Sprintf("It has not started. %s, and %s%s whose work came back %s ahead of all of them.",
-			place, issuesCounted(otherPart), band, stand)
+			place, issuesCounted(returnedLength), band, stand)
 	}
 	// Every entry the line builds stands in one of the two parts, set where the line places it
 	// (record.Waiting's final loops), so no member reaches this. A part this release has no

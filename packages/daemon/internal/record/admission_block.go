@@ -22,7 +22,14 @@ import (
 // force is read beside the judgement (api.P0BoundStateTx) and is nothing Dispatch reads. P0Holders
 // is the count of the holders admission treats as P0 (record.HoldersOf), which the Dispatch
 // board's header copies (dispatch://INFRA-5636), 0 included. Rank reports the stored Dispatch
-// decision and whether the line can use it.
+// decision and whether the line can use it. No field holds the judgement's own time, so a block
+// judged twice over the same records encodes the same: Rank's times are the stored decision's
+// and unread state's, or taken from the decision (blockers' admissionRank). Two parts do read the
+// clock. HeldTreeClosed asks whether a root's linger still runs at the pass's moment
+// (LineFacts.Now), so a member of a parked tree moves from tree_closed to tree_parked when that
+// linger runs out, with no write (admit's queueAdmissionBlock says when that change is written).
+// And a decision with hidden inputs stops ordering the line at its deadline (RankDecision.Expired),
+// which the expiry fact then writes (intake.RankExpired).
 type AdmissionBlock struct {
 	Cap       int            `json:"cap"`
 	P0Holders int            `json:"p0Holders"`

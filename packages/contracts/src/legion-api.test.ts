@@ -3616,12 +3616,14 @@ test("the state reader preserves current and unread delivery rank decisions", ()
     readAt: "2126-09-22T09:17:30Z",
     unread: null,
   });
+  // No rank row is stored under that seed and no decision dates the wait, so the daemon serves
+  // the zero time rather than its own clock: two reads of the same records answer the same.
   expect(LegionStateResponse.parse(fixture("state-operator-claim.json")).admission?.rank).toEqual({
     order: [],
     readAt: null,
     unread: {
       reason: "No delivery rank decision has been read since the daemon started.",
-      since: "2026-09-25T05:55:00Z",
+      since: "0001-01-01T00:00:00Z",
     },
   });
 });

@@ -465,9 +465,13 @@ once it is answered it stands in `admission.waiting` too,
 within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, until the pass that resumes it. That resume
 takes no further slot, so it happens however full the cap is, whether or not the design gate has
 opened. While the root stands in the line, `waitingLine` on the
-issue gives its place in the line and the line's length, its `priority`, its `part` `returned`,
+issue gives its place in the line and the line's length, its `part` `returned`,
 its `kind` `answered`, its `holdsSlot` true and a `reason` saying a person answered it and that it holds
-its slot already, and its `why.state` is `waiting`. Nothing is sent to its architect about
+its slot already, and its `why.state` is `waiting`.
+`waitingLine.priority` gives the decision's band only under priority first.
+If the decision is not current, the daemon lists the waiting issues but starts none of them from the line, this resume included,
+and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
+Nothing is sent to its architect about
 the wait, and the daemon resumes the root by itself on that pass, so neither the
 place nor the wait is anything to act on.
 Do not park it or

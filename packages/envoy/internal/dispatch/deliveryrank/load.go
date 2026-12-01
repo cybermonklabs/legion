@@ -59,7 +59,7 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting []s
 	var private bool
 	var seq int64
 	err := tx.QueryRow(ctx, `
-		select coalesce(p.rank_order, 'priority_first'), p.visibility = 'private', p.last_seq,
+		select `+SettingColumn+`, p.visibility = 'private', p.last_seq,
 		       array(select i.key from issues i where i.project_key = p.key and i.key = any($2))
 		from projects p where p.key = $1
 	`, project, keys).Scan(&setting, &private, &seq, &found)
@@ -174,7 +174,7 @@ var rankInputs = `
 		join subjects t on t.key = l.target_key
 		group by l.issue_key
 	)
-	select i.key, p.key, coalesce(p.rank_order, 'priority_first'), p.visibility = 'private',
+	select i.key, p.key, ` + SettingColumn + `, p.visibility = 'private',
 	       p.last_seq, ` + refs.IssuePriorityResolved + `, i.rank, i.status, i.last_seq,
 	       source.key, source.project_key, source.last_seq, coalesce(source_project.visibility = 'private', false),
 	       unfinished_priority.start is not null, coalesce(prerequisites.keys, '{}')

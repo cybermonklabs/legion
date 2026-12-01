@@ -756,7 +756,7 @@ func TestADispatchIssueEventCarriesTheKeysItIsBlockedBy(t *testing.T) {
 	}
 }
 
-// An issue event's labels say whether it is handed to Legion; decodeDispatchFact resolves that
+// An issue event's labels say whether it is handed to Legion; decodeDispatchEvent resolves that
 // once, into HandedOver, matching the label in any case among any others, and every decision reads
 // that bool. The raw list rides on the fact too (Labels), for the copy of Dispatch's issues, which
 // is its one reader.

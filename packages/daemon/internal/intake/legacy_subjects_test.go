@@ -95,7 +95,7 @@ func TestAnIssueNameInNeitherFormIsPoison(t *testing.T) {
 // and the running count of such names, one given-up record holds it, and it is terminated. It
 // leaves the stream as a give-up does, never acknowledged in silence.
 //
-// Negative control, run when this was written: make decodeDispatchFact answer a name in neither
+// Negative control, run when this was written: make decodeMessage answer a name in neither
 // form with no fact and no error, as the merge base did for a key it could not read; the wait for
 // the ERROR line times out, the name acknowledged with nothing logged.
 func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) {

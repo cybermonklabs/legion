@@ -10,11 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
-
-const bootRankUnread = "The daemon started and has read no decision since."
-const expiredRank = "The delivery rank decision expired because it depends on hidden inputs."
 
 // rankReads exchanges asks and committed decisions with the daemon's reader and consumer.
 // The fact lock orders the writes. mu also protects the reader's take and the consumer's watch.
@@ -77,14 +73,6 @@ func (a *Admission) RankWatch(key string, blockers []string) bool {
 	return false
 }
 
-func rankOnCommit(ctx context.Context, fn func()) {
-	if store.CommitScoped(ctx) {
-		store.OnCommit(ctx, fn)
-	} else {
-		fn()
-	}
-}
-
 func (r *rankReads) serial() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -94,15 +82,9 @@ func (r *rankReads) serial() uint64 {
 
 func (a *Admission) askRank(ctx context.Context, line []record.LineEntry) {
 	r := &a.rank
-	ask := intake.RankAsk{ID: r.serial(), Project: a.project}
-	for _, entry := range line {
-		if entry.Part == record.PartReturned {
-			ask.Returned = append(ask.Returned, entry.Issue.Key)
-		} else {
-			ask.Starting = append(ask.Starting, entry.Issue.Key)
-		}
-	}
-	rankOnCommit(ctx, func() {
+	ask := rankAskOf(a.project, line)
+	ask.ID = r.serial()
+	afterCommit(ctx, func() {
 		r.mu.Lock()
 		if ask.ID <= r.published {
 			r.mu.Unlock()
@@ -114,6 +96,20 @@ func (a *Admission) askRank(ctx context.Context, line []record.LineEntry) {
 			r.wake()
 		}
 	})
+}
+
+// rankAskOf is the ask that has Dispatch rank line, project's waiting line: its keys by the part
+// each stands in, in the line's order. It carries no ID.
+func rankAskOf(project string, line []record.LineEntry) intake.RankAsk {
+	ask := intake.RankAsk{Project: project}
+	for _, entry := range line {
+		if entry.Part == record.PartReturned {
+			ask.Returned = append(ask.Returned, entry.Issue.Key)
+		} else {
+			ask.Starting = append(ask.Starting, entry.Issue.Key)
+		}
+	}
+	return ask
 }
 
 func (a *Admission) putRankUnread(ctx context.Context, tx pgx.Tx, state record.RankState, reason string) error {
@@ -128,10 +124,27 @@ func (a *Admission) putRankUnread(ctx context.Context, tx pgx.Tx, state record.R
 	return a.putRankState(ctx, tx, state)
 }
 
+// putRankState writes the project's rank state. record.Store.JudgedWrites counts the write, since a
+// judgement reads the rank (blockers.JudgeLine), but the pass's read does not (passRead). So where
+// the pass's last read stood before the write, it is kept at the transaction's new count without
+// its judgement, and finalJudgement judges that read again rather than reading the project again.
 func (a *Admission) putRankState(ctx context.Context, tx pgx.Tx, state record.RankState) error {
-	// The judgement's write count does not include admission_rank.
-	a.last = nil
-	return a.store.PutRankState(ctx, tx, a.project, state)
+	stood, err := a.lastStands(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := a.store.PutRankState(ctx, tx, a.project, state); err != nil {
+		return err
+	}
+	if !stood {
+		return nil
+	}
+	read := a.last.passRead
+	if read.writes, read.counted, err = a.store.JudgedWrites(ctx, tx); err != nil {
+		return err
+	}
+	a.last = &passJudgement{passRead: read}
+	return nil
 }
 
 func (a *Admission) needRank(ctx context.Context, tx pgx.Tx, facts record.LineFacts, line []record.LineEntry) error {
@@ -149,8 +162,23 @@ type rankInput struct {
 	blockers               []string
 }
 
+// bootRankInput is the boot's input, which names no issue and no project: no decision read before
+// the boot stands after it (record.RankReasonBoot).
+var bootRankInput = rankInput{}
+
+// isBoot says whether i is the boot's input (bootRankInput).
+func (i rankInput) isBoot() bool { return i.issue == "" && i.project == "" }
+
+// issueRankInput is the input of one observation of an issue: its key, the sequence it was read
+// at, its status and what it waits on.
+func issueRankInput(key string, seq int64, status string, blockers []string) rankInput {
+	return rankInput{issue: key, seq: seq, status: status, blockers: blockers}
+}
+
 func (i rankInput) change(set record.RankReadSet) string {
 	switch {
+	case i.isBoot():
+		return record.RankReasonBoot
 	case i.issue != "":
 		if seq, found := set.Issues[i.issue]; found {
 			if i.seq == 0 {
@@ -166,12 +194,10 @@ func (i rankInput) change(set record.RankReadSet) string {
 				}
 			}
 		}
-	case i.project != "":
+	default:
 		if seq, found := set.Projects[i.project]; found && (i.seq == 0 || i.seq > seq) {
 			return fmt.Sprintf("A Dispatch update may have changed the rank setting of %s.", i.project)
 		}
-	default:
-		return bootRankUnread
 	}
 	return ""
 }
@@ -179,16 +205,16 @@ func (i rankInput) change(set record.RankReadSet) string {
 func (a *Admission) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	switch f := fact.(type) {
 	case intake.DispatchIssue:
-		return a.observeRank(ctx, tx, rankInput{issue: f.Key, seq: f.Seq, status: f.Status, blockers: f.Blockers})
+		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.Status, f.Blockers))
 	case intake.ForeignIssue:
-		return a.observeRank(ctx, tx, rankInput{issue: f.Key, seq: f.Seq, status: f.Status, blockers: f.Blockers})
+		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.Status, f.Blockers))
 	case intake.ProjectUpdated:
 		return a.observeRank(ctx, tx, rankInput{project: f.Project, seq: f.Seq})
 	case intake.ControllerTick:
 		if len(f.Observed) != 0 {
 			inputs := make([]rankInput, 0, len(f.Observed))
 			for _, o := range f.Observed {
-				inputs = append(inputs, rankInput{issue: o.Key, seq: o.Seq, status: o.Status, blockers: o.Blockers})
+				inputs = append(inputs, issueRankInput(o.Key, o.Seq, o.Status, o.Blockers))
 			}
 			return a.observeRank(ctx, tx, inputs...)
 		}
@@ -197,8 +223,8 @@ func (a *Admission) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.
 		if err != nil {
 			return err
 		}
-		if d := state.Decision; state.Unread == nil && d != nil && d.HiddenInputs && !f.At.Before(d.ReadAt.Add(record.HiddenRankTTL)) {
-			return a.putRankUnread(ctx, tx, state, expiredRank)
+		if d := state.Decision; state.Unread == nil && d != nil && d.Expired(f.At) {
+			return a.putRankUnread(ctx, tx, state, record.RankReasonExpired)
 		}
 	}
 	return nil
@@ -219,8 +245,8 @@ func (a *Admission) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 		return err
 	}
 	for _, input := range inputs {
-		if input.issue == "" && input.project == "" {
-			return a.putRankUnread(ctx, tx, state, bootRankUnread)
+		if input.isBoot() {
+			return a.putRankUnread(ctx, tx, state, record.RankReasonBoot)
 		}
 		if state.Decision != nil && state.Unread == nil {
 			if reason := input.change(state.Decision.ReadSet); reason != "" {
@@ -252,8 +278,8 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		reason = "Dispatch did not return a delivery rank decision."
 	case answer.Project != ask.Project:
 		reason = "Dispatch returned a delivery rank decision for a different project."
-	case answer.HiddenInputs && !a.now().Before(answer.ReadAt.Add(record.HiddenRankTTL)):
-		reason = expiredRank
+	case answer.Expired(a.now()):
+		reason = record.RankReasonExpired
 	default:
 		judged, err := a.finalJudgement(ctx, tx)
 		if err != nil {
@@ -280,7 +306,7 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 	// A taken decision supersedes pending asks up to this point. Any ask the ensuing pass
 	// generates for a changed line has a higher serial and survives this hook.
 	serial := r.serial()
-	rankOnCommit(ctx, func() {
+	afterCommit(ctx, func() {
 		r.mu.Lock()
 		if r.outstanding.ID != ask.ID {
 			r.mu.Unlock()

@@ -100,10 +100,17 @@ func AdmissionOf(issues []record.Issue, slots []record.Slot, rows map[string]Row
 	}
 }
 
-// admissionRank reports the last decision even when it cannot order the line now.
+// admissionRank reports the last decision even when it cannot order the line now. Where the line
+// has no current decision and no unread state is stored, the wait is dated from the stored
+// decision, never from the judgement's clock, so two judgements over the same records encode the
+// same block: an expired decision's wait began at its deadline (record.RankDecision.Deadline),
+// any other's at its read. With no decision either the time is zero: an admission boot writes an
+// unread state before any decision is read (admit's bootRankInput), so only records no admission
+// boot wrote reach that case, such as a seeded test store's.
 func admissionRank(facts record.LineFacts) record.AdmissionRank {
 	rank := record.AdmissionRank{Order: []string{}, Unread: facts.RankState.Unread}
-	if decision := facts.RankState.Decision; decision != nil {
+	decision := facts.RankState.Decision
+	if decision != nil {
 		rank.Setting = decision.Setting
 		if !decision.ReadAt.IsZero() {
 			rank.ReadAt = &decision.ReadAt
@@ -114,7 +121,15 @@ func admissionRank(facts record.LineFacts) record.AdmissionRank {
 		}
 	}
 	if !facts.RankCurrent && rank.Unread == nil {
-		rank.Unread = &record.RankUnread{Reason: facts.RankReason, Since: facts.Now}
+		var since time.Time
+		switch {
+		case decision == nil:
+		case decision.Expired(facts.Now):
+			since = decision.Deadline()
+		default:
+			since = decision.ReadAt
+		}
+		rank.Unread = &record.RankUnread{Reason: facts.RankReason, Since: since}
 	}
 	return rank
 }

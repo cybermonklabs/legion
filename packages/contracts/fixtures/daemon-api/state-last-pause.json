@@ -26,7 +26,7 @@
       "readAt": null,
       "unread": {
         "reason": "No delivery rank decision has been read since the daemon started.",
-        "since": "2026-11-15T10:01:30Z"
+        "since": "0001-01-01T00:00:00Z"
       }
     }
   },

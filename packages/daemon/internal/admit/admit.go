@@ -409,15 +409,19 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 	}
 	if a.lingerWake != nil {
 		pass, deadline := a.passes.Add(1), record.NextLingerEnd(judged.issues, judged.judgedFacts.Roots, judged.judgedFacts.Now)
-		arm := func() { a.lingerWake(pass, deadline) }
-		// A pass outside a commit scope has no commit to wait for: a test's, which tells at once.
-		if store.CommitScoped(ctx) {
-			store.OnCommit(ctx, arm)
-		} else {
-			arm()
-		}
+		afterCommit(ctx, func() { a.lingerWake(pass, deadline) })
 	}
 	return nil
+}
+
+// afterCommit runs fn once ctx's transaction commits (store.OnCommit), and at once for a pass
+// outside a commit scope: a test's, which has no commit to wait for.
+func afterCommit(ctx context.Context, fn func()) {
+	if store.CommitScoped(ctx) {
+		store.OnCommit(ctx, fn)
+	} else {
+		fn()
+	}
 }
 
 // tickWake is the controller tick's wake, the last reader of the tick's pass end (endPass): what
@@ -658,11 +662,13 @@ func (a *Admission) passCatchUpReleases(ctx context.Context) {
 // is a pass of the boot; a role's agent taking its task (intake.TaskConfirmed) stands for the
 // confirmation the supervisor wrote outside the fact, which decides whether a root whose
 // architect owed that task now waits on a person (workflow's ReconcileAwaiting).
-// Project and foreign issue updates, rank answers and expiries also run the pass.
+// Project updates, rank answers and expiries also run the pass. A foreign issue (intake.ForeignIssue)
+// is not among them: one that invalidates the decision writes the rank state, which runs the pass
+// by the rule (promoteWritten), and one that changes nothing needs none.
 func passFact(fact intake.Fact) bool {
 	switch fact.(type) {
 	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted, intake.TaskConfirmed,
-		intake.ProjectUpdated, intake.ForeignIssue, intake.RankDecisionRead, intake.RankExpired:
+		intake.ProjectUpdated, intake.RankDecisionRead, intake.RankExpired:
 		return true
 	}
 	return false
@@ -1175,10 +1181,10 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	a.last = nil
 	var rankInputs []rankInput
 	if boot {
-		rankInputs = []rankInput{{}}
+		rankInputs = []rankInput{bootRankInput}
 	} else {
 		for _, s := range summaries {
-			rankInputs = append(rankInputs, rankInput{issue: s.Key, seq: s.Seq, status: s.Status, blockers: s.Blockers})
+			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, s.Status, s.Blockers))
 		}
 	}
 	if err := a.observeRank(ctx, tx, rankInputs...); err != nil {

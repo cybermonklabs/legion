@@ -1201,9 +1201,7 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 
 // The line's reason for a member whose priority Dispatch resolves from an issue above it names
 // that issue, `priority_from`, and never the member's Legion tree root, which stands at another
-// priority: in the part of the issues whose work came back, where no other clause names the root,
-// and in the part of the issues that have not started, where the root is named only as the rank
-// that places the member.
+// priority: no clause of either part of the line names the root.
 func TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot(t *testing.T) {
 	const root, starting, returning = "LEGION-A", "LEGION-77", "LEGION-78"
 	pool := migratedPool(t)
@@ -1218,25 +1216,13 @@ func TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot(t *testing.T) {
 	tick(t, pool, admission, "tick")
 
 	placed := "It waits at P2, the priority of " + outside + ", the nearest issue above it in Dispatch that has one."
-	for _, tc := range []struct {
-		key string
-		// rankClause is the one clause that may name the tree root: the rank that places the
-		// member, "" where none does.
-		rankClause string
-	}{
-		{key: returning},
-		{key: starting, rankClause: "the Dispatch rank of its tree root " + root},
-	} {
-		reason, _ := waitingView(t, pool, tc.key)["reason"].(string)
+	for _, key := range []string{returning, starting} {
+		reason, _ := waitingView(t, pool, key)["reason"].(string)
 		if !strings.Contains(reason, placed) {
-			t.Errorf("%s's reason is %q, want it to say %q", tc.key, reason, placed)
+			t.Errorf("%s's reason is %q, want it to say %q", key, reason, placed)
 		}
-		named := strings.Count(reason, root)
-		if tc.rankClause != "" {
-			named -= strings.Count(reason, tc.rankClause)
-		}
-		if named != 0 {
-			t.Errorf("%s's reason is %q, which names its tree root %s beyond the rank that places it", tc.key, reason, root)
+		if strings.Contains(reason, root) {
+			t.Errorf("%s's reason is %q, which names its tree root %s", key, reason, root)
 		}
 	}
 }

@@ -425,8 +425,7 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 		event.IssueKey != key || event.Seq <= 0 || event.Payload.Status == "" || !watch(key, event.Payload.Blockers) {
 		return none
 	}
-	project, _, _ := strings.Cut(key, "-")
-	fact := ForeignIssue{Key: key, Project: project, Seq: event.Seq, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
+	fact := ForeignIssue{Key: key, Seq: event.Seq, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
 	return decodedMessage{Source: envelope.Source, EventID: rankEventID(daemon, envelope.factID()), Fact: fact, LegacyName: legacy}
 }
 

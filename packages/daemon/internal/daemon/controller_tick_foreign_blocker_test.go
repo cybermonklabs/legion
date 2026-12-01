@@ -28,9 +28,10 @@ const (
 )
 
 // The turn is the one way the daemon learns what Dispatch says of a blocker outside its own
-// project: no event of another project reaches it (intake.decodeDispatchFact drops it undecoded)
-// and the listing it reads is of its own project alone. So the turn reads such a key one at a
-// time, in both of its branches, and the mirror row it writes carries the project the key names
+// project: no event of another project writes the mirror (the consumer decodes one to no fact, or
+// to a rank input that names no issue, intake.ForeignIssue), and the listing it reads is of its
+// own project alone. So the turn reads such a key one at a time, in both of its branches, and the
+// mirror row it writes carries the project the key names
 // rather than the daemon's, which is what keeps the row readable by the daemon of that other
 // project on a shared database.
 func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {

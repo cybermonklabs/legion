@@ -100,7 +100,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := deliveryrank.BuildAnswer(key, loaded.Setting, request.Returned, request.Starting, loaded)
+	answer := deliveryrank.BuildAnswer(key, request.Returned, request.Starting, loaded)
 	if answer.Unread != nil {
 		WriteJSON(w, http.StatusOK, deliveryRankUnread{Project: answer.Project, Unread: *answer.Unread, ReadAt: readAt.UTC()})
 		return

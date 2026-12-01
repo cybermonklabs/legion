@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -81,7 +82,7 @@ func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.
 	var project model.Project
 	if err := q.QueryRow(ctx, `
 		select p.key, p.name, p.gated_steps, p.default_repo, p.proven_sessions, p.created_at,
-			coalesce(p.rank_order, 'priority_first')
+			`+deliveryrank.SettingColumn+`
 		from projects p where p.key = $1
 	`, key).Scan(
 		&project.Key,

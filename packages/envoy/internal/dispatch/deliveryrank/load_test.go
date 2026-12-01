@@ -66,7 +66,7 @@ func TestLoad(t *testing.T) {
 			if err != nil || loaded.Unread != nil {
 				t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
 			}
-			answer := BuildAnswer("CORE", loaded.Setting, nil, starting, loaded)
+			answer := BuildAnswer("CORE", nil, starting, loaded)
 			if answer.Setting != PriorityFirst || len(answer.Bands) != 1 || answer.Bands[0].Band != tc.band {
 				t.Fatalf("got setting %q and bands %v, want priority_first and %q", answer.Setting, answer.Bands, tc.band)
 			}
@@ -81,7 +81,7 @@ func TestLoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		answer := BuildAnswer("CORE", loaded.Setting, returned, starting, loaded)
+		answer := BuildAnswer("CORE", returned, starting, loaded)
 		assertUnread(t, answer, RankInputMissing)
 		if want := "not issues of the requested project: PUB-1, CORE-999"; answer.Unread.Reason != want {
 			t.Fatalf("unread reason = %q, want %q", answer.Unread.Reason, want)
@@ -99,7 +99,7 @@ func TestLoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertUnread(t, BuildAnswer("CORE", pastLimit.Setting, nil, starting, pastLimit), RankBound)
+		assertUnread(t, BuildAnswer("CORE", nil, starting, pastLimit), RankBound)
 	})
 	t.Run("setting comes from the snapshot", func(t *testing.T) {
 		tx := snapshot(t, db)
@@ -110,7 +110,7 @@ func TestLoad(t *testing.T) {
 			if err != nil || loaded.Unread != nil {
 				t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
 			}
-			answer := BuildAnswer("CORE", loaded.Setting, nil, starting, loaded)
+			answer := BuildAnswer("CORE", nil, starting, loaded)
 			if loaded.Setting != setting || len(answer.Bands) != 1 || answer.Bands[0].Band != band {
 				t.Fatalf("got setting %q and bands %v, want %q and %q", loaded.Setting, answer.Bands, setting, band)
 			}
@@ -153,7 +153,7 @@ func TestLoadDepthBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer := BuildAnswer("CORE", loaded.Setting, nil, starting, loaded)
+			answer := BuildAnswer("CORE", nil, starting, loaded)
 			if tc.bounded {
 				assertUnread(t, answer, RankBound)
 				if strings.Contains(answer.Unread.Reason, "CORE-") {

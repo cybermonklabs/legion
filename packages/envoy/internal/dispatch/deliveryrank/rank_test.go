@@ -168,7 +168,7 @@ func TestBuildAnswer(t *testing.T) {
 		}},
 	} {
 		t.Run(string(tc.setting), func(t *testing.T) {
-			data := Loaded{candidates: map[string]Candidate{}, readSet: ReadSet{
+			data := Loaded{Setting: tc.setting, candidates: map[string]Candidate{}, readSet: ReadSet{
 				Issues: map[string]int64{"CORE-1": 11}, Projects: map[string]int64{"CORE": 1},
 			}, hiddenInputs: true}
 			for _, base := range []Base{
@@ -182,7 +182,7 @@ func TestBuildAnswer(t *testing.T) {
 			} {
 				data.candidates[base.Issue] = Candidate{base, Effective{base}}
 			}
-			got := BuildAnswer("CORE", tc.setting, []string{"CORE-3", "CORE-6", "CORE-1"},
+			got := BuildAnswer("CORE", []string{"CORE-3", "CORE-6", "CORE-1"},
 				[]string{"CORE-2", "CORE-7", "CORE-5", "CORE-4"}, data)
 			want := Answer{Project: "CORE", Setting: tc.setting, Bands: tc.want, ReadSet: data.readSet, HiddenInputs: true}
 			if !reflect.DeepEqual(got, want) {
@@ -191,7 +191,7 @@ func TestBuildAnswer(t *testing.T) {
 		})
 	}
 	t.Run("empty input has no bands", func(t *testing.T) {
-		if got := BuildAnswer("CORE", BoardRankAlone, nil, nil, Loaded{}); got.Bands == nil || len(got.Bands) != 0 {
+		if got := BuildAnswer("CORE", nil, nil, Loaded{Setting: BoardRankAlone}); got.Bands == nil || len(got.Bands) != 0 {
 			t.Fatalf("BuildAnswer = %+v, want an empty slice of bands", got)
 		}
 	})

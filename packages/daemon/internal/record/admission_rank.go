@@ -28,6 +28,28 @@ type RankDecision struct {
 	ReadAt       time.Time   `json:"read_at"`
 }
 
+// Deadline is when d stops standing: HiddenRankTTL after its read for a decision with hidden
+// inputs, and the zero time for one with none, which never expires.
+func (d RankDecision) Deadline() time.Time {
+	if !d.HiddenInputs {
+		return time.Time{}
+	}
+	return d.ReadAt.Add(HiddenRankTTL)
+}
+
+// Expired says whether d no longer stands at at: it has hidden inputs and at is at or past its
+// Deadline.
+func (d RankDecision) Expired(at time.Time) bool {
+	return d.HiddenInputs && !at.Before(d.Deadline())
+}
+
+// The band labels outside P0 to P3 (Priority.String) that a decision uses: BandNone is the band
+// after P3 under priority first, and BandAll the one band under board rank alone.
+const (
+	BandAll  = "all"
+	BandNone = "none"
+)
+
 // RankBand holds the two parts of a band in the decision.
 type RankBand struct {
 	Band     string   `json:"band"`
@@ -55,6 +77,19 @@ type RankUnread struct {
 
 // HiddenRankTTL limits how long a decision can stand if the daemon cannot see all its inputs.
 const HiddenRankTTL = 60 * time.Second
+
+// The reasons the daemon itself gives a line for having no current decision (RankUnread.Reason,
+// LineFacts.RankReason). A refusal of Dispatch's carries words of its own.
+const (
+	// RankReasonBoot is the unread state the boot writes: no decision read before it stands.
+	RankReasonBoot = "The daemon started and has read no decision since."
+	// RankReasonExpired is a decision with hidden inputs at or past its deadline (RankDecision.Expired).
+	RankReasonExpired = "The delivery rank decision expired because it depends on hidden inputs."
+	// RankReasonLineChanged is a stored decision that does not cover the line it is applied to.
+	RankReasonLineChanged = "The line changed since Dispatch read its delivery rank decision."
+	// RankReasonNoDecision is a line judged with neither a decision nor an unread state stored.
+	RankReasonNoDecision = "No delivery rank decision has been read since the daemon started."
+)
 
 // RankState reads the last decision and unread state. An absent row has neither.
 func (s *Postgres) RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error) {
@@ -103,12 +138,12 @@ func (r AdmissionRank) MarshalJSON() ([]byte, error) {
 // keys in their parts. Returned entries keep Waiting's age order within each band. Starting
 // entries take Dispatch's order. It leaves line unchanged.
 func OrderLine(line []LineEntry, decision RankDecision) ([]LineEntry, bool) {
-	labels := [...]string{"P0", "P1", "P2", "P3", "none"}
+	labels := [...]string{P0.String(), P1.String(), P2.String(), P3.String(), BandNone}
 	switch decision.Setting {
 	case PriorityFirst:
 	case BoardRankAlone:
 		// Dispatch emits only nonempty bands, so an empty line needs no band.
-		if len(decision.Bands) > 1 || len(decision.Bands) == 1 && decision.Bands[0].Band != "all" {
+		if len(decision.Bands) > 1 || len(decision.Bands) == 1 && decision.Bands[0].Band != BandAll {
 			return nil, false
 		}
 	default:
@@ -137,7 +172,7 @@ func OrderLine(line []LineEntry, decision RankDecision) ([]LineEntry, bool) {
 			if nextLabel == len(labels) {
 				return nil, false
 			}
-			if band.Band != "none" {
+			if band.Band != BandNone {
 				priorities[b] = P0 + Priority(nextLabel)
 			}
 			nextLabel++

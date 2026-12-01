@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -18,7 +19,7 @@ import (
 // so the plan test explains the statement the route runs.
 const projectListQuery = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
-			p.created_at, coalesce(p.rank_order, 'priority_first') as rank_order
+			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order
 		from projects p` + projectOpenAsksJoin + `
 		order by p.key
 	`
@@ -185,7 +186,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	if err := tx.QueryRow(r.Context(), `
 		insert into projects as p (key, name, default_assignee) values ($1, $2, $3)
 		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at,
-			coalesce(p.rank_order, 'priority_first')
+			`+deliveryrank.SettingColumn+`
 	`, input.Key, input.Name, projectDefault).Scan(
 		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions,
 		&created.DefaultAssignee, &created.CreatedAt, &created.RankOrder); err != nil {

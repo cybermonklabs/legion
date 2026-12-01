@@ -80,11 +80,12 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // judgedTables is every table an admission judgement reads (blockers.JudgeLine over
 // ReadLineFacts): the issue records, the slots, the tree lifecycles, the design gates, the outbox
 // rows of the starts owed (OwedStarts), the Dispatch mirror with its claims (DispatchIssuesOf,
-// DispatchChildren), and the plan rows each issue's record reads the role of the step its task
-// stands at from (issueColumns' last column, Issue.StepRole). TestAnAdmissionJudgementReadsOnlyTheJudgedTables
-// holds a judgement's reads to this list.
+// DispatchChildren), the plan rows each issue's record reads the role of the step its task
+// stands at from (issueColumns' last column, Issue.StepRole) and the delivery rank state the line
+// is ordered by (RankState). TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's
+// reads to this list.
 var judgedTables = []string{"issues", "slots", "tree_lifecycles", "design_gates", "outbox", "dispatch_issues", "dispatch_claims",
-	"plan_tasks", "plan_steps"}
+	"plan_tasks", "plan_steps", "admission_rank"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own

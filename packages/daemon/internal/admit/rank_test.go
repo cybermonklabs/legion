@@ -60,7 +60,7 @@ func TestRankBootReadsBeforePromotingInDispatchOrder(t *testing.T) {
 		}
 	})
 	rankBoot(t, pool, a)
-	if got := readTestRank(t, pool, a); got.Unread == nil || got.Unread.Reason != bootRankUnread {
+	if got := readTestRank(t, pool, a); got.Unread == nil || got.Unread.Reason != record.RankReasonBoot {
 		t.Fatalf("rank on boot = %+v, want boot's unread", got)
 	}
 	assertSlots(t, pool, nil)
@@ -115,13 +115,13 @@ func TestRankDiscardsAnswersUnderTheFactLock(t *testing.T) {
 			rankFact(t, pool, a, "own", intake.DispatchIssue{Key: rankFirst, Seq: 2, Type: "issue.updated", Status: "todo", ResolvedRepo: "acme/widgets", HandedOver: true})
 		}},
 		{name: "foreign issue", reason: foreign, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
-			rankFact(t, pool, a, "foreign", intake.ForeignIssue{Key: foreign, Project: "OTHER", Seq: 2, Status: "todo"})
+			rankFact(t, pool, a, "foreign", intake.ForeignIssue{Key: foreign, Seq: 2, Status: "todo"})
 		}},
 		{name: "project setting", reason: "OTHER", change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 			rankFact(t, pool, a, "project", intake.ProjectUpdated{Project: "OTHER", Seq: 2, RankOrder: record.BoardRankAlone})
 		}},
 		{name: "new blocked_by", reason: rankFirst, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
-			rankFact(t, pool, a, "new-link", intake.ForeignIssue{Key: outsider, Project: "OTHER", Seq: 2, Status: "todo", Blockers: []string{rankFirst}})
+			rankFact(t, pool, a, "new-link", intake.ForeignIssue{Key: outsider, Seq: 2, Status: "todo", Blockers: []string{rankFirst}})
 		}},
 		{name: "controller has no sequence", reason: "no comparable sequence", change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 			rankFact(t, pool, a, "observed", intake.ControllerTick{Observed: []intake.IssueStatus{{Key: rankFirst, Status: "todo"}}})
@@ -211,7 +211,7 @@ func TestRankHiddenInputsExpireBeforeTheNextGrant(t *testing.T) {
 	deadline := fixedNow.Add(record.HiddenRankTTL)
 	a.UseClock(func() time.Time { return deadline })
 	rankFact(t, pool, a, "expired", intake.RankExpired{At: deadline})
-	if got := readTestRank(t, pool, a).Unread; got == nil || got.Reason != expiredRank {
+	if got := readTestRank(t, pool, a).Unread; got == nil || got.Reason != record.RankReasonExpired {
 		t.Fatalf("expiry = %+v, want an unread decision", got)
 	}
 	rankFact(t, pool, a, "free", intake.DispatchIssue{Key: "LEGION-9", Seq: 2, Status: "done"})
