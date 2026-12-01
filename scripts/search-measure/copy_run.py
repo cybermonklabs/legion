@@ -21,6 +21,7 @@ from copy import deepcopy
 from dataclasses import asdict
 from datetime import date, datetime, time, timezone
 from pathlib import Path, PurePosixPath
+from time import sleep as _sleep
 from urllib.error import URLError
 from urllib.parse import quote
 
@@ -661,7 +662,14 @@ def _local_cluster(run):
     return cluster
 
 
-def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started=lambda job: None):
+def _last_stderr_line(stderr):
+    if isinstance(stderr, str) and (stderr := stderr.strip()):
+        return stderr.splitlines()[-1].strip()[:300]
+    return ""
+
+
+def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started=lambda job: None,
+            sleep=_sleep):
     namespace = profile["namespace"]
     manager = ["kubectl", "--kubeconfig", manager_kubeconfig, "-n", namespace]
     payload = json.dumps(manifest)
@@ -679,12 +687,28 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
         raise Refused("kubectl create did not return a Job name")
     job = created[0]
 
+    def read_manager(description, *operation):
+        argv = [*manager, *operation]
+        max_attempts = 6
+        for failures in range(1, max_attempts + 1):
+            try:
+                return runner.run(argv, capture_output=True, text=True, check=True, timeout=65).stdout
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                if failures == max_attempts:
+                    stderr = exc.stderr
+                    # TimeoutExpired can hold bytes even with text=True.
+                    if isinstance(stderr, bytes):
+                        stderr = stderr.decode(errors="replace")
+                    line = _last_stderr_line(stderr) or "none"
+                    raise Refused(f"could not read the {description} for Job {job} "
+                                  f"after {failures} failed reads: {line}") from None
+            sleep(2 ** failures)
+
     def job_conditions():
-        result = runner.run(manager + ["get", "job", job, "--ignore-not-found", "-o", "json"],
-                            capture_output=True, text=True, check=True, timeout=65)
-        if not result.stdout.strip():
+        output = read_manager("conditions", "get", "job", job, "--ignore-not-found", "-o", "json")
+        if not output.strip():
             return None
-        return [condition for condition in json.loads(result.stdout).get("status", {}).get("conditions", [])
+        return [condition for condition in json.loads(output).get("status", {}).get("conditions", [])
                 if condition.get("status") == "True"]
 
     def job_finished():
@@ -701,10 +725,9 @@ def run_job(profile, manifest, runner, *, manager_kubeconfig, out=print, started
 
     def job_placed():
         nonlocal local_cluster
-        result = runner.run(manager + ["get", "workloads.kueue.x-k8s.io", "-l",
-                                       f"kueue.x-k8s.io/job-uid={uid}", "-o", "json"],
-                            capture_output=True, text=True, check=True, timeout=65)
-        for workload in json.loads(result.stdout)["items"]:
+        output = read_manager("Workload", "get", "workloads.kueue.x-k8s.io", "-l",
+                              f"kueue.x-k8s.io/job-uid={uid}", "-o", "json")
+        for workload in json.loads(output)["items"]:
             cluster = (workload.get("status") or {}).get("clusterName")
             if not cluster:
                 continue
@@ -1220,7 +1243,10 @@ def main(argv=None, **options):
     except subprocess.CalledProcessError as exc:
         # Never print the command's input or environment, which can contain run data.
         tool = " ".join(exc.cmd[:2]) if exc.cmd[0] != "kubectl" else "kubectl"
-        print(f"copy_run: {tool} failed (exit {exc.returncode})", file=sys.stderr)
+        message = f"copy_run: {tool} failed (exit {exc.returncode})"
+        if tool == "kubectl" and (line := _last_stderr_line(exc.stderr)):
+            message += f": {line}"
+        print(message, file=sys.stderr)
         return 1
     except (ValueError, OSError, KeyError, RuntimeError, URLError, DispatchRefused, copy_frames.FollowError,
             subprocess.TimeoutExpired) as exc:

@@ -14,7 +14,7 @@ from argparse import Namespace
 from contextlib import redirect_stderr
 from functools import partial
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import copy_frames
 import copy_run
@@ -103,6 +103,7 @@ class Runner:
         self.seed_plan = {"total": 1000}
         self.empty_pod_lists = 0
         self.workload_lists = []
+        self.manager_reads = {}
         self.placed_cluster = self.local_cluster = "example-worker"
         self.metadata_reads = []
         self.metadata_status = 0
@@ -163,6 +164,11 @@ class Runner:
             operation = argv[len(prefix):]
             assert on_worker == (operation[:2] in (["get", "pod"], ["get", "pods"])), argv
             self.kube.append(operation)
+            if not on_worker and operation[0] == "get" and (reads := self.manager_reads.get(operation[1])):
+                result = reads.pop(0)
+                if isinstance(result, subprocess.SubprocessError):
+                    raise result
+                return subprocess.CompletedProcess(argv, 0, stdout=result)
             if operation[0] == "create":
                 self.manifests.append(json.loads(options["input"]))
                 if "--dry-run=server" in argv:
@@ -628,6 +634,21 @@ class ManifestTest(CommandTest):
         self.assertEqual(self.invoke(spec()), 1)
         self.assertEqual(self.runner.kube, [["create", "--dry-run=server", "-f", "-"]])
 
+    def test_main_reports_only_the_last_nonempty_kubectl_stderr_line(self):
+        message = "copy_run: kubectl failed (exit 1)"
+        for stderr, suffix in (
+            ("first line\n  Unable to connect to the server: EOF \n \n", ": Unable to connect to the server: EOF"),
+            ("x" * 310, ": " + "x" * 300),
+            (None, ""),
+            (" \n\t", ""),
+            (b"not a string", ""),
+        ):
+            with self.subTest(stderr=stderr):
+                error = subprocess.CalledProcessError(1, ["kubectl"], stderr=stderr)
+                with patch.object(copy_run, "run_command", side_effect=error):
+                    self.assertEqual(self.invoke(spec()), 1)
+                self.assertEqual(self.error, message + suffix + "\n")
+
     def test_a_workload_on_another_worker_is_refused_and_deleted_on_the_manager(self):
         self.runner.placed_cluster = "wrong-worker"
         self.assertEqual(self.invoke(spec()), 1)
@@ -672,6 +693,64 @@ class ManifestTest(CommandTest):
             ["get", WORKLOADS], ["get", "pods"], ["logs", "-f"],
         ])
         self.assertEqual(self.runner.kube[-1][:2], ["delete", "job"])
+
+    def test_retries_two_failed_manager_workload_reads_then_finishes(self):
+        self.runner.manager_reads[WORKLOADS] = [
+            subprocess.CalledProcessError(1, ["kubectl"], stderr="Unable to connect to the server: EOF")
+            for _ in range(2)
+        ]
+        sleep = Mock()
+        with patch.object(copy_run, "run_job", partial(copy_run.run_job, sleep=sleep)):
+            self.assertEqual(self.invoke(spec()), 0, self.error)
+        self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+        self.assertEqual([entry[:2] for entry in self.runner.kube[2:]],
+                         [["get", WORKLOADS]] * 3 + [["get", "pods"], ["logs", "-f"], ["delete", "job"]])
+
+    def test_a_successful_manager_read_resets_the_retry_count_after_timeouts(self):
+        def timeouts():
+            return [subprocess.TimeoutExpired(["kubectl"], 65) for _ in range(5)]
+
+        self.runner.manager_reads[WORKLOADS] = timeouts() + ['{"items": []}'] + timeouts()
+        sleep = Mock()
+        with (patch.object(copy_run, "run_job", partial(copy_run.run_job, sleep=sleep)),
+              patch.object(copy_frames, "follow", partial(copy_frames.follow, sleep=Mock()))):
+            self.assertEqual(self.invoke(spec()), 0, self.error)
+        self.assertEqual(sleep.call_args_list, [call(2), call(4), call(8), call(16), call(32)] * 2)
+
+    def test_six_failed_manager_job_reads_refuse_the_run_and_delete_the_job(self):
+        eof = "Unable to connect to the server: EOF"
+        for last_failure, expected in (
+            (subprocess.CalledProcessError(1, ["kubectl"], stderr=eof + "\n\n"), eof),
+            (subprocess.CalledProcessError(1, ["kubectl"]), "none"),
+            (subprocess.TimeoutExpired(["kubectl"], 65, stderr=b"timed out\n"), "timed out"),
+        ):
+            with self.subTest(last_failure=last_failure):
+                self.runner = Runner(self.kubeconfig)
+                self.runner.workload_lists = [[]]
+                self.runner.manager_reads["job"] = [
+                    subprocess.CalledProcessError(1, ["kubectl"], stderr="earlier error")
+                    for _ in range(5)
+                ] + [last_failure]
+                sleep = Mock()
+                with self.assertRaises(copy_run.Refused) as refusal:
+                    copy_run.run_job(self.profile, {}, self.runner, manager_kubeconfig=str(self.kubeconfig),
+                                     out=Mock(), sleep=sleep)
+                self.assertEqual(str(refusal.exception),
+                                 f"could not read the conditions for Job example-copy-run-abcde "
+                                 f"after 6 failed reads: {expected}")
+                self.assertEqual(sleep.call_args_list, [call(2), call(4), call(8), call(16), call(32)])
+                self.assertEqual([entry[:2] for entry in self.runner.kube[3:-1]], [["get", "job"]] * 6)
+                self.assertEqual(self.runner.kube[-1],
+                                 ["delete", "job", "example-copy-run-abcde", "--ignore-not-found"])
+
+    def test_a_malformed_manager_response_is_not_retried(self):
+        self.runner.manager_reads[WORKLOADS] = ["not JSON"]
+        sleep = Mock()
+        with self.assertRaises(json.JSONDecodeError):
+            copy_run.run_job(self.profile, {}, self.runner, manager_kubeconfig=str(self.kubeconfig),
+                             out=Mock(), sleep=sleep)
+        sleep.assert_not_called()
+        self.assertEqual([entry[:2] for entry in self.runner.kube[2:]], [["get", WORKLOADS], ["delete", "job"]])
 
     def test_reads_the_failed_jobs_reason_on_the_manager(self):
         self.runner.pod_status = {"phase": "Failed", "reason": "Error"}

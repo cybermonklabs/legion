@@ -243,6 +243,7 @@ Without `--session`, the command uses `PI_SESSION_ID`, then `DISPATCH_SESSION_ID
 The command uses `--manager-kubeconfig` for the server dry run and to create, read, and delete the Job on the build manager.
 The `theorem.dev/cluster` annotation on the pod template pins the Job to the worker in the profile's `cluster` field.
 The command waits while the Job is suspended in the build manager's queue.
+If a manager read keeps failing, the command waits about a minute across retries, then refuses with the read and kubectl's last error line.
 Before reading pods or logs, it checks that the manager's assigned worker matches both the profile and this pod's worker name from the metadata server.
 It refuses the run if the names differ or the metadata read fails.
 Pod and live log reads use this pod's in-cluster `kubectl`.
