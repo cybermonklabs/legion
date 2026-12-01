@@ -663,9 +663,7 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // implementer, whose code the checks ran on, and the architect that owns the issue
 // (owningArchitect) - each on its own role topic (record.RoleMessage), the way the daemon reaches
 // a role holder with a message. In merging the implementer is not told: the merge and what breaks
-// it are the merger's to decide, and the merger asks the implementer when it needs it. A held
-// issue stands at the phase its hold is from (record.StandsAt), so the worker of the step its hold
-// keeps is told.
+// it are the merger's to decide, and the merger asks the implementer when it needs it.
 // A role named twice, the implementer holding the step, is told once, and an issue where no step
 // works names no worker of a step (addressRoles). told is what the settlement
 // standing for the head said before this

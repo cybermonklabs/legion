@@ -2557,15 +2557,14 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, reason string, freshSession bool) (phase.Phase, error) {
 	held := issue.Phase == phase.Held
 	from := issue.WorkingPhase()
-	// The role of the step the retry starts again, the one the hold keeps at from (heldStepRole),
-	// read while the hold still stands.
-	role, err := heldStepRole(ctx, e.store, tx, issue, from)
+	// The role of the step that works the issue at from (heldStepRole), read before any hold is
+	// cleared.
+	role, err := heldStepRole(ctx, e.store, tx, issue)
 	if err != nil {
 		return "", err
 	}
-	// The retry keeps the task's place (moveTask): it puts back the phase the issue works
-	// (record.Issue.WorkingPhase), the phase that place derives, so the task never moved. Its
-	// running steps stand as the issue holds them, since they are read at that phase.
+	// The retry keeps the task's place (moveTask): it puts back the phase the issue works, the phase
+	// that place derives, so the task never moved.
 	issue.Phase, issue.Hold = from, nil
 	// The daemon's own line for the release (R11), written whether or not a worker is started
 	// below: the hold is gone either way, and the reason is the one the restarted role's task
