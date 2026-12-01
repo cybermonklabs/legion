@@ -366,7 +366,7 @@ func (d *heldDurable) attempt(ctx context.Context) {
 		return
 	}
 	if d.fresh != nil {
-		duty.Exclusive(ctx, d.leases, consumerLease(d.name), time.Time{}, 0, d.takeOverFresh)
+		duty.Exclusive(ctx, d.tuning.log, d.leases, consumerLease(d.name), time.Time{}, 0, d.takeOverFresh)
 		return
 	}
 	info, err := d.lookupDurable(ctx)
@@ -515,20 +515,6 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		deleteFirst = true
 	}
 	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
-}
-
-// newestConfig is wanted, or deployed's config where a newer build created deployed (its
-// configuration generation is higher than this build's), with a deliver subject of its own, no
-// start time and its own metadata, as takeOverConfig keeps a newer build's.
-func newestConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) natsgo.ConsumerConfig {
-	if bus.MetadataGeneration(deployed.Config.Metadata, consumerGenerationKey) <= consumerConfigGeneration {
-		return wanted
-	}
-	config := deployed.Config
-	config.DeliverSubject = natsgo.NewInbox()
-	config.OptStartTime = nil
-	config.Metadata = bus.OwnMetadata(deployed.Config.Metadata, 0)
-	return config
 }
 
 // The bounds on finishTakeOver, the part of a take-over that runs after it has recorded the

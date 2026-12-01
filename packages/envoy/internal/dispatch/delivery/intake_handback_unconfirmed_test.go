@@ -735,7 +735,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 // negative control is the loss watcher that confirms and severs on heldDurable.nats, as before the
 // fresh mode: it reads that nil client, and the test binary panics.
 func TestALostHoldSeversTheFreshGenerationsOwnConnectionSoItsHandBackNeverReachesTheNextHolder(t *testing.T) {
-	logs := captureLogs(t)
+	logs := captureIntakeLogs(t)
 	kind := durableKinds[0]
 	hub, pool := freshRig(t, 0)
 	acks := watchAcks(t, hub)
@@ -748,7 +748,7 @@ func TestALostHoldSeversTheFreshGenerationsOwnConnectionSoItsHandBackNeverReache
 	handed := make(chan *natsgo.Msg, 1)
 	leases := &cuttableLeases{pool: deliveryTestLeases(t, pool)}
 	key := func(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "all", nil, true }
-	durable := newHeldDurable(reader, leases, kind.config, key, func(_ *intakeDelivery, message intakeMessage) {
+	durable := newHeldDurable(tuningFor(t), reader, leases, kind.config, key, func(_ *intakeDelivery, message intakeMessage) {
 		select {
 		case handed <- message.msg:
 		default:

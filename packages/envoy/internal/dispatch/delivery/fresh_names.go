@@ -158,11 +158,11 @@ func (d *heldDurable) fixedNamesAllowed(ctx context.Context) bool {
 	converted, err := readFixedMarker(ctx, d.guard.db)
 	switch {
 	case err != nil:
-		d.throttle.reportStandbyAt(slog.LevelWarn, d.name, "dispatch delivery: the cutover row could not be read, so the fixed take-over changes nothing until it is: "+err.Error())
+		d.throttle.reportStandbyAt(d.tuning.log, slog.LevelWarn, d.name, "dispatch delivery: the cutover row could not be read, so the fixed take-over changes nothing until it is: "+err.Error())
 		return false
 	case converted:
 		err := errConvertedStore()
-		slog.Error("dispatch delivery: the fixed take-over stopped", "name", d.name, "error", err)
+		d.tuning.log.Error("dispatch delivery: the fixed take-over stopped", "name", d.name, "error", err)
 		if d.guard.converted != nil {
 			d.guard.converted(err)
 		}
@@ -489,11 +489,12 @@ func converted[To any](from any) (*To, error) {
 }
 
 // createConfig is the config createFresh sends candidate name, its start aside: this build's, or
-// deployed's own where that consumer carries a higher configuration generation (newestConfig, as
-// takeOverConfig keeps a newer build's), named name and marked with the family table's metadata of
-// the durable's logical name (freshNaming.naming), which Names.Owns and OwnsFamily read.
+// deployed's own where that consumer carries a higher configuration generation (newestConfig, the
+// rule the fixed take-over's takeOverConfig keeps a newer build's by), named name and marked with
+// the family table's metadata of the durable's logical name (freshNaming.naming), which Names.Owns
+// and OwnsFamily read.
 func (d *heldDurable) createConfig(name string, deployed *natsgo.ConsumerInfo) natsgo.ConsumerConfig {
-	config := d.config()
+	config := d.config(d.tuning)
 	if deployed != nil {
 		config = newestConfig(deployed, config)
 	}
@@ -582,8 +583,8 @@ var errCreateRefused = &jetstream.APIError{Code: 403, Description: "the connecti
 // the connection reserved for it, subscribing the candidate's deliver subject first, as the fixed
 // mode's take-over does, so the candidate is push-bound from the moment it exists. Its config is
 // this build's, or the predecessor's when that carries a higher configuration generation
-// (takeOverConfig), named name and marked with its logical name. A create the server answered with
-// an error is a *jetstream.APIError, one at the stream's max_consumers wraps
+// (createConfig, newestConfig), named name and marked with its logical name. A create the server
+// answered with an error is a *jetstream.APIError, one at the stream's max_consumers wraps
 // consumernames.ErrConsumerLimit, and any other failure is a create whose outcome is unknown, which
 // the protocol settles with an info.
 func (d *heldDurable) createFresh(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
@@ -616,7 +617,7 @@ func (d *heldDurable) createFresh(ctx context.Context, name string, start consum
 	if !d.holds() {
 		return nil, notSent(errHoldNotHeld)
 	}
-	info, err := createDurable(candidate.client.JS(), &config, natsgo.Context(ctx))
+	info, err := d.tuning.createDurable(candidate.client.JS(), &config, natsgo.Context(ctx))
 	if err == nil {
 		d.fresh.read[name] = info
 		if err := d.freshStep(stepCreated, name); err != nil {
@@ -674,7 +675,7 @@ func (d *heldDurable) firstCreate(ctx context.Context) (consumernames.Start, err
 	if err != nil {
 		return consumernames.Start{}, fmt.Errorf("read the stream for %s's first create: %w", d.name, err)
 	}
-	if d.config().DeliverPolicy == natsgo.DeliverNewPolicy {
+	if d.config(d.tuning).DeliverPolicy == natsgo.DeliverNewPolicy {
 		return consumernames.Start{Seq: info.State.LastSeq + 1, Native: consumernames.NativeNew}, nil
 	}
 	return consumernames.Start{Seq: max(info.State.FirstSeq, 1), Native: consumernames.NativeAll}, nil
@@ -733,7 +734,7 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 		subject = sel.Info.Config.DeliverSubject
 	}
 	if subject == "" {
-		slog.Error("dispatch delivery: the take-over's current has no deliver subject", "name", d.name, "physical", current)
+		d.tuning.log.Error("dispatch delivery: the take-over's current has no deliver subject", "name", d.name, "physical", current)
 		d.dropCandidates("")
 		return
 	}
@@ -745,18 +746,18 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 		// update changes is brought to this durable's create before it delivers anything.
 		generation, ok := f.generationOf(current)
 		if !ok {
-			slog.Error("dispatch delivery: the take-over's current is no generation of the durable", "name", d.name, "physical", current)
+			d.tuning.log.Error("dispatch delivery: the take-over's current is no generation of the durable", "name", d.name, "physical", current)
 			return
 		}
 		client, err := f.open(ctx, natsgrant.DispatchIntakeConnection(f.logical, generation, ""))
 		if err != nil {
-			slog.Error("dispatch delivery: connect the adopted generation", "name", d.name, "physical", current, "error", err)
+			d.tuning.log.Error("dispatch delivery: connect the adopted generation", "name", d.name, "physical", current, "error", err)
 			return
 		}
 		candidate = &candidateConn{client: client}
 		f.candidates[current] = candidate
 		if err := d.correctAdopted(ctx, client, current); err != nil {
-			slog.Error("dispatch delivery: correct the adopted generation", "name", d.name, "physical", current, "error", err)
+			d.tuning.log.Error("dispatch delivery: correct the adopted generation", "name", d.name, "physical", current, "error", err)
 			d.dropCandidates("")
 			return
 		}
@@ -768,7 +769,7 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 		}
 		delivery, err := d.subscribeOn(candidate.client, current, subject)
 		if err != nil {
-			slog.Error("dispatch delivery: bind NATS consumer", "name", d.name, "physical", current, "subject", subject, "error", err)
+			d.tuning.log.Error("dispatch delivery: bind NATS consumer", "name", d.name, "physical", current, "subject", subject, "error", err)
 			d.dropCandidates("")
 			return
 		}
@@ -788,7 +789,7 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 		previous.Close()
 	}
 	d.nats, d.recorded, d.subject, f.current = candidate.client, bound, subject, current
-	slog.Info("dispatch delivery: NATS consumer bound", "name", d.name, "physical", current, "subject", d.config().FilterSubject,
+	d.tuning.log.Info("dispatch delivery: NATS consumer bound", "name", d.name, "physical", current, "subject", d.config(d.tuning).FilterSubject,
 		"start_seq", sel.Record.Start, "generation", bus.MetadataGeneration(sel.Info.Config.Metadata, consumerGenerationKey))
 	if d.boundHook != nil {
 		d.boundHook()
@@ -806,7 +807,7 @@ func natsInfo(info *jetstream.ConsumerInfo) *natsgo.ConsumerInfo {
 // candidate) repeats at every attempt until an operator acts: adopt names the act for a refused
 // candidate, and consumernames' README for the rest ("The two modes", "Recovery").
 func (d *heldDurable) refused(err error) {
-	d.fresh.refusals.reportStandbyAt(slog.LevelError, d.name, "dispatch delivery: the fresh-name take-over stopped: "+err.Error())
+	d.fresh.refusals.reportStandbyAt(d.tuning.log, slog.LevelError, d.name, "dispatch delivery: the fresh-name take-over stopped: "+err.Error())
 }
 
 // checkFresh is check in the fresh mode: it stops delivering when the current no longer delivers
@@ -829,7 +830,7 @@ func (d *heldDurable) checkFresh(ctx context.Context) {
 		d.cleanRetired(ctx)
 		return
 	}
-	slog.Warn(durableDeliversElsewhere, "name", d.name, "physical", f.current)
+	d.tuning.log.Warn(durableDeliversElsewhere, "name", d.name, "physical", f.current)
 	d.stopDeliveringWithin(intakeHoldRenew)
 	d.subject, f.current = "", ""
 }
@@ -843,7 +844,7 @@ func (d *heldDurable) recordLastFloor(ctx context.Context, info *natsgo.Consumer
 		err = f.names.RecordLastFloor(ctx, f.logical, f.current, info.AckFloor.Stream, streamID)
 	}
 	if err != nil && ctx.Err() == nil {
-		slog.Warn("dispatch delivery: record the current's last floor", "name", d.name, "physical", f.current, "error", err)
+		d.tuning.log.Warn("dispatch delivery: record the current's last floor", "name", d.name, "physical", f.current, "error", err)
 	}
 }
 
@@ -855,9 +856,9 @@ func (d *heldDurable) cleanRetired(ctx context.Context) {
 	if err != nil || len(record.Retired) == 0 {
 		return
 	}
-	duty.Exclusive(ctx, d.leases, consumerLease(d.name), time.Time{}, 0, func(ctx context.Context) {
+	duty.Exclusive(ctx, d.tuning.log, d.leases, consumerLease(d.name), time.Time{}, 0, func(ctx context.Context) {
 		if _, err := f.names.Cleanup(ctx, f.logical); err != nil && ctx.Err() == nil {
-			slog.Warn("dispatch delivery: delete the retired generations", "name", d.name, "error", err)
+			d.tuning.log.Warn("dispatch delivery: delete the retired generations", "name", d.name, "error", err)
 		}
 	})
 }

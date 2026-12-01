@@ -268,7 +268,7 @@ func TestAFixedProcessWhoseRoleMayNotReadTheMarkerNeverRuns(t *testing.T) {
 	if !errors.As(err, &pg) || pg.Code != "42501" {
 		t.Fatalf("the role's read of the cutover row = %v, want refused (42501)", err)
 	}
-	d := &heldDurable{name: bus.DispatchDeliveryDurable, throttle: &bindThrottle{}}
+	d := &heldDurable{name: bus.DispatchDeliveryDurable, throttle: &bindThrottle{}, tuning: tuningFor(t)}
 	d.guardFixedNames(db, func(err error) { t.Errorf("told the store converted over a marker it could not read: %v", err) })
 	if d.fixedNamesAllowed(ctx) {
 		t.Fatal("a take-over went on over a marker its role may not read")
@@ -540,7 +540,7 @@ func lostSelectionStateRefusesTheTakeOver(t *testing.T, topology hubTopology) {
 			}, "no selection row"},
 		} {
 			t.Run(kind.logical+"/"+name, func(t *testing.T) {
-				records := captureLogs(t)
+				records := captureIntakeLogs(t)
 				hub, pool := freshRigOn(t, topology, 0)
 				row.lose(t, pool)
 				spy := spyConsumerCalls(t, hub)
@@ -727,7 +727,7 @@ func TestTheDispatchDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 // this check, the first is adopted and the second delivers on the other filter.
 func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 	for i, kind := range durableKinds {
-		other := durableKinds[len(durableKinds)-1-i].config().FilterSubject
+		other := durableKinds[len(durableKinds)-1-i].config(tuningFor(t)).FilterSubject
 		for name, row := range map[string]struct {
 			change  func(*natsgo.ConsumerConfig)
 			adopted bool
@@ -736,7 +736,7 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 			"another filter":     {func(c *natsgo.ConsumerConfig) { c.FilterSubject = other }, true},
 		} {
 			t.Run(kind.logical+"/"+name, func(t *testing.T) {
-				records := captureLogs(t)
+				records := captureIntakeLogs(t)
 				hub, pool := freshRig(t, 0)
 				holder := startDurableProcess(t, hub, pool, kind, freshNames)
 				awaitDelivering(t, hub, pool, kind.logical)
@@ -799,7 +799,7 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the adopted candidate: %v", err)
 				}
-				if want := kind.config().FilterSubject; info.Config.FilterSubject != want {
+				if want := kind.config(tuningFor(t)).FilterSubject; info.Config.FilterSubject != want {
 					t.Fatalf("the adopted candidate filters %s, want its durable's own %s", info.Config.FilterSubject, want)
 				}
 				awaitHandled(t, sent, next)

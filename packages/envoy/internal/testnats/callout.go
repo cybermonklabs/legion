@@ -188,19 +188,6 @@ authorization {
 		list("imports", imports), list("exports", toJetStream), CalloutAuthTimeout, callout(accounts.Clients))
 }
 
-// StartClusterWithCallout is a cluster of n (StartCluster) whose every member admits its clients as
-// a CalloutConfig server does: the auth service's user and each static user by the configuration,
-// and every other client by the auth service's answer, whichever member it reaches. A client with
-// no credential is admitted as anyone (the members' no_auth_user, a static user like the others),
-// which the cluster's own waits (AwaitReady, CreateStream, JetStream) and a test's admin connect
-// as; every client that sends a credential the configuration does not list, a service token among
-// them, is sent to the service. Until the service subscribes, such a client is refused.
-func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, anyone StaticUser, static ...StaticUser) *Cluster {
-	t.Helper()
-	users := append([]StaticUser{anyone}, static...)
-	return StartClusterConfig(t, n, calloutAuthorization(keys, users)+fmt.Sprintf("no_auth_user: %q\n", anyone.NKey))
-}
-
 // GrantedUsersConfig is the configuration of a server with JetStream whose whole authorization is
 // users, each nkey user held to its grant's allow lists as a hub renders a static user: a client
 // that names none of them is refused, since the configuration names no no_auth_user. A subscribe
@@ -275,12 +262,14 @@ func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser
 // authorization timeout, waiting for a service that answers nothing yet. So the configuration
 // lists one more static user, the fixture's own, which may ask JetStream for the account's info
 // and nothing else, and AwaitReady asks each member's JetStream as that user. A test reaches
-// JetStream through a static user of its own, or through a client the service it starts admits.
+// JetStream through a static user of its own, or through a client the service it starts admits:
+// Cluster.CreateStream and Cluster.JetStream connect with no credential, so on such a cluster a test
+// creates a stream with CreateStreamOn on its static user's connection.
 func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
 	readySeed, readyKey := User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
-	cluster := startCluster(t, n, calloutAuthorization(keys, append(slices.Clone(static), ready)...))
+	cluster := startCluster(t, n, calloutAuthorization(keys, append(slices.Clone(static), ready)))
 	cluster.readySeed = readySeed
 	cluster.AwaitReady(t)
 	for _, server := range cluster.Servers {

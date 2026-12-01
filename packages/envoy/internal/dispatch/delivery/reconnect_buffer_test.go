@@ -21,11 +21,11 @@ import (
 // publish fails at once. The row cuts the network under two of Dispatch's connections as it makes
 // them -- a fixed intake's, whose guard read no converted marker (fixedNamesAllowed), and a fresh
 // generation's, whose gate read the cutover done (consumernames.Admit) -- and while it is cut sends
-// on each the take-over's create (createDurable), the create request itself (an upsert, which
-// createDurable sends after its lookup) and the delete of an existing consumer the connection's
-// grant may delete. Each is refused at once, and once the network is back none has reached the
-// server: the consumers to create are absent and the ones to delete are there. The hub stays up,
-// so its JetStream answers whatever arrives after the reconnect.
+// on each the take-over's create (intakeTuning.createDurable), the create request itself (an
+// upsert, which createDurable sends after its lookup) and the delete of an existing consumer the
+// connection's grant may delete. Each is refused at once, and once the network is back none has
+// reached the server: the consumers to create are absent and the ones to delete are there. The hub
+// stays up, so its JetStream answers whatever arrives after the reconnect.
 //
 // The control is the same create request and delete from a connection with nats.go's default
 // buffer and a grant of every subject, cut and restored with the others: both reach the server
@@ -36,6 +36,7 @@ func TestAConsumerCallSentWhileDispatchsConnectionIsCutNeverReachesTheServer(t *
 	hub.createStream(t, 0)
 	network := testnats.StartProxy(t, hub.url)
 	_, js := hub.admin(t)
+	tuning := tuningFor(t)
 	const generation, oldGeneration = "GenCutA1b2C3", "GenOldA1b2C3"
 	events, jobs := bus.DispatchDeliveryDurable, bus.DispatchJobDurable
 	pushed := func(config natsgo.ConsumerConfig, name string) *natsgo.ConsumerConfig {
@@ -45,12 +46,12 @@ func TestAConsumerCallSentWhileDispatchsConnectionIsCutNeverReachesTheServer(t *
 	// What the deletes act on: the jobs durable's fixed name, the old generation the fresh
 	// connection replaces, and the control's.
 	for _, name := range []string{jobs, events + "~" + oldGeneration, jobs + "~ControlOld"} {
-		if _, err := js.AddConsumer(bus.Stream, pushed(jobConsumerConfig(), name)); err != nil {
+		if _, err := js.AddConsumer(bus.Stream, pushed(jobConsumerConfig(tuning), name)); err != nil {
 			t.Fatalf("create %s: %v", name, err)
 		}
 	}
 
-	guard := &heldDurable{name: events, throttle: &bindThrottle{}}
+	guard := &heldDurable{name: events, throttle: &bindThrottle{}, tuning: tuning}
 	guard.guardFixedNames(pool, nil)
 	if !guard.fixedNamesAllowed(ctx) {
 		t.Fatal("the fixed intake's guard refused a store with no marker")
@@ -122,18 +123,18 @@ func TestAConsumerCallSentWhileDispatchsConnectionIsCutNeverReachesTheServer(t *
 		{fresh, events + "~" + generation, events + "~" + oldGeneration},
 	} {
 		refusedAtOnce("the take-over's create of "+side.create, func() error {
-			_, err := createDurable(side.client.JS(), pushed(deliveryConsumerConfig(), side.create))
+			_, err := tuning.createDurable(side.client.JS(), pushed(deliveryConsumerConfig(tuning), side.create))
 			return err
 		})
 		refusedAtOnce("the create request for "+side.create, func() error {
-			_, err := side.client.JS().UpdateConsumer(bus.Stream, pushed(deliveryConsumerConfig(), side.create))
+			_, err := side.client.JS().UpdateConsumer(bus.Stream, pushed(deliveryConsumerConfig(tuning), side.create))
 			return err
 		})
 		refusedAtOnce("the delete of "+side.deleted, func() error {
 			return side.client.JS().DeleteConsumer(bus.Stream, side.deleted)
 		})
 	}
-	if _, err := controlJS.UpdateConsumer(bus.Stream, pushed(jobConsumerConfig(), jobs+"~ControlNew"), natsgo.MaxWait(time.Second)); err == nil {
+	if _, err := controlJS.UpdateConsumer(bus.Stream, pushed(jobConsumerConfig(tuning), jobs+"~ControlNew"), natsgo.MaxWait(time.Second)); err == nil {
 		t.Fatal("control: the default buffer's create was answered while the network was cut")
 	}
 	if err := controlJS.DeleteConsumer(bus.Stream, jobs+"~ControlOld", natsgo.MaxWait(time.Second)); err == nil {

@@ -46,21 +46,28 @@ type startPlan struct {
 }
 
 // takeOverConfig is the config a take-over recreates the durable deployed describes with: the
-// deployed config when a newer build stamped it with a higher generation, this build's (wanted)
-// otherwise, on a fresh deliver subject, starting at start (takeOverStart). The take-over records
-// that start in its hold's token before it deletes the durable, and finishTakeOver says what a
-// create that fails after the delete leaves behind. The deployed metadata keeps its own keys and
-// drops the ones nats-server sets itself (the `_nats.` prefix), which the server sets again on
-// create.
+// newest of deployed's and this build's (wanted, newestConfig), starting at start (takeOverStart).
+// The take-over records that start in its hold's token before it deletes the durable, and
+// finishTakeOver says what a create that fails after the delete leaves behind.
 func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig, start uint64) natsgo.ConsumerConfig {
-	config := wanted
-	if bus.MetadataGeneration(deployed.Config.Metadata, consumerGenerationKey) > consumerConfigGeneration {
-		config = deployed.Config
-		config.DeliverSubject = natsgo.NewInbox()
-		config.OptStartTime = nil
-		config.Metadata = bus.OwnMetadata(deployed.Config.Metadata, 0)
+	return startingAt(newestConfig(deployed, wanted), start)
+}
+
+// newestConfig is wanted, or deployed's config when a newer build stamped it with a higher
+// configuration generation than this build's, on a fresh deliver subject and with no start time.
+// The deployed metadata keeps its own keys and drops the ones nats-server sets itself (the `_nats.`
+// prefix), which the server sets again on create. It is the one rule by which both modes keep a
+// newer build's config: the fixed take-over's (takeOverConfig) and the fresh take-over's create of
+// a candidate from its predecessor (createConfig).
+func newestConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) natsgo.ConsumerConfig {
+	if bus.MetadataGeneration(deployed.Config.Metadata, consumerGenerationKey) <= consumerConfigGeneration {
+		return wanted
 	}
-	return startingAt(config, start)
+	config := deployed.Config
+	config.DeliverSubject = natsgo.NewInbox()
+	config.OptStartTime = nil
+	config.Metadata = bus.OwnMetadata(deployed.Config.Metadata, 0)
+	return config
 }
 
 // takeOverStart is where a take-over starts the durable deployed, ends being the stream's. With

@@ -54,8 +54,7 @@ const dispatchAccount = "system:serviceaccount:dispatch:dispatch"
 // freshHub is the NATS a row runs on, whose every Dispatch connection the auth service admits and
 // grants by its name, as on the deployed hubs: a lone nats-server, or a cluster of three whose
 // stream holds replicas copies; with an admin user beside them that may publish and subscribe
-// anything (on the cluster also the user a client with no credential is admitted as), and the
-// files Dispatch's processes connect with.
+// anything, and the files Dispatch's processes connect with.
 type freshHub struct {
 	server    *testnats.Server
 	cluster   *testnats.Cluster
@@ -216,12 +215,14 @@ func (h *freshHub) createStream(t *testing.T, maxConsumers int) {
 	config := bustest.DeployedThreeCopyStream(func(c *natsgo.StreamConfig) {
 		c.Replicas, c.MaxBytes, c.MaxConsumers = h.replicas, 0, maxConsumers
 	})
+	conn, js := h.admin(t)
 	if h.cluster != nil {
-		h.cluster.CreateStream(t, config)
-		testnats.AwaitStreamCopies(t, h.cluster.JetStream(t), bus.Stream, h.replicas)
+		// A cluster's member admits no client with no credential (StartClusterWithCallout), so the
+		// admin makes the create the cluster's own connection would.
+		testnats.CreateStreamOn(t, conn, config)
+		testnats.AwaitStreamCopies(t, js, bus.Stream, h.replicas)
 		return
 	}
-	_, js := h.admin(t)
 	if _, err := js.AddStream(&config); err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
@@ -244,10 +245,10 @@ func (h *freshHub) publish(t *testing.T, kind durableKind, n int) []uint64 {
 }
 
 // durableKind is one of the intakes' two durables, as the rows drive it: its name, this build's
-// config of it, and a subject it captures.
+// config of it, timed by a tuning (a row's own, tuningFor), and a subject it captures.
 type durableKind struct {
 	logical string
-	config  func() natsgo.ConsumerConfig
+	config  func(*intakeTuning) natsgo.ConsumerConfig
 	subject func(n int) string
 }
 
@@ -302,7 +303,7 @@ func atStep(step func(p *durableProcess, point, name string) error) processOptio
 }
 
 // startDurableProcess runs kind's durable as a process of its own in mode, over pool's database
-// and the hub, until the test ends or its stop is called.
+// and the hub, timed by the row's tuning (tuningFor), until the test ends or its stop is called.
 func startDurableProcess(t *testing.T, hub *freshHub, pool *store.Pool, kind durableKind, mode consumernames.Mode, options ...processOption) *durableProcess {
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
@@ -319,7 +320,7 @@ func startDurableProcess(t *testing.T, hub *freshHub, pool *store.Pool, kind dur
 	}
 	process.reader = reader
 	key := func(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "all", nil, true }
-	held := newHeldDurable(reader, process.leases, kind.config, key, process.handle)
+	held := newHeldDurable(tuningFor(t), reader, process.leases, kind.config, key, process.handle)
 	process.held = &held
 	if mode == fixedNames && process.guard != nil {
 		held.guardFixedNames(second.Pool, process.guard)
@@ -340,7 +341,7 @@ func startDurableProcess(t *testing.T, hub *freshHub, pool *store.Pool, kind dur
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		held.run(ctx, nil, func() bool { return true })
+		held.run(ctx)
 	}()
 	process.stop = sync.OnceFunc(func() {
 		cancel()
@@ -377,7 +378,7 @@ func seedPreviousHolder(t *testing.T, hub *freshHub, pool *store.Pool, kind dura
 	t.Helper()
 	conn, js := hub.admin(t)
 	name := consumernames.FreshName(kind.logical)
-	config := kind.config()
+	config := kind.config(tuningFor(t))
 	config.Durable, config.DeliverPolicy, config.OptStartSeq = name, natsgo.DeliverAllPolicy, 0
 	config.Metadata[consumernames.LogicalMetadataKey] = kind.logical
 	sub, err := conn.SubscribeSync(config.DeliverSubject)
