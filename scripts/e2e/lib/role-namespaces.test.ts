@@ -70,12 +70,12 @@ wait`,
       const names = ["shim", "agent", "helper", "outside"];
       const reader = init.stdout.getReader();
       let out = "";
-      while (!names.every((name) => new RegExp(`^${name} \\d+$`, "m").test(out))) {
+      const pidOf = (name: string) => Number(new RegExp(`^${name} (\\d+)$`, "m").exec(out)?.[1]);
+      while (names.some((name) => Number.isNaN(pidOf(name)))) {
         const { value, done } = await reader.read();
         if (done) throw new Error(`the stand-in role-init ended early: ${out}`);
         out += new TextDecoder().decode(value);
       }
-      const pidOf = (name: string) => Number(new RegExp(`^${name} (\\d+)$`, "m").exec(out)?.[1]);
       const shim = pidOf("shim");
       const agent = pidOf("agent");
       const helper = pidOf("helper");
@@ -212,8 +212,8 @@ describe("role_enter_sh finds the role-init in the proc root it is given", () =>
 
   test("two of the role are refused, both named", () => {
     const root = fakeProc("enter-two", [
-      { pid: 20, ppid: 1, argv: ["legion", "launcher", "role-init", "--role", "planner"] },
-      { pid: 30, ppid: 1, argv: ["legion", "launcher", "role-init", "--role", "planner"] },
+      { pid: 20, ppid: 1, argv: initArgv },
+      { pid: 30, ppid: 1, argv: initArgv },
     ]);
     const run = runSnippet('sh -c "$role_enter_sh" role-enter planner true', root);
     expect(run.err).toBe("two role-init processes of planner run in this container: 20 and 30");
@@ -235,11 +235,10 @@ function fakeNsenter(name: string): { bin: string; log: string } {
   );
   return { bin, log };
 }
+// initArgv is a stand-in role-init's command line, for the role planner.
+const initArgv = ["legion", "launcher", "role-init", "--role", "planner"];
 const enterTree = (name: string, shims: FakeProc[]) =>
-  fakeProc(name, [
-    { pid: 1, ppid: 0, argv: ["legion", "launcher", "role-init", "--role", "planner"] },
-    ...shims,
-  ]);
+  fakeProc(name, [{ pid: 1, ppid: 0, argv: initArgv }, ...shims]);
 
 describe("role_shim_sh", () => {
   test("enters the child of PID 1 whose argv[1] is worker-shim, not a later-word one", () => {
@@ -313,7 +312,6 @@ describe("role_kill_sh reads the proc root it is given", () => {
       started.push(pid);
       return pid;
     });
-  const initArgv = ["legion", "launcher", "role-init", "--role", "planner"];
 
   test("two worker-shims of the role-init are refused, nothing signalled", () => {
     const root = fakeProc("kill-two", [

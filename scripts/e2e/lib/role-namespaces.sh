@@ -90,11 +90,11 @@ exec nsenter -t "$init" -U -m -p -i --preserve-credentials -- sh -c '"'$role_shi
 # group its stat reads. A process gone between that scan and its kill (its entry no longer reads
 # in INIT's group) is not a failure; any other failed kill is named with kill's message, the rest
 # are still sent theirs, and the exit is 1. The container's user owns the role's user namespaces,
-# so it may signal them. It holds no single quote, like role_shim_sh.
+# so it may signal them. It holds no single quote, since the assignment below quotes it whole.
 # shellcheck disable=SC2016  # expanded by the pod's shell
 role_kill_sh='
 init=$1 shim= failed=0 proc=${proc_root:-/proc}
-group_of() { sed "s/.*) //" "$1/stat" 2>/dev/null | cut -d" " -f3; }
+group_of() { s=; { read -r s <"$1/stat"; } 2>/dev/null; set -- ${s##*) }; echo "${3-}"; }
 for d in "$proc"/[0-9]*; do
   [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = "$init" ] || continue
   [ "$(tr "\0" "\n" 2>/dev/null <"$d/cmdline" | sed -n 2p)" = worker-shim ] || continue

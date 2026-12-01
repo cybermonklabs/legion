@@ -2301,7 +2301,7 @@ Each row of `lib/run-processes.test.ts` whose walk must name a marked process it
 `lib/own-group.test.ts` holds that a wrapped shell leads its own group under the runner and has the same traps, blocked and ignored signals and environment as a plain one, that `untilRunning` fails at the end it is given and not before, naming the pid, the program and what the pid runs, and that it looks once at an end that has passed.
 It reads the ignored signals through the shell's own `trap -p` of each signal, and the blocked set through a perl the shell starts (`sigprocmask`; perl itself ignores SIGFPE, so its `%SIG` could not tell one it was handed), not `/proc/<pid>/status`, which a Legion pod's kernel writes no `Sig*` line to, and it fails where either shell's read prints no line.
 It holds that `untilExecDone` resolves for a process whose environment reads, and that for a process whose environment reads empty, as one inside its exec does, it fails at the end it is given, naming what the exe link and the environment read.
-`lib/run-processes.test.ts`, `lib/process-tree.test.ts`, `lib/unread-proc.test.ts`, the skill-scenario rig's sweep rows and `packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts` use `ownGroup`.
+`lib/run-processes.test.ts`, `lib/process-tree.test.ts`, `lib/unread-proc.test.ts`, `lib/role-namespaces.test.ts`, the skill-scenario rig's sweep rows and `packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts` use `ownGroup`.
 The `lib/` files gate those rows on perl with `hostGate` (`@legion/test-fixtures/host-tools`): a host without perl skips them by name outside CI and fails them by name under `GITHUB_ACTIONS`; the skill-scenario rig's rows skip by name where the host has no perl
 
 ## lib/row-waits.ts
@@ -2644,7 +2644,7 @@ Each item below names a program as it runs, then what it does.
 - `sh -c "$role_kill_sh" role-kill INIT`
 
   sends SIGKILL to every process of role-init INIT's process group but INIT itself.
-  role-init leads that group as its PID namespace's init, and since cybermonklabs/legion#5173 it runs the worker-shim in it (`runRoleShim`, `packages/daemon/internal/launcher/roleinit_linux.go`), so the shim, Oh My Pi and every process they start without a group of their own die.
+  role-init, its PID namespace's init, leads that group (`Setpgid`, `roleNamespaceAttr`), and since cybermonklabs/legion#5173 it runs the worker-shim in it (`runRoleShim`, `packages/daemon/internal/launcher/roleinit_linux.go`), so the shim, Oh My Pi and every process they start without a group of their own die.
   role-init stays, as `kill -- -1` inside the role's PID namespace leaves it, to reap the shim, report its death and drain the role, as it does for any shim that ends.
   The shim is found first, the child of INIT whose argv[1] is `worker-shim`: no shim, two of them, or a shim in any group but INIT's is refused, naming why, and nothing is signalled.
   A process gone between the scan and its kill is not a failure; any other failed kill is named, the rest are still sent theirs, and the exit is 1
