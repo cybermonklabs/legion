@@ -434,6 +434,9 @@ const parallelProjects = [
   // with the reader's move made after the page drew the send out and before it, `issue-page-m`'s
   // Show more, whose page lands after the update, and `answers`' change form, whose thread lands
   // after the update.
+  // The events the engine fires for a socket the server closes right after the handshake, where
+  // an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
+  // retired-build row, whose socket Dispatch closes with 4002 as it opens.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
   // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore

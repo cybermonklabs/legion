@@ -29,6 +29,7 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { onBody } from "./keyboard-issue";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { isLiveSocketUrl } from "./live-socket-watch";
 
 /**
  * What the browser rows of `issue-page-h.e2e.ts` read of Details: the locators of its panel and
@@ -418,7 +419,7 @@ export async function routeLiveLegion(page: Page): Promise<LiveLegion> {
       readonly type?: string;
       readonly view?: { readonly issue?: string; readonly kind?: string };
     };
-  await page.routeWebSocket(/\/ws\/live$/u, (route) => {
+  await page.routeWebSocket(isLiveSocketUrl, (route) => {
     const server = route.connectToServer();
     // A socket's subscription ids are its own, so each socket keeps the issue of each of its own.
     const issues = new Map<string, string>();
