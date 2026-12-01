@@ -1,1 +1,6 @@
-{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"exclude\"; it declares include, session","key":"exclude","declared":["include","session"]}
+{
+  "code": "QUERY_KEY_UNKNOWN",
+  "error": "this route does not declare the query key \"exclude\"; it declares include, session",
+  "key": "exclude",
+  "declared": ["include", "session"]
+}

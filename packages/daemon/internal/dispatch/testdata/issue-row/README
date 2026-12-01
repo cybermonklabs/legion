@@ -1,6 +1,7 @@
 Dispatch's answers to the reads HTTPClient.IssueRow makes of one issue, each body as Dispatch
-served it, byte for byte. TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt
-(internal/dispatch's client_test.go) serves them to the client.
+served it, formatted by the repository's Biome (biome.json), which changes the whitespace and
+no JSON value. TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt (internal/dispatch's
+client_test.go) serves them to the client, which decodes them and reads no raw byte of them.
 
 Captured on 2026-12-01 at 06:27Z from a deployed Dispatch whose healthz named commit 36267ca7,
 a build from before the `exclude` key of GET /api/v2/issues/{key}, with a Legion pod's Dispatch
