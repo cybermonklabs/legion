@@ -320,7 +320,8 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 //
 // Each row seeds the spec as the catch-up test does (seedTheCatchUp) and then sets the authors of
 // the version that first holds d2 and g2: to the JSON null, which a row of artifact_versions can
-// hold and which is no array, and to alice alone. The drain's passes index the spec once and
+// hold and which is no array; to alice alone; to two sessions, neither of which wrote it alone;
+// and to the empty array, which names no author. The drain's passes index the spec once and
 // settle its row; d2 is a decision node no decided_by names and g2 a reading node no authored_by
 // names; and the Decisions read answers d2 waiting for a person's review, decided by nobody.
 func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *testing.T) {
@@ -328,6 +329,8 @@ func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *test
 	for _, row := range []struct{ name, authors string }{
 		{"authors that are the JSON null", `null`},
 		{"a version alice wrote alone", `[{"kind":"user","id":"alice"}]`},
+		{"a version two sessions wrote", `[{"kind":"session","id":"ses_first_a"},{"kind":"session","id":"ses_first_b"}]`},
+		{"a version that names no author", `[]`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -341,10 +344,10 @@ func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *test
 			requireSupertag(t, database, decision, refs.DecisionSupertag)
 			requireSupertag(t, database, reading, refs.ReadingSupertag)
 			if held := currentTies(t, database, decision, graphstore.TupleDecidedBy); len(held) != 0 {
-				t.Errorf("after this build's drain d2 states the decided_by %s, want none: version %d, which first holds it, records the authors %s, which name no session", tuplesText(held), seeded.written, row.authors)
+				t.Errorf("after this build's drain d2 states the decided_by %s, want none: version %d, which first holds it, records the authors %s, which name no session as its one writer", tuplesText(held), seeded.written, row.authors)
 			}
 			if held := currentTies(t, database, reading, graphstore.TupleAuthoredBy); len(held) != 0 {
-				t.Errorf("after this build's drain g2 states the authored_by %s, want none: version %d, which first holds it, records the authors %s, which name no session", tuplesText(held), seeded.written, row.authors)
+				t.Errorf("after this build's drain g2 states the authored_by %s, want none: version %d, which first holds it, records the authors %s, which name no session as its one writer", tuplesText(held), seeded.written, row.authors)
 			}
 			var entry *decisionEntry
 			view := readIssueDecisions(t, seeded.handler, seeded.issueKey)
@@ -360,5 +363,58 @@ func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *test
 				t.Errorf("the Decisions read answers d2 waiting for review %t, decided by %+v; want it waiting for a person's review, decided by nobody", entry.WaitingReview, entry.DecidedBy)
 			}
 		})
+	}
+}
+
+// The drain names the author of a decision or a reading no write recorded by the one writer of
+// the first version that holds the block (docs.blockAuthors), not by the writer of a later
+// version, who kept a block that was already there.
+//
+// The test seeds the spec as the catch-up test does (seedTheCatchUp), where the agent's session
+// wrote version written, the first and the latest that holds d2 and g2. It then copies by SQL the
+// texts the block index stated of d2 and g2 at that version to the version before it, the
+// agent's first upload, and sets that version's authors to the session ses_first_writer alone.
+// That version is then the first that holds both blocks, and version written, which the agent's
+// session wrote alone, is still the latest. After the drain's passes d2's one decided_by and g2's
+// one authored_by name the session ses_first_writer, not the agent's session.
+func TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock(t *testing.T) {
+	t.Parallel()
+	const firstWriter = "ses_first_writer"
+	seeded := seedTheCatchUp(t, "")
+	database, spec := seeded.database, seeded.spec
+	ctx := context.Background()
+	first := seeded.written - 1
+	if tag, err := database.Pool.Exec(ctx, `
+		insert into document_block_texts (artifact_id, block_id, version, text)
+		select artifact_id, block_id, $3, text from document_block_texts
+		where artifact_id = $1::uuid and block_id = any($2::text[]) and version = $4
+	`, spec.id, []string{"d2", "g2"}, first, seeded.written); err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("copy the texts of d2 and g2 at version %d to version %d: %d rows (%v), want 2", seeded.written, first, tag.RowsAffected(), err)
+	}
+	if tag, err := database.Pool.Exec(ctx, `update artifact_versions set authors = $3::jsonb where artifact_id = $1::uuid and number = $2`,
+		spec.id, first, `[{"kind":"session","id":"`+firstWriter+`"}]`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set the authors of version %d to the session %s: %d rows (%v), want 1", first, firstWriter, tag.RowsAffected(), err)
+	}
+	var earliest, latest int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) filter (where held.first = $3), count(*) filter (where held.latest = $4)
+		from (
+			select block_id, min(version) as first, max(version) as latest from document_block_texts
+			where artifact_id = $1::uuid and block_id = any($2::text[])
+			group by block_id
+		) held
+	`, spec.id, []string{"d2", "g2"}, first, seeded.written).Scan(&earliest, &latest); err != nil || earliest != 2 || latest != 2 {
+		t.Fatalf("the block index first states %d of the texts of d2 and g2 at version %d and last states %d of them at version %d (%v), want both at each: the first version that holds them is not told from the latest, and this test proves nothing",
+			earliest, first, latest, seeded.written, err)
+	}
+
+	if indexed := drainDecisionsForms(t, database, seeded.documents, spec.id); indexed != 1 {
+		t.Errorf("the drain's passes indexed %d document(s), want the spec once", indexed)
+	}
+	for _, block := range []struct{ id, kind string }{{"d2", graphstore.TupleDecidedBy}, {"g2", graphstore.TupleAuthoredBy}} {
+		if held := currentTies(t, database, spec.address(block.id), block.kind); len(held) != 1 || held[0].ToKind != graphstore.KindSession || held[0].ToID != firstWriter {
+			t.Errorf("after this build's drain %s states the %s %s, want one, to the session %s, the one writer of version %d, the first that holds it, not the session %s, which wrote version %d, the latest",
+				block.id, block.kind, tuplesText(held), firstWriter, first, decidingSession, seeded.written)
+		}
 	}
 }
