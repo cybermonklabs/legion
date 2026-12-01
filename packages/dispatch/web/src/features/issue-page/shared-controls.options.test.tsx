@@ -1962,13 +1962,15 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
   expect(await reads(true, "inside")).toBe(1);
 });
 
-// At its defaults each shared control draws its recorded classes: `main`'s, or, where INFRA-5200's
-// layout fixes changed a control (each such entry says so), the class that fix draws. Each string
+// At its defaults each shared control draws its recorded classes: `main`'s, or, where a layout
+// fix changed a control (each such entry says so), the class that fix draws. Each string
 // below is that class, its theme's constants written out from `theme/classes.ts`, for every class
 // a shared control builds from a template of its own, and `null` where the element has no class.
 // The reason box of Request changes and the answer box of an ask grow with their text
 // (`growingField`) on both sides of `NoTooltips`, so that a reason Dispatch wrote after it refused
-// an approval for the form of The Spec shows whole.
+// an approval for the form of The Spec shows whole. Under 1280 px each is two of its lines tall
+// at least, where the touch floor and `field-sizing: content` would otherwise draw an empty box
+// one line tall.
 test("the default shapes keep their recorded class strings", async () => {
   const want: Record<string, string | null> = {
     "approvalPillClassName approved":
@@ -2015,8 +2017,10 @@ test("the default shapes keep their recorded class strings", async () => {
     "ApprovalChip no reviews": "text-sm text-slate-500 dark:text-slate-400",
     "ApprovalChip review": "text-sm font-medium text-slate-900 dark:text-slate-100",
     "ApprovalChip review's reason": "mt-1 text-sm text-slate-700 dark:text-slate-300",
-    // `main`'s features/doc/ApprovalChip.tsx: the Request changes dialog's backdrop, its box, its
+    // The Request changes dialog of features/doc/ApprovalChip.tsx: its backdrop, its box, its
     // heading, its label, the reason box, a refused request's line, Cancel and its Request changes.
+    // Each is `main`'s but the reason box, which `growingField` keeps two of its lines tall at
+    // least under 1280 px.
     "ApprovalChip request backdrop": "fixed inset-0 z-40 bg-slate-950/40",
     "ApprovalChip request dialog":
       "pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
@@ -2283,9 +2287,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard handed on": null,
     // The answer box is the shared field (features/conversation/MentionField.tsx): the label
     // around the box, whose name is its `aria-label` while it draws no words, then the box with
-    // the field's own classes and the card's weight. Under 1280 px it is two of its lines tall at
-    // least, which the touch floor and WebKit's sizing of an empty box took from it
-    // (`growingField`).
+    // the field's own classes and the card's weight.
     "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard answer box":
       "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh] max-[1280px]:min-h-[calc(2lh+1rem+2px)]!",

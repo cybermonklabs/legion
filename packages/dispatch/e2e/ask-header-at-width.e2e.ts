@@ -33,15 +33,17 @@ import { asUser } from "./users";
 
 /**
  * Ask headers read at the one width a reader meets each at, beside
- * `e2e/ask-header-sweep.e2e.ts`, which sweeps each header through its own widths. These rows read
- * through the same reader (`readHeader`, `e2e/ask-header-reader.ts`, which holds what every row
- * of both files reads with and no row) a sweep reads each of its widths with: the Inbox card at
- * 1280 px, the margin card beside a 1280 px document, the Inbox card on an iPhone 13, a closed
- * issue's answered block at 1280, 1024, 768 and 390 px, and the same block in the Inbox's
+ * `e2e/ask-header-sweep.e2e.ts`, which sweeps each header through its own widths. The header rows
+ * read through the same reader (`readHeader`, `e2e/ask-header-reader.ts`, which holds what every
+ * header row of both files reads with and no row) a sweep reads each of its widths with: the Inbox
+ * card at 1280 px, the margin card beside a 1280 px document, the Inbox card on an iPhone 13, a
+ * closed issue's answered block at 1280, 1024, 768 and 390 px, and the same block in the Inbox's
  * narrowest reading pane. Each holds there the seven assertions that file's head names, and what
  * that width draws: the layout the row's width picks, the line each part stands on, and the
- * block's height against `main`'s. What the rows of both files share is
- * `e2e/ask-header-rows.ts`'s.
+ * block's height against `main`'s. The one row that reads no header, "on a phone the empty
+ * Request changes reason box and the empty answer box are each two of their lines tall", reads
+ * the content height of the empty reason box and of the empty answer box on an iPhone 13, against
+ * two of each box's lines. What the rows of both files share is `e2e/ask-header-rows.ts`'s.
  */
 
 test.beforeEach(resetToPlanner);

@@ -631,10 +631,11 @@ export const secondaryButtonGroupDisabledText =
  *  past that scrolls. Under 1280 px it is no less than two of its lines tall: there the touch
  *  floor's `min-height: 44px` (`styles.css`) replaces the box's own `min-h-24` and is one line,
  *  and `field-sizing: content` reads no `rows`, so an empty box, and in WebKit an empty box even
- *  with a placeholder, is drawn one line tall. The `max-[1280px]` query is the floor's own
- *  (`max-width: 1279px`), the minimum is `!important` because the floor is in no cascade layer,
- *  and `1rem + 2px` is `MentionField`'s `py-2` and `border`, so it fits a `MentionField` box. Its
- *  users are the ask's answer box and the reason box of Request changes. */
+ *  with a placeholder, is drawn one line tall. Tailwind builds `max-[1280px]:` as
+ *  `@media (width < 1280px)` and the floor is `@media (max-width: 1279px)`, `width <= 1279px`:
+ *  the two agree at every whole-pixel width and differ only between 1279 and 1280 CSS px. The
+ *  minimum is `!important` because the floor is in no cascade layer, and `1rem + 2px` is
+ *  `MentionField`'s `py-2` and `border`, so it fits a `MentionField` box. */
 export const growingField =
   "field-sizing-content max-h-[50vh] max-[1280px]:min-h-[calc(2lh+1rem+2px)]!";
 
