@@ -2,7 +2,8 @@ import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState }
 import { flushSync } from "react-dom";
 
 import { statusGlyph } from "../../components/status-glyph";
-import { pageInkText, pageMutedText, pageQuietText, pageRowBorder } from "../../theme/classes";
+import { pageRowBorder } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";

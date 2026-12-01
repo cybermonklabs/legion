@@ -36,10 +36,7 @@ def can_match($ns):
       elif .operator == "NotIn" then all(.values[]; . != $ns)
       elif .operator == "Exists" then true
       else false end));
-# in_groups($groups): whether a discovered {resource, group} is in a group a rule names.
 def in_groups($groups): .group as $g | any($groups[]; . == "*" or . == $g);
-# cluster_rule($namespaced; $cluster): whether a webhook rule can match a cluster-scoped object, given
-# the discovery's namespaced and cluster-scoped resources as {resource, group}.
 def cluster_rule($namespaced; $cluster):
   (.scope // "*") as $scope
   | (.apiGroups // ["*"]) as $groups
