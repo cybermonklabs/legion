@@ -31,8 +31,8 @@ func movedSeanceSession(id, parentID, sourceID, sourcePath, title, claimed strin
 		`{"type":"message","id":"m2","parentId":"c1","message":{"role":"user","content":"What did this session decide about the retry?"}}` + "\n"
 }
 
-// Under Oh My Pi's session table, a seance consult that followed its parent session's lease loss
-// lies beside the parent's file, in no session's directory, and still carries the consulted
+// Under Oh My Pi's session table, a seance consult forked beside its parent session's file after
+// the parent lost its lease lies in no session's directory, and still carries the consulted
 // agent's title, role claim and its own seanceSource: it is the consulting architect's subagent,
 // never the consulted tester's own conversation, so the backfill skips it with one log line naming
 // its path, and still records the consulted session. Under session files no subagent follows its

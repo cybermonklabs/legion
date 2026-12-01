@@ -667,11 +667,10 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 // by (`agent.<target>.<key>`), so a re-send of the same message is a repeat the stream keeps once.
 //
 // LiveOnly is a message for a session that is running now and for nobody else: it carries
-// `"handoff": false`, so a listener that finds no live session refuses it (ErrRefused) rather
-// than handing it to that agent's daemon. The answer loop sends one when it has an answer for an
-// agent whose claim started since the listener handed that answer back, so the running agent
-// gets it live and a race that stopped it again ends in a refusal the loop answers itself,
-// never in a message handed round again.
+// `"handoff": false`, so a listener that finds no live session does not hand it to that agent's
+// daemon. The answer loop sends one when it has an answer for an agent whose claim started since
+// the listener handed that answer back, so the running agent gets it live and a race that stopped
+// it again never ends in a message handed round again.
 type Message struct {
 	Target         string
 	SourceSession  string
@@ -682,18 +681,17 @@ type Message struct {
 }
 
 // Send posts m through the listener's direct-message route (POST /v1/messages/send, sendHandler in
-// packages/envoy/cmd/listener/api.go) as source `agent`. A 4xx answer, such as the listener's 404
-// for a target with no live session whose daemon does not answer for it, is ErrRefused: sending
-// it again is refused again. A 408 and a 429 are not: each is an outage (listenerwire.Outage), from
-// something in front of the listener, which a later send may outlast, as RoleHolder reads them.
+// packages/envoy/cmd/listener/api.go) as source `agent`. A 4xx answer, such as the listener's 404,
+// is ErrRefused: sending it again is refused again. A 408 and a 429 are not: each is an outage
+// (listenerwire.Outage), which a later send may outlast, as RoleHolder reads them.
 //
 // Unlike Publish it carries no `"handoff": false`, unless m is LiveOnly, so the listener hands a
-// message to a stopped target to that target's own daemon (handOffToLegion) in place of refusing
-// it. That daemon may be the caller's own, which would read the message as one from an agent to
-// answer. So a caller must mark each message it sends this way, and its daemon must read that mark
-// before it answers anything: a marked message is never answered and reaches the target agent's
-// conversation instead. The mark is relied on rather than the field, because the message must
-// reach a stopped target and `"handoff": false` is exactly the refusal of that.
+// message to a stopped target to that target's own daemon (handOffToLegion). That daemon may be
+// the caller's own, which would read the message as one from an agent to answer. So a caller must
+// mark each message it sends this way, and its daemon must read that mark before it answers
+// anything: a marked message is never answered and reaches the target agent's conversation
+// instead. The mark is relied on rather than the field, because the message must reach a stopped
+// target.
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	send := listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{

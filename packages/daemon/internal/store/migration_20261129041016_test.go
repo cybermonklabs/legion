@@ -27,7 +27,7 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
 // admits every kind the outbox's lanes run (record.OutboxLanes) except those a later migration
-// adds (agent_message of 20261130084008): no kind this release queues is refused, and no kind it
+// adds (agent_message of 20261201150008): no kind this release queues is refused, and no kind it
 // cannot run is admitted. Its way back, the last paragraph of the
 // migration's header (migrations.WayBack), writes the check again with merge_holds_changed, which
 // the release before queues at each change of the document, and deletes the migration's version
@@ -84,7 +84,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
-			// 20261130084008 adds agent_message to its lane and to outbox_kind_check above this migration.
+			// 20261201150008 adds agent_message to outbox_kind_check above this migration.
 			if kind == record.OutboxKindAgentMessage {
 				continue
 			}

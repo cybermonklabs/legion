@@ -2368,7 +2368,7 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "issue status",
       LegionIssueStatusRequest,
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo" },
+      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
     ],
     [
       "project pause",
@@ -2506,6 +2506,23 @@ test("an escalation rejects empty required fields", () => {
   const request = { grantId: "grant-208", issue: "LEGION-208", reason: "needs controller triage" };
   for (const field of ["grantId", "issue", "reason"] as const) {
     expect(LegionEscalateRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
+  }
+});
+
+// The controller's status write names the Dispatch `last_seq` of the reading it was decided on, a
+// whole number from 1, and the daemon refuses a request without one (`400 MISSING_FIELD`), so the
+// schema refuses it too and the request never leaves the pane.
+test("an issue status write requires expectedSequence, a whole number from 1", () => {
+  const request = { grantId: "grant-208", issue: "LEGION-208", status: "todo" };
+  expect(
+    LegionIssueStatusRequest.safeParse({ ...request, expectedSequence: 1 }).success
+  ).toBeTrue();
+  expect(LegionIssueStatusRequest.safeParse(request).success).toBeFalse();
+  for (const expectedSequence of [0, -3, 1.5, "10"]) {
+    expect(
+      LegionIssueStatusRequest.safeParse({ ...request, expectedSequence }).success,
+      `expectedSequence ${JSON.stringify(expectedSequence)}`
+    ).toBeFalse();
   }
 });
 

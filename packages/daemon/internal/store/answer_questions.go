@@ -70,8 +70,7 @@ const (
 // (workflow.RelaysDecision), since that relay acts when the person decides. The wake row carries
 // it with the decision (record.AgentMessageDecision.Relayed), and a pass of the decision, the
 // row's or the loop's own for a claim held since, goes by it rather than by the tree as it stands
-// at the pass. A question recorded before the column existed reads false, and its decision is
-// passed on as the agent-decision notice.
+// at the pass. A question recorded before the column existed reads false.
 type AnswerQuestion struct {
 	ID               string
 	Project          string
@@ -310,9 +309,9 @@ func utcDay(at time.Time) time.Time {
 // the mark is what passes a question once, and when.
 const QuestionPassedSource = "agent-question"
 
-// PassedQuestion is a question the daemon passed to the controller, holding what `legion state`
-// lists of it: its id, the agent's issue, role and session, its hand-off as received (who asked
-// and where), why it was passed on, and when.
+// PassedQuestion is a question the daemon passed to the controller, holding its id, the agent's
+// issue, role and session, its hand-off as received (who asked and where), why it was passed on,
+// and when.
 type PassedQuestion struct {
 	ID         string
 	Issue      string

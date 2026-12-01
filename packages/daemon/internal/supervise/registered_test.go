@@ -9,8 +9,8 @@ import (
 
 // Every registration the claim persists is told to Deps.Registered with the claim as written — the
 // first one and the recorded session registering again, which may have moved its file — and
-// nothing else is: a suspension and the issue's close, which forgets the claim's session, tell it
-// nothing, so the daemon's record of the conversation outlives both.
+// nothing else is: a suspension and the issue's close tell it nothing, so the daemon's record of
+// the conversation outlives both.
 func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 	h := newBareHarness(t)
 	var told []Claim
@@ -44,8 +44,8 @@ func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 // runs under the claim-write bound as every store write of a decision does (Machine.write): a
 // database that has stopped answering holds the registration one bound, not the length of the
 // outage. The call is made once and its failure answers nothing: the claim's registration has
-// landed, and the next boot's backfill records the conversation. Here Deps.Registered returns only
-// when its context ends, and the registration still answers within a small multiple of the bound.
+// landed. Here Deps.Registered returns only when its context ends, and the registration still
+// answers within a small multiple of the bound.
 func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 	const bound = 200 * time.Millisecond
 	const answerWithin = 10 * bound

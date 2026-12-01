@@ -106,8 +106,8 @@ const (
 	// OutboxKindRetroBound is the bound of a retro Legion runs after an issue's close, due
 	// RetroAfterCloseBound after the retro's start (RetroBound): it ends a retro nobody reported.
 	OutboxKindRetroBound OutboxKind = "retro_bound"
-	// OutboxKindAgentMessage gives an agent of the issue whose claim the daemon released a
-	// message its answer loop does not answer for it, waking the claim for it (AgentMessage).
+	// OutboxKindAgentMessage is for giving an agent of the issue whose claim the daemon released
+	// a message its answer loop does not answer for it, waking the claim for it (AgentMessage).
 	OutboxKindAgentMessage OutboxKind = "agent_message"
 )
 
@@ -239,8 +239,8 @@ type pauseHold struct {
 // dispatch://INFRA-3759): every row that launches a role, hands it a task or a message, or starts
 // or ends a production check's look. Those are a supervise row whose op is `start`, an architect's
 // notice (which resumes a released architect, the daemon's wakeForDelivery), the six messages to
-// one role (phase_ended, hook_prompt, role_message, update_ask, merge_forward, and agent_message,
-// which wakes a released agent), the merger's merge-queue message, and the three rows of a
+// one role (phase_ended, hook_prompt, role_message, update_ask, merge_forward, and agent_message),
+// the merger's merge-queue message, and the three rows of a
 // production check (check_wake, check_look, check_bound). Every other row runs while the project
 // is paused: the stops (a supervise row of any other op, issue_suspend, issue_release, and the
 // bound of a retro after a close, retro_bound, which ends a retro nobody reported and starts no
@@ -2071,20 +2071,19 @@ func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
 // follows but did not open, a hand-back, a claim, an issue event or a delivery receipt: the answer
 // loop's verdict wakes the agent for each); a message of a source no agent answers; a question
 // whose reply the loop does not post; and the loop's own answer to it as an asker. Role is the
-// agent's role on the row's issue, whose topic the runner publishes Text to, and Session the
-// session the message was handed off for, which the row's log lines name. Text is the whole of
-// what the agent is told: the message as it would have read it, and, when the loop already
-// answered a question in that message, the sentence that says where. Decision is the person's
-// decision on the agent's ask the message carries, as the loop's wake of the agent carries it,
-// absent for a message that carries none and for every row a daemon before the field queued,
-// which decodes as before.
+// agent's role on the row's issue, and Session the session the message was handed off for. Text
+// is the whole of what the agent is told: the message as it would have read it, and, when the
+// loop already answered a question in that message, the sentence that says where. Decision is the
+// person's decision on the agent's ask the message carries, as the loop's wake of the agent
+// carries it, absent for a message that carries none and for every row a daemon before the field
+// queued, which decodes as before.
 //
-// Unlike RoleMessage it wakes a released claim, and it holds the message until a session of the
-// role takes it, as a merge-queue removal does (internal/daemon's deliverHeld): the message is a
-// person's or an agent's own, which nothing else repeats, and a kept copy lives one hour from its
-// publish, which a wake the pacing or a pause holds can outlast. It ends undelivered once the
-// role's claim has failed or retired, or once the issue has left the workflow or its tree
-// lingers, since no wake brings the claim back then; a decision it carries then goes to the
+// Unlike RoleMessage it is for waking a released claim and holding the message until a session of
+// the role takes it, as a merge-queue removal does (internal/daemon's deliverHeld): the message is
+// a person's or an agent's own, which nothing else repeats, and a kept copy lives one hour from
+// its publish, which a wake the pacing or a pause holds can outlast. It is to end undelivered once
+// the role's claim has failed or retired, or once the issue has left the workflow or its tree
+// lingers, since no wake brings the claim back then; a decision it carries is then to go to the
 // architect or the controller as the agent-decision notice of an agent that is not released, so
 // it reaches someone.
 type AgentMessage struct {

@@ -13,9 +13,9 @@ import (
 )
 
 // The answers block's pieces a table row assembles: one provider of each credential source, a
-// price for each provider's model, the two database stores' runtime.kubernetes lines, and the
-// warning each of those stores gets for a block that names no connection to it, and the one a
-// block that names no model provider gets under any runtime.
+// price for each provider's model, the runtime.kubernetes lines of one of the two database
+// stores, and the warning each of those stores gets for a block that names no connection to it,
+// and the one a block that names no model provider gets under any runtime.
 const (
 	anthropicByFile   = "    anthropic: {base_url: \"https://gateway.internal.example/anthropic/\", api_key_file: keys/anthropic}\n"
 	openaiByCommand   = "    openai: {base_url: https://gateway.internal.example/openai, api_key_command: printf openai-key}\n"
@@ -535,7 +535,7 @@ func TestAnswersRefusesEachMalformedShapeByName(t *testing.T) {
 }
 
 // Neither Load nor LoadForValidation (`legion config check`'s) runs api_key_command or reads
-// api_key_file: a provider's key is read for each model call, never at load.
+// api_key_file: a provider's key is never read at load.
 func TestLoadingAnswersReadsNoProviderKey(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
 	block := answersBlock(

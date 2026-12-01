@@ -4463,11 +4463,11 @@ var (
 
 // pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
 // none (PauseHeldRow). project is the project token and role the payload's `role`. A start, a
-// phase-ended message, a hook's words, an update ask, a merge forward's message and a message for
-// a released agent name the role of the row's own issue, as the executors read it (the daemon's
-// roleToken); the merge-queue message goes to the issue's merger, whose token its executor builds
-// (the daemon's mergeQueueRemoval); a role message names the claim's token itself
-// (record.RoleMessage.Role).
+// phase-ended message, a hook's words, an update ask and a merge forward's message name the role
+// of the row's own issue, as the executors read it (the daemon's roleToken), and a message for a
+// released agent names that role too; the merge-queue message goes to the issue's merger, whose
+// token its executor builds (the daemon's mergeQueueRemoval); a role message names the claim's
+// token itself (record.RoleMessage.Role).
 func pauseHeldClaim(project string, row OutboxRow, role string) claim.Token {
 	switch row.Kind {
 	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
