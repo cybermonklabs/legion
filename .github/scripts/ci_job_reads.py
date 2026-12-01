@@ -452,6 +452,14 @@ def install_gotestsum(job, workflow=""):
     )
 
 
+def install_model_tools(job, workflow=""):
+    return reads(
+        (".github/actions/install-model-tools/**", at(job, "Install pinned Quint for model replay", workflow)),
+        (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the Quint and evaluator pins"),
+        (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#source` loads ci_tools_fetch to fetch and verify the assets"),
+    )
+
+
 def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
 
