@@ -5722,3 +5722,43 @@ test("Snooze select hands the focus on at its press", async () => {
     snooze.mockRestore();
   }
 });
+
+// R2 of the spec, the landing half of the row above: with Later folded, as the Inbox draws it
+// unless the reader opened it, the snooze's landing takes the row and the held Snoozing… button
+// that took the focus at the pick off the page. Measured in Chromium against the real server
+// from the reading pane's head (ArrowDown on the closed select), at 1280 px and at 1024 px,
+// with another ask left and alone: the focus is on BODY once the snooze lands.
+test("Snooze select hands the focus on once its write lands with Later folded", async () => {
+  const user = userEvent.setup();
+  const rows = [issueAsk({ id: "ask-a" }), issueAsk({ id: "ask-c", question: "Which mirror?" })];
+  let served = rows;
+  const landing = Promise.withResolvers<void>();
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(rows);
+  const snooze = answerAskSnoozes().mockImplementation(async (id, { snoozed_until }) => {
+    await landing.promise;
+    served = rows.map((row) => (row.id === id ? { ...row, snoozed_until } : row));
+    return { snoozed_until };
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInboxFocusRegion();
+  try {
+    await screen.findByTestId("ask-ask-a");
+    const picker = within(rowOf("ask-a")).getByRole("combobox", { name: /^Snooze / });
+    act(() => picker.focus());
+    await user.selectOptions(picker, "tomorrow");
+    await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await act(async () => landing.resolve());
+    await waitFor(() => expect(screen.queryByTestId("ask-ask-a")).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement?.tagName).not.toBe("BODY");
+  } finally {
+    await act(async () => landing.resolve());
+    unmount();
+    stopFixup();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    snooze.mockRestore();
+  }
+});
