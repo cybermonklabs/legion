@@ -50,11 +50,12 @@ import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
-import { bringOnScreen } from "./identity-block";
+import { bringOnScreen, CLEARANCE, FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
+import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
@@ -542,6 +543,13 @@ export const NODE_ROW_LAYOUT = {
  * as it takes the focus and as it grows, and never while a press is held: a view whose own
  * sticky heads stand under the band places its rows below them by it (decision 373), with no
  * second observer or press tracking of its own.
+ *
+ * A control inside the row that takes the keyboard focus while the row holds it - a link or a
+ * control `f` stops on, a block Tab stops on to scroll it, the field Change opens - is scrolled
+ * clear of the row's held line of acts and of the box at the foot (`clearOfHeldActs`, R25), as
+ * it takes the focus and again each time the row is placed, which puts the row's start back at
+ * the band and the control back under the line. Never while a press is held, for the reason
+ * above.
  */
 export function useRowOnScreen(
   row: RefObject<HTMLElement | null>,
@@ -568,18 +576,27 @@ export function useRowOnScreen(
   useLayoutEffect(() => {
     const element = row.current;
     if (!focused || element === null) return;
+    const clear = () => {
+      const control = document.activeElement;
+      if (pressed.current || control === element || !(control instanceof HTMLElement)) return;
+      if (element.contains(control)) clearOfHeldActs(element, control);
+    };
     const place = () => {
       if (!placing.current) return;
       if (pressed.current) return;
       bringOnScreen(element);
       belowWhatStays(element, below);
       step.current?.(element);
+      clear();
     };
     place();
-    if (typeof ResizeObserver === "undefined") return;
-    const grown = new ResizeObserver(place);
-    grown.observe(element);
-    return () => grown.disconnect();
+    element.addEventListener("focusin", clear);
+    const grown = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    grown?.observe(element);
+    return () => {
+      element.removeEventListener("focusin", clear);
+      grown?.disconnect();
+    };
   }, [below, focused, row]);
   return press;
 }
@@ -606,6 +623,55 @@ function belowWhatStays(element: HTMLElement, below: number): void {
   if (!Number.isFinite(stays)) return;
   const top = element.getBoundingClientRect().top;
   if (top < stays) window.scrollBy({ top: top - stays - below });
+}
+
+/**
+ * Scrolls the page until `control`, which holds the keyboard focus inside the focused `row`,
+ * stands clear of the row's line of acts while it is held above the box at the foot
+ * (`STICKY_ROW_ACTS`), and of the box itself, so the focus is never hidden under either (R25,
+ * WCAG 2.2's 2.4.11). A focused row taller than the room stands with its start at the band and
+ * its end under the box, and the browser scrolls a focused control only until it is inside the
+ * window, so it leaves one that the line or the box covers where it is.
+ *
+ * A control the row draws before the line must end above the place the line is held at: the
+ * box's top less the line's own height. A row that fits the room draws each of them above that
+ * place already, so nothing is scrolled there. A control drawn after the line - on a phone, one
+ * in the line of the tag, the author and the time (`NODE_ROW_LAYOUT`) - stands under the line's
+ * own place, so it must end above the box alone. A control that ends lower than its edge is
+ * scrolled to `CLEARANCE` above it, as `bringOnScreen` leaves a target it scrolls, so it does
+ * not sit flush against what covered it. The scroll never takes the control's start above what
+ * stays at the top of the screen (the page's `scroll-padding-top`, as `belowWhatStays` reads
+ * it), so a block taller than the room keeps its start in view.
+ *
+ * The page measures this itself and sets no `scroll-padding-bottom` for the browser's own focus
+ * scroll to keep. CSS reads neither whether the line is held nor how tall it draws, which is
+ * more than one line where its acts wrap. And the line's own controls and those of the box at
+ * the foot stay inside such a padding, so each focus that entered one would scroll the page
+ * while the control stayed where it is, as `styles.css` records of the band at the top.
+ *
+ * Left where they are: a control a pointer focused (`:focus-visible` is the browser's own
+ * keyboard-versus-pointer verdict, as `RefPreview.tsx` reads it), since a scroll under a press
+ * moves what the pointer went down on; the line's own controls, which stand in the line; a
+ * control in the row's editor box, which the editor scrolls inside itself while the row holds
+ * that box to the room (`node-caret.ts`'s `holdEditorAtBlock`); and a row in Details' drawer,
+ * which the page's scroll does not move.
+ */
+function clearOfHeldActs(row: HTMLElement, control: HTMLElement): void {
+  const acts = row.querySelector<HTMLElement>("[data-row-acts]");
+  if (acts === null || acts.contains(control) || !control.matches(":focus-visible")) return;
+  if (control.closest(`[${EDITOR_BOX_ATTRIBUTE}], aside[${DETAILS_ATTRIBUTE}]`) !== null) return;
+  const published = getComputedStyle(document.documentElement);
+  const px = (value: string) => {
+    const length = Number.parseFloat(value);
+    return Number.isFinite(length) ? length : 0;
+  };
+  const floor = window.innerHeight - px(published.getPropertyValue(FOOT_HEIGHT_PROPERTY));
+  const before = (acts.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
+  const ceiling = before ? floor - acts.getBoundingClientRect().height : floor;
+  const box = control.getBoundingClientRect();
+  if (box.bottom <= ceiling) return;
+  const top = Math.min(box.bottom - ceiling + CLEARANCE, box.top - px(published.scrollPaddingTop));
+  if (top > 0) window.scrollBy({ top });
 }
 
 /** The kinds of node the page draws no tag for: what somebody said, which is the conversation's
@@ -1020,8 +1086,10 @@ export function NodeOptions({
  * and the page removes the property, so it falls back to 0 px. The line takes the focused row's
  * own background (`pageFocusedRow`) and stands over the row's words, so the words it passes over
  * do not show through it; it stays under the box (`z-[15]`, `slots/foot.tsx`) and the band
- * (`z-[19]` and `z-20`, `slots/view-row.tsx` and `IssueHeader.tsx`). Tailwind reads only literal
- * class names, so the class is written whole here.
+ * (`z-[19]` and `z-20`, `slots/view-row.tsx` and `IssueHeader.tsx`). What the held line covers
+ * comes clear as the reader scrolls the row, and a control under it that takes the keyboard
+ * focus is scrolled clear (`clearOfHeldActs`). Tailwind reads only literal class names, so the
+ * class is written whole here.
  */
 const STICKY_ROW_ACTS = "sticky bottom-[var(--issue-composer-height,0px)] z-10 bg-page-pane";
 
