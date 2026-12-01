@@ -77,12 +77,8 @@ func sessionSightDescription(subject, owner string) string {
 		"not answer a read of it; either writes and sends nothing."
 }
 
-// sessionOutsideProjectText is SESSION_OUTSIDE_PROJECT's message, with the session, the project,
-// what the write asked of the session, and the project twice more: what proves a session's sight
-// of a project, by access.SessionSeesProjectClause - every person the session is tied to sees it,
-// and, while it is private, the project list of the session's token names it: the list the
-// listener records for the session, else the list of the latest-expiring broker-issued token that
-// proved it; a session with neither list sees only the public projects.
+// sessionOutsideProjectText is SESSION_OUTSIDE_PROJECT's message; its format arguments are, in
+// order, the session, the project, what the write asked of the session, and the project twice more.
 const sessionOutsideProjectText = "session %s cannot see project %s, so it cannot %s: " +
 	"every person the session acts for must see %s, and while %s is private the session's token list " +
 	"must name it: the list its listener records for it, else the list of the broker-issued token " +

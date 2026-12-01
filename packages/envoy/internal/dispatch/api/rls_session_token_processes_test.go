@@ -5,14 +5,18 @@ package api
 // whichever Dispatch process each request reaches and in whatever order, so a request still made
 // under an older token puts no older list back, even where the process it reaches remembers
 // nothing of the session or remembers a list another process has replaced since. A token whose
-// introspection answer names no expiry records no list and changes none, and still ties its
-// session to its person.
+// introspection answer names no expiry, and an approve-only token, record no list and change
+// none, and still tie their session to its person. Each private project a recorded list names
+// stays a project the session reached.
 
 import (
+	"context"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -101,7 +105,10 @@ func (w *latestTokenWorld) requireListed(t *testing.T, after, want string) {
 // around the renewal's and whichever process they reach (T1, T2), while in one process the older
 // token alone records its list and the renewal then replaces it (T3). A token whose answer names
 // no expiry records no list, beside a later token's list or for a session with no other, and
-// still ties its session to its person, which bounds what the session is shown (T4).
+// still ties its session to its person, which bounds what the session is shown (T4). An
+// approve-only token of the session, which carries no list and outlives the renewal, changes
+// nothing (T5). The older token's rlsHush stays a project the session reached once the renewal
+// drops it, so the session's transcript is relayed to no viewer that does not see rlsHush (T6).
 func TestTheRecordedTokenListIsTheLatestExpiringTokens(t *testing.T) {
 	t.Parallel()
 	hush, open := "{"+rlsHush+"}", "{"+rlsOpen+"}"
@@ -183,5 +190,69 @@ func TestTheRecordedTokenListIsTheLatestExpiringTokens(t *testing.T) {
 			t.Errorf("after a request under %s's token, which names no expiry, session_owners ties it to %s %s times, want once", tokenUndatedLimited, rlsListed, tied)
 		}
 		a.requireRefused(t, route, tokenUndatedLimited, rlsOpen)
+	})
+	t.Run("T5_an_approve_only_token_records_no_list", func(t *testing.T) {
+		t.Parallel()
+		w := newLatestTokenWorld(t, 1)
+		a := w.servers[0]
+		_, renewal := w.bobsTokens()
+		a.whoamiUnder(t, w.caller, renewal)
+		// The token the broker's proxy spends for rlsMember's approve grant: the session's own
+		// name, no project list, and a life past the renewal's.
+		approve := approveOnlyAnswer(w.caller.jkt)
+		approve.Session, approve.Person, approve.Projects = writesTokenListed, rlsMember, nil
+		approve.ExpiresAt = time.Now().Add(90 * time.Minute).Unix()
+		w.broker.Says("a-broker-token-of-bobs-approve-grant", approve)
+		answered := a.serve(t, w.caller.presenting(t, http.MethodGet, "/api/v1/whoami", "a-broker-token-of-bobs-approve-grant", nil))
+		if answered.Code != http.StatusOK && !refusedAsApproveOnly(answered) {
+			t.Fatalf("whoami under the approve-only token: %d %s, want 200 or the approve-only refusal, either after the token was verified", answered.Code, cutBody(answered.Body.String()))
+		}
+		w.requireListed(t, "the renewal listing "+rlsOpen+" and then an approve-only token of the session", open)
+		if tied := a.text(t, `select count(*)::text from session_owners where session_id = $1 and login = $2`, writesTokenListed, rlsMember); tied != "1" {
+			t.Errorf("after the renewal and the approve-only token, session_owners ties %s to %s %s times, want once", writesTokenListed, rlsMember, tied)
+		}
+		a.requireRefused(t, a.writeOf(t, writeRoute), writesTokenListed, rlsHush)
+	})
+	t.Run("T6_a_listed_private_project_is_recorded_as_reached", func(t *testing.T) {
+		t.Parallel()
+		w := newLatestTokenWorld(t, 1)
+		a := w.servers[0]
+		older, renewal := w.bobsTokens()
+		a.whoamiUnder(t, w.caller, older)
+		a.whoamiUnder(t, w.caller, renewal)
+		w.requireListed(t, "the older token listing "+rlsHush+" and then the renewal listing "+rlsOpen, open)
+		if reached := a.text(t, `select coalesce(string_agg(project_key, ',' order by project_key), '') from session_reached_projects where session_id = $1`, writesTokenListed); reached != rlsHush {
+			t.Errorf("after the older token listing %s and the renewal, session_reached_projects holds %q for %s, want %s", rlsHush, reached, writesTokenListed, rlsHush)
+		}
+		// The listener now lists the session's credential as the renewal's, and the deployment's
+		// pairs are filled, so the content rule's listed arm would relay the session to every open
+		// viewer that sees rlsOpen: only the reach of rlsHush bounds it.
+		if _, err := a.database.Pool.Exec(context.Background(), `insert into session_projects_filled default values`); err != nil {
+			t.Fatalf("mark the deployment's pairs filled: %v", err)
+		}
+		if _, err := a.database.Pool.Exec(context.Background(), `
+			insert into route_roster (answered, sessions, sent_at, expires_at)
+			values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array($2::text))), now(), now() + interval '1 hour')
+			on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions, sent_at = excluded.sent_at, expires_at = excluded.expires_at
+		`, writesTokenListed, rlsOpen); err != nil {
+			t.Fatalf("store the listener's answer listing %s with [%s]: %v", writesTokenListed, rlsOpen, err)
+		}
+		for _, viewer := range []struct {
+			name, sees string
+			relayed    bool
+		}{
+			{name: "an open viewer who does not see " + rlsHush, sees: `["` + rlsOpen + `"]`},
+			{name: "an open viewer who sees " + rlsHush + " (the control)", sees: `["` + rlsOpen + `", "` + rlsHush + `"]`, relayed: true},
+		} {
+			var relayed bool
+			if err := a.database.Pool.QueryRow(context.Background(), `select `+access.SessionContentClause("$2::text", "$1"),
+				`{"person": "`+rlsOwner+`", "sees": `+viewer.sees+`, "open": true, "all": false, "private": true}`, writesTokenListed,
+			).Scan(&relayed); err != nil {
+				t.Fatalf("ask the content rule of %s for %s: %v", writesTokenListed, viewer.name, err)
+			}
+			if relayed != viewer.relayed {
+				t.Errorf("the content rule relays %s to %s: %t, want %t", writesTokenListed, viewer.name, relayed, viewer.relayed)
+			}
+		}
 	})
 }

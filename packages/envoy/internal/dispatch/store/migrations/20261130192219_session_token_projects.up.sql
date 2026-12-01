@@ -4,16 +4,9 @@
 -- (access.SessionSeesProjectClause). The listener's answer carries that list for each session it
 -- lists (route_roster_session_projects), but a session the stored answer does not list - one
 -- stopped or gone, or one whose pod was released past the listener's window - has no list there.
--- So Dispatch records here, for each session, the list of the broker-issued token that expires
--- last among those that proved it: the API writes it before the request's work, for every
--- broker-issued token, one that names a service and no person included (api's
--- recordSessionToken, through access.RecordTokenProjects). A token that expires later than the
--- one whose list the row holds replaces the list, and one that expires at the same time or
--- earlier changes nothing, so every Dispatch process leaves the newest token's list whatever
--- order its requests arrive in. A token whose introspection answer names no expiry records
--- nothing. Where the stored listener answer does not list a session, this list decides which
--- private projects the session is shown, whether a person is tied to it or not and whether or not
--- its token has expired since, and a session with neither list is shown the public projects alone.
+-- So Dispatch records here, for each session, the list of a broker-issued token that proved it:
+-- which tokens record one is api's recordSessionToken, the order of the writes is
+-- access.RecordTokenProjects, and how the list is read is access.SessionSeesProjectClause.
 --
 -- projects is the token's list, '{}' for a token that lists none, which is a list that names
 -- nothing, never no list. token_expires_at is that token's expiry, the 'exp' of the broker's
@@ -25,7 +18,7 @@
 -- Row security as on the other tables of a session's rows (class S,
 -- 20261128165637_row_security_sessions): enabled, not forced, with one policy named viewer, for all
 -- commands and to public, through dispatch_session_visible. dispatch_app holds its privileges
--- through the default privileges of 20261130162127_dispatch_app_role. store.RowSecurityClasses
+-- through the default privileges of 20261130181128_dispatch_app_role. store.RowSecurityClasses
 -- classes the table.
 --
 -- This creates a new table, its key's index and its policy, and touches no existing table. It

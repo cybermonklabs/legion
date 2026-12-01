@@ -556,19 +556,17 @@ func (s *server) completeCommentDelivery(
 			return commentDeliveryReceipt(comment, actor, answered)
 		},
 		// The session this attempt reached, in the transaction that records that it did and
-		// under the receipt that records it (appendSettleReceipt, graphstore.QueueReached): an
-		// attempt the listener took, sent or queued (model.DeliveryTaken), is a delivery and its
-		// session is a node from this moment; a pending or failed one, or one whose resolution
-		// named no session, reached nobody and returns nil so appendSettleReceipt appends the
-		// receipt alone. The rest of what the delivery states - its delivered_to tuple, the
-		// session's page and that page's part_of - is the publisher's, recorded under the receipt
-		// this settle appends (outbox.deliveredGraph), so it is stated whether the attempt settles
-		// before its comment's event is published or after.
+		// under the receipt that records it (appendSettleReceipt, graphstore.QueueReached):
+		// graphstore.ReachedSession says which; an attempt that reached none returns nil so
+		// appendSettleReceipt appends the receipt alone. The rest of what the delivery states -
+		// its delivered_to tuple, the session's page and that page's part_of - is the publisher's,
+		// recorded under the receipt this settle appends (outbox.deliveredGraph), so it is stated
+		// whether the attempt settles before its comment's event is published or after.
 		func(settled model.CommentDelivery) func(b *store.WriteBatch, cause int64) error {
-			if !model.DeliveryTaken(settled.State) || settled.SessionID == nil {
+			if settled.SessionID == nil {
 				return nil
 			}
-			session := strings.TrimSpace(*settled.SessionID)
+			session := graphstore.ReachedSession(settled.State, *settled.SessionID)
 			if session == "" {
 				return nil
 			}

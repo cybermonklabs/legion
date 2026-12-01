@@ -804,11 +804,7 @@ type server struct {
 	// caller's results read takes no claim here and only reads the writers' (Refuses), so it asks
 	// GitHub where a writer's read at that moment would and leaves the claims as it found them.
 	commitPulls delivery.CommitPullReads
-	// sessionRecords is, for each session, the person of the last token this process recorded for
-	// it and the expiry of the latest-expiring broker-issued token whose project list it recorded
-	// (recordSessionToken), so a broker-issued token's requests after its first write nothing
-	// until a token names another person or expires later. Nothing evicts an entry: it holds one
-	// for each session a broker-issued token proved to this process, until the process restarts.
+	// sessionRecords is recordSessionToken's memory; see the sessionRecords type.
 	sessionRecords sessionRecords
 }
 

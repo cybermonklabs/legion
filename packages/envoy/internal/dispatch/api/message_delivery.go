@@ -781,26 +781,25 @@ func (s *server) completeMessageDelivery(
 			return messageDeliveryReceipt(message, actor, answered, pending.resolved.title)
 		},
 		// The session this attempt reached, in the transaction that records that it did and
-		// under the receipt that records it (appendSettleReceipt, graphstore.QueueReached): an
-		// attempt the listener took, sent or queued (model.DeliveryTaken), is a delivery and its
-		// session is a node from this moment; a pending or failed one, or one naming no session,
-		// reached nobody and returns nil so appendSettleReceipt appends the receipt alone.
+		// under the receipt that records it (appendSettleReceipt, graphstore.QueueReached):
+		// graphstore.ReachedSession says which; an attempt that reached none returns nil so
+		// appendSettleReceipt appends the receipt alone.
 		func(settled model.MessageDelivery) func(b *store.WriteBatch, cause int64) error {
-			if !model.DeliveryTaken(settled.State) || strings.TrimSpace(settled.SessionID) == "" {
+			session := graphstore.ReachedSession(settled.State, settled.SessionID)
+			if session == "" {
 				return nil
 			}
 			return func(b *store.WriteBatch, cause int64) error {
-				return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, cause)
+				return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, cause)
 			}
 		},
 	)
 }
 
-// deliverMessage records one delivery attempt of a targeted message and sends it to the
-// resolved session: the listener resolution first with nothing held, the attempt committed as
-// pending, the send, then the outcome. replyThread is what the delivery frame says about the
-// thread the message joins; a caller that has not derived it passes nil and it is read from
-// the stored parent.
+// deliverMessage is deliverMessageWith with resumeAttempt 0 and no resolution judged beforehand
+// (judged nil): an unbound send, whose phases and choice of attempt deliverMessageWith's doc
+// states. replyThread is what the delivery frame says about the thread the message joins; a
+// caller that has not derived it passes nil and it is read from the stored parent.
 func (s *server) deliverMessage(
 	ctx context.Context,
 	message model.Message,
@@ -818,13 +817,19 @@ func (s *server) deliverMessage(
 // another attempt - a second attempt here is a second frame on the wire.
 var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 
-// deliverMessageWith delivers one attempt of a targeted message to its resolved session - listener
-// resolution first with nothing held, the attempt claimed as pending, the send, then the settle -
-// opening a new attempt when resumeAttempt == 0 (deliverMessage) or binding to that existing
-// attempt when resumeAttempt > 0. With resumeAttempt > 0 it sends that attempt and nothing else:
-// it never opens a second attempt beside it and never supersedes it, answering
-// errAttemptNotPending instead. Every sender whose attempt exists before it starts sends that way:
-// a direct message's own request (createStoredMessage opens attempt 1 in the
+// deliverMessageWith delivers one attempt of a targeted message to its resolved session: the
+// listener resolution first with nothing held, the attempt claimed as pending under the message's
+// lock (recordPendingMessageDelivery), the send, then the settle. Which attempt it claims depends
+// on resumeAttempt. With 0, as deliverMessage calls it, it takes the message's lowest pending
+// attempt alone. Where no live sender holds that attempt, it resumes it under its own number, in
+// this send's mode, when it is in the same mode or names no session yet, and settles it and opens
+// an attempt of its own beside it when it names a session in another mode. Where no attempt is
+// pending, or a live sender holds the lowest, it opens a new attempt.
+//
+// With resumeAttempt > 0 it is bound to that attempt: it sends that attempt and nothing else, never
+// opens a second attempt beside it and never supersedes it, and answers errAttemptNotPending when
+// the attempt is no longer its to send. Every sender whose attempt exists before it starts sends
+// that way: a direct message's own request (createStoredMessage opens attempt 1 in the
 // transaction that stores the message), a broadcast's workers, and the delivery sweep
 // (delivery_sweep.go). A human who changes the mode from the agent card in the meantime settles
 // the attempt and sends their own, and a bound sender that then opened an attempt of its own

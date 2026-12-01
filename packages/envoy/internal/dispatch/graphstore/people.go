@@ -240,12 +240,8 @@ func QueueAuthored(b *store.WriteBatch, kind, id string, actor model.Actor, at t
 // moment an attempt reaches a session is the moment the listener took its send, which is where
 // its settling transaction writes that state, so that transaction is where the node belongs.
 //
-// An attempt the listener took is a delivery, which model.DeliveryTaken answers for: `sent` to
-// a session that is running, and `queued` for one that is not, which reaches it when it runs
-// again. A pending or failed attempt is passed over, and so is an attempt that resolved no
-// session: neither reached anybody, so neither records one. That is the same sentence the store
-// census binds its session row side with (graphcensus's recordedSessions), so the writer and
-// the census read one rule and a reader of either finds the other. The later move of a queued
+// Which session an attempt reached is ReachedSession's to answer, the one rule this and the
+// settles that append its receipt (api's appendSettleReceipt) read. The later move of a queued
 // attempt to answered states nothing new, the node being there from the settle on.
 //
 // It writes the node alone (QueueSessionRecorded), with its cause in hand: event is the receipt
@@ -256,13 +252,30 @@ func QueueAuthored(b *store.WriteBatch, kind, id string, actor model.Actor, at t
 // statement. A resend of one attempt, and a second attempt reaching the same session, finds the
 // node there and states nothing, so the settle moves nothing another write made.
 func QueueReached(b *store.WriteBatch, state, session string, who model.Actor, at time.Time, event int64) error {
-	if !model.DeliveryTaken(state) {
+	reached := ReachedSession(state, session)
+	if reached == "" {
 		return nil
 	}
-	if err := QueueSessionRecorded(b, strings.TrimSpace(session), who, at, event); err != nil {
-		return fmt.Errorf("record the session %s a delivery reached: %w", session, err)
+	if err := QueueSessionRecorded(b, reached, who, at, event); err != nil {
+		return fmt.Errorf("record the session %s a delivery reached: %w", reached, err)
 	}
 	return nil
+}
+
+// ReachedSession is the session a delivery attempt in state reached, addressed as session, and ""
+// where it reached no node. An attempt the listener took is a delivery, which model.DeliveryTaken
+// answers for: `sent` to a session that is running, and `queued` for one that is not, which
+// reaches it when it runs again. A pending or failed attempt reached nobody, and so did one that
+// resolved no session or a session past the store's address bound, which is no node the store can
+// key (AddressFits). That is the same sentence the store census binds its session row side with
+// (graphcensus's recordedSessions), so the writer and the census read one rule and a reader of
+// either finds the other.
+func ReachedSession(state, session string) string {
+	session = strings.TrimSpace(session)
+	if !model.DeliveryTaken(state) || session == "" || !AddressFits(session) {
+		return ""
+	}
+	return session
 }
 
 // QueueSessionRecorded queues the node of a session a write records on that write's batch. An

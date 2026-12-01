@@ -863,12 +863,13 @@ var (
 )
 
 // asOfReadWrites names each write of statements that an as_of read may not make: every write but
-// the DPoP proof's replay row, the tie of a broker token's session to its person and the project
-// list that token carries for its session, a personal token's last_used_at and the caches Dispatch
-// rebuilds (text_trees, route_roster). Every read spends a proof, so a trace that holds no insert
-// into dpop_proofs did not see the read, and says so.
+// the DPoP proof's replay row, the tie of a broker token's session to its person, the project
+// list that token carries for its session and the private projects of that list as ones the
+// session reached, a personal token's last_used_at and the caches Dispatch rebuilds (text_trees,
+// route_roster). Every read spends a proof, so a trace that holds no insert into dpop_proofs did
+// not see the read, and says so.
 func asOfReadWrites(statements []string) []string {
-	allowed := map[string]bool{"dpop_proofs": true, "session_owners": true, "session_token_projects": true, "text_trees": true, "route_roster": true}
+	allowed := map[string]bool{"dpop_proofs": true, "session_owners": true, "session_token_projects": true, "session_reached_projects": true, "text_trees": true, "route_roster": true}
 	var problems []string
 	proofSpent := false
 	for _, statement := range statements {

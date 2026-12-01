@@ -737,13 +737,9 @@ func TieSession(ctx context.Context, q Querier, session, login string) error {
 // where the row holds a list already, this replaces the list and its expiry only when expires is
 // later than the expiry recorded with it, and changes nothing when expires is the same or
 // earlier, so writes that arrive in any order leave the list of the latest-expiring token. A nil
-// or empty list is recorded as one that names nothing, never as no list. expires is the expiry
-// the token's introspection answer names; a token whose answer names none is not recorded here
-// (the API's recordSessionToken). Where the stored listener answer does not list the session,
-// SessionSeesProjectClause reads this list for the private projects the session is shown, whether
-// a person is tied to the session or not, and whether or not the token has expired since. The
-// statement runs as q runs it: the API writes it on the system store, as the server's own record
-// of a credential it verified, which no viewer narrows.
+// or empty list is recorded as one that names nothing, never as no list. Which tokens record a
+// list is the API's (recordSessionToken), and how it is read is SessionSeesProjectClause's. The
+// statement runs as q runs it: the API writes it on the system store, which no viewer narrows.
 func RecordTokenProjects(ctx context.Context, q Querier, session string, projects []string, expires time.Time) error {
 	if err := q.QueryRow(ctx, `
 		with written as (
