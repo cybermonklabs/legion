@@ -371,7 +371,10 @@ func TestDeliveryRecordsItsFailures(t *testing.T) {
 // architect is told once: the third answered failure of the same task tells the daemon once
 // (Deps.PromptAnswersReached) and stops nothing, and a fourth tells nothing more. A send that
 // reaches a turn starts the count again: the same task, taken back by a provider error after its
-// turn, is told once more only at the third answered failure after that turn.
+// turn, is told once more only at the third answered failure after that turn. So does a new task
+// in the place of the old one, queued later (Delivery.QueuedAt): the workflow stops the old task's
+// phase before any turn takes it, and the next run's task is told of only at its own third
+// answered failure.
 func TestATaskWhoseSendsKeepFailingWithAnAnswerIsToldOnceAndStopsNothing(t *testing.T) {
 	h := newHarness(t)
 	var mu sync.Mutex
@@ -439,6 +442,33 @@ func TestATaskWhoseSendsKeepFailingWithAnAnswerIsToldOnceAndStopsNothing(t *test
 	h.observe(runtime.Alive)
 	if got := notices(); len(got) != 2 {
 		t.Fatalf("told %d times after three answered failures since the turn, want twice in all", len(got))
+	}
+	h.wantCalls("Suspend", 0)
+	h.wantBudgets(Budgets{})
+
+	// The workflow stops the task's phase before a turn takes it again, and the next run's task
+	// takes its place, queued later.
+	replaced := h.pending()
+	if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, 7, 0); err != nil || !retired {
+		t.Fatalf("the retirement of the stopped phase's task = %t, %v; want it retired", retired, err)
+	}
+	h.must(RequestDeliver{Claim: testToken, Task: "the next task", Phase: phase.Implementing, Generation: 8}) // its first answered failure
+	if p := h.pending(); p.QueuedAt.Compare(replaced.QueuedAt) <= 0 || p.Task != "the next task" {
+		t.Fatalf("control: the claim holds %+v, want the next run's task queued after %v, or this row proves nothing", p, replaced.QueuedAt)
+	}
+	h.observe(runtime.Alive)
+	if got := notices(); len(got) != 2 {
+		t.Fatalf("told %d times after two answered failures of the new task, want still twice: its count starts again", len(got))
+	}
+	h.observe(runtime.Alive)
+	got = notices()
+	if len(got) != 3 {
+		t.Fatalf("told %d times after three answered failures of the new task, want three times in all: its count starts again", len(got))
+	}
+	for _, want := range []string{h.pending().ID, "3 sends of this task have failed"} {
+		if !strings.Contains(got[2], want) {
+			t.Errorf("the notice's reason %q does not name %q", got[2], want)
+		}
 	}
 	h.wantCalls("Suspend", 0)
 	h.wantBudgets(Budgets{})

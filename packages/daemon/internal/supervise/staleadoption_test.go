@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,6 +25,15 @@ const (
 // staleAdoptionLine is the line the machine writes when it records such a commit and sends the
 // task naming it, as an operator reads it.
 const staleAdoptionLine = "supervise: the adoption brought a stale working copy up to date and left the edits no jj command had recorded in a commit; the task names it"
+
+// The two Warn lines of leftEdits, whole, as an operator reads them: leftEditsMovedOnLine where the
+// send that named the commit is no longer the pending task's (leftEditsUnchanged), and
+// leftEditsOwedLine where the write of the commit and the task's new id failed for a cause the rule
+// owes.
+const (
+	leftEditsMovedOnLine = "supervise: the adoption left the edits no jj command had recorded in a commit, and the task it was made for is no longer this send's; the claim's next prompt names the commit"
+	leftEditsOwedLine    = "supervise: the claim that records the commits the adoption left the edits in, and its task under a new id, were not written; they are written again at the next decision"
+)
 
 // namesTheEdits is whether a prompt names the commit that holds the edits a stale working copy's
 // update left and says they are there and no longer on disk, as the role reads it.
@@ -83,13 +93,16 @@ func phaseOwnerOf(t *testing.T, run *uint64) *harness {
 // a send that is no longer the pending task's, the adoption of an older send answering after the
 // task moved on, ends that send too (leftEdits): one Error line names the commit, and the machine
 // carries the commit across the rebuild, writes it once the window ends, and names it in the next
-// prompt, which sends the task under its own id. The machine carries the commit from the moment
-// memory takes it, before any write (Machine.carriedEdits): a write of it that lands at once
-// leaves nothing carried, and where that write fails for a cause the rule owes and a later write
-// is refused, the commit is still written once the windows end and named in the next prompt, and
-// one Error line names it at the refusal. Where the adoption itself failed after naming the commit
-// and the refused write ends the send, that one Error line carries the adoption's error, which no
-// outcome counts on the task.
+// prompt, which sends the task under its own id. Where the store takes that write
+// (leftEditsUnchanged), the send goes on as it was, one Warn line (leftEditsMovedOnLine) says the
+// claim's next prompt names the commit, and the turn of a prompt composed before the commit was
+// recorded tells no record that holds it, so the next prompt names it. The machine carries the
+// commit from the moment memory takes it, before any write (Machine.carriedEdits): a write of it
+// that lands at once leaves nothing carried, and where that write fails for a cause the rule owes,
+// which one Warn line says (leftEditsOwedLine), and a later write is refused, the commit is still
+// written once the windows end and named in the next prompt, and one Error line names it at the
+// refusal. Where the adoption itself failed after naming the commit and the refused write ends the
+// send, that one Error line carries the adoption's error, which no outcome counts on the task.
 func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 	task := RequestDeliver{Claim: testToken, ID: "outbox:41", Task: "implement the plan", Phase: phase.Implementing, Generation: 1}
 	names := runtime.Adoption{EditsCommits: []string{staleEditsCommit}}
@@ -235,11 +248,8 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		if lines := h.logs.lines("level=ERROR", staleEditsCommit); len(lines) != 1 {
 			t.Fatalf("Error lines naming %s = %d (%v), want one", staleEditsCommit, len(lines), lines)
 		}
-		if lines := h.logs.lines("the claim's next prompt names the commit"); len(lines) != 0 {
-			t.Fatalf("false Warn lines = %v, want none", lines)
-		}
-		if lines := h.logs.lines("were not written; they are written again at the next decision"); len(lines) != 0 {
-			t.Fatalf("owed-write Warn lines after a refusal = %v, want none", lines)
+		if lines := h.records.of(leftEditsOwedLine); len(lines) != 0 {
+			t.Fatalf("%q was written %d times after a refusal, want never", leftEditsOwedLine, len(lines))
 		}
 
 		h.advance(testProbe)
@@ -387,8 +397,8 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		if lines := h.logs.lines("level=ERROR", staleEditsCommit); len(lines) != 1 {
 			t.Fatalf("Error lines naming %s = %d (%v), want one", staleEditsCommit, len(lines), lines)
 		}
-		if lines := h.logs.lines("the claim's next prompt names the commit"); len(lines) != 0 {
-			t.Fatalf("false Warn lines = %v, want none", lines)
+		if lines := h.records.of(leftEditsMovedOnLine); len(lines) != 0 {
+			t.Fatalf("%q was written %d times after a refusal, want never", leftEditsMovedOnLine, len(lines))
 		}
 
 		h.advance(testProbe)
@@ -398,6 +408,44 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		h.observe(runtime.Alive) // the sweep's send
 		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != task.ID || !namesTheEdits(sent.Message) {
 			t.Fatalf("the next prompt was %+v, want the task %s naming %s", sent, task.ID, staleEditsCommit)
+		}
+	})
+
+	t.Run("an adoption whose commit lands for a send that is no longer the task's leaves the claim untold by the turn of a prompt that named less", func(t *testing.T) {
+		h := adoptingHarness(t)
+		h.rt.AnswerAdoptWorkingCopy(names)
+		h.must(task)
+		first := h.wantPrompts(1)[0]
+		if !namesTheEdits(first.Message) || strings.Contains(first.Message, laterEditsCommit) {
+			t.Fatalf("control: the agent was sent %q, want the task naming %s alone, or this row proves nothing", first.Message, staleEditsCommit)
+		}
+
+		// Before the turn of that prompt starts, the adoption of an older send answers a second
+		// commit, and the store takes the claim's write of it.
+		h.m.mu.Lock()
+		send := &sending{id: "outbox:40", generation: h.m.claim.Generation}
+		h.m.mu.Unlock()
+		next, prompt, outcome := h.m.leftEdits(h.ctx, send, []string{laterEditsCommit}, nil)
+		if outcome != leftEditsUnchanged || prompt != "" || !reflect.DeepEqual(next, Delivery{}) {
+			t.Fatalf("leftEdits answered %+v, %q, outcome %d; want an empty delivery and prompt, and the send unchanged (%d)", next, prompt, outcome, leftEditsUnchanged)
+		}
+		both := []string{staleEditsCommit, laterEditsCommit}
+		h.wantLeftEdits(both, "", "once the older send's adoption named the second commit")
+		if lines := h.records.of(leftEditsMovedOnLine); len(lines) != 1 || lines[0].level != slog.LevelWarn {
+			t.Fatalf("%q was written %v, want once, at Warn", leftEditsMovedOnLine, lines)
+		}
+
+		// The turn of the prompt that named the first commit alone tells no record that holds the
+		// second.
+		h.must(StreamTurnStart{Claim: testToken})
+		h.wantLeftEdits(both, "", "once the turn of the prompt that named only the first commit began")
+		h.must(StreamTurnEnd{Claim: testToken})
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		after := RequestDeliver{Claim: testToken, ID: "outbox:42", Task: "address the review", Phase: phase.Implementing, Generation: 1}
+		h.must(after)
+		want := after.Task + "\n\n" + staleEditsSentence(both)
+		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != after.ID || sent.Message != want {
+			t.Fatalf("the next task was sent as %+v, want %q under %s", sent, want, after.ID)
 		}
 	})
 
@@ -417,6 +465,9 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		}
 		if stored := h.store.load(h.token).LeftEdits.Commits; len(stored) != 0 {
 			t.Fatalf("control: the store's row records %v after the owed write, want none, or this row proves nothing", stored)
+		}
+		if lines := h.records.of(leftEditsOwedLine); len(lines) != 1 || lines[0].level != slog.LevelWarn {
+			t.Fatalf("%q was written %v, want once, at Warn", leftEditsOwedLine, lines)
 		}
 
 		// The store now refuses the same write: the sweep's repair of the owed write is refused.
@@ -637,8 +688,8 @@ func TestAStaleAdoptionsCommitsAreTheClaimsUntilATurnTakesAPromptThatNamesThem(t
 // (Delivery.message), after the text of whatever the claim is sent while the record tells, and it
 // marks the prompt as carrying it (sentences.leftEdits): a reviewer's task keeps the two sentences
 // of its review round last, whether it names its round or is given them, and the daemon's own
-// delivery of a relaunch's record carries it too, so no prompt that a turn can confirm leaves it
-// out. A record a turn has told adds nothing.
+// delivery of a relaunch's record carries it after the record's sentence, so no prompt that a
+// turn can confirm leaves it out. A record a turn has told adds nothing.
 func TestTheSentenceOfAStaleAdoptionsCommitsFollowsEachPromptWhileItTells(t *testing.T) {
 	const task = "Continue. Phase: reviewing. Reason: as requested."
 	round := reviewround.Sentences("5ab0c1d2e3f405162738495a6b7c8d9e0f1a2b3c", 2)
@@ -646,10 +697,12 @@ func TestTheSentenceOfAStaleAdoptionsCommitsFollowsEachPromptWhileItTells(t *tes
 	left := LeftEdits{Commits: []string{staleEditsCommit}, Delivery: "outbox:41"}
 	told := left
 	told.Told, told.ToldBy = true, "outbox:41~2"
+	ended := EndedWork{At: epoch, Cause: endStopped, Generation: 1, Reported: true}
 	for _, tc := range []struct {
 		name     string
 		role     claim.Role
 		left     LeftEdits
+		ended    EndedWork
 		delivery Delivery
 		want     string
 		carried  bool
@@ -660,13 +713,13 @@ func TestTheSentenceOfAStaleAdoptionsCommitsFollowsEachPromptWhileItTells(t *tes
 			delivery: Delivery{ID: "outbox:2", Task: task + round, RoundNamed: true}, want: task + "\n\n" + sentence + round, carried: true},
 		{name: "a reviewer's task the daemon gives its round", role: claim.RoleReviewer, left: left,
 			delivery: Delivery{ID: "OPERATORID", Task: task}, want: task + "\n\n" + sentence + reviewround.Sentences("", 0), carried: true},
-		{name: "the relaunch's record", role: claim.RoleReviewer, left: left,
-			delivery: Delivery{ID: relaunchTaskID(), Task: "the record"}, want: "the record\n\n" + sentence, carried: true},
+		{name: "the relaunch's record", role: claim.RoleReviewer, left: left, ended: ended,
+			delivery: Delivery{ID: relaunchTaskID(), Task: "the record"}, want: RelaunchSentence(ended) + "\n\n" + sentence, carried: true},
 		{name: "a task after the record was told", role: claim.RoleImplementer, left: told,
 			delivery: Delivery{ID: "outbox:3", Task: task}, want: task},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, carried := tc.delivery.message(Claim{Role: tc.role, LeftEdits: tc.left})
+			got, carried := tc.delivery.message(Claim{Role: tc.role, LeftEdits: tc.left, EndedWork: tc.ended})
 			if got != tc.want || carried.leftEdits != tc.carried {
 				t.Fatalf("the %s is sent %q carrying the record = %v, want %q carrying it = %v", tc.role, got, carried.leftEdits, tc.want, tc.carried)
 			}

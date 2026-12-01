@@ -881,9 +881,10 @@ func TestATurnOfTheAgentsOwnResetsTheRetirementCount(t *testing.T) {
 // Every answer to a prompt that reached no turn ends the run of silent charges, whichever path it
 // comes by and whatever outcome it carries: a refusal of the send by the agent or by the shim's
 // adoption, the agent's refusal after its acknowledgement, a result that ran no turn, the busy form
-// of each, a late answer to a prompt whose wait already ran out, and a refusal that carries no code
-// at all, which is runtime.OutcomeUnrecognised and which the policy would charge were it asked
-// (Charges): no answer site asks it. Each row's outcome is the one the stream mints for that answer.
+// of each, a late answer to a prompt whose wait already ran out, a refusal the shim replays from its
+// backlog, busy or not, and a refusal that carries no code at all, which is
+// runtime.OutcomeUnrecognised and which the policy would charge were it asked (Charges): no answer
+// site asks it. Each row's outcome is the one the stream mints for that answer.
 func TestEveryAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -915,6 +916,16 @@ func TestEveryAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
 			h.observe(runtime.Alive)
 			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: busyWords,
 				Outcome: runtime.OutcomeAgentBusy, ConnSequence: h.conn.Sequence()})
+		}},
+		{name: "the shim replays the agent's refusal of the acknowledged re-send", answer: func(h *harness, _ string) {
+			h.observe(runtime.Alive)
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: "No API key found for anthropic.",
+				Outcome: runtime.OutcomePromptRefused, Replayed: true, ConnSequence: h.conn.Sequence()})
+		}},
+		{name: "the shim replays the agent's busy refusal of the acknowledged re-send", answer: func(h *harness, _ string) {
+			h.observe(runtime.Alive)
+			h.must(StreamLateRefusal{Claim: testToken, DeliveryID: h.pending().ID, Error: busyWords,
+				Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: h.conn.Sequence()})
 		}},
 		{name: "Oh My Pi runs no turn for the re-send", answer: func(h *harness, _ string) {
 			h.observe(runtime.Alive)
