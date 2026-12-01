@@ -750,7 +750,7 @@ func claimGoingRun(ctx context.Context, tx pgx.Tx, run, instance string) (*agent
 		select step, kind, note, case when step >= coalesce((
 		    select m.step from going_run_steps m where m.run_id = $1::uuid and m.kind = $2
 		    order by m.step desc offset $3 - 1 limit 1), 0)
-		  then case when jsonb_typeof(body) = 'object' then body - 'whole' else body end end
+		  then `+goingStepTold("body")+` end
 		from going_run_steps where run_id = $1::uuid
 		order by step
 	`, run, agentwire.StepModel, agentwire.WholeTurns)
@@ -825,6 +825,13 @@ func claimGoingRun(ctx context.Context, tx pgx.Tx, run, instance string) (*agent
 		}
 	}
 	return &claimed, nil
+}
+
+// goingStepTold is the expression that reads a saved step's body, body a column of the statement
+// it is put in, as the model was told it: without the whole answer of a read that the step keeps
+// for a block to be drawn from (its member whole).
+func goingStepTold(body string) string {
+	return `(case when jsonb_typeof(` + body + `) = 'object' then ` + body + ` - 'whole' else ` + body + ` end)`
 }
 
 // admitGoingRun takes login's run lock (goingPersonLock) in tx, the transaction of the request

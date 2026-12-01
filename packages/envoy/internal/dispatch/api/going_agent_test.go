@@ -89,7 +89,7 @@ func newGoingAgentRigOver(t *testing.T, rig goingWritesRig, adjust func(*AgentLi
 	t.Helper()
 	createInteractionIssue(t, rig.mux, "DEMO", "The project's first issue", "Context\n")
 	hooks := &goingAgentHooks{hooks: map[string]goingAgentHook{}}
-	rig.served.inProcess.Store(&inProcessTable{hooks.wrap(rig.served.inProcess.Load())})
+	rig.served.wrapInProcess(hooks.wrap)
 	listenGoingRuns(t, rig.database, rig.served)
 	agent, err := rig.served.newAgentListener(testtmp.Dir(t, "agent.sock"), false)
 	if err != nil {

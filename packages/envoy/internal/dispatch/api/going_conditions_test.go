@@ -58,9 +58,7 @@ func goingConditioned(t *testing.T, handler http.Handler, login string, spec goi
 	t.Helper()
 	person := model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}
 	spec.condition = &condition
-	served := &server{}
-	served.inProcess.Store(&inProcessTable{handler})
-	doer := served.goingDoer(goingBarCaller(person, true, goingTestRun), testServerURL)
+	doer := serverOver(handler).goingDoer(goingBarCaller(person, true, goingTestRun), testServerURL)
 	return goingInProcessSend(t, doer, spec)
 }
 
@@ -404,9 +402,7 @@ func TestACommandBarUploadOverAProjectDocumentSeesAVersionWrittenUnderItsOwnersL
 		t.Fatal(err)
 	}
 	person := model.Actor{Kind: "user", ID: "alice", Credential: personCredential, Proven: true}
-	served := &server{}
-	served.inProcess.Store(&inProcessTable{handler})
-	doer := served.goingDoer(goingBarCaller(person, true, goingTestRun), testServerURL)
+	doer := serverOver(handler).goingDoer(goingBarCaller(person, true, goingTestRun), testServerURL)
 	type answered struct {
 		status int
 		body   string

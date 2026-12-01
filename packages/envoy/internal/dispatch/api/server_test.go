@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -455,7 +456,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins,
 	})
-	cleanupReleasing(t, documentService, func(documentService *docs.Service) {
+	testcleanup.Add(t, func() {
 		var err error
 		if options.documentClock != nil {
 			// The shutdown's drain budget runs on the service's clock, which a fake that no one
@@ -560,22 +561,8 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	// handler detached from its request, then the sockets, the hub, the relay and the test hooks'
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
-	cleanupReleasing(t, served, func(served *server) { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	return mux, database, deps, served
-}
-
-// cleanupReleasing registers f(value) as a cleanup of t that lets go of value once f has run. The
-// testing package keeps a test's cleanups in a slice it shortens but does not clear, and a
-// parallel test's *testing.T lives until every test of the package has run, since the run waits
-// on it. A cleanup that captured a test server or its document service directly kept it, with
-// every route's handler, room and row it held, for the rest of the run.
-func cleanupReleasing[T any](t testing.TB, value T, f func(T)) {
-	held := &value
-	t.Cleanup(func() {
-		value := *held
-		*held = *new(T)
-		f(value)
-	})
 }
 
 // TestATestServerIsFreedAtItsTestsEnd: newRegisteredTestServer's cleanups let go of the server and

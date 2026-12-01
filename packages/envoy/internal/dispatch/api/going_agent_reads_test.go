@@ -316,7 +316,7 @@ func TestTheAgentReadsWhatItsArgumentsName(t *testing.T) {
 	t.Parallel()
 	writes := newGoingWritesRig(t)
 	record := &goingServedRecord{mux: writes.mux.(*http.ServeMux)}
-	writes.served.inProcess.Store(&inProcessTable{record.wrap(writes.served.inProcess.Load())})
+	writes.served.wrapInProcess(record.wrap)
 	rig := newGoingAgentRigOver(t, writes, nil)
 	loop := newGoingLoop(t, rig)
 	// call runs a run of alice's whose model calls tool with arguments and then answers, and
@@ -521,7 +521,7 @@ func TestTheAgentReadsAnUploadedFileAsDocReadDoes(t *testing.T) {
 	t.Parallel()
 	writes := newGoingWritesRig(t)
 	record := &goingServedRecord{mux: writes.mux.(*http.ServeMux)}
-	writes.served.inProcess.Store(&inProcessTable{record.wrap(writes.served.inProcess.Load())})
+	writes.served.wrapInProcess(record.wrap)
 	rig := newGoingAgentRigOver(t, writes, nil)
 	loop := newGoingLoop(t, rig)
 	// read runs a run of alice's whose model calls dispatch_doc_read with arguments and then

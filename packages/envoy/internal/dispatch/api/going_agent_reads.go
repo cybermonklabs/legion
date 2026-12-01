@@ -165,7 +165,7 @@ func (s *server) goingAddressSeen(ctx context.Context, run, address string) (boo
 				           where c.conversation_id = coalesce(r.conversation_id, r.id) and c.created_at <= r.created_at
 				             and strpos(c.words, $2) > 0)
 				or exists (select 1 from going_run_steps st where st.run_id = r.id and st.kind = $3
-				           and strpos((case when jsonb_typeof(st.body) = 'object' then st.body - 'whole' else st.body end)::text, $2) > 0)
+				           and strpos(`+goingStepTold("st.body")+`::text, $2) > 0)
 				or exists (select 1 from going_landings l where l.run_id = r.id and strpos(l.answer::text, $2) > 0)
 			)
 		)

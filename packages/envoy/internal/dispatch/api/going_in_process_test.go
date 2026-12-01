@@ -30,6 +30,20 @@ func goingInProcessSend(t *testing.T, doer GoingDoer, spec goingSend) (int, stri
 	return response.StatusCode, string(body)
 }
 
+// wrapInProcess sets the route table the bar calls in-process (server.inProcess) to wrap of the
+// table s holds, so each in-process call reaches wrap's handler first.
+func (s *server) wrapInProcess(wrap func(http.Handler) http.Handler) {
+	s.inProcess.Store(&inProcessTable{wrap(s.inProcess.Load())})
+}
+
+// serverOver is a server whose route table the bar calls in-process is handler, and which holds
+// nothing else.
+func serverOver(handler http.Handler) *server {
+	served := &server{}
+	served.inProcess.Store(&inProcessTable{handler})
+	return served
+}
+
 // TestGoingInProcessRequestsRefuseAMemberTheirRouteDoesNotDeclare is c8's negative control under
 // main's lenient decoding (decodeJSON): a request the bar sends in-process naming a member its
 // route does not declare is refused, 400 INVALID_JSON naming the member, with nothing written,

@@ -1232,8 +1232,8 @@ func (r *answerRun) firstRules(final Final, last bool) (refusal error, ofNoAnswe
 		return refusal, false
 	}
 	noAnswer := saysNoAnswer(final.Answer)
-	block, err := ParseBlock(final.Block)
-	if err != nil || !slices.Contains(r.named, block.Kind) {
+	block, source, made, read, ok := r.blockRead(final.Block)
+	if !ok {
 		if noAnswer {
 			if refusal := r.noAnswerBesideNoBlock(last); refusal != nil {
 				return refusal, true
@@ -1241,10 +1241,6 @@ func (r *answerRun) firstRules(final Final, last bool) (refusal error, ofNoAnswe
 		}
 		return r.unbacked(final.Answer, false, last), false
 	}
-	source := readSource{tool: block.Source, arguments: canonicalArguments(block.Params)}
-	r.mu.Lock()
-	made, read := r.made[source]
-	r.mu.Unlock()
 	if !read {
 		_, held := r.request.Reads[block.Source]
 		switch {
@@ -1277,6 +1273,22 @@ func (r *answerRun) firstRules(final Final, last bool) (refusal error, ofNoAnswe
 		return fmt.Errorf(noAnswerBesideRead, source.tool, source.arguments), true
 	}
 	return fmt.Errorf(noCountBesideRead, source.tool, source.arguments), false
+}
+
+// blockRead is the block a reply writes and the read that would fill it, as firstRules and draws
+// read them: the block its spec parses to (ParseBlock), the source of its read, and the read the
+// run made of that source (made), where read reports that the run made one. ok reports that the
+// spec parses and the words name the block's kind; where it does not, the rest is unset.
+func (r *answerRun) blockRead(final FinalBlock) (block Block, source readSource, made madeRead, read, ok bool) {
+	block, err := ParseBlock(final)
+	if err != nil || !slices.Contains(r.named, block.Kind) {
+		return Block{}, readSource{}, madeRead{}, false, false
+	}
+	source = readSource{tool: block.Source, arguments: canonicalArguments(block.Params)}
+	r.mu.Lock()
+	made, read = r.made[source]
+	r.mu.Unlock()
+	return block, source, made, read, true
 }
 
 // readLeft reports whether the call that answers a refusal may make a read: the run has one left
@@ -1616,13 +1628,10 @@ func (r *answerRun) lastRules(final Final) error {
 // read is one the run made, whose answer fills it (Block.Fill), or one the run did not make and
 // the request holds, which the server makes to fill it.
 func (r *answerRun) draws(final FinalBlock) bool {
-	block, err := ParseBlock(final)
-	if err != nil || !slices.Contains(r.named, block.Kind) {
+	block, _, made, read, ok := r.blockRead(final)
+	if !ok {
 		return false
 	}
-	r.mu.Lock()
-	made, read := r.made[readSource{tool: block.Source, arguments: canonicalArguments(block.Params)}]
-	r.mu.Unlock()
 	if !read {
 		_, held := r.request.Reads[block.Source]
 		return held

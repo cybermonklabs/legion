@@ -736,21 +736,7 @@ func TestARunsBlockIsDrawnFromItsSavedResults(t *testing.T) {
 	if err != nil || json.Unmarshal(saved.Body, &listed) != nil || len(listed) == 0 || len(listed) == 7 {
 		t.Fatalf("the saved list read reads as %d issues (%v), want the rig's issues, which are not 7", len(listed), err)
 	}
-	rows, err := rig.database.Pool.Query(context.Background(), `select data from going_run_events where run_id = $1::uuid and name = 'block' order by sequence`, run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	blocks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (going.BlockData, error) {
-		var block going.BlockData
-		var data []byte
-		if err := row.Scan(&data); err != nil {
-			return block, err
-		}
-		return block, json.Unmarshal(data, &block)
-	})
-	if err != nil {
-		t.Fatalf("read the block frames: %v", err)
-	}
+	blocks := rig.blockFrames(t, run)
 	want := fmt.Sprintf(`[{"count":%d}]`, len(listed))
 	if len(blocks) != 1 {
 		t.Fatalf("the run's events hold %d block frames, want the one the server drew", len(blocks))
