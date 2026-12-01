@@ -369,15 +369,14 @@ export function DecisionCard({
         <Dot />
       </span>
     );
-  // The first line: the heading, and at its right end the kind, the author and the time, which
-  // take up to three quarters of the row. In a card narrower than 32rem - today's comments
-  // margin at its default 384 px, a phone - the heading takes the whole line and that end stands
-  // under it, in the same order from the left, each part moving to a line of its own before it
-  // gives up width: the rule of the ask body's first line (`firstLineEnd` in
-  // `ask-body/AskBody.tsx`). The rule reads the card's own box (`@container/decision-card` on its
-  // root), never the window's: beside the end of the line, the margin left the heading about 120
-  // px, too few for a long word such as "internationalization". At 32rem and wider the line is
-  // as it was.
+  // The heading's basis is the larger of 20rem and half the row, and the end (the kind, the
+  // author and the time) keeps its own width up to three quarters of the row, so the end stands
+  // beside the heading only where the heading keeps both, and otherwise wraps to the next line at
+  // the heading's left edge. In a card narrower than 32rem by its own box
+  // (`@container/decision-card`, never the window) - today's comments margin at 384 px, a phone -
+  // the heading takes the whole line and each part of the end moves to a line of its own before
+  // it gives up width, as the ask body's first line does (`firstLineEnd` in
+  // `ask-body/AskBody.tsx`).
   // The root is drawn as a block as wide as the box each caller gives the card, so the
   // inline-size containment a container takes - its own content no longer widens it - takes no
   // width from the card.
@@ -387,9 +386,9 @@ export function DecisionCard({
     <div className="@container/decision-card flex gap-x-2" data-decision-card="">
       <KindBullet colour={pageKindBullet.decision} mark="data-decision-bullet" />
       <div className="min-w-0 flex-1 space-y-2">
-        <div className="flex items-start justify-end gap-x-3 @max-[32rem]/decision-card:flex-wrap @max-[32rem]/decision-card:justify-start">
+        <div className="flex flex-wrap items-start justify-start gap-x-3">
           <h3
-            className={`min-w-0 flex-1 text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
+            className={`min-w-0 basis-[max(20rem,50%)] grow text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
           >
             {paths.decision === undefined ? (
               heading.node
