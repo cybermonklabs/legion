@@ -7,6 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { pressHeld } from "../../../__tests__/held-press";
+import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { ApiError, api } from "../../../api/client";
 import type { Message } from "../../../api/types";
@@ -279,3 +280,33 @@ test.each([
     }
   }
 );
+
+// A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
+// input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
+// end, as Safari sends it (WebKit bug 165004). In the box under an entry it leaves the box open
+// with the caret in it; a plain Escape after it leaves the box, which goes.
+test("an input method's Escape in the box under an entry leaves the box open, and a plain Escape leaves it", async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt(ROOT.id));
+  try {
+    await openBoxes(user);
+    const field = within(box(ROOT.id) as HTMLElement).getByRole("textbox", {
+      name: CONTROL_LABELS.reply,
+    });
+    expect(field, "the box under the root takes no caret").toHaveFocus();
+    expect(
+      pressAsInputMethod(field, "Escape", {
+        beforePlain: () => {
+          expect(box(ROOT.id), "an input method's Escape closed the box").toBeDefined();
+          expect(field, "an input method's Escape took the caret out of the box").toHaveFocus();
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    expect(box(ROOT.id), "a plain Escape left the box open").toBeUndefined();
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});

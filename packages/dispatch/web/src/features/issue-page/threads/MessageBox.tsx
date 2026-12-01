@@ -10,6 +10,7 @@ import {
   heldPress,
   useHeldThroughAnswer,
 } from "../../../components/held-press";
+import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
 import {
@@ -177,7 +178,7 @@ export function MessageBox({
           }}
           onKeyDown={(event) => {
             if (submitOnModifiedEnter(event)) return;
-            if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+            if (event.key !== "Escape" || inputMethodKey(event)) return;
             const blocked = escapeHeld();
             if (onLeave === undefined && !blocked) return;
             event.preventDefault();

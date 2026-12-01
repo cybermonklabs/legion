@@ -10,7 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { heldPress } from "../../components/held-press";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   bgTransparent,
   borderStrongHover,
@@ -420,10 +420,7 @@ export function InPlaceField({
       timer.current = window.setTimeout(save, SAVE_AFTER_MS);
     },
     onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      // The Enter that ends an input method's composition takes the word composed, and is no
-      // Enter of the reader's: it neither writes nor leaves the field. Safari sends it after its
-      // compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`).
-      if (event.key !== "Enter" || inputMethodKey(event.nativeEvent)) return;
+      if (event.key !== "Enter" || inputMethodKey(event)) return;
       event.preventDefault();
       if (closed === undefined) {
         event.currentTarget.blur();

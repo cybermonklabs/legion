@@ -14,7 +14,7 @@
 import { type ChangeEvent, type KeyboardEvent, type MouseEvent, useEffect, useState } from "react";
 
 import { takesText } from "../features/shell/keymap";
-import { inputMethodKey } from "../lib/input-method-key";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { armHeldControl, holdHandOff, pressIsArmedOwn } from "./focus-place";
 
 /** Arms before a button's click handler or a form's submit. Enter from a text field can click

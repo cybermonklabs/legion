@@ -22,7 +22,7 @@ import { PanelTrigger } from "../../components/PanelTrigger";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   backdrop50,
   badgeLow,
@@ -487,7 +487,7 @@ function SearchNarrowing({
               onKeyDown={(event) => {
                 // An Enter that ends or moves an input method's composition is the composition's
                 // (`inputMethodKey`).
-                if (event.key === "Enter" && !inputMethodKey(event.nativeEvent)) {
+                if (event.key === "Enter" && !inputMethodKey(event)) {
                   event.preventDefault();
                   takeAuthor();
                 }
@@ -861,7 +861,7 @@ function PaletteDialog({
     // A key that is part of an input method's composition, or the one that ends it
     // (`inputMethodKey`), is the composition's, and its default stays the browser's: it moves no
     // highlight, moves no chip (Tab, Backspace) and picks no row.
-    if (inputMethodKey(event.nativeEvent)) {
+    if (inputMethodKey(event)) {
       return;
     }
     if (scope.handleKey(event)) {
