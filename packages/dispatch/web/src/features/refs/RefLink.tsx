@@ -196,7 +196,10 @@ export function RefLink({
             : drawnName(label.text, label.deleted);
   // A bare issue reference draws its title nowhere, so its element carries it in its name.
   const issueName =
-    issueKey === undefined || issueStatus === undefined || named === undefined || title === undefined
+    issueKey === undefined ||
+    issueStatus === undefined ||
+    named === undefined ||
+    title === undefined
       ? undefined
       : issueReferenceName(issueKey, issueStatus, title);
   useLayoutEffect(() => {
