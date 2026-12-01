@@ -253,19 +253,29 @@ class GateCommandTest(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertEqual(self.client.records, {})
 
-    def test_gate_uploads_each_input_before_grading_and_scoring(self):
-        from score_set import _grade_runs, compare_gate
+    def test_gate_uploads_each_input_after_grading_and_scoring_before_saving(self):
+        from score_set import _prepare_scoring, compare_gate, save_record
 
-        expected = {}
+        prior, expected = {}, {}
 
-        def check_before(function, *args, **kwargs):
+        def check_writes(wanted):
             set_writes = {path: versions for path, versions in self.client.records.items()
                           if path.startswith(f"/api/v1/issues/{ISSUE}/artifacts/")}
-            self.assertEqual(set_writes, expected)
+            self.assertEqual(set_writes, wanted)
+
+        def before_upload(function, *args, **kwargs):
+            check_writes(prior)
             return function(*args, **kwargs)
 
-        with (patch("score_set._grade_runs", side_effect=lambda *a, **kw: check_before(_grade_runs, *a, **kw)),
-              patch("score_set.compare_gate", side_effect=lambda *a, **kw: check_before(compare_gate, *a, **kw))):
+        def record(*args, **kwargs):
+            self.assertEqual(grading.call_count, 1)
+            self.assertEqual(comparison.call_count, 4)
+            check_writes(expected)
+            return save_record(*args, **kwargs)
+
+        with (patch("score_set._prepare_scoring", side_effect=lambda *a, **kw: before_upload(_prepare_scoring, *a, **kw))
+              as grading, patch("score_set.compare_gate", side_effect=lambda *a, **kw: before_upload(compare_gate, *a, **kw))
+              as comparison, patch("score_set.save_record", side_effect=record) as saving):
             for attempt in ("first", "second"):
                 options, steps = {}, []
                 for mode, suffix in zip(MODES, ("full", "keywords")):
@@ -280,6 +290,10 @@ class GateCommandTest(unittest.TestCase):
                             options[f"--{side}-{suffix}"] = path
                 out, _ = self.gate("--step", f"parcels={','.join(steps)}", options=options)
                 self.assertIn("Gate verdict: pass", out.splitlines()[-1])
+                saving.assert_called_once()
+                prior = {path: versions.copy() for path, versions in expected.items()}
+                for mock in (grading, comparison, saving):
+                    mock.reset_mock()
 
     def test_refuses_model_family_clash_before_any_write(self):
         out, err = self.gate(model_under_test="claude-sonnet", status=1)
@@ -587,8 +601,8 @@ class EarlyRefusalTest(unittest.TestCase):
         # Each row changes one input or its source. None removes an option.
         cases = []
 
-        def case(command, bad_input, message, options=None, *, fixture=None, variables=None, status=1):
-            cases.append((command, bad_input, message, options or {}, fixture, variables or {}, status))
+        def case(command, bad_input, message, options=None, *, fixture=None, variables=None, status=1, reads=False):
+            cases.append((command, bad_input, message, options or {}, fixture, variables or {}, status, reads))
 
         for command in ("score", "outcome", "production", "gate", "gate dry run"):
             case(command, "missing model under test", "--model-under-test", {"--model-under-test": None})
@@ -597,6 +611,8 @@ class EarlyRefusalTest(unittest.TestCase):
             case(command, "unknown judge model", "parcel-judge", {"--judge-model": "parcel-judge"})
             case(command, "invalid judge workers", "--judge-workers", {"--judge-workers": "0"})
             case(command, "missing judge prompt", "judge-prompt.md", fixture="no prompt")
+            case(command, "missing named prompt", f"{ISSUE}: no missing-prompt.md document",
+                 {"--judge-prompt": "missing-prompt.md"})
             case(command, "unreadable judge prompt", "judge-prompt.md", fixture="unreadable prompt")
             case(command, "malformed judge prompt", "judge prompt", {"--no-judge": True}, fixture="bad prompt")
             case(command, "missing gateway URL", "gateway URL", variables={"ANTHROPIC_BASE_URL": ""})
@@ -662,6 +678,10 @@ class EarlyRefusalTest(unittest.TestCase):
         case("production", "unfrozen set version", "not frozen", {"--set-version": "3"})
         case("production", "invalid query filter", "unknown filter", fixture="bad filter")
         for command in ("gate", "gate dry run"):
+            case(command, "ungraded top-10 item", f"Ungraded items (1):\n{qid} {item}",
+                 {"--no-judge": True}, reads=True)
+            case(command, "missing named prompt in scratch set", f"{ISSUE}: no missing-prompt.md document",
+                 {"--judge-prompt": "missing-prompt.md", "--no-judge": True}, fixture="no prompt")
             case(command, "missing change issue", absent_issue, {"--issue": absent_issue})
             case(command, "invalid gate history", GATE_RECORD, fixture="bad history")
             case(command, "unreadable saved run", missing.name, {"--main-full": missing})
@@ -709,7 +729,7 @@ class EarlyRefusalTest(unittest.TestCase):
         case("run", "invalid settings", "settings", {"--settings": "{"})
         case("run", "missing output directory", "--out", {"--out": blocked_out})
 
-        for index, (command, bad_input, message, options, fixture, variables, status) in enumerate(cases):
+        for index, (command, bad_input, message, options, fixture, variables, status, reads) in enumerate(cases):
             with self.subTest(command=command, bad_input=bad_input):
                 client = DispatchFixture(rows)
                 client.routes[item_path] = {"project": "ACME", "name": "Parcel label",
@@ -763,11 +783,14 @@ class EarlyRefusalTest(unittest.TestCase):
                     except SystemExit as error:
                         result = error.code
                 owner_root = f"/api/v1/issues/{REFERENCE_SET_ISSUE}"
-                item_reads = [path for path in client.reads
-                              if path.startswith(item_path) or path in (item_issue, owner_root)]
                 self.assertEqual((result, message in stderr.getvalue(), server.requests, upload.call_count,
-                                  judge_call.call_count, item_reads, case_out.exists(), case_cache.exists()),
-                                 (status, True, [], 0, 0, [], False, False), stderr.getvalue())
+                                  judge_call.call_count, stdout.getvalue(), case_out.exists()),
+                                 (status, True, [], 0, 0, "", False), stderr.getvalue())
+                if not reads:
+                    item_reads = [path for path in client.reads
+                                  if path.startswith(item_path) or path in (item_issue, owner_root)]
+                    self.assertEqual(item_reads, [])
+                    self.assertFalse(case_cache.exists())
                 if command == "read-set":
                     unneeded = (set_index if options.get("--file") else f"{set_index}/set-v2-jsonl-gz/versions/1")
                     self.assertNotIn(unneeded, client.reads)

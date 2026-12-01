@@ -141,6 +141,10 @@ Neither judge can share a model family with a model under test or with the other
 Bedrock IDs can include a numeric version suffix and a region prefix of `us.`, `eu.`, or `apac.`.
 Bedrock provider aliases use the same family table as bare model names, so `bedrock/qwen.qwen3-32b-v1:0` belongs to the Alibaba family.
 
+Scoring defaults to the judge model and prompt document named in the set header.
+Use `--judge-model MODEL` to select another model and `--judge-prompt NAME` to select a prompt document on the set's issue.
+The run uses the set's stored grades and second-judge sample only when the model and prompt hash match the set's judge.
+
 All four scoring commands validate their set, judge selection, and scoring inputs before reading result items, writing artifacts, or searching.
 They load the prompt for a Dispatch-backed set even with `--no-judge`.
 The exceptions are local scoring with the set's judge and a non-reference gate set with no published prompt, both with `--no-judge`.
@@ -152,7 +156,7 @@ Use `agent-secrets` to lend the key to that command alone.
 The command reads the key from `LEGION_GATEWAY_KEY_INFRA` by default.
 To use a different environment variable, pass its name to `--gateway-key-env`.
 With `--no-judge`, the command scores known grades without calls to the gateway or writes of judgments.
-Without access to the prompt, `--no-judge` requires the set's judge.
+Without access to the prompt, `--no-judge` requires the set header's model and prompt name.
 This flag does not stop writes of answers or gate records.
 
 The scoring commands cache item metadata and judge excerpts in `score-set-cache` under the system temporary directory, normally `$TMPDIR`.
@@ -184,7 +188,8 @@ Answers uploads create new versions without a precondition token.
 
 `gate` and its dry run validate the runs and check that the change issue exists before uploading any answers.
 A dry run also checks that its record issue exists before uploading any answers.
-Both commands upload the original run files before grading or scoring.
+Both commands grade and score the whole change and all steps before uploading the original run files.
+They upload the runs before saving the record.
 They use `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`, not the label in the saved run header.
 The change key is the lowercase `--issue` key, or the lowercase `--record-issue` key in a dry run.
 The side is `main`, `change`, or the step name, and the mode is `full` or `keywords_only`.

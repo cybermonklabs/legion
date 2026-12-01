@@ -167,9 +167,10 @@ class OutcomeTest(unittest.TestCase):
                 self.assertIn(f"Part ({part}) {half}:", full)
                 self.assertIn(f"Part ({part}) {half}:", keywords)
         agents_held_out = full.split("Part (a) held-out:\n")[1].split("Part (b)")[0]
-        self.assertIn("nDCG@10 (stored): baseline 0.72 (n=2), later 1.00 (n=2)", agents_held_out)
+        # Under the set's held-out rule A052 and A03 are held out, and so are six of the nine people's queries.
+        self.assertIn("nDCG@10 (stored): baseline 1.00 (n=2), later 0.50 (n=2)", agents_held_out)
         people_held_out = full.split("Part (b) held-out:\n")[1].split("Part (c)")[0]
-        self.assertIn("baseline 5 of 5, later 3 of 5, target 2 (not met)", people_held_out)
+        self.assertIn("baseline 6 of 6, later 3 of 6, target 3 (met)", people_held_out)
         self.assertIn("baseline 2 of 2 (100%), later 2 of 2 (100%), target 50% (not met)", keywords)
         self.assertIn("nDCG@10: baseline 0.00 (n=3), later 0.00 (n=3), paired difference +0.000", keywords)
         self.assertIn(f"{BAR} first later full-search result: 2", keywords)

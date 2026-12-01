@@ -18,7 +18,7 @@ from quality_dispatch import ItemMetadata, ItemReads, read_seeded_items, referen
 from quality_run import SavedRun, baseline_label, read_baseline_answers, write_saved_run
 from quality_score import MEASURES, Estimate, ScoreRefused, keep_items, paired_differences, score_runs
 from quality_set import Query, QuerySet
-from quality_set_test import agent, data, header, json_lines
+from quality_set_test import agent, data, header, held_out, json_lines
 from score_set import main
 
 STAMP = "2026-01-01T00:00:00Z"
@@ -400,13 +400,13 @@ class ScoreCommandTest(unittest.TestCase):
             ])
 
     def test_a_query_that_failed_on_both_tries_is_named_and_counted_beside_each_measure(self):
-        # Two 5xx answers count as a failed search. A001 and A002 are held out and A003 is tuning.
+        held_id = next(qid for n in range(4, 20) if held_out(qid := f"A{n:03d}"))
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         set_path, run_path = directory / "set.gz", directory / "run.gz"
         set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[])
-                                    for qid in ("A001", "A002", "A003"))))
+                                    for qid in ("A001", held_id, "A003"))))
         write_saved_run(run_path, {"mode": "full", "set_version": 1}, [
-            answer("A001", "issue:ACME-1"), answer("A002", requests=[request(503), request(503)]),
+            answer("A001", "issue:ACME-1"), answer(held_id, requests=[request(503), request(503)]),
             answer("A003", requests=[request(503), request(503)]),
         ])
         stdout = io.StringIO()
@@ -418,7 +418,7 @@ class ScoreCommandTest(unittest.TestCase):
                                    "--model-under-test", "none", "--no-judge", "--no-save"]), 0)
         out = stdout.getvalue()
         self.assertRegex(out, r"\bA003\b", "the failed tuning-half query is not named")
-        self.assertNotRegex(out, r"\bA002\b", "the failed held-out query is named")
+        self.assertNotRegex(out, rf"\b{held_id}\b", "the failed held-out query is named")
         measures = [line for line in out.splitlines() if "success@3" in line]
         self.assertTrue(measures)
         for line in measures:

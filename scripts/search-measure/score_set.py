@@ -96,7 +96,7 @@ def _read_set(args):
             raise SetRefused(f"unknown query id: {args.show_prompt}")
         if artifacts is None:
             artifacts = SetArtifacts(args.issue)
-        prompt = load_prompt(query_set, artifacts)
+        prompt = load_prompt(artifacts, query_set.meta["judge_prompt"])
         _attach_context(query_set, args.context_file, artifacts, args.issue)
         print(prompt.fill(query, "<item text>"))
         return
@@ -120,6 +120,8 @@ def _offline(args, local_set):
     if local_set is None or not args.no_judge:
         return False
     if args.judge_model and args.judge_model != local_set.meta["judge_model"]:
+        return False
+    if args.judge_prompt is not None and args.judge_prompt != local_set.meta["judge_prompt"]:
         return False
     if args.command == "outcome":
         return args.baseline is not None and local_set.version <= 2
@@ -155,9 +157,9 @@ def _ranked_candidates(query_set, groups, keep_item, run_removals):
 
 
 def _judging_for(args, query_set, artifacts):
-    return check_judging(query_set, artifacts, judge_model=args.judge_model, models_under_test=args.model_under_test,
-                         no_judge=args.no_judge, gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env,
-                         workers=args.judge_workers)
+    return check_judging(query_set, artifacts, judge_model=args.judge_model, judge_prompt=args.judge_prompt,
+                         models_under_test=args.model_under_test, no_judge=args.no_judge,
+                         gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env, workers=args.judge_workers)
 
 
 def _grade_runs(args, query_set, artifacts, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
@@ -475,7 +477,9 @@ def _gate(args):
     query_set, artifacts = _scoring_set(args, client)
     # A scratch gate can use stored grades without publishing a prompt.
     grading_artifacts = artifacts
-    if args.no_judge and args.set_issue != REFERENCE_SET_ISSUE and query_set.meta["judge_prompt"] not in artifacts.documents:
+    set_prompt = query_set.meta["judge_prompt"]
+    if (args.no_judge and args.set_issue != REFERENCE_SET_ISSUE
+            and args.judge_prompt in (None, set_prompt) and set_prompt not in artifacts.documents):
         grading_artifacts = None
     judging = _judging_for(args, query_set, grading_artifacts)
     require_issue(client, args.issue)
@@ -509,7 +513,6 @@ def _gate(args):
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
     validate_run_queries(query_set, named_runs)
     inputs = _scoring_inputs(args, query_set, grading_artifacts, client, judging)
-    _upload_gate_runs(args, whole_paths, step_paths)
     scoring = _prepare_scoring(args, query_set, grading_artifacts, inputs, named_runs, groups)
     judged = scoring.judged
 
@@ -520,6 +523,7 @@ def _gate(args):
 
     modes = comparisons(whole)
     step_numbers = {name: comparisons(pairs) for name, pairs in steps.items()}
+    _upload_gate_runs(args, whole_paths, step_paths)
     record = build_record(dry_run=args.dry_run, commit=args.commit, named=named, first=first, count=count,
                           query_set=query_set, judge=judged.judge_id, seed=args.seed, modes=modes, steps=step_numbers)
     save_record(target, record, omit_env=args.gateway_key_env)

@@ -82,6 +82,7 @@ class JudgeTest(unittest.TestCase):
         self.key = "sentinel-" + uuid4().hex
         self.calls = []
         self.reads = []
+        self.held_id = next(qid for n in range(4, 20) if held_out(qid := f"A{n:03d}"))
         self.script = deque()
         self.invalid_requests = []
         self.reply = lambda payload: '```json\n{"score": 2}\n```'
@@ -91,6 +92,7 @@ class JudgeTest(unittest.TestCase):
         prompt_path = "/api/v1/artifacts/parcel-rubric/text"
         self.routes = {prompt_path: {"markdown": PROMPT},
                        f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
+        self.documents = [{"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}]
         self.put("set-v1.jsonl.gz", self.set_bytes())
         self.put("judge2-sample-v1.jsonl", json_lines(
             {"pair": f"A001|{ITEM}", "model": OTHER_MODEL, "score": 3},
@@ -134,6 +136,8 @@ class JudgeTest(unittest.TestCase):
                     self.respond(404, {})
 
             def do_POST(self):
+                if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
+                    fixture.invalid_requests.append("gateway User-Agent")
                 if self.path != "/v1/chat/completions" or self.headers.get("Authorization") != "Bearer " + fixture.key:
                     fixture.invalid_requests.append("invalid gateway path or authorization")
                     self.respond(401, {})
@@ -164,8 +168,8 @@ class JudgeTest(unittest.TestCase):
                     "no_proxy": "127.0.0.1", "ANTHROPIC_BASE_URL": self.url, KEY_ENV: self.key}
 
     def set_bytes(self):
-        rows = [agent(f"A{index:03d}", pool={ITEM: 1 if index == 2 else 3}, opened=[ITEM])
-                for index in range(1, 5)] + [person()]
+        rows = [agent(qid, pool={ITEM: 1 if qid == "A002" else 3}, opened=[ITEM])
+                for qid in ("A001", "A002", "A003", self.held_id)] + [person()]
         return data(*rows, meta={**header(), "judge_model": SET_MODEL})
 
     def put(self, name, contents, *, version=1):
@@ -178,7 +182,7 @@ class JudgeTest(unittest.TestCase):
             slug = name.replace(".", "-")
             file = files.setdefault(name, {"name": name, "slug": slug, "kind": "file", "versions": []})
             file["versions"].append({"number": int(number), "token": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()})
-        return [{"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}, *files.values()]
+        return [*self.documents, *files.values()]
 
     def command(self, *args, expected=0):
         completed = subprocess.run([sys.executable, "score_set.py", *args], env=self.env,
@@ -215,6 +219,75 @@ class JudgeTest(unittest.TestCase):
     def artifact(self, model, version=1):
         judge = Judge(model, JudgePrompt.parse(PROMPT))
         return self.directory / f"{ISSUE}.{version}.{judge.filename}"
+
+    def add_prompt(self, markdown):
+        name, doc_id = "parcel-alternate.md", "parcel-alternate"
+        self.documents.append({"kind": "doc", "name": name, "id": doc_id})
+        path = f"/api/v1/artifacts/{doc_id}/text"
+        self.routes[path] = {"markdown": markdown}
+        return name, path
+
+    def test_default_prompt_uses_version_one_stored_grades(self):
+        out, _ = self.score(line=answer("A001", ITEM))
+        self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
+        self.assertIn(f"{SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}: 0 judge calls", out)
+        self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
+
+    def test_named_prompt_with_same_text_uses_stored_grades(self):
+        name, path = self.add_prompt(PROMPT)
+        out, _ = self.score("--judge-prompt", name, line=answer("A001", ITEM))
+        self.assertIn(path, self.reads)
+        self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
+        self.assertIn(f"{SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}: 0 judge calls", out)
+        self.assertIn(f"second judge {OTHER_MODEL}: linear weighted kappa 1.000 over 2 pairs", out)
+        self.assertIn("Opened items graded 2 or 3: 3 of 4 graded", out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.written(), [])
+
+    def test_named_prompt_with_different_text_grades_the_pool_baseline_and_second_sample(self):
+        system = "Grade the usefulness of the parcel result."
+        markdown = PROMPT.replace("Give each parcel result a grade.", system).replace("Query:", "Parcel query:")
+        name, path = self.add_prompt(markdown)
+        prompt = JudgePrompt.parse(markdown)
+        self.reply = lambda _: '{"score": 1}'
+        query_set = read_set(self.set_bytes(), ISSUE)
+        baseline = self.directory / "baseline.gz"
+        full = [f"issue:ACME-{n}" for n in range(2, 13)]
+        baseline.write_bytes(gzip.compress(json_lines(*(
+            {"id": query.id, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4, "degraded": None,
+             "results": [[key, key[6:]] for key in full] if (mode, query.id) == ("full", "A001") else []}
+            for mode in ("full", "keywords_only") for query in query_set.queries
+        ))))
+        out, _ = self.score("--judge-prompt", name, "--baseline", str(baseline), line=answer("A001", ITEM))
+        self.assertIn(path, self.reads)
+        self.assertIn("/api/v1/artifacts/parcel-rubric/text", self.reads)
+        self.assertNotIn(f"/api/v1/issues/{ISSUE}/artifacts/judge2-sample-v1-jsonl/versions/1", self.reads)
+        self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
+        pool = {(query.id, key) for query in query_set.queries for key in query.pool}
+        for model, pairs in ((SET_MODEL, pool | {("A001", key) for key in full[:10]}), (OTHER_MODEL, pool)):
+            filename = f"judgments-{model.replace('/', '-')}-{prompt.hash}.jsonl"
+            rows = list(map(json.loads, (self.directory / f"{ISSUE}.1.{filename}").read_bytes().splitlines()))
+            self.assertCountEqual([(row["query"], row["item"], row["grade"]) for row in rows],
+                                  [(qid, key, 1) for qid, key in pairs])
+            queries = {query.id: query for query in query_set.queries}
+            self.assertCountEqual(
+                [call["messages"] for call in self.calls if call["model"] == model],
+                [[{"role": "system", "content": system},
+                  {"role": "user", "content": prompt.fill(queries[qid], f"Issue ACME-{n} [todo]: Parcel {n}")}]
+                 for qid, key in pairs for n in [key.split("-")[-1]]],
+            )
+        # A local set still needs the named document and its judgments, even if the header's document is absent.
+        self.documents.pop(0)
+        out, _ = self.local_score("--judge-prompt", name, line=answer("A001", ITEM))
+        self.assertIn(f"{SET_MODEL}@{prompt.hash}: 0 judge calls", out)
+        self.assertIn("Opened items graded 2 or 3: 0 of 4 graded", out)
+
+    def test_promptless_scoring_refuses_an_alternate_prompt_by_name(self):
+        with self.assertRaisesRegex(ScoreRefused, "parcel-alternate.md"):
+            quality_judge.check_judging(read_set(self.set_bytes(), ISSUE), None, no_judge=True,
+                                       judge_prompt="parcel-alternate.md", models_under_test=())
 
     def test_preview_fills_found_context_and_joins_version_one_by_id(self):
         later = self.directory / "later.gz"
@@ -348,11 +421,17 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])
 
-    def test_public_model_check_normalizes_names_and_refuses_conflicts(self):
-        check = quality_judge.check_models_under_test
-        self.assertEqual(check(SET_MODEL, ["none"]), ())
-        self.assertEqual(check(SET_MODEL, ["gemini-2", "cohere-rerank"]), ("gemini-2", "cohere-rerank"))
-        self.assertEqual(check(SET_MODEL, ["gpt-4"], second_model="gemini-2"), ("gpt-4",))
+    def test_model_selection_normalizes_names_and_refuses_conflicts(self):
+        parse = quality_judge.parse_models_under_test
+        check = quality_judge._checked_second_judge
+        for tested, models, second in (
+            (["none"], (), None),
+            (["gemini-2", "cohere-rerank"], ("gemini-2", "cohere-rerank"), None),
+            (["gpt-4"], ("gpt-4",), "gemini-2"),
+        ):
+            with self.subTest(tested=tested, second=second):
+                self.assertEqual(parse(tested), models)
+                self.assertEqual(check(SET_MODEL, models, second), second or OTHER_MODEL)
         for judge, tested, second, reason in (
             (SET_MODEL, [], None, r"--model-under-test.*none"),
             (SET_MODEL, ["none", "gemini-2"], None, "do not combine"),
@@ -364,7 +443,7 @@ class JudgeTest(unittest.TestCase):
         ):
             with self.subTest(judge=judge, tested=tested, second=second):
                 with self.assertRaisesRegex(ScoreRefused, reason):
-                    check(judge, tested, second_model=second)
+                    check(judge, parse(tested), second)
 
     def test_no_judge_also_checks_the_default_second_judge(self):
         (self.directory / f"{ISSUE}.1.judge2-sample-v1.jsonl").unlink()
@@ -375,7 +454,7 @@ class JudgeTest(unittest.TestCase):
 
     def test_failed_query_report_sorts_tuning_ids_and_counts_held_out(self):
         later_id = next(qid for qid in (f"A{n:03d}" for n in range(4, 20)) if not held_out(qid))
-        ids = (later_id, "A003", "A001")
+        ids = (later_id, "A003", self.held_id)
         self.put("set-v1.jsonl.gz", data(*(agent(qid) for qid in ids), meta={**header(), "judge_model": SET_MODEL}))
         path = self.directory / "failed.gz"
         write_saved_run(path, {"mode": "full", "set_version": 1}, [
@@ -385,7 +464,7 @@ class JudgeTest(unittest.TestCase):
                               "--model-under-test", "gemini-2", "--cache", str(self.directory / "cache"))
         self.assertIn(f"Failed queries, tuning: A003, {later_id}", out)
         self.assertIn("Failed queries, held-out: 1", out)
-        self.assertNotIn("A001", out)
+        self.assertNotIn(self.held_id, out)
 
     def test_family_refusal_precedes_gateway_calls_or_writes(self):
         for model, message in (("anthropic/claude-sonnet", "shares the anthropic family"),
@@ -479,18 +558,19 @@ class JudgeTest(unittest.TestCase):
 
     def test_malformed_is_retried_once_then_asked_again_by_a_later_run(self):
         self.script.extend([(200, '{"score": true}'), (200, self.key)])
-        out, _ = self.score(line=answer("A001", EXTRA_A, ITEM))
+        line = answer(self.held_id, EXTRA_A, ITEM)
+        out, _ = self.score(line=line)
         self.assertEqual(len(self.calls), 2)
         self.assertIn("2 judge calls; 1 unjudged pairs", out)
         self.assertIn("unjudged pairs, held-out: 1", out)
-        self.assertNotIn(f"A001 {EXTRA_A}", out)
+        self.assertNotIn(f"{self.held_id} {EXTRA_A}", out)
         self.assertIn("Part (a) whole: success@1 0.000", out)
         [row] = map(json.loads, self.artifact(SET_MODEL).read_bytes().splitlines())
         self.assertIsNone(row["grade"])
         self.assertEqual(row["unjudged"], "malformed answer")
         # An unjudged pair holds no grade: the next run asks for it again and keeps the grade.
         self.calls.clear()
-        out, _ = self.score(line=answer("A001", EXTRA_A, ITEM))
+        out, _ = self.score(line=line)
         self.assertEqual(len(self.calls), 1)
         self.assertIn("1 judge calls; 0 unjudged pairs", out)
         [row] = map(json.loads, self.artifact(SET_MODEL, version=2).read_bytes().splitlines())
@@ -505,7 +585,7 @@ class JudgeTest(unittest.TestCase):
 
         self.reply = reply
         path = self.directory / "held-run.gz"
-        self.write_run(path, answer("A001", EXTRA_B, ITEM))
+        self.write_run(path, answer(self.held_id, EXTRA_B, ITEM))
         options = ["--run", f"held={path}"]
         line = answer("A003", EXTRA_A, ITEM)
         out, _ = self.score(*options, line=line)
@@ -513,11 +593,11 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("2 refused pairs", out)
         self.assertIn("refused pairs, held-out: 1", out)
         self.assertIn(f"A003 {EXTRA_A}: finish_reason content_filter", out)
-        self.assertNotIn(f"A001 {EXTRA_B}", out)
+        self.assertNotIn(f"{self.held_id} {EXTRA_B}", out)
         self.assertIn("success@1 0.000", out)
         self.assertIn("MRR@10 0.500", out)
         self.assertIn("nDCG@10 0.631", out)
-        expected = {("A003", EXTRA_A), ("A001", EXTRA_B)}
+        expected = {("A003", EXTRA_A), (self.held_id, EXTRA_B)}
         rows = list(map(json.loads, self.artifact(SET_MODEL).read_bytes().splitlines()))
         self.assertEqual({(row["query"], row["item"]) for row in rows}, expected)
         for row in rows:
@@ -567,24 +647,25 @@ class JudgeTest(unittest.TestCase):
         self.assertIn("judgments line 1: invalid judgment", err)
 
     def test_offline_null_judgment_is_reported(self):
-        path = self.write_local_judgments({"item": EXTRA_A, "grade": None, "unjudged": "item unavailable"})
-        out, _ = self.local_score("--judgments", path, line=answer("A001", EXTRA_A, ITEM))
+        path = self.write_local_judgments({"query": self.held_id, "item": EXTRA_A, "grade": None,
+                                           "unjudged": "item unavailable"})
+        out, _ = self.local_score("--judgments", path, line=answer(self.held_id, EXTRA_A, ITEM))
         self.assertIn("0 judge calls; 1 unjudged pairs", out)
         self.assertIn("unjudged pairs, held-out: 1", out)
-        self.assertNotIn(f"A001 {EXTRA_A}", out)
+        self.assertNotIn(f"{self.held_id} {EXTRA_A}", out)
         self.assertIn("Part (a) whole: success@1 0.000", out)
 
     def test_offline_refusal_requires_one_string_reason_and_is_scored_as_zero(self):
-        line = answer("A001", EXTRA_A, ITEM)
-        valid = {"item": EXTRA_A, "grade": None, "refused": "finish_reason content_filter"}
+        line = answer(self.held_id, EXTRA_A, ITEM)
+        valid = {"query": self.held_id, "item": EXTRA_A, "grade": None, "refused": "finish_reason content_filter"}
         path = self.write_local_judgments(valid)
         out, _ = self.local_score("--judgments", path, line=line)
         self.assertIn("1 refused pairs", out)
         self.assertIn("refused pairs, held-out: 1", out)
-        self.assertNotIn(f"A001 {EXTRA_A}", out)
-        held_out = next(row for row in out.splitlines() if row.startswith("Part (a) held-out:"))
-        self.assertIn("MRR@10 0.167", held_out)  # Rank 2 on one of the three held-out queries.
-        out, _ = self.local_score("--judgments", path, line=answer("A001", ITEM))
+        self.assertNotIn(f"{self.held_id} {EXTRA_A}", out)
+        held_report = next(row for row in out.splitlines() if row.startswith("Part (a) held-out:"))
+        self.assertIn("MRR@10 0.500", held_report)
+        out, _ = self.local_score("--judgments", path, line=answer(self.held_id, ITEM))
         self.assertIn("0 refused pairs", out)
         for overrides in ({"refused": 1}, {"unjudged": "malformed answer"}, {"grade": 2}):
             with self.subTest(overrides=overrides):
