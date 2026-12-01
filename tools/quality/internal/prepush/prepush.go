@@ -383,9 +383,23 @@ var localStepEnv = map[string]map[string]string{
 	".github/workflows/ci-job-lint.yaml#lint/Check every Go release archive's third-party notices can be written and the cross-built commands compile": oneCompile,
 }
 
-// stepEnv is run.ExecOptions.StepEnv over localStepEnv.
+// stepEnv is run.ExecOptions.StepEnv over localStepEnv: the entry of the step's identity, else
+// the one entry of its file and name under another job (a job renamed since, as a recorded tree's
+// is), and none when two entries share that file and name.
 func stepEnv(s *run.Step, env map[string]string) map[string]string {
-	add := localStepEnv[s.File+"#"+s.Job+"/"+s.Name]
+	add, ok := localStepEnv[s.File+"#"+s.Job+"/"+s.Name]
+	if !ok {
+		var found []map[string]string
+		for key, v := range localStepEnv {
+			file, rest, _ := strings.Cut(key, "#")
+			if _, name, _ := strings.Cut(rest, "/"); file == s.File && name == s.Name {
+				found = append(found, v)
+			}
+		}
+		if len(found) == 1 {
+			add = found[0]
+		}
+	}
 	out := map[string]string{}
 	for k, v := range add {
 		if old := env[k]; old != "" && k == "GOFLAGS" {

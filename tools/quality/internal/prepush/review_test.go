@@ -385,6 +385,32 @@ func TestALocalStepEnvironmentAddsToTheNamedStepAlone(t *testing.T) {
 	}
 }
 
+// A step the table names keeps its setting under a job of another id in the same file, as a
+// recorded tree's job before its rename (envoy-infra-go, now envoy-infra-build): the step is the
+// same file's step of the same name, and a name two jobs of the file share takes none.
+func TestALocalStepEnvironmentFollowsTheStepAcrossAJobRename(t *testing.T) {
+	job := "  old-vet:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Vet for darwin\n        run: test \"$GOMEMLIMIT\" = 3GiB\n"
+	old := localStepEnv
+	t.Cleanup(func() { localStepEnv = old })
+	localStepEnv = map[string]map[string]string{
+		".github/workflows/ci.yaml#vet/Vet for darwin": {"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB"},
+	}
+	co := runCheckout(t, job)
+	var stdout, stderr bytes.Buffer
+	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := result(t, res, "Vet for darwin"); r.Status != run.StepPassed {
+		t.Fatalf("the step under the renamed job is %s: %s", r.Status, r.Reason)
+	}
+	// Two entries of one name in one file: the step under a third job takes neither.
+	localStepEnv[".github/workflows/ci.yaml#other/Vet for darwin"] = map[string]string{"GOMEMLIMIT": "1GiB"}
+	if got := stepEnv(&run.Step{File: ".github/workflows/ci.yaml", Job: "old-vet", Name: "Vet for darwin"}, nil); len(got) != 0 {
+		t.Fatalf("a name two entries share gives %v", got)
+	}
+}
+
 // Each step the local memory table names is a step of this repository's CI, so a renamed step
 // cannot leave its entry pointing at nothing.
 func TestTheLocalStepTableNamesRealSteps(t *testing.T) {
