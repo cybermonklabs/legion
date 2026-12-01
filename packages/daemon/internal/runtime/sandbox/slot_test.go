@@ -41,6 +41,9 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 		if err := check(name); err == nil || err.Error() != want {
 			t.Errorf("CheckPod of an operator volume %s = %v, want %q", name, err, want)
 		}
+		if got := PodVolumeWarnings(operatorVolumePod(name), roles); len(got) != 0 {
+			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want none: CheckPod refuses it", name, got)
+		}
 	}
 	for name, slot := range map[string][2]string{
 		"state-implementer-2": {"state", "implementer-2"}, "private-tester-10": {"private", "tester-10"},
@@ -59,13 +62,10 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 	for _, name := range []string{
 		"gh-cache", "private-a", "launcher-security-reviewer", "agent-secrets-key-checker", "state-cache-2",
 		"state-implementer-1", "state-implementer-02", "state-controller-2", "gh-" + long[:31] + "-2",
-		"operator-extra", "state", "statefile", "state-2", "gh-", "launchers-a", "launcher-implementer",
+		"operator-extra", "state", "statefile", "state-2", "gh-", "launchers-a",
 	} {
 		if got := PodVolumeWarnings(operatorVolumePod(name), roles); len(got) != 0 {
-			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want none: no agent of a plan takes its name, or CheckPod refuses it", name, got)
-		}
-		if name == "launcher-implementer" {
-			continue
+			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want none: no agent of a plan takes its name", name, got)
 		}
 		if err := check(name); err != nil {
 			t.Errorf("CheckPod of an operator volume %s = %v, want it taken: it collides with no slot of a role", name, err)

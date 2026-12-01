@@ -143,10 +143,7 @@ func readRoles(value *yaml.Node, key string) ([]Role, error) {
 		role.Name = claim.Role(name)
 		roles = append(roles, role)
 	}
-	names := slices.Clone(legionNames)
-	for _, role := range roles {
-		names = append(names, role.Name)
-	}
+	names := Config{Roles: roles}.withRoles(legionNames)
 	for _, role := range roles {
 		if of, ok := claim.NumberedAgentRole(string(role.Name), names); ok {
 			return nil, fmt.Errorf("%s.%s is the name Legion gives a second or later agent of the role %s, so an agent of each role would hold one claim: give the role another name", key, role.Name, of)

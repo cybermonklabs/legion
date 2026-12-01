@@ -47,8 +47,9 @@ func NumberedAgentRole(name string, roles []Role) (Role, bool) {
 	if err != nil || n < FirstAgentNumber {
 		return "", false
 	}
+	prefix := name[:cut]
 	for _, role := range roles {
-		if role != Role(name) && IsRole(role) && NumberedAgentName(role, n) == Agent(name) {
+		if role != Role(name) && strings.HasPrefix(string(role), prefix) && NumberedAgentName(role, n) == Agent(name) && IsRole(role) {
 			return role, true
 		}
 	}

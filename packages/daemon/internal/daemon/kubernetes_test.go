@@ -868,10 +868,11 @@ current-context: legion-daemon
 }
 
 // A Kubernetes daemon refuses, before its boot, an operator pod that collides with Legion's own —
-// a mount at Legion's launcher token projection (the LEGION-270 plan's negative control), a provider key
-// or pod variable a launch secret's pointer names (the Envoy bearer's, the NATS nkey seed's), and,
-// under dispatch_token_broker, a provider key named for the Dispatch token — so no pod is ever
-// built with it.
+// a mount at Legion's launcher token projection (the LEGION-270 plan's negative control), a volume
+// named as a volume of the slot of one of Legion's roles, a provider key or pod variable a launch
+// secret's pointer names (the Envoy bearer's, the NATS nkey seed's), and, under
+// dispatch_token_broker, a provider key named for the Dispatch token — so no pod is ever built
+// with it.
 func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -888,6 +889,13 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 				}
 			},
 			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/launcher overlaps /var/run/legion/launcher, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
+		},
+		{
+			name: "a volume of the slot of a role",
+			change: func(cfg *config.Config) {
+				cfg.Runtime.Kubernetes.Pod.Volumes = []corev1.Volume{{Name: "launcher-implementer", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+			},
+			want: "runtime.kubernetes.pod.volumes[0].name launcher-implementer is a volume Legion puts in every pod",
 		},
 		{
 			name: "a provider key the Envoy bearer's pointer names",
@@ -997,12 +1005,11 @@ func TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff(t *te
 	}
 }
 
-// At its boot the daemon refuses an operator's pod volume named as a volume of the slot of one of
-// Legion's roles, and takes one named as the slot volume of an agent an issue's plan can name
-// beside its role's own, such as state-implementer-2: it logs a warning for each such volume that
-// names the volume and the form, and says that a later release refuses the name. A volume no agent
-// of a plan can collide with, such as gh-cache, is taken with no warning.
-func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsFormAndRefusesOneOfARolesSlot(t *testing.T) {
+// At its boot the daemon takes an operator's pod volume named as the slot volume of an agent an
+// issue's plan can name beside its role's own, such as state-implementer-2: it logs a warning for
+// each such volume that names the volume and the form, and says that a later release refuses the
+// name. A volume no agent of a plan can collide with, such as gh-cache, is taken with no warning.
+func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	t.Parallel()
 	boot := func(t *testing.T, names ...string) (string, error) {
 		t.Helper()
@@ -1020,12 +1027,6 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsFormAndRefusesOneOfARolesSlot(t
 		_, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), overrides{environ: []string{}})
 		return logged.String(), err
 	}
-	t.Run("a volume of the slot of a role", func(t *testing.T) {
-		want := "runtime.kubernetes.pod.volumes[0].name launcher-implementer is a volume Legion puts in every pod"
-		if _, err := boot(t, "launcher-implementer"); err == nil || err.Error() != want {
-			t.Fatalf("prepare = %v, want %q", err, want)
-		}
-	})
 	t.Run("volumes of the form of a slot's volume", func(t *testing.T) {
 		logged, err := boot(t, "gh-cache", "operator-extra", "state-implementer-2")
 		if err != nil {

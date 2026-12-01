@@ -272,16 +272,23 @@ func Validate(p Plan, d Deployment) []Refusal {
 
 // numberedRoleRefusals adds to found a refusal for each role the plan defines, in the order of its
 // role blocks, whose name is the name Legion gives a second or later agent of another role
-// (claim.NumberedAgentRole), of Legion's, of the deployment's or of the plan's own, or a second or
-// later agent of which Legion would name as a role of the deployment: an agent of each role would
-// hold one claim token, and so one slot and one session. The settings loader refuses such a name
-// among the deployment's own roles (config's readRoles), so the deployment's roles alone give no
-// refusal here.
+// (claim.NumberedAgentRole), of Legion's (claim.Roles), of the deployment's (d, Legion's roles of a
+// step among them) or of the plan's own, or a second or later agent of which Legion would name as
+// a role of the deployment: an agent of each role would hold one claim token, and so one slot and
+// one session. The settings loader refuses such a name among the deployment's own roles (config's
+// readRoles), so the deployment's roles alone give no refusal here.
 func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
+	if len(p.RoleBlocks) == 0 {
+		return
+	}
 	const held = ", so an agent of each role would hold one claim."
 	deployment := slices.Sorted(maps.Keys(d.Roles))
-	names := make([]claim.Role, 0, len(deployment)+len(p.RoleBlocks))
-	for _, name := range slices.Concat(deployment, p.RoleBlocks) {
+	names := make([]claim.Role, 0, len(claim.Roles)+len(deployment)+len(p.RoleBlocks))
+	names = append(names, claim.Roles...)
+	for _, name := range deployment {
+		names = append(names, claim.Role(name))
+	}
+	for _, name := range p.RoleBlocks {
 		names = append(names, claim.Role(name))
 	}
 	for _, role := range p.RoleBlocks {
@@ -292,8 +299,9 @@ func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 			})
 			continue
 		}
+		own := []claim.Role{claim.Role(role)}
 		for _, name := range deployment {
-			if _, ok := claim.NumberedAgentRole(name, []claim.Role{claim.Role(role)}); ok {
+			if _, ok := claim.NumberedAgentRole(name, own); ok {
 				found.add(numberedRole, "", func() string {
 					return fmt.Sprintf("the plan defines the role %s, whose second or later agent Legion would name %s, the deployment's role%s",
 						quoted(role), name, held)

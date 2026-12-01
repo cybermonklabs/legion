@@ -86,6 +86,10 @@ func TestValidateRefusesARoleNamedAsAnotherRolesNumberedAgent(t *testing.T) {
 	}{
 		{"a second agent of Legion's planner", withBlocks("planner-2"), builtin,
 			"the plan defines the role planner-2, the name Legion gives a second or later agent of the role planner" + held},
+		{"a second agent of Legion's merger", withBlocks("merger-2"), builtin,
+			"the plan defines the role merger-2, the name Legion gives a second or later agent of the role merger" + held},
+		{"a third agent of Legion's architect", withBlocks("architect-3"), builtin,
+			"the plan defines the role architect-3, the name Legion gives a second or later agent of the role architect" + held},
 		{"a second agent of the deployment's role", withBlocks("checker-2"), withRole("checker", TypeTesting),
 			"the plan defines the role checker-2, the name Legion gives a second or later agent of the role checker" + held},
 		{"a third agent of a role the plan defines after it", withBlocks("prober-3", "prober"), builtin,
