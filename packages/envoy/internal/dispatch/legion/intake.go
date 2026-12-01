@@ -262,18 +262,18 @@ type reportKey struct {
 // shared listener's wake on SettingsChannel, and presenting to each project's daemon the read-only
 // bearer stateTokenDir holds for it (DISPATCH_LEGION_STATE_TOKEN_DIR).
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, stateTokenDir string) *Intake {
-	in := newIntake(pool, settingsWake)
-	in.stateTokenDir = stateTokenDir
+	in := newIntake(pool, settingsWake, stateTokenDir)
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
 	return in
 }
 
-// newIntake is an intake on pool, reading the settings again on each signal of settingsWake, with
-// every field NewIntake makes but the durable: the wall clock, its deferred calls, the retry waits
-// and every map. NewIntake completes it with the durable, and ReadWhole uses it as it is: its read
-// runs on no runner of a durable.
-func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
-	return &Intake{pool: pool, settingsWake: settingsWake, now: time.Now, after: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+// newIntake is an intake on pool, reading the settings again on each signal of settingsWake and
+// presenting the read-only bearers stateTokenDir holds ("" for none), with every field NewIntake
+// makes but the durable: the wall clock, its deferred calls, the retry waits and every map.
+// NewIntake completes it with the durable, and ReadWhole uses it as it is: its read runs on no
+// runner of a durable.
+func newIntake(pool *store.Pool, settingsWake <-chan struct{}, stateTokenDir string) *Intake {
+	return &Intake{pool: pool, settingsWake: settingsWake, stateTokenDir: stateTokenDir, now: time.Now, after: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 		firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
 		reported: map[reportKey]time.Time{}, calling: map[string]bool{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{}}
 }

@@ -228,11 +228,14 @@ func stateToken(dir, project string) (string, error) {
 // seam of the read's record: the record's tests outside this package (api/legion_board_test.go,
 // api/legion_issue_capture_test.go) and this package's own tests drive the intake's own read
 // through it, and the intake itself calls readWhole. Its intake is built as NewIntake builds one,
-// with every map, but for the durable (newIntake). Its record clears every reason the project's
-// cursor owes as it begins, as the record of a read the read rule makes does (owedRead.clears). It
-// answers readWhole's error, or the error of the cursor it could not read (position).
+// with every map, but for the durable and with no directory of read-only bearers (newIntake), so
+// its read presents no bearer: a daemon that has daemon API contract entry 20261130025255 refuses
+// it with 403, which the read records as a failed read. Its record clears every reason the
+// project's cursor owes as it begins, as the record of a read the read rule makes does
+// (owedRead.clears). It answers readWhole's error, or the error of the cursor it could not read
+// (position).
 func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason string) error {
-	in := newIntake(pool, nil)
+	in := newIntake(pool, nil, "")
 	_, current, _, err := in.position(ctx, setting.Project)
 	if err != nil {
 		return err
