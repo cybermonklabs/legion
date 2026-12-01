@@ -1,18 +1,14 @@
--- 20261119050002_writing_check_events_reader.up.sql — each writing check decision names its reader.
+-- 20261119050002_writing_check_events_reader.up.sql — each writing check event names its reader.
 --
--- INFRA-3231: the check reads a write only when a person reads it. The server decides that person
--- from the record before the check reads anything (api/writing_check_reader.go): the person an
--- ask waits on, the person whose text a reply answers, the issue's assignee or the project's
--- default assignee, or the person in a direct conversation. `reader` is that person's login, and
--- null where the write has no person as its reader: a send to an agent, a broadcast, a reply in a
--- direct conversation between two sessions, or a record that names nobody. The server records the
--- reader on every row, so a row the check exempted by its writer also says whom the text reached.
+-- INFRA-3231: `reader` is the login of the person the text reaches, and null where a row has no
+-- person as its reader. At this head, Dispatch writes only `rewrite_requested` rows (Rewrite),
+-- with the requesting person's login in `reader`.
 --
--- A write an agent makes with no person as its reader is not read, and it is recorded with the new
--- outcome `exempt_no_reader`. The outcome check is dropped and added again in one statement, so no
--- moment passes with the column unchecked, and the new check admits everything the old one did.
--- Widening it is safe beside the release before this one, which writes only outcomes the wider
--- check admits and reads the column without asking what values it may hold.
+-- The outcome check adds `exempt_no_reader`, reserved for writes with no person as their reader.
+-- The outcome check is dropped and added again in one statement, so no moment passes with the
+-- column unchecked, and the new check admits everything the old one did. Widening it is safe
+-- beside the release before this one, which writes only outcomes the wider check admits and reads
+-- the column without asking what values it may hold.
 --
 -- The column is a plain nullable add with no default, a catalog change that rewrites no row. The
 -- check is added `not valid`, the rule for a constraint a migration adds to a table that may

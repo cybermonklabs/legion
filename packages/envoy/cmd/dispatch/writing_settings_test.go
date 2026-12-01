@@ -527,7 +527,8 @@ func writingSettingCases() map[string]func(t *testing.T) {
 			if got := resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": " https://gateway.example "})).Writing.TestModels["claude-haiku-5-5"].Endpoint; got != "https://gateway.example" {
 				t.Errorf("Endpoint = %q", got)
 			}
-			refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": "http://gateway.example?x=1"}), `DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT="http://gateway.example?x=1" (expected an absolute http or https URL`)
+			refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": "http://gateway.example?x=1"}),
+				"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT cannot be read: it holds a query or a fragment, which an endpoint's URL has none of")
 		},
 		"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": func(t *testing.T) {
 			if got := resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": " /keys/gateway "})).Writing.TestModels["claude-haiku-5-5"].KeyFile; got != "/keys/gateway" {
@@ -605,7 +606,13 @@ func modelGroupCases(prefix string, groupOf func(writingSettings) modelGroup) ma
 			}
 			// Plain HTTP is an anthropic gateway's alone.
 			refusedWith(t, azureGroup(prefix, map[string]string{prefix + "ENDPOINT": "http://models.example/models"}), prefix+`ENDPOINT="http://models.example/models" (expected an absolute https URL`)
-			refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + "ENDPOINT": "http://gateway.example?x=1"}), prefix+`ENDPOINT="http://gateway.example?x=1" (expected an absolute http or https URL`)
+			refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + "ENDPOINT": "http://gateway.example?x=1"}),
+				prefix+"ENDPOINT cannot be read: it holds a query or a fragment, which an endpoint's URL has none of")
+			if _, err := resolveBootConfig(bootEnvironment(azureGroup(prefix, map[string]string{prefix + "ENDPOINT": "https://user:secret@models.example/v1"}))); err == nil ||
+				!strings.Contains(err.Error(), prefix+"ENDPOINT cannot be read: it holds a user name or a password, which an endpoint's URL has none of") ||
+				strings.Contains(err.Error(), "secret") {
+				t.Errorf("endpoint with credentials: err = %v, want refusal naming %sENDPOINT with no secret", err, prefix)
+			}
 		},
 		prefix + "DEPLOYMENT": func(t *testing.T) {
 			if got := group(t, azureGroup(prefix, map[string]string{prefix + "DEPLOYMENT": " Kimi-K3.1-Pro "})).Deployment; got != "Kimi-K3.1-Pro" {

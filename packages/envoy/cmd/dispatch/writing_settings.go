@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // writing_settings.go reads the settings of a person's Rewrite and Define (INFRA-3231's R7): the
@@ -165,17 +166,12 @@ type modelGroup struct {
 // which reads none.
 const standInToken = "stand-in"
 
-// noReasoningEffort is whether an azure group sends no reasoning effort at all: agentloop sends
-// the effort "off" as `none` on Chat Completions, and a Foundry chat deployment refuses `none`
-// (measured on grok-4.7), so an azure group sends none.
-const noReasoningEffort = true
-
 // agentloopModel is the model a set group calls through agentloop: an azure group's chat
 // deployment (agentloop.OpenAIChat), its api-version on every request and a token of the shared
 // Azure sign-in at its scope; an anthropic group's Messages service (agentloop.AnthropicMessages),
 // its key file read on each call, so a key rewritten under the process is the next call's. A group
 // beside the stand-in model presents no credential of its own. An anthropic group asks for no
-// thinking (effort "off"). An azure group sends no reasoning effort at all (noReasoningEffort). A
+// thinking (effort "off"). An azure group sends no reasoning effort at all. A
 // test model whose name asks for an effort (`<id>:<effort>`, DISPATCH_TEST_MODELS) asks for that
 // one on either kind. It reads no file and calls nothing.
 func (g modelGroup) agentloopModel() (agentloop.Model, error) {
@@ -202,18 +198,20 @@ func (g modelGroup) agentloopModel() (agentloop.Model, error) {
 		}
 	}
 	endpoint := agentloop.Endpoint{BaseURL: strings.TrimRight(g.Endpoint, "/"), Token: token}
-	effort := "off"
+	var effort string
 	switch g.Kind {
 	case modelKindAzure:
 		endpoint.Kind = agentloop.OpenAIChat
 		if g.APIVersion != "" {
 			endpoint.Query = url.Values{"api-version": {g.APIVersion}}
 		}
-		if noReasoningEffort {
-			effort = ""
-		}
+		// agentloop sends the effort "off" as `none` on Chat Completions, and a Foundry chat
+		// deployment refuses `none` (measured on grok-4.7), so an azure group sends no reasoning
+		// effort at all.
+		effort = ""
 	case modelKindAnthropic:
 		endpoint.Kind = agentloop.AnthropicMessages
+		effort = "off"
 	default:
 		return agentloop.Model{}, fmt.Errorf("a model group of kind %q calls no model", g.Kind)
 	}
@@ -468,14 +466,17 @@ func resolveModelGroup(env settingValues, prefix, whose, testModelURL string) (m
 		return group, nil
 	}
 	group.Endpoint = value("ENDPOINT")
+	if err := credentialURLRefusal(prefix+"ENDPOINT", "an endpoint's URL", group.Endpoint); err != nil {
+		return modelGroup{}, err
+	}
 	parsed, err := url.Parse(group.Endpoint)
 	if err != nil || !slices.Contains(kind.schemes, parsed.Scheme) || parsed.Host == "" || strings.ContainsAny(group.Endpoint, "?#") {
 		return modelGroup{}, fmt.Errorf("%sENDPOINT=%q (expected an absolute %s URL with a host and no query or fragment, the base URL %s is appended to)",
-			prefix, group.Endpoint, strings.Join(kind.schemes, " or "), kind.route)
+			prefix, redact.URL(group.Endpoint), strings.Join(kind.schemes, " or "), kind.route)
 	}
 	if parsed.Scheme == "http" && !embed.ClusterLocalHost(parsed.Hostname()) {
 		return modelGroup{}, fmt.Errorf("%sENDPOINT=%q is http to a host outside the cluster, which would carry %s model group's key in clear text: use https, or http to localhost, a loopback address or a cluster Service (*.svc, *.cluster.local)",
-			prefix, group.Endpoint, whose)
+			prefix, redact.URL(group.Endpoint), whose)
 	}
 	if group.Kind == modelKindAnthropic {
 		group.KeyFile = value("KEY_FILE")

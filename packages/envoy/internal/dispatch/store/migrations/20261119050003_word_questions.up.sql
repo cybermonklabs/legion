@@ -1,37 +1,30 @@
 -- 20261119050003_word_questions.up.sql — the records of the words people ask agents about.
 --
--- INFRA-3231's R8: a job of the server (internal/dispatch/wordrecords) reads the texts people
--- write from the event log, after each write has committed, and asks a model whether the text asks
--- what a word of an agent's text means, says the person cannot understand the text, or complains
--- about its words (the selection prompt, wordrecords/select.md). A person's Define use is recorded
--- the same way (store.RecordDefineUse). The reviewer, Rewrite and Define read a reader's recorded
--- words, and GET /api/v1/writing-check/counts counts the records.
+-- INFRA-3231's R8: word_questions holds records of words people asked about, and
+-- word_records_cursor holds a single-row event cursor. At this head, Dispatch writes only
+-- Define-use rows (`source = 'define'`, `state = 'done'`, recorded by store.RecordDefineUse);
+-- nothing at this head classifies event rows or advances word_records_cursor. Rewrite and Define
+-- read a person's recorded words through store.ReaderWords.
 --
--- word_questions holds one row for each text a person wrote that the job read, and one for each
--- Define use. A row holds no text: event_id names the event the text is read from, and answers
--- names the agent text it answers ("ask:<id>", "comment:<id>", "message:<id>",
--- "version:<document id>:<number>"), null where the job found none. text_key is what makes a text
--- one row however often it is read: "event:<id>" for most texts, "broadcast:<id>" for every copy
--- of a person's broadcast, "define:<definition id>" for a Define use.
+-- A row holds no text: event_id names the event a row of source 'event' came from (null for
+-- Define-use rows), and answers names the agent text it answers ("ask:<id>", "comment:<id>",
+-- "message:<id>", "version:<document id>:<number>"), null where none is recorded. text_key makes
+-- each record unique: "define:<definition id>" for a Define use (and "event:<id>" or
+-- "broadcast:<id>" for event-sourced rows).
 --
--- person is the login of the person who wrote the text, null where the event's credential names
--- none (a text a person typed in a session that signs in with a pod's shared token), which the
--- counts give apart. project is the project of the text's issue or document, null for a text on
--- neither. day is the UTC day the text was written, which the counts group by.
+-- person is the login of the person who asked about the words, null where none is known. project
+-- is the project of the text's issue or document, null for a text on neither. day is the UTC day
+-- of written_at.
 --
--- A row starts pending. The job classifies it after the write's transaction has committed, so no
--- write waits on the model; a classification that fails leaves the row failed, with its attempts
--- and the time of its next attempt (a backoff that doubles), and the job reads it again until a
--- verdict comes. A row with a verdict is done: verdict is the selection prompt's, model the model
--- the provider served, and words the words the person asked about, empty for a verdict that is
--- not about words. about_words is whether the verdict is one of the three about words, which are
--- the word questions the counts and the reader's words read.
+-- state tracks whether a row is pending, done or failed (with attempts, next_attempt_at and
+-- last_error for retryable event classification). A done row holds its verdict, model (the model
+-- the provider served), and words (the words the person asked about). about_words is true when
+-- verdict is one of the three about words ('asks_word_meaning', 'cannot_understand',
+-- 'jargon_complaint'), which store.ReaderWords reads.
 --
--- word_records_cursor is how far the job has read the event log: one row, whose event_id is the
--- highest events.id it has read. It starts null: the first pass starts at the first event created
--- at or after DISPATCH_WORD_RECORDS_FROM, which is the backfill. A pass reads only up to the safe
--- horizon (events.Horizon) and holds this row `for update` while it reads a page, as
--- suggestion_outcome_cursor (0154) is held.
+-- word_records_cursor is a singleton table (singleton = true, event_id starting null) reserved
+-- for tracking the highest events.id read by an event-classification pass. Nothing at this head
+-- moves it.
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, no foreign key
 -- reaches another table (an event a test database truncates must not be held by a record), and
@@ -69,8 +62,8 @@ create table word_questions (
   constraint word_questions_verdict check ((state = 'done') = (verdict is not null))
 );
 
--- The job reads the rows whose classification is due, oldest due first; the counts read days;
--- the reader's words read one person's done rows, newest first.
+-- word_questions_due indexes pending/failed rows by next_attempt_at; word_questions_day indexes
+-- rows by UTC day; word_questions_person serves one person's done rows, newest first.
 create index word_questions_due on word_questions (next_attempt_at, id) where state <> 'done';
 create index word_questions_day on word_questions (day);
 create index word_questions_person on word_questions (person, written_at desc) where state = 'done';

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -474,14 +475,8 @@ func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []b
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reviewer: read a thread: %w", err)
 	}
-	reverse(entries)
+	slices.Reverse(entries)
 	return entries, nil
-}
-
-func reverse(entries []Entry) {
-	for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
-		entries[i], entries[j] = entries[j], entries[i]
-	}
 }
 
 // documentOwner is the issue or the project a document belongs to.
@@ -590,7 +585,7 @@ func writerTexts(ctx context.Context, q queryer, key string, subject Subject, at
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reviewer: read what the writer wrote on issue %s: %w", key, err)
 	}
-	reverse(entries)
+	slices.Reverse(entries)
 	return entries, nil
 }
 

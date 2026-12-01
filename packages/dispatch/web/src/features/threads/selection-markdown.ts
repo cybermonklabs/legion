@@ -70,6 +70,15 @@ const SKIPPED_TAGS: Record<string, true> = {
 };
 
 const CODE_TAGS: Record<string, true> = { CODE: true, KBD: true, SAMP: true };
+const INLINE_WRAPPERS: Record<string, string> = {
+  B: "**",
+  DEL: "~~",
+  EM: "*",
+  I: "*",
+  S: "~~",
+  STRIKE: "~~",
+  STRONG: "**",
+};
 
 /**
  * `text` with every character Markdown would read as formatting escaped, so it posts as it reads:
@@ -408,14 +417,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       children(node, inner);
       return true;
     }
-    const wrapper =
-      tag === "STRONG" || tag === "B"
-        ? "**"
-        : tag === "EM" || tag === "I"
-          ? "*"
-          : tag === "DEL" || tag === "S" || tag === "STRIKE"
-            ? "~~"
-            : undefined;
+    const wrapper = INLINE_WRAPPERS[tag];
     if (wrapper === undefined) return false;
     const start = writer.mark();
     children(node, inner);

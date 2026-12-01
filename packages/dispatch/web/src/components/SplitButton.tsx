@@ -115,7 +115,6 @@ export function SplitButton({
   const tooltips = useTooltips();
   const reasonId = useId();
   const groupRef = useRef<HTMLDivElement>(null);
-  const chevronRef = useRef<HTMLButtonElement>(null);
   const shown = groups.filter((group) => group.length > 0);
   const close = () => onMenuOpenChange(false);
   const run = (item: SplitButtonItem) => {
@@ -196,7 +195,6 @@ export function SplitButton({
         }}
         // A press here must not take the reader's selection of words, which Define reads.
         onMouseDown={(event) => event.preventDefault()}
-        ref={chevronRef}
         title={tooltips ? "More actions" : undefined}
         type="button"
       >

@@ -165,7 +165,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	where, err := s.defineSubject(ctx, input, person)
+	where, err := s.defineSubject(ctx, input, person, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -341,7 +341,7 @@ func defineWords(selected []string) ([]string, error) {
 // (reviewer.AskSubject), or a document of an issue or a project at its latest version, whose
 // record is the document and its issue or project. The person reads the definition, so their
 // recorded words are the record's reader's.
-func (s *server) defineSubject(ctx context.Context, input defineInput, person model.Actor) (defineSubject, error) {
+func (s *server) defineSubject(ctx context.Context, input defineInput, person model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
 		return defineSubject{}, errorf(apicode.DefinitionInput, "name the words' ask in ask_id or their document in document, one of the two")
@@ -358,12 +358,19 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 			return defineSubject{}, err
 		}
 		subject.Reader = person.ID
-		ask, err := s.loadAsk(ctx, s.deps.Store.Pool, askID)
-		if err != nil {
+		var project *string
+		if err := s.deps.Store.Pool.QueryRow(ctx, askProjectRead, askID).Scan(&project); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
+			}
 			return defineSubject{}, err
 		}
+		projectKey := ""
+		if project != nil {
+			projectKey = *project
+		}
 		return defineSubject{
-			subject: subject, answers: "ask:" + askID, project: s.askProject(ctx, s.deps.Store.Pool, ask), askID: &askID,
+			subject: subject, answers: "ask:" + askID, project: projectKey, askID: &askID,
 		}, nil
 	}
 	if _, err := uuid.Parse(document); err != nil {
@@ -396,24 +403,13 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		Text:       reviewer.Text{Kind: reviewer.KindDocument, Body: markdown},
 		ID:         document,
 		DocumentID: document,
-		Quote:      firstWords(input.Words),
+		Quote:      words[0],
 		Reader:     person.ID,
 	}
 	return defineSubject{
 		subject: subject, answers: fmt.Sprintf("version:%s:%d", document, *version), project: project,
 		artifactID: &document, version: version,
 	}, nil
-}
-
-// firstWords is the first selection that is not blank, the place in a document its record reads
-// around.
-func firstWords(selected []string) string {
-	for _, word := range selected {
-		if word = strings.TrimSpace(word); word != "" {
-			return word
-		}
-	}
-	return ""
 }
 
 // recordInputs names the parts of Dispatch's record a definition read: the text, and each other

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prompttags"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // How much of each part of a record a model call reads. The text itself is never cut.
@@ -193,11 +194,11 @@ func (d Document) place() int {
 const cutMark = "[…]"
 
 // head is the first limit characters of text, and a mark where it cut text.
-func head(text string, limit int) string {
-	if utf8.RuneCountInString(text) <= limit {
-		return text
+func head(s string, limit int) string {
+	if utf8.RuneCountInString(s) <= limit {
+		return s
 	}
-	return string([]rune(text)[:limit]) + "\n" + cutMark
+	return dispatchtext.HeadRunes(s, limit) + "\n" + cutMark
 }
 
 // tail is the last limit characters of text, and a mark where it cut text.

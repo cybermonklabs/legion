@@ -7,7 +7,7 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
-import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
+import { type KeyBinding, type KeymapScope, takesTypedText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";
 
 /**
@@ -177,27 +177,6 @@ export function useQuoteTargetRef(target: QuoteTarget | null): QuoteRef {
   }, []);
 }
 
-/** The `<input>` types that take no typed text: while one of them has the focus, a selection on
- *  the page is still the reader's (ticking an option must not hide the bar). */
-const NON_TEXT_INPUTS: Record<string, true> = {
-  button: true,
-  checkbox: true,
-  color: true,
-  file: true,
-  hidden: true,
-  image: true,
-  radio: true,
-  range: true,
-  reset: true,
-  submit: true,
-};
-
-function typingIn(element: Element | null): boolean {
-  if (element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) return true;
-  if (element instanceof HTMLInputElement) return NON_TEXT_INPUTS[element.type] !== true;
-  return element instanceof HTMLElement && element.isContentEditable;
-}
-
 /** A selection of words the reader may quote: the text that holds them, their Markdown blocks,
  *  and where they and that text stand on screen: the whole selection's box, its first line's,
  *  and the text's own column. */
@@ -214,7 +193,12 @@ export interface QuotableSelection {
  *  (its editor's root, `.ProseMirror`): the document draws its own bar, and a decision block's
  *  words are the document's. */
 export function quotableSelection(): QuotableSelection | null {
-  if (typingIn(document.activeElement)) return null;
+  if (
+    takesTypedText(document.activeElement) ||
+    document.activeElement instanceof HTMLSelectElement
+  ) {
+    return null;
+  }
   const selection = window.getSelection();
   if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0);
