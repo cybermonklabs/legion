@@ -239,6 +239,8 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	s.noteBootRounds(claims)
 	sweep := s.beginPodUpdateSweep(now, byIssue)
 	s.forgetLaunchRounds(byIssue)
+	// A reviewer's wait is kept for the issues with a live claim alone (reviewerPods.keepOnly).
+	s.reviewerPods.keepOnly(issues)
 	s.forgetBootRounds(byIssue)
 	var replacements []podReplacement
 	for _, issue := range issues {
@@ -753,7 +755,11 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// the project's limits may hold back, or this daemon's own opening still in flight, posted
 	// again (openPodUpdateUnderLimits). Its post carries the repository this tick read the pod
 	// built from (podDrift.repository). A new opening's line names each of its reasons by kind.
-	switch step := s.openPodUpdateUnderLimits(ctx, sweep, issue, told, pod, terms, drift.repository, clock); {
+	// A reviewer that waits on a pod below the contract floor opens it outside both limits
+	// (reviewerWaitsOnFloor): its start waits on this replacement, which the floor's drift opens
+	// anyway.
+	unpaced := s.reviewerWaitsOnFloor(issue, group, pod, round, drift.reasons)
+	switch step := s.openPodUpdateUnderLimits(ctx, sweep, issue, told, pod, terms, drift.repository, clock, unpaced); {
 	case step.pauseHeld:
 		s.log.Info("supervise: a project's pause holds this drifted issue's pod; no update round opens over it until the hold ends",
 			"issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
@@ -3614,13 +3620,15 @@ type podOpeningStep struct {
 // opening carried. No limit holds that post back and nothing more is charged for it: it is the
 // same opening, holding the slot it was charged
 // (podUpdateSweep.reposts). Any other round is an opening, which a limit of the project may hold
-// back (podUpdateSweep.holds), and then nothing is posted. Otherwise it is posted with reasons,
+// back (podUpdateSweep.holds), and then nothing is posted, unless unpaced: a reviewer waits on
+// the pod below the contract floor (reviewerWaitsOnFloor), so no limit holds the opening back,
+// and it is charged as any opening is. Otherwise it is posted with reasons,
 // and charged to the sweep and to this daemon's record of its own openings
 // (recordPodUpdateOpening) only where that post can reach a claim whose machine records the round
 // (openPodUpdate): an opening no claim records holds no slot, and charged all the same it would
 // hold one for ever.
 func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUpdateSweep, issue string,
-	told []supervise.Claim, pod, reasons string, repository ghrepo.Repository, clock roundClock) podOpeningStep {
+	told []supervise.Claim, pod, reasons string, repository ghrepo.Repository, clock roundClock, unpaced bool) podOpeningStep {
 	if clock.held() {
 		return podOpeningStep{pauseHeld: true}
 	}
@@ -3629,8 +3637,10 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		s.openPodUpdate(ctx, issue, told, pod, inFlight.reasons, repository, clock)
 		return podOpeningStep{reasons: inFlight.reasons}
 	}
-	if limit, set, held := sweep.holds(issue); held {
-		return podOpeningStep{held: limit, heldSet: set}
+	if !unpaced {
+		if limit, set, held := sweep.holds(issue); held {
+			return podOpeningStep{held: limit, heldSet: set}
+		}
 	}
 	opened := s.openPodUpdate(ctx, issue, told, pod, reasons, repository, clock)
 	if opened {

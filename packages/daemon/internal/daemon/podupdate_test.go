@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -218,11 +219,18 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // runtime the sweep reads answers it (runtime.IssuePodRoles, podRolesRuntime): the pod of a role
 // the deployment defined since. It is set before the supervision is built, so no launch the boot
 // restores reads another runtime. nil is a pod built with every role.
+//
+// reviewerPods is the Sandbox runtime's reading of the contract the issue's live pod records,
+// built over the rig's runtime: with it the supervision holds the reviewer floor rule the daemon
+// ships (newReviewerPods over sandboxContracts) and every machine holds a reviewer's task by it
+// (supervise.Deps.DeliveryWaits), as openSupervision wires them, set before the boot restores the
+// first machine, since a machine takes its deps then. nil holds no reviewer, as before this rule.
 type podUpdateRigOptions struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
 	podLacks       map[claim.Role]string
+	reviewerPods   func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -349,6 +357,11 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
 		Worker: store.ForConcurrentWorker,
+	}
+	if opts.reviewerPods != nil {
+		s.reviewerPods = newReviewerPods(rt, sandboxContracts(), log)
+		s.reviewerPods.pods = opts.reviewerPods(rt)
+		sup.deps.DeliveryWaits = s.reviewerPods.waits
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.Claims(ctx)
