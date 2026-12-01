@@ -76,6 +76,18 @@ const (
 	// a gap and reads unclassified. It stands beside children_before_retro, for the same reasons;
 	// the two are never true of one issue, since an issue holds one hold reason.
 	HeldTaskStopped HeldReason = "task_stopped"
+	// HeldCloseWaits is an issue whose pull request merged and whose close waits
+	// (record.Issue.CloseWait): for a check of its goal, its production check, a reported defect, an
+	// open next change, or an issue beneath it, which is why it stands in phase.Verifying. No role
+	// works that phase (phase.RoleFor) and it keeps no slot (PhaseKeepsSlot), and the record holds
+	// it in the workflow, so a parent's close and a root's close wait for it. No issue holds it, so
+	// heldBy is empty. The close itself ends the hold (workflow's judgeClose). It stands below every
+	// word that speaks of the issue's tree, a Dispatch link or an ancestor, each of which holds the
+	// issue whatever its own phase, and above at_work and unclassified, which it read before it had
+	// a word of its own: at_work's sentence, that the issue's workers run, is false of a merged
+	// issue no role works. `why` serves its close's sentence (projection's closeWaitReason), which
+	// names the first thing the close waits for.
+	HeldCloseWaits HeldReason = "close_waits"
 	// HeldAtWork is the ladder's `!KeepsSlot(issue)` for an issue not standing in held: an issue
 	// that keeps none of the cap's slots where it stands, whose workers run as they did and which
 	// no other issue holds. KeepsSlot is InWorkflow and a phase that keeps a slot
@@ -118,6 +130,7 @@ var HeldReasons = []HeldReason{
 	HeldAcceptedAncestor,
 	HeldChildrenBeforeRetro,
 	HeldTaskStopped,
+	HeldCloseWaits,
 	HeldAtWork,
 	HeldUnclassified,
 }
@@ -388,6 +401,14 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 		return HeldChildrenBeforeRetro, retroHeldBy(issue, facts.Facts)
 	case HeldFor(issue, HoldTaskStopped) && !KeepsSlot(issue):
 		return HeldTaskStopped, nil
+	}
+	// An issue whose pull request merged waits in verifying for its close (record.Issue.CloseWait),
+	// a phase no role works and that keeps no slot. It stands here, below every word above, each of
+	// which holds the issue whatever its phase, and above at_work, whose sentence — that the issue's
+	// workers run as they did — is false of a merged issue no role works. `why` serves its close's
+	// sentence (projection's closeWaitReason).
+	if issue.Phase == phase.Verifying {
+		return HeldCloseWaits, nil
 	}
 	// The issue must not stand in held. Since dispatch://INFRA-2560 a hold from accepting, retro or
 	// merging keeps no slot (KeepsSlot reads StandsAt), which makes this word reachable for a held

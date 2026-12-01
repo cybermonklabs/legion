@@ -189,3 +189,22 @@ func TestTheHeldListGivesEachHoldOfAPlanItsWord(t *testing.T) {
 		t.Fatalf("the held list = %+v, want %+v", got, want)
 	}
 }
+
+// A merged issue whose close waits stands in verifying, a phase no role works that keeps no slot,
+// so the ladder reads its own word for it (close_waits) and names nobody, not at_work, whose
+// sentence that the issue's workers run is false of it. The control is an issue in merging, which
+// keeps no slot and is not held either and so reads at_work. Both stand in trees whose gates are
+// open and whose lifecycles the workflow holds, so no word above answers first.
+func TestAnIssueInVerifyingReadsCloseWaitsNotAtWork(t *testing.T) {
+	verifying := linePartIssue("LEGION-85", "LEGION-85", "testing", phase.Verifying, "LEGION-85")
+	merging := linePartIssue("LEGION-86", "LEGION-86", "needs_review", phase.Merging, "LEGION-86")
+	issues := []Issue{verifying, merging}
+	held := heldFactsOf(issues, planHoldFacts([]string{"LEGION-85", "LEGION-86"}))
+
+	if word, heldBy := HeldReasonOf(held.ByKey["LEGION-85"], held); word != HeldCloseWaits || heldBy != nil {
+		t.Fatalf("HeldReasonOf(a verifying issue) = %s %v, want close_waits naming nobody", word, heldBy)
+	}
+	if word, _ := HeldReasonOf(held.ByKey["LEGION-86"], held); word != HeldAtWork {
+		t.Fatalf("HeldReasonOf(a merging issue) = %s, want at_work", word)
+	}
+}

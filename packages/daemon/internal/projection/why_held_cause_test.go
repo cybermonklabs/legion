@@ -45,10 +45,13 @@ type heldFixture struct {
 //
 // The walk is read off a projected state, never from the renderer alone, so the row the pass
 // publishes and the sentence it serves are proved of one state. An entry no fixture walks fails
-// the test: an entry added to the table is given a fixture here. at_work is the one exception:
-// the issues that read it stand in accepting, retro or merging, which keep no slot, and are not
-// held (record.HeldAtWork), one whose tree runs is served no answer (atWorkInSlotlessPhase), and no
-// fixture here builds the member of a tree that runs nothing that the entry is served to.
+// the test: an entry added to the table is given a fixture here. at_work and close_waits are the
+// two exceptions. The issues that read at_work stand in accepting, retro or merging, which keep no
+// slot, and are not held (record.HeldAtWork), one whose tree runs is served no answer
+// (atWorkInSlotlessPhase), and no fixture here builds the member of a tree that runs nothing that
+// the entry is served to. An issue that reads close_waits stands in verifying, which whyStates
+// answers `waiting` with its close's sentence before it reads any held word (closeWaitReason), so
+// no issue reaches the arm this entry's `unlisted` serves and no fixture walks it either.
 func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.T) {
 	opened := projectedAt.Add(-time.Hour)
 	// The Dispatch link a blocked fixture adds: LEGION-101 waits on LEGION-900, which is open.
@@ -230,7 +233,7 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 
 	for word, entry := range heldSentences {
 		for _, state := range entry.states {
-			if _, walked := fixtures[heldEntry{word, state}]; !walked && word != record.HeldAtWork {
+			if _, walked := fixtures[heldEntry{word, state}]; !walked && word != record.HeldAtWork && word != record.HeldCloseWaits {
 				t.Errorf("heldSentences serves %s under %s, and no fixture here walks that entry", word, state)
 			}
 		}

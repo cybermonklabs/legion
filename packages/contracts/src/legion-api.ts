@@ -1288,7 +1288,9 @@ const legionBlockedIssue = z.object({
  * each such row as `unclassified` with no `heldBy` (the daemon's value strip
  * `withoutUnadmittedHeldWords`). `awaiting_children` came with entry 20261125161152 (gate-basis); a caller below it is
  * served each such row as `children_first`, the one word that strip stands another in for
- * (`heldReasonStandIn`).
+ * (`heldReasonStandIn`). `close_waits` came with entry 20261127060758 (defect-calls); a caller
+ * below it is served each such row as `at_work`, the word a merged issue read while it waited in
+ * `merging` before that entry gave the wait its own phase.
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.
  */
@@ -1305,6 +1307,7 @@ export const LEGION_HELD_REASONS = [
   "accepted_ancestor",
   "children_before_retro",
   "task_stopped",
+  "close_waits",
   "at_work",
   "unclassified",
 ] as const;

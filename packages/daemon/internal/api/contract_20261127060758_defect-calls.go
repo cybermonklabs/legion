@@ -1,5 +1,7 @@
 package api
 
+import "github.com/sjawhar/legion/daemon/internal/record"
+
 // 20261127060758 defect-calls: dispatch://INFRA-5580 (Task 9 of its plan) -- a merged issue waits
 // in its own phase, `verifying`, for the checks of its goal, a role reports a defect of the change
 // once the task's last step passed, and the state names what the close waits for. Four surfaces
@@ -61,6 +63,18 @@ package api
 // works it. The base of this entry, dispatch://INFRA-5580's branch `INFRA-5580-done-by-checks`,
 // serves `verifying` with no strip: this entry closes that gap, so that branch merges with it and
 // never alone.
+// `GET /legion/v1/state` serves an `admission.held` entry for such an issue with
+// `reason: close_waits`, which `LEGION_HELD_REASONS` names from this entry on
+// (record.HeldCloseWaits): a merged issue whose close waits, which no role works and which keeps
+// no slot. A caller below this entry's contract knows no such word — its held words are the ones
+// before this change — so the daemon serves that entry's `reason` as `at_work`, the word a merged
+// issue read while it waited in `merging` before this entry gave the wait its own phase, the one
+// older word of the field that stands another in for it (shaping.go's heldReasonStandIn). It is a
+// value strip that reads the word's arrival from answers.go's EnumeratedFields, to which this
+// entry adds it (`heldReasons`), and follows the contract the caller states, else its pod's
+// lowest: `withoutUnadmittedHeldWords`, 219's frozen row of shaping.go's `valueStrips`, so this
+// entry adds no row of its own. `at_work` arrived with the field at heldContract, so every reader
+// that knows `admission.held` admits it.
 // Each issue in verifying, and each in retro or merging, or held from either, that holds a reported
 // defect, carries `closeWait` (`api.CloseWaitView`): `since`, each of `beneath` and `openChildren`
 // (`key`, `status`, `since`), `checks` (`id`, `when`, `answer`, `reason`, `since`), `production`
@@ -90,6 +104,9 @@ func init() {
 			{answer: AnswerState, keyPath: issueKeyPath + "heldFrom", values: verifyingPhase},
 			{answer: AnswerState, keyPath: issueKeyPath + "architect.pendingTask.phase", values: verifyingPhase},
 			{answer: AnswerState, keyPath: issueKeyPath + "workers.*.claim.pendingTask.phase", values: verifyingPhase},
+			{answer: AnswerState, keyPath: "admission.held.*.reason", values: []EnumeratedValue{
+				{Value: string(record.HeldCloseWaits), Since: defectCallsContract},
+			}},
 		},
 		answers: []Answer{
 			// What report_defect did with its defect (`api.DefectReportResponse`). The route arrives

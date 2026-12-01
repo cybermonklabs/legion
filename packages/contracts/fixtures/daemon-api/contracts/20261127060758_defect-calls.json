@@ -129,6 +129,9 @@
         "issues.*.closeWait.unread.since"
       ],
       "addValues": {
+        "admission.held.*.reason": [
+          "close_waits"
+        ],
         "issues.*.architect.pendingTask.phase": [
           "verifying"
         ],
@@ -210,6 +213,13 @@
       "keyPath": "issues.*.workers.*.claim.pendingTask.phase",
       "values": [
         "verifying"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "admission.held.*.reason",
+      "values": [
+        "close_waits"
       ]
     },
     {
