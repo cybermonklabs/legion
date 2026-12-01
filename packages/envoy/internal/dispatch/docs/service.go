@@ -106,6 +106,12 @@ type Deps struct {
 	UnrecordedMarkTTL time.Duration
 	MaxLiveRooms      int
 	MaxDocConnections int
+	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
+	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
+	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
+	// test sets another, so that a write past the bound needs a document of a few blocks rather
+	// than two thousand.
+	DeferBlockIndexBlocks int
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
@@ -248,6 +254,10 @@ type Service struct {
 	// (markVersionedDocuments, readEventsAfterCursor, refs.PlanBlocks). A test sets another to run
 	// a build of that rule beside this one.
 	markingRule int
+	// blockIndexBound is Deps.DeferBlockIndexBlocks, deferBlockIndexBlocks when that is zero or
+	// less: the number of blocks above which IndexDocumentReferences leaves a version's blocks to
+	// the block-index reconciliation.
+	blockIndexBound int
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
@@ -1094,6 +1104,10 @@ func New(deps Deps) *Service {
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
 	}
+	blockIndexBound := deps.DeferBlockIndexBlocks
+	if blockIndexBound <= 0 {
+		blockIndexBound = deferBlockIndexBlocks
+	}
 	// The Go memory limit is the process's, set before New runs (GOMEMLIMIT, or the runtime's
 	// default of none), so the budget is read once here.
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
@@ -1125,6 +1139,7 @@ func New(deps Deps) *Service {
 		shutdownDrain:     deps.ShutdownDrainDeadline,
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
+		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,

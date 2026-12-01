@@ -2541,25 +2541,61 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("unset: CreateStaged true")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-			// Its reader: a process started with it boots with every element its manifest stages
-			// for the next version creatable (pmdoc.CreateStagedForTest), and says so in its log
-			// (createStagedLine); the same process started without it says nothing of the kind.
-			// This manifest stages no element past its own version, since it creates decision and
-			// reading, so no write can tell the two processes apart: pmdoc's
+			// Its reader: a process started with it takes a plan that puts plan_role, which its
+			// manifest stages for the next version, into a document that holds none. The same
+			// process started without it refuses that plan, as a typed block it reads but cannot
+			// write yet. A subprocess runs the shipped manifest alone, so this case writes the
+			// element the shipped manifest stages that stands in a document by itself: plan_role,
+			// the one element it stages. It moves to the next staged element at the version that
+			// makes plan_role creatable; pmdoc's
 			// TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a made-up element.
+			// This manifest creates the decision block and plan_task's merges, so each process,
+			// with the setting or without it, takes a document that puts a decision, and a plan that
+			// puts merges, into a document that holds none.
 			t.Run("process", func(t *testing.T) {
+				role, err := json.Marshal(map[string]string{
+					"name":    "plan.md",
+					"content": ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				created := []struct{ element, name, content string }{
+					{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
+					{"merges", "merges.md", ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n"},
+				}
 				for _, run := range []struct {
-					env  map[string]string
-					says bool
+					env     map[string]string
+					status  int
+					refuses bool
 				}{
-					{env: nil, says: false},
-					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, says: true},
+					{env: nil, status: http.StatusBadRequest, refuses: true},
+					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
 				} {
 					database := storetest.Open(t)
 					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 					process.waitHealthy(t)
-					if got := strings.Contains(process.Output.String(), createStagedLine); got != run.says {
-						t.Errorf("%v: the boot log holds %q: %t, want %t:\n%s", run.env, createStagedLine, got, run.says, process.Output.String())
+					process.createProject(t, "ACME", "Acme")
+					key, _ := process.createIssueIn(t, "ACME", "A plan role in a document of its own", "Ship it.")
+					answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(role), asUser(dispatchTestLogin))
+					var refused struct {
+						Error string `json:"error"`
+					}
+					refusal := ""
+					if run.refuses {
+						refusal = `this Dispatch build reads typed block "plan_role" but cannot write it yet`
+					}
+					if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
+						t.Errorf("%v: the post of a plan holding a plan_role block answered %s, want %d %q", run.env, answer, run.status, refusal)
+					}
+					for _, document := range created {
+						body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
+						if err != nil {
+							t.Fatal(err)
+						}
+						if answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin)); answer.status != http.StatusCreated {
+							t.Errorf("%v: the post of a document that puts %s into a document that holds none answered %s, want %d: this build creates it", run.env, document.element, answer, http.StatusCreated)
+						}
 					}
 				}
 			})

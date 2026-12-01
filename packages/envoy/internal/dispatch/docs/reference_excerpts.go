@@ -20,9 +20,9 @@ import (
 )
 
 // deferBlockIndexBlocks is the number of blocks above which a document write leaves the block
-// index to the block-index reconciliation instead of paying for it in the request. Not every
-// document defers: one of this many blocks or fewer is indexed by its own write, as every
-// document was.
+// index to the block-index reconciliation instead of paying for it in the request, unless
+// Deps.DeferBlockIndexBlocks names another number. Not every document defers: one of this many
+// blocks or fewer is indexed by its own write, as every document was.
 //
 // The in-request index costs about 46 µs a block on a two-core pod: refs.BlockIndexing.Queue
 // writes two rows a block, one in document_blocks and one in document_block_texts. At the bound
@@ -82,17 +82,18 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	// Above deferBlockIndexBlocks the write indexes this version's references alone: migration
-	// 0122's trigger marked the document owed a block index (document_block_versions.version
-	// null) when the version's row was inserted, indexDeferredVersion adds this build's own mark
-	// (queueDocumentIndexOwed), and nothing here settles either, so the block-index
-	// reconciliation (RunBlockIndexReconciliation) indexes the blocks and the mentions they hold
-	// out of the request. The typed-node pass still runs here, so a decision is a node, with its
-	// ties and their rows, in the transaction that accepts it, whatever the size of its document
+	// Above the service's bound (blockIndexBound, deferBlockIndexBlocks unless a test names
+	// another) the write indexes this version's references alone: migration 0122's trigger marked
+	// the document owed a block index (document_block_versions.version null) when the version's
+	// row was inserted, indexDeferredVersion adds this build's own mark (queueDocumentIndexOwed),
+	// and nothing here settles either, so the block-index reconciliation
+	// (RunBlockIndexReconciliation) indexes the blocks and the mentions they hold out of the
+	// request. The typed-node pass still runs here, so a decision is a node, with its ties and
+	// their rows, in the transaction that accepts it, whatever the size of its document
 	// (indexDeferredVersion).
-	if held := len(rendered.offsets); rendered.tree != nil && held > deferBlockIndexBlocks {
+	if held := len(rendered.offsets); rendered.tree != nil && held > s.blockIndexBound {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
-			"artifact", artifactID, "version", version, "blocks", held, "bound", deferBlockIndexBlocks)
+			"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
 	}
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil)

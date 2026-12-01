@@ -140,13 +140,13 @@ func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owe
 }
 
 // A build without the typed-node pass - the release main runs, which reads decision, reading and
-// ask's shaped at block schema version 12 and creates none of them - accepts each of them in a
-// document that already holds that element, and its block index writes each block's node with
-// the supertag block and none of their typed facts, while it moves store_version to the version
-// as this build's index does. It settles the document's row of refs_forms_owed as it indexes the
-// version, which the relay of migration 20261126040100 turns into a row of the live queue of the
-// Decisions page's reading, refs_decisions_forms_owed, and this build's drain of that queue
-// indexes the document with its own pass, which states them.
+// ask's shaped from block schema version 12 and, below version 14, creates none of them - accepts
+// each of them in a document that already holds that element, and its block index writes each
+// block's node with the supertag block and none of their typed facts, while it moves store_version
+// to the version as this build's index does. It settles the document's row of refs_forms_owed as it
+// indexes the version, which the relay of migration 20261126040100 turns into a row of the live
+// queue of the Decisions page's reading, refs_decisions_forms_owed, and this build's drain of that
+// queue indexes the document with its own pass, which states them.
 //
 // Through this build, started alone, an agent writes a spec holding the decision d1 with the
 // reading g1 in it and the ask block a1 giving shaped. Once this build has settled that write, the

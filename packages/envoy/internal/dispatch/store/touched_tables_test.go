@@ -30,7 +30,7 @@ var thisChildsMigrations = []string{
 	"20261126040500_ask_block_refs_decisions_forms_insert_trigger.up.sql",
 	"20261126040600_refs_decisions_forms_seed.up.sql",
 	"20261129151022_graph_supertags_decision_reading.up.sql",
-	"20261130104028_graph_supertags_version_13.up.sql",
+	"20261201193844_graph_supertags_version_14.up.sql",
 }
 
 // TestTheTablesThisChildsMigrationsTouch prints, once each, the tables this child's migrations

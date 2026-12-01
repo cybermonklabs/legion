@@ -123,12 +123,13 @@ const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 // one supertag node for each and no other. Each later change that creates a kind adds it to this
 // list in its own pull request: the change that moves lenses and lens kinds adds `lens_kind`, the
 // change that moves issues and their documents adds `query` and `query version`, the change that
-// moves handoffs adds `handoff`, and the root adds `priority`, `step` and `plan`. The list is
-// written here as the test's own copy, so a seed that adds or drops a name has to be read by a
-// person before this test agrees with it.
+// moves handoffs adds `handoff`, and the root adds `priority`, `step` and `plan`. The type
+// migration 20261201075933_graph_supertags_plan_role adds `plan_role`, the typed block of a role
+// an owner's plan defines. The list is written here as the test's own copy, so a seed that adds or
+// drops a name has to be read by a person before this test agrees with it.
 var closedSupertags = []string{
 	"issue", "document", "document version", "block", "callout", "ask", "requirement",
-	"plan_task", "check", "result", "decision", "reading", "criterion",
+	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "risk", "comment", "message", "person", "session", "role",
 	"page", "interaction", "delivery_attempt", "component", "supertag", "attribute",
 }
@@ -194,6 +195,14 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	held := forgetVersions(t, ctx, pool, unreleasedVersionsBelowTheBackfill)
 	runTheDeploySteps(t, ctx, database, held)
 
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
+// requireTheStoreHoldsTheFilesSchemaAndTheBackfill holds a backfilled store the type migrations
+// then ran over to the file, as TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds a
+// fresh one, and to leaving backfilled, every node and tuple the backfill wrote, as it was.
+func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.Context, pool *store.Pool, backfilled []string) {
+	t.Helper()
 	file := readBlockSchemaFile(t)
 	drift := &schemaDrift{}
 	requireClosedSupertagList(t, ctx, pool)
@@ -205,6 +214,61 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	if after := backfilledRows(t, ctx, pool); !slices.Equal(backfilled, after) {
 		t.Errorf("the migrations after %d moved what the backfill wrote\nbefore: %v\nafter:  %v", backfillVersion, backfilled, after)
 	}
+}
+
+// planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
+// version 13, and versionFourteenTypeMigration the one after it, which moves every block type to
+// version 14 and `plan_role`'s creatable_since to 15. releaseBeforePlanRole is the newest migration
+// of the release before planRoleTypeMigration, which holds
+// 20261129151022_graph_supertags_decision_reading, the type migration that moves every block type
+// to 12, and meets those two as its pending type migrations.
+const (
+	planRoleTypeMigration        = 20261201075933
+	versionFourteenTypeMigration = 20261201193844
+	releaseBeforePlanRole        = 20261130131134
+)
+
+// TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs
+// 20261201075933_graph_supertags_plan_role and 20261201193844_graph_supertags_version_14 over a
+// backfilled store that the runner migrated through releaseBeforePlanRole,
+// 20261129151022_graph_supertags_decision_reading among them: the store of the release before,
+// which meets the two as its pending type migrations.
+// TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs them with every type
+// migration after the backfill, in the steps a deployment meets them in (deploySteps), over a store
+// that holds none of them. The census over the store of the release before, at the one-byte limit
+// (censusLimit), must judge these two alone among the type migrations numbered through the second
+// and admit each for bounded writes of graph_nodes and graph_tuples. The runner then applies them
+// and every later migration in version order, and the store must build the file's schema and keep
+// what the backfill wrote, as in that test. The control is 20261201193844 with one block type, check
+// say, left at version 13 in its row and in its tuple: run over the store of the release before, it
+// leaves check at 13, below the file's 14, and this test fails naming check
+// (requireEveryBlockTypeCarriesTheFilesVersion).
+func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforePlanRole); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanRole, err)
+	}
+	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
+	if err != nil {
+		t.Fatalf("load the store's migrations: %v", err)
+	}
+	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
+	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, versionFourteenTypeMigration); judged != 2 {
+		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want 2, %d and %d, the two type migrations the release before does not hold",
+			judged, versionFourteenTypeMigration, over, planRoleTypeMigration, versionFourteenTypeMigration)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d, %d and the migrations after them over %s: %v", planRoleTypeMigration, versionFourteenTypeMigration, over, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
 
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
@@ -402,12 +466,13 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // its release note (the change entry btree-gin-extension of packages/envoy) requires its release to
 // be applied first. 20261129073743_pull_request_window_facts, first in legion-envoy-v35.69.0, opens
 // with a `create sequence`, a statement off the census's keep-on list (pgmigrate's listedKind), so
-// it takes the size exemptions from every pending migration after it too, and the release that
-// holds the type migration 20261129151022_graph_supertags_decision_reading follows
-// legion-envoy-v35.69.0 (the change entry pr5542-block-schema-12 of packages/envoy says so). A
-// deployment meets each type migration numbered above one of these over a store where it is applied
-// already, and the census judges it there
-// (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
+// it takes the size exemptions from every pending migration after it too, and the releases that
+// hold the type migrations 20261129151022_graph_supertags_decision_reading,
+// 20261201075933_graph_supertags_plan_role and 20261201193844_graph_supertags_version_14 follow
+// legion-envoy-v35.69.0 (the change entries pr5542-block-schema-12, plan-role-reader and
+// pr4173-decisions-are-nodes of packages/envoy say so). A deployment meets each type migration
+// numbered above one of these over a store where it is applied already, and the census judges it
+// there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
 var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations

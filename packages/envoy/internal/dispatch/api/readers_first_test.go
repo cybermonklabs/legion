@@ -13,15 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// readersFirstVersion is the block schema version of the build that reads decision, reading and
-// ask's shaped and creates none of them: each is read from version 12 and created from version 13
-// (pmdoc/schema/blocks.json), and this build, at version 13, creates them.
+// readersFirstVersion is the block schema version of the build that first reads decision, reading
+// and ask's shaped and creates none of them: each is read from version 12 and created from version
+// 14 (pmdoc/schema/blocks.json), and this build, at version 14, creates them.
 const readersFirstVersion = 12
 
 // useReadersFirstSchema makes this build's manifest, at readersFirstVersion, the one the process
 // reads and writes by until t ends (pmdoctest.UseBlockSchema): the manifest of the build that
-// reads the three elements before it creates them. The manifest is package-global, so a test
-// that calls it does not call t.Parallel.
+// reads the three elements before it creates them. That build declares no typed block that a
+// later version first reads, such as plan_role, read from 13, so the manifest leaves each such
+// block out; a manifest that declared one above its own version is invalid. The manifest is
+// package-global, so a test that calls it does not call t.Parallel.
 func useReadersFirstSchema(t *testing.T) {
 	t.Helper()
 	var schema pmdoc.BlockSchema
@@ -29,6 +31,13 @@ func useReadersFirstSchema(t *testing.T) {
 		t.Fatalf("decode the block schema: %v", err)
 	}
 	schema.Version = readersFirstVersion
+	types := schema.Types[:0]
+	for _, typ := range schema.Types {
+		if typ.Since <= readersFirstVersion {
+			types = append(types, typ)
+		}
+	}
+	schema.Types = types
 	pmdoctest.UseBlockSchema(t, schema)
 }
 

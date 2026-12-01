@@ -527,11 +527,11 @@ await test('a pasted typed block carrying a refused block pointer is not read as
   assert(rule.getAttrs(section({ 'data-proof-block-attr-serves': 'dispatch://CORE-1/artifact/spec#b-x' })) === false, 'a refused pointer was parsed as the typed block');
 });
 
-// The shapes of this build's version-13 schema the rules below read, all read from version 12 and
-// created from version 13: a decision and an ask that a reading closes, an ask attribute, and
+// The shapes of this build's version-14 schema the rules below read, all read from version 12 and
+// created from version 14: a decision and an ask that a reading closes, an ask attribute, and
 // attributes markdown never carries.
 const readingSchema = {
-  version: 13,
+  version: 14,
   types: [
     {
       name: 'ask',

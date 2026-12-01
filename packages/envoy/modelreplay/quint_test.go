@@ -3,13 +3,15 @@ package modelreplay
 import (
 	"fmt"
 	"math/big"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
+	// Not parallel: it replaces PATH and QUINT_VERSION for the whole process (t.Setenv below).
 	root, err := repoRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +27,7 @@ func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
 
 	bin := t.TempDir()
 	binary := filepath.Join(bin, "quint")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' '"+actual+"'\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' '"+actual+"'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
@@ -38,8 +40,9 @@ func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
 }
 
 func TestQuintRunReplaysCounter(t *testing.T) {
+	t.Parallel()
 	traces := Quint(t).Run(t, RunOptions{
-		Main: "packages/envoy/internal/modelreplay/testdata/counter.qnt",
+		Main: "packages/envoy/modelreplay/testdata/counter.qnt",
 		Seed: "0x1234", Traces: 2, Samples: 2, Steps: 4,
 	})
 	for _, trace := range traces {
