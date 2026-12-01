@@ -432,6 +432,13 @@ export const SPEC_CHECK_OBSERVED_START = 500;
 export const SPEC_CHECK_OBSERVED_END =
   SPEC_CHECK_OBSERVED_MAX - SPEC_CHECK_OBSERVED_START - [...SPEC_CHECK_OBSERVED_CUT_NOTE].length;
 
+/**
+ * The one bound of a CI job's `dispatch result --project`, from the call's start: the command
+ * ends every call it makes within it, answered or not (`ResultBound` in packages/envoy-client's
+ * dispatch-commands/job-result.ts). Generated into Go as `contracts.SpecCheckResultBound`.
+ */
+export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
+
 /** The codes of a repeat Dispatch gives no copy of its first answer for: `409 KEY_COMMITTED`, a
  *  write that landed, or a replayed 2xx reading `ANSWER_NOT_KEPT`. A client treats a write's as
  *  landed; a call that writes nothing (`IDEMPOTENCY_ANSWER_NOT_KEPT`) asks again. */
@@ -649,12 +656,11 @@ export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
 ];
 
-/** `SearchResponse.degraded`'s one value today: meaning search could not run for this request (no
- * embedder configured, the query's own embedding timed out, or the model service answered an
- * error) and search fell back to keyword-only ranking. Generated into Go as
- * `contracts.SearchDegradedEmbedderUnavailable` so the string Dispatch writes and the string
- * `search-answer.ts` compares against cannot drift apart. */
+/** `SearchResponse.degraded` when search could not obtain a query embedding. */
 export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
+
+/** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */
+export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated
