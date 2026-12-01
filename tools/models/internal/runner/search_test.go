@@ -226,6 +226,16 @@ func (s *session) runSearchForTest(t *testing.T, m manifest.Model, stages []stri
 	s.model(t.Context(), selected(m, stages...), nil)
 }
 
+// searchStages runs a model's simulate and exhaustive stages side by side, as quintChecks does.
+func (s *session) searchStages(ctx context.Context, m selection.Model, d manifest.Depth) error {
+	st, err := s.quintSearch(ctx, m, d)
+	if err != nil || st == nil {
+		return err
+	}
+	defer s.removeTree(st.tree)
+	return s.overlap(func(c *session) error { return st.simulate(ctx, c) }, func(c *session) error { return st.exhaustiveStage(ctx, c) })
+}
+
 func TestSampledSearchTLCDecidesWhatSimulationDidNotFind(t *testing.T) {
 	s := withSampleMiss(t, true)
 	if s.results.ExitCode() != 0 {

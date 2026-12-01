@@ -64,8 +64,20 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 
 // capture also checks the deadline before calling an injected checker.
 func (s *session) capture(ctx context.Context, command checker.Command) checker.Output {
+	return s.captureSlots(ctx, command, 1)
+}
+
+// captureSlots runs a checker once the model's --jobs pool has n slots for it.
+func (s *session) captureSlots(ctx context.Context, command checker.Command, n int) checker.Output {
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+	}
+	if s.slots != nil {
+		n = s.slots.weight(n)
+		if err := s.slots.acquire(ctx, n); err != nil {
+			return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+		}
+		defer s.slots.release(n)
 	}
 	out := s.Capture(ctx, command)
 	if out.Incomplete() {

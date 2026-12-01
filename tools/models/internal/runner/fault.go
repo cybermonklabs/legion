@@ -33,7 +33,7 @@ func (s *session) runFaults(ctx context.Context, m manifest.Model, tasks faultTa
 		return ordered[i](ctx)
 	}, unfinishedRows, func(_ int, rows []report.Row) {
 		for _, row := range rows {
-			s.results.Time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed)
+			s.time(m.ID, row.Stage+" fault "+row.Fault, row.Bounds, row.Elapsed)
 			s.record(row)
 		}
 	})

@@ -57,13 +57,20 @@ func TestTraceModuleFindsWitnessesWhileHoldsAndFaultsKeepTheirEntries(t *testing
 				return checker.Output{Text: tlcOK}
 			}
 			s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
-			want := []string{"run wide --invariants mutex", "run main --no-invariant --witnesses reached", "run main --invariant=broken", "tlc main q_inv == mutex"}
+			// The two stages run side by side, so each keeps its own order; the fault runs after both.
+			wantSim := []string{"run wide --invariants mutex", "run main --no-invariant --witnesses reached", "run main --invariant=broken"}
+			wantTLC := []string{"tlc main q_inv == mutex"}
 			if !sameFile {
-				want = append(want, "tlc main q_noObservation0 == ~reached", "tlc main q_inv == broken")
+				wantTLC = append(wantTLC, "tlc main q_noObservation0 == ~reached", "tlc main q_inv == broken")
 			}
-			want = append(want, "run wide --invariant=mutex", "tlc main q_inv == mutex")
-			if !slices.Equal(calls, want) {
-				t.Fatalf("calls=%q want=%q", calls, want)
+			wantFault := []string{"run wide --invariant=mutex", "tlc main q_inv == mutex"}
+			baseline := calls[:max(0, len(calls)-len(wantFault))]
+			stage := func(prefix string) []string {
+				return slices.DeleteFunc(slices.Clone(baseline), func(call string) bool { return !strings.HasPrefix(call, prefix) })
+			}
+			if len(calls) != len(wantSim)+len(wantTLC)+len(wantFault) || !slices.Equal(stage("run "), wantSim) || !slices.Equal(stage("tlc "), wantTLC) ||
+				!slices.Equal(calls[len(baseline):], wantFault) {
+				t.Fatalf("calls=%q want simulation %q, TLC %q, then the fault %q", calls, wantSim, wantTLC, wantFault)
 			}
 			for _, row := range s.results.Rows {
 				wantModule := "main"

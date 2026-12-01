@@ -101,7 +101,8 @@ func TestExhaustiveFaultRunsOnlyInExhaustive(t *testing.T) {
 			faultStages = append(faultStages, r.Stage)
 		}
 	}
-	if !slices.Equal(faultStages, []string{"exhaustive"}) || !slices.Equal(commands, []string{"run", "tlc", "tlc"}) {
+	// The baselines of the two stages run side by side; the fault's TLC run follows both.
+	if !slices.Equal(faultStages, []string{"exhaustive"}) || !slices.Equal(slices.Sorted(slices.Values(commands)), []string{"run", "tlc", "tlc"}) || commands[len(commands)-1] != "tlc" {
 		t.Fatalf("faults=%v commands=%v", faultStages, commands)
 	}
 }

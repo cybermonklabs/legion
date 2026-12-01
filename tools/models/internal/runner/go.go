@@ -39,7 +39,7 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 		if err != nil {
 			return err
 		}
-		s.results.Time(row.Model, row.Stage, row.Bounds, row.Elapsed)
+		s.time(row.Model, row.Stage, row.Bounds, row.Elapsed)
 		for _, prop := range m.Properties {
 			if prop.GoTest == test.Name {
 				row.Property = prop.Name
@@ -200,7 +200,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	keepEvents := s.options.Report != "" && row.Fault == ""
 	v, events := verdict.Go(out, expected, importPath, fuzz != "", keepEvents)
 	if keepEvents {
-		s.results.GoEvents = append(s.results.GoEvents, events...)
+		s.goEvents(events)
 	}
 	if fuzz != "" && v.Status != verdict.Pass {
 		if err := saveFuzzInputs(&v, corpus, before, s.options.Report); err != nil {

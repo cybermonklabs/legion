@@ -230,7 +230,7 @@ func TestTranspileStoppedByModelLimitOrInterrupt(t *testing.T) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					_, err = s.quintSearch(ctx, selected(*m, "exhaustive"), m.Depths["ci"], make(faultTasks))
+					err = s.searchStages(ctx, selected(*m, "exhaustive"), m.Depths["ci"])
 				}()
 				<-started
 				if limited {

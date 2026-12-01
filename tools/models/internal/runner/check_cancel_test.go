@@ -49,8 +49,7 @@ func TestConcurrentChecksStopQueuedWorkOnInterruptAndDrainModelLimits(t *testing
 							err = s.quintTest(ctx, *m, m.Depths["ci"])
 							return
 						}
-						tasks := make(faultTasks)
-						_, err = s.quintSearch(ctx, selected(*m, "exhaustive"), m.Depths["ci"], tasks)
+						err = s.searchStages(ctx, selected(*m, "exhaustive"), m.Depths["ci"])
 					}()
 					<-both
 					// An interrupt records none of the checks it cut short and stops the stage; the

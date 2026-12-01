@@ -24,7 +24,8 @@ func TestStageBoundHoldsStayInTheirOwnBatches(t *testing.T) {
 		return checker.Output{Text: simOK}
 	}
 	s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
-	if want := []string{"run main --invariants sampleOnly both", "tlc main q_inv == tlcOnly /\\ both"}; !slices.Equal(calls, want) {
+	// The two stages run side by side, so their calls come in either order.
+	if want := []string{"run main --invariants sampleOnly both", "tlc main q_inv == tlcOnly /\\ both"}; !slices.Equal(slices.Sorted(slices.Values(calls)), want) {
 		t.Fatalf("calls=%v want=%v", calls, want)
 	}
 }

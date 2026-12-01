@@ -62,7 +62,9 @@ func TestQuintScriptedTestBackendDoesNotChangeSearchBackends(t *testing.T) {
 				return checker.Output{Problem: "unexpected command"}
 			}
 			s.model(t.Context(), selected(*m, "test", "simulate", "exhaustive"), nil)
-			if !slices.Equal(called, []string{"test", "run", "compile", "tlc"}) || len(s.results.Rows) != 3 {
+			// The stages run side by side, so only the transpile's place before TLC is fixed.
+			sorted := slices.Sorted(slices.Values(called))
+			if !slices.Equal(sorted, []string{"compile", "run", "test", "tlc"}) || slices.Index(called, "compile") > slices.Index(called, "tlc") || len(s.results.Rows) != 3 {
 				t.Fatalf("called=%v rows=%+v", called, s.results.Rows)
 			}
 			for i, row := range s.results.Rows {

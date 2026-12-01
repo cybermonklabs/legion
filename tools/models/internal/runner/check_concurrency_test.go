@@ -94,7 +94,7 @@ func TestIndependentSearchChecksOverlapAndReportInPropertyOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.removeTree(tree)
-			q.baseline(ctx, tree, m.Properties, false)
+			q.baseline(ctx, tree, m.Properties, false, nil)
 			if count.Load() != 2 || len(s.results.Rows) != 2 {
 				t.Fatalf("started=%d rows=%+v", count.Load(), s.results.Rows)
 			}

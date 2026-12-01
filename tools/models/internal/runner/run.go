@@ -119,13 +119,11 @@ type session struct {
 	java     bool
 	apalache string
 	leanEnv  checker.Env
-	// One transpiled TLA+ module for each entry an exhaustive stage checks.
-	tlaMu sync.Mutex
-	tla   map[tlaKey]*tlaModule
-}
-
-func (s *session) record(row report.Row) {
-	s.results.Record(s.Stdout, row)
+	// The one --jobs pool of the model's checkers, and the transpiled TLA+ of its entries. A stage
+	// that runs beside others gets a copy of the session that shares both and records into lane.
+	slots *slots
+	tla   *tlaCache
+	lane  *lane
 }
 
 func noResult(detail string) verdict.Verdict {
@@ -134,6 +132,7 @@ func noResult(detail string) verdict.Verdict {
 
 func (s *session) model(ctx context.Context, model selection.Model, toolsErr error) {
 	start := len(s.results.Rows)
+	s.slots, s.tla = newSlots(s.options.Jobs), &tlaCache{}
 	m := model.Model
 	profile := s.options.Depth
 	if profile == "sim" {
@@ -210,54 +209,20 @@ func checksFor(model selection.Model, depth manifest.Depth) modelChecks {
 
 func (s *session) runChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
 	m := model.Model
-	var exe string
-	var tree string
 	workers := 1
 	tasks := make(faultTasks)
 	if m.Kind == "quint" {
-		if err := s.quintStatic(ctx, model, depth); err != nil {
-			return err
-		}
-		if err := interruptErr(ctx); err != nil {
-			return err
-		}
-		tlc, err := s.quintSearch(ctx, model, depth, tasks)
-		if err != nil {
-			return err
-		}
-		if err := s.families(ctx, model, tlc); err != nil {
-			return err
-		}
-		if tlc != nil && !tlc.unavailable() {
-			workers = tlc.workers
-		}
-	} else if checks.lean {
 		var err error
-		tree, err = s.tree(ctx, m, treeOptions{lean: true, axioms: checks.axioms})
-		if err != nil && limitDetail(ctx, "") == "" {
+		if workers, err = s.quintChecks(ctx, model, depth, checks, tasks); err != nil {
 			return err
 		}
+	} else {
+		// The faults patch and rebuild a copy of the warm Lean tree, so it outlives them.
+		tree, err := s.leanChecks(ctx, model, depth, checks, tasks)
 		if tree != "" {
 			defer os.RemoveAll(tree)
 		}
-		exe, err = s.lean(ctx, model, tree, checks.axioms, tasks)
 		if err != nil {
-			return err
-		}
-	}
-	if err := interruptErr(ctx); err != nil {
-		return err
-	}
-	if checks.goTests {
-		if err := s.goTests(ctx, m, exe, tree, depth, false, tasks); err != nil {
-			return err
-		}
-	}
-	if err := interruptErr(ctx); err != nil {
-		return err
-	}
-	if checks.fuzz != "" {
-		if err := s.goTests(ctx, m, exe, tree, depth, true, tasks); err != nil {
 			return err
 		}
 	}
@@ -266,6 +231,107 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 	}
 	s.runFaults(ctx, m, tasks, workers)
 	return ctx.Err()
+}
+
+// quintChecks typechecks a Quint model, then runs its scripted tests, simulation, exhaustive stage
+// (with its families) and Go tests side by side on the model's one --jobs pool, and records them in
+// that order. It returns the TLC workers each planted fault's check takes.
+func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks, tasks faultTasks) (int, error) {
+	m := model.Model
+	if slices.Contains(model.Stages, "typecheck") {
+		if err := s.typecheck(ctx, m, depth); err != nil {
+			return 0, err
+		}
+	}
+	if err := interruptErr(ctx); err != nil {
+		return 0, err
+	}
+	stages := sync.OnceValues(func() (*searchStages, error) { return s.quintSearch(ctx, model, depth) })
+	goTasks := make(faultTasks)
+	err := s.overlap(
+		func(c *session) error {
+			if !slices.Contains(model.Stages, "test") {
+				return nil
+			}
+			return c.quintTest(ctx, m, depth)
+		},
+		func(c *session) error {
+			st, err := stages()
+			if err != nil || st == nil {
+				return err
+			}
+			return st.simulate(ctx, c)
+		},
+		func(c *session) error {
+			st, err := stages()
+			if err != nil {
+				return err
+			}
+			var tlc *search
+			if st != nil {
+				if err := st.exhaustiveStage(ctx, c); err != nil {
+					return err
+				}
+				tlc = on(st.tlc, c)
+			}
+			return c.families(ctx, model, tlc)
+		},
+		func(c *session) error {
+			if !checks.goTests {
+				return nil
+			}
+			return c.goTests(ctx, m, "", "", depth, false, goTasks)
+		},
+	)
+	st, _ := stages()
+	if st != nil {
+		s.removeTree(st.tree)
+	}
+	if err != nil {
+		return 0, err
+	}
+	workers := 1
+	if st != nil {
+		st.faults(s, tasks)
+		if st.tlc != nil && !st.tlc.unavailable() {
+			workers = st.tlc.workers
+		}
+	}
+	maps.Copy(tasks, goTasks)
+	return workers, nil
+}
+
+// leanChecks builds a Lean model, then runs its axioms, Go tests and fuzz targets one after another,
+// since each needs the build. It returns the built tree for the faults to start from.
+func (s *session) leanChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks, tasks faultTasks) (string, error) {
+	m := model.Model
+	var exe, tree string
+	if checks.lean {
+		var err error
+		tree, err = s.tree(ctx, m, treeOptions{lean: true, axioms: checks.axioms})
+		if err != nil && limitDetail(ctx, "") == "" {
+			return tree, err
+		}
+		exe, err = s.lean(ctx, model, tree, checks.axioms, tasks)
+		if err != nil {
+			return tree, err
+		}
+	}
+	if err := interruptErr(ctx); err != nil {
+		return tree, err
+	}
+	if checks.goTests {
+		if err := s.goTests(ctx, m, exe, tree, depth, false, tasks); err != nil {
+			return tree, err
+		}
+	}
+	if err := interruptErr(ctx); err != nil {
+		return tree, err
+	}
+	if checks.fuzz != "" {
+		return tree, s.goTests(ctx, m, exe, tree, depth, true, tasks)
+	}
+	return tree, nil
 }
 
 func (s *session) recordMissing(model selection.Model, start int, fuzz, expired string) {
@@ -346,7 +412,7 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	if err != nil {
 		return "", err
 	}
-	s.results.Time(m.ID, "build", "", out.Elapsed)
+	s.time(m.ID, "build", "", out.Elapsed)
 	if slices.Contains(model.Stages, "build") {
 		recorded := false
 		for _, prop := range m.Properties {
@@ -371,7 +437,7 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 			if err := interruptErr(ctx); err != nil {
 				return "", err
 			}
-			s.results.Time(m.ID, "axioms", "", check.Elapsed)
+			s.time(m.ID, "axioms", "", check.Elapsed)
 		}
 		for _, prop := range m.Properties {
 			if prop.Theorem == "" {

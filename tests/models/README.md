@@ -202,11 +202,15 @@ A fault that names `simulate` or inherits that binding from its property is judg
 An unstaged fault lets TLC decide a sampled miss when both stages check the property.
 For a Lean property checked by Go, the runner uses `go-tests` and does not fuzz.
 
-`--jobs N` limits concurrent independent search checks, Quint test files and faults, and defaults to the machine's CPU count.
-A TLC search uses `max(1, jobs / workers)` concurrent checks; Rust simulation and Quint test files use up to `jobs`. Neither pool starts more checks than it has tasks.
+`--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
+A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, a Go test) takes one; a checker waits until its slots are free, in arrival order.
 Each TLC check always gets its declared worker count, even when that exceeds `--jobs`. For example, `--jobs 1` with three workers runs one check at a time with all three workers; it does not make TLC single-threaded.
+A Quint model runs `typecheck` first. Its `test`, `simulate`, `exhaustive` (with its families) and `go-tests` stages then run side by side on the pool, and its faults run once every stage has ended.
+An exhaustive check that a simulated trace in the same main file and module can decide waits for simulation; the stage's other checks start at once.
+A Lean model runs its stages one after another, since each needs the build.
+Within a stage, a TLC search runs up to `max(1, jobs / workers)` checks at once, and Rust simulation and Quint test files up to `jobs`.
 A combined hold or witness run stays one task. Holds left undecided by a combined violation run in a second bounded batch.
-Set `--jobs 1` to run each batch in sequence. Result rows, reports and summaries keep property, test-file or fault declaration order; timings are collected in task order, never completion order.
+Set `--jobs 1` to run one checker at a time. Result rows, reports and summaries keep stage order and, within a stage, property, test-file or fault declaration order, whatever order the checkers end in; timings are collected in the same order.
 Lean build and axioms faults use `none` for their bounds.
 Ctrl-C stops running checkers and leaves queued tasks unstarted; the stage records only the checks that finished before it, in declaration order. A model-limit expiry records `NORESULT` for the remaining tasks without starting more checker processes.
 

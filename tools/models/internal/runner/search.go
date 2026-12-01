@@ -199,7 +199,21 @@ func groupedFlags(flags []string, props []manifest.Property) []string {
 	return flags
 }
 
-func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest.Depth, tasks faultTasks) (*search, error) {
+// searchStages are the simulate and exhaustive stages of a Quint model on one scratch tree. They
+// run side by side; an exhaustive check waits for simulation only where a simulated trace in the
+// same entry can decide it.
+type searchStages struct {
+	model                 selection.Model
+	props                 []manifest.Property
+	sim, tlc              *search
+	tree                  string
+	backed                func(manifest.Property) bool
+	simulated, exhaustive map[string]report.Row
+	simulatedDone         chan struct{}
+}
+
+// quintSearch prepares the stages, or returns nil when neither has a check to run.
+func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest.Depth) (*searchStages, error) {
 	var props []manifest.Property
 	for _, p := range m.Properties {
 		if p.GoTest == "" && p.ChecksAt(s.options.Depth) {
@@ -230,57 +244,89 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	if err != nil {
 		return nil, err
 	}
-	defer s.removeTree(tree)
-	backed := func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }
-	var simulated, exhaustive map[string]report.Row
-	if sim != nil {
-		checks := slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return !p.ChecksStage("simulate") })
-		simulated = sim.baseline(ctx, tree, checks, tlc != nil)
-		if err := interruptErr(ctx); err != nil {
-			return nil, err
-		}
+	return &searchStages{model: m, props: props, sim: sim, tlc: tlc, tree: tree, simulatedDone: make(chan struct{}),
+		backed: func(p manifest.Property) bool { return manifest.SimulationBacked(m.Quint, d, m.Stages, p) }}, nil
+}
+
+// simulationDecides reports a check that TLC skips when simulation passes it.
+func (st *searchStages) simulationDecides(p manifest.Property) bool {
+	return st.sim != nil && st.backed(p) && p.Stage == "" && p.Kind != "hold"
+}
+
+// on returns a copy of a stage's search that records into session c.
+func on(q *search, c *session) *search {
+	if q == nil {
+		return nil
 	}
-	if tlc != nil {
-		checks := slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool {
-			return !p.ChecksStage("exhaustive") || backed(p) && p.Stage == "" && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass
-		})
-		exhaustive = tlc.baseline(ctx, tree, checks, false)
-		if err := interruptErr(ctx); err != nil {
-			return nil, err
-		}
-		for _, p := range props {
-			if backed(p) && p.Stage == "" && p.ChecksStage("exhaustive") && p.Kind != "hold" && simulated[p.Name].Verdict.Status == verdict.Pass {
-				exhaustive[p.Name] = simulated[p.Name]
-			}
-		}
-	} else {
-		for _, p := range props {
+	copied := *q
+	copied.session = c
+	return &copied
+}
+
+func (st *searchStages) simulate(ctx context.Context, c *session) error {
+	defer close(st.simulatedDone)
+	if st.sim == nil {
+		return nil
+	}
+	checks := slices.DeleteFunc(slices.Clone(st.props), func(p manifest.Property) bool { return !p.ChecksStage("simulate") })
+	st.simulated = on(st.sim, c).baseline(ctx, st.tree, checks, st.tlc != nil, nil)
+	return interruptErr(ctx)
+}
+
+func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
+	if st.tlc == nil {
+		for _, p := range st.props {
 			if err := interruptErr(ctx); err != nil {
-				return nil, err
+				return err
 			}
 			if p.Temporal {
 				v := verdict.Verdict{Status: verdict.NotRun, Detail: "temporal properties require exhaustive"}
 				if detail := limitDetail(ctx, ""); detail != "" {
 					v = noResult(detail)
 				}
-				s.record(report.Row{Model: m.ID, Property: p.Name, Stage: "exhaustive", Backend: report.Pipeline, Verdict: v})
+				c.record(report.Row{Model: st.model.ID, Property: p.Name, Stage: "exhaustive", Backend: report.Pipeline, Verdict: v})
+			}
+		}
+		return nil
+	}
+	checks := slices.DeleteFunc(slices.Clone(st.props), func(p manifest.Property) bool { return !p.ChecksStage("exhaustive") })
+	needs := func(p manifest.Property) func() bool {
+		if !st.simulationDecides(p) {
+			return nil
+		}
+		return func() bool {
+			<-st.simulatedDone
+			return st.simulated[p.Name].Verdict.Status != verdict.Pass
+		}
+	}
+	st.exhaustive = on(st.tlc, c).baseline(ctx, st.tree, checks, false, needs)
+	return interruptErr(ctx)
+}
+
+// faults gives each planted fault of the searched properties its task, once both stages ended.
+func (st *searchStages) faults(s *session, tasks faultTasks) {
+	if st.tlc != nil {
+		for _, p := range st.props {
+			if st.simulationDecides(p) && p.ChecksStage("exhaustive") && st.simulated[p.Name].Verdict.Status == verdict.Pass {
+				st.exhaustive[p.Name] = st.simulated[p.Name]
 			}
 		}
 	}
-	for _, f := range m.Faults {
-		i := slices.IndexFunc(props, func(p manifest.Property) bool { return p.Name == f.Violates })
+	for _, f := range st.model.Faults {
+		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
 		if i < 0 {
 			continue
 		}
-		p := props[i]
+		p := st.props[i]
 		var eligible []faultSearch
-		if sim != nil && p.ChecksStage("simulate") && f.Stage != "exhaustive" && p.Kind != "witness" {
-			eligible = append(eligible, faultSearch{sim.forProperty(p), simulated[p.Name].Verdict})
+		if st.sim != nil && p.ChecksStage("simulate") && f.Stage != "exhaustive" && p.Kind != "witness" {
+			eligible = append(eligible, faultSearch{st.sim.forProperty(p), st.simulated[p.Name].Verdict})
 		}
-		if tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
-			eligible = append(eligible, faultSearch{tlc.forProperty(p), exhaustive[p.Name].Verdict})
+		if st.tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
+			eligible = append(eligible, faultSearch{st.tlc.forProperty(p), st.exhaustive[p.Name].Verdict})
 		}
-		tasks[f.Name] = func(ctx context.Context) []report.Row { return s.quintFault(ctx, m.Model, p, f, eligible, backed(p)) }
+		tasks[f.Name] = func(ctx context.Context) []report.Row {
+			return s.quintFault(ctx, st.model.Model, p, f, eligible, st.backed(p))
+		}
 	}
-	return tlc, nil
 }

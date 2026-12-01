@@ -14,24 +14,8 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
-	"github.com/sjawhar/legion/tools/models/internal/selection"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
-
-func (s *session) quintStatic(ctx context.Context, selected selection.Model, depth manifest.Depth) error {
-	if slices.Contains(selected.Stages, "typecheck") {
-		if err := s.typecheck(ctx, selected.Model, depth); err != nil {
-			return err
-		}
-	}
-	if err := interruptErr(ctx); err != nil {
-		return err
-	}
-	if slices.Contains(selected.Stages, "test") {
-		return s.quintTest(ctx, selected.Model, depth)
-	}
-	return nil
-}
 
 func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
 	tree, err := s.quintTree(ctx, m, treeOptions{})
@@ -65,7 +49,7 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 			return err
 		}
 		bounds := "main=" + file
-		s.results.Time(m.ID, "typecheck", bounds, out.Elapsed)
+		s.time(m.ID, "typecheck", bounds, out.Elapsed)
 		s.record(report.Row{Model: m.ID, Stage: "typecheck", Verdict: verdict.Typecheck(out, result), Backend: backend, Bounds: bounds, Elapsed: out.Elapsed})
 	}
 	return nil
@@ -124,7 +108,7 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		bounds := "file=" + file + " samples=" + samples
 		return report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: currentSeed, Elapsed: out.Elapsed}
 	}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(_ int, row report.Row) {
-		s.results.Time(m.ID, "test", row.Bounds, row.Elapsed)
+		s.time(m.ID, "test", row.Bounds, row.Elapsed)
 		s.record(row)
 	})
 	return interruptErr(ctx)

@@ -30,6 +30,24 @@ const (
 
 type tlaKey struct{ dir, file, module string }
 
+// tlaCache holds one transpiled module for each entry an exhaustive stage checks.
+type tlaCache struct {
+	mu      sync.Mutex
+	modules map[tlaKey]*tlaModule
+}
+
+// A session made outside a model run (as some tests make one) gets its cache on first use.
+var tlaCacheInit sync.Mutex
+
+func (s *session) transpiles() *tlaCache {
+	tlaCacheInit.Lock()
+	defer tlaCacheInit.Unlock()
+	if s.tla == nil {
+		s.tla = &tlaCache{}
+	}
+	return s.tla
+}
+
 type tlaModule struct {
 	once sync.Once
 	dir  string // Holds <module>.tla and the wrapper module of each run.
@@ -77,17 +95,17 @@ func (q *search) jar() string {
 // transpiled returns the directory holding the TLA+ of one entry, transpiling it on first use.
 // The entry is keyed by its tree, so a fault's patched tree is transpiled on its own.
 func (s *session) transpiled(ctx context.Context, q *search, dir, file, module string) (*tlaModule, error) {
-	key := tlaKey{dir, file, module}
-	s.tlaMu.Lock()
-	m, ok := s.tla[key]
+	key, cache := tlaKey{dir, file, module}, s.transpiles()
+	cache.mu.Lock()
+	m, ok := cache.modules[key]
 	if !ok {
 		m = &tlaModule{}
-		if s.tla == nil {
-			s.tla = make(map[tlaKey]*tlaModule)
+		if cache.modules == nil {
+			cache.modules = make(map[tlaKey]*tlaModule)
 		}
-		s.tla[key] = m
+		cache.modules[key] = m
 	}
-	s.tlaMu.Unlock()
+	cache.mu.Unlock()
 	m.once.Do(func() { m.dir, m.err = q.transpile(ctx, dir, file, module) })
 	return m, m.err
 }
@@ -95,16 +113,17 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 // removeTree removes a scratch tree and the TLA+ transpiled from it. Every check on the tree has
 // ended by then, and a later tree that reuses the path must transpile its own text.
 func (s *session) removeTree(tree string) {
-	s.tlaMu.Lock()
-	for key, m := range s.tla {
+	cache := s.transpiles()
+	cache.mu.Lock()
+	for key, m := range cache.modules {
 		if key.dir == tree || strings.HasPrefix(key.dir, tree+string(filepath.Separator)) {
-			delete(s.tla, key)
+			delete(cache.modules, key)
 			if m.dir != "" {
 				os.RemoveAll(m.dir)
 			}
 		}
 	}
-	s.tlaMu.Unlock()
+	cache.mu.Unlock()
 	os.RemoveAll(tree)
 }
 
@@ -174,5 +193,5 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-Djava.io.tmpdir=" + meta,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
-	return q.session.capture(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit})
+	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)
 }
