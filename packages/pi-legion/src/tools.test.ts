@@ -4547,3 +4547,93 @@ test("complete_step posts the owner's report naming the run its owner-step named
   expect(calls.filter(([route]) => route === "completeStep")).toHaveLength(sent);
   expect(calls.filter(([route]) => route === "grant")).toHaveLength(minted);
 });
+
+// A commit the owner names on a report of a step that no owner-step notice of this session names
+// goes to the daemon wherever the issue's record shows no step of the owner's at a phase that
+// writes a handoff record: at held the daemon answers that the step does not run, naming where the
+// task stands, and the tool gives that answer; at implementing, the implementer's file-backed
+// phase, the tool refuses the commit itself and sends nothing.
+test("complete_step leaves a named commit to the daemon where no file-backed step of the owner's stands", async () => {
+  const architect = claimSession("architect");
+  const notRunning = new LegionDaemonApiError(
+    "POST",
+    "/legion/v1/steps/complete",
+    409,
+    "OWNER_STEP_NOT_RUNNING",
+    "step 1 of task a of LEGION-208 does not run: the task stands held",
+    true,
+    0
+  );
+  const reporter = {
+    at: async (): Promise<never> => {
+      throw new Error("no handoff record read expected");
+    },
+    left: async (): Promise<never> => {
+      throw new Error("no left phase read expected");
+    },
+    standing: async (): Promise<never> => {
+      throw new Error("no standing read expected");
+    },
+  };
+  const toolOn = (phase: string) => {
+    const recorded = recordingDaemon({
+      state: { issues: { "LEGION-208": { key: "LEGION-208", phase } } },
+      answers: { completeStep: notRunning },
+    });
+    const tool = createLegionTool({
+      pi,
+      daemon: recorded.daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: reporter,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => architect,
+    });
+    return { calls: recorded.calls, tool };
+  };
+  const report = {
+    op: "complete_step",
+    issue: "LEGION-208",
+    step: 1,
+    task: "a",
+    run: 1,
+    summary: "Built it.",
+    commit: REVIEWED,
+  };
+
+  const held = toolOn("held");
+  const answered = await held.tool.execute("", report, undefined, undefined, contextShown([]));
+  expect(answered.isError).toBe(true);
+  expect(answered.content).toEqual([
+    { type: "text", text: expect.stringContaining("OWNER_STEP_NOT_RUNNING") },
+  ]);
+  expect(held.calls.filter(([route]) => route === "completeStep")).toEqual([
+    [
+      "completeStep",
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        step: 1,
+        task: "a",
+        run: 1,
+        summary: "Built it.",
+        commit: REVIEWED,
+      },
+    ],
+  ]);
+
+  const implementing = toolOn("implementing");
+  const refused = await implementing.tool.execute(
+    "",
+    report,
+    undefined,
+    undefined,
+    contextShown([])
+  );
+  expect(refused.isError).toBe(true);
+  expect(refused.content).toEqual([
+    { type: "text", text: expect.stringContaining("takes none of yours") },
+  ]);
+  expect(implementing.calls.some(([route]) => route === "completeStep")).toBeFalse();
+});

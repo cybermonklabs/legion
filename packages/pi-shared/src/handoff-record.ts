@@ -465,9 +465,7 @@ async function leftRecordReport(
  * wherever the issue stands, as `findHandoffReport` reports it at a phase the role left: the report
  * of its file-backed phase (`FILE_BACKED`, `leftRecordReport`), the commit the workspace stands on
  * for a role with none, and nothing for the fresh agent of acceptance. */
-async function leftPhaseReport(
-  input: Omit<HandoffReportInput, "phase">
-): Promise<HandoffReport> {
+async function leftPhaseReport(input: Omit<HandoffReportInput, "phase">): Promise<HandoffReport> {
   if (input.role === "acceptance") return {};
   const jj = input.jj ?? pathJj;
   const handoff = Object.values(FILE_BACKED).find((own) => own?.role === input.role);
