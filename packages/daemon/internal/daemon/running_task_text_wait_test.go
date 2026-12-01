@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -145,7 +146,9 @@ func (r *ownerStepsRig) startsImplementing(steps, text string) string {
 // implementing, and the implementer's delivered start ends with "Text two" in its owner's part,
 // then the sentence that names the child that merged with its pull request, and holds no "Text
 // one". At 5de92de98142 the send's rewrite finds no owner's part at the end of that task, so the
-// start carries "Text one".
+// start carries "Text one". The send's read takes the text of the generation the task is of
+// (withTextInForce): the return's stored start task, sent as of generation 1, the issue's, takes
+// "Text two", and sent as of generation 2, which the issue has not reached, keeps "Text one".
 func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -161,7 +164,22 @@ func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	r.childPullRequestMerges(child, number)
 	r.personSetsChildDone(child)
 	r.waitPhase(phase.Implementing)
-	holdsTextThen(t, "returned implementer", takeText(implementer), two, mergedDuringTheWait(r.key, child, number), one)
+	merged := mergedDuringTheWait(r.key, child, number)
+	holdsTextThen(t, "returned implementer", takeText(implementer), two, merged, one)
+
+	stored := r.entryTask(claim.RoleImplementer)
+	sender := &workflowRuntime{pool: r.st.Pool(), records: r.records}
+	for _, tc := range []struct {
+		generation uint64
+		want, was  string
+	}{{1, two, one}, {2, one, two}} {
+		sent, _, err := sender.taskText(context.Background(), supervise.Claim{Token: implementer.token, Issue: r.key},
+			supervise.Delivery{Task: stored, Phase: phase.Implementing, Generation: tc.generation})
+		if err != nil {
+			t.Fatalf("the send-time read of the return's stored start task at generation %d: %v", tc.generation, err)
+		}
+		holdsTextThen(t, fmt.Sprintf("stored task sent at generation %d", tc.generation), sent, tc.want, merged, tc.was)
+	}
 }
 
 // R2's second case, a guard that passes before #6097 too. The walk of the first case, but the child
