@@ -34,8 +34,10 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 // legs checks each depth's legs: CI runs each leg as a job of its own, side by side, so the legs
 // must split the depth's checks without dropping one or running one twice. Every stage the depth
 // runs is in exactly one leg, except typecheck, which a leg may repeat; a leg names only stages
-// the depth runs; and a planted fault's leg runs every stage that checks its property, since the
-// fault is checked against that property's results.
+// the depth runs; and the stages the depth runs that decide one property are in one leg. An
+// unstaged property is decided by simulate and exhaustive together (Property.DecidingStages): a
+// witness the samples miss waits for TLC, and a run selects the property into each leg that runs
+// either stage. A planted fault is checked against its property's results, so it goes with them.
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
@@ -114,22 +116,15 @@ func (v validator) legs(m object, facts modelFacts) error {
 			}
 			return v.error(field, fmt.Sprintf("no leg runs %s, which depths.%s runs, so no leg decides %s", stage, name, decides))
 		}
-		for j, f := range facts.faults {
-			i := slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates })
-			p := facts.props[i]
+		for i, p := range facts.props {
 			if !p.routing().ChecksAt(name) {
 				continue
 			}
-			var checking []string
-			for _, stage := range runs {
-				if stage != "typecheck" && slices.Contains(p.routing().DecidingStages(), stage) {
-					checking = append(checking, stage)
-				}
-			}
-			for _, stage := range checking[min(1, len(checking)):] {
-				if in[stage] != in[checking[0]] {
-					return v.error(fmt.Sprintf("faults[%d]", j), fmt.Sprintf("%s[%d] runs %s and %s[%d] runs %s, which both check properties[%d] (%s); a fault goes with its property's stages, so put them in one leg",
-						field, in[checking[0]], checking[0], field, in[stage], stage, i, p.name))
+			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
+			for _, stage := range deciding[min(1, len(deciding)):] {
+				if in[stage] != in[deciding[0]] {
+					return v.error(field, fmt.Sprintf("%s[%d] runs %s and %s[%d] runs %s, which together decide properties[%d] (%s); put the stages that decide a property in one leg",
+						field, in[deciding[0]], deciding[0], field, in[stage], stage, i, p.name))
 				}
 			}
 		}

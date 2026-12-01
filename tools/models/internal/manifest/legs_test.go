@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -64,9 +65,6 @@ func TestDepthLegsRefusals(t *testing.T) {
 		// A check no leg decides would drop out of the fast check between the legs.
 		{"a check no leg decides", "depths.ci.legs", "no leg runs go-tests, which depths.ci runs, so no leg decides properties[2] (agrees)",
 			legs([]string{"typecheck", "simulate"}, []string{"exhaustive"})},
-		{"a fault apart from its property's stages", "faults[0]",
-			"depths.ci.legs[0] runs simulate and depths.ci.legs[1] runs exhaustive, which both check properties[0] (mutex); a fault goes with its property's stages, so put them in one leg",
-			legs([]string{"typecheck", "simulate"}, []string{"exhaustive"}, []string{"go-tests"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := legsFixture(t)
@@ -106,18 +104,44 @@ func TestDeepLegsRunTheQuintTestsOfCIInputs(t *testing.T) {
 	f.refused("depths.deep.legs", "no leg runs test, which depths.deep runs, so no leg decides the model's Quint tests")
 }
 
-// Each leg of a deep depth runs as a job of its own, so each leg's bounds must fit the job's limit:
-// a leg with exhaustive and without simulate runs in TLC the witness that simulation decides
-// when both run in one leg.
-func TestDeepBudgetAppliesToEachLeg(t *testing.T) {
-	f := legsFixture(t)
-	f.model["faults"] = []fields{}
-	delete(f.depth("ci"), "legs")
-	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "100m", "witness": "300m", "transpile": "1m"}
-	f.valid(1) // One job: the hold run and one transpile, 101 minutes.
-	f.depth("deep")["legs"] = []fields{
+// The stages that decide a property run in one leg, whether or not a fault plants a violation of
+// it: an unstaged property is decided by simulate and exhaustive together. A property staged to one
+// of them is decided there alone, so the same split keeps every check.
+func TestDepthLegsKeepTheStagesThatDecideAPropertyInOneLeg(t *testing.T) {
+	split := []fields{
 		{"name": "sim", "stages": []string{"typecheck", "simulate", "go-tests"}},
 		{"name": "tlc", "stages": []string{"exhaustive"}},
 	}
-	f.refused("depths.deep.legs[1]", "check bounds total 24060s, exceeding the 350-minute job limit (21000s)")
+	for _, faults := range []bool{true, false} {
+		t.Run(fmt.Sprintf("faults=%t", faults), func(t *testing.T) {
+			f := legsFixture(t)
+			if !faults {
+				f.model["faults"] = []fields{}
+			}
+			f.depth("ci")["legs"] = split
+			f.refused("depths.ci.legs", "depths.ci.legs[0] runs simulate and depths.ci.legs[1] runs exhaustive, which together decide properties[0] (mutex); put the stages that decide a property in one leg")
+		})
+	}
+	t.Run("staged", func(t *testing.T) {
+		f := legsFixture(t)
+		f.prop(0)["stage"], f.prop(1)["stage"] = "exhaustive", "simulate"
+		f.depth("ci")["legs"] = split
+		f.valid(1)
+	})
+}
+
+// A deep depth in legs counts its bounds as it does without them: the leg that runs exhaustive runs
+// every TLC check of the depth.
+func TestDeepBudgetCountsALeggedDepthAsOne(t *testing.T) {
+	f := legsFixture(t)
+	f.model["faults"] = []fields{}
+	delete(f.depth("ci"), "legs")
+	f.depth("deep")["legs"] = []fields{
+		{"name": "quint", "stages": []string{"typecheck", "simulate", "exhaustive"}},
+		{"name": "go", "stages": []string{"go-tests"}},
+	}
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "100m", "witness": "300m", "transpile": "1m"}
+	f.valid(1) // The hold run and one transpile, 101 minutes: simulation decides the witness.
+	f.depth("deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "400m"
+	f.refused("depths.deep", "check bounds total 24060s, exceeding the 350-minute job limit (21000s)")
 }

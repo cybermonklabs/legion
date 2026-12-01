@@ -169,38 +169,21 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 	return new(big.Int)
 }
 
-// budget holds the deep depth's check bounds to the job's limit. A depth in legs runs each leg as a
-// job of its own, so each leg's bounds must fit; a leg without exhaustive counts no TLC run, and one
-// with exhaustive but not simulate counts every check simulation would have decided.
+// budget holds the deep depth's check bounds to the job's limit. A depth in legs counts as it does
+// without them: the stages that decide a property share a leg (legs.go), so the leg that runs
+// exhaustive runs every TLC check of the depth, and the other legs run none.
 func (v validator) budget(depth object, facts *modelFacts) error {
 	if facts.kind == "lean" {
 		return v.withinBudget("depths.deep", new(big.Int).Mul(big.NewInt(int64(facts.deepFuzz)), big.NewInt(int64(duration(depth.get("fuzz"))))))
 	}
 	props := slices.DeleteFunc(slices.Clone(facts.props), func(p property) bool { return !p.routing().ChecksAt("deep") })
-	families := slices.ContainsFunc(props, func(p property) bool {
+	total := tlcBudget(facts.config, depth, props, facts.faults, searchStages)
+	if slices.ContainsFunc(props, func(p property) bool {
 		return p.routing().ChecksStage("exhaustive") && p.kind == "hold" && !p.temporal
-	})
-	type group struct {
-		field  string
-		stages []string
+	}) {
+		total.Add(total, &facts.familyTimeout)
 	}
-	groups := []group{{"depths.deep", searchStages}}
-	if legs, ok := depth.get("legs").([]any); ok {
-		groups = groups[:0]
-		for i, leg := range legs {
-			groups = append(groups, group{fmt.Sprintf("depths.deep.legs[%d]", i), texts(leg.(object), "stages")})
-		}
-	}
-	for _, g := range groups {
-		total := tlcBudget(facts.config, depth, props, facts.faults, g.stages)
-		if families && slices.Contains(g.stages, "exhaustive") {
-			total.Add(total, &facts.familyTimeout)
-		}
-		if err := v.withinBudget(g.field, total); err != nil {
-			return err
-		}
-	}
-	return nil
+	return v.withinBudget("depths.deep", total)
 }
 
 func (v validator) withinBudget(field string, total *big.Int) error {
