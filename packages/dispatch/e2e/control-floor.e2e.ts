@@ -1,12 +1,11 @@
 /**
  * The 44 px floor of `styles.css` below 1280 px holds only where a pointer of the device is coarse
  * (dispatch://INFRA-6757/spec#b-r-floor): with a mouse alone each control takes the size its own
- * classes give it, as at 1280 px; with touch on every control keeps the floor, a menu or a dialog
- * of the new page's view row included; and from 1280 px nothing changes.
+ * classes give it, as at 1280 px. With touch the floor holds, and from 1280 px nothing changes.
  *
- * Each row reads a seeded issue's Conversation opened at `?issue_page=new`, the one view that
- * draws the outline and its Contents list, and today's Inbox. The controls it reads, with the
- * size their own classes give them:
+ * The size checks read a seeded issue's Conversation opened at `?issue_page=new`, the one view
+ * that draws the outline and its Contents list. Below 1280 px they also read today's Inbox.
+ * The controls they read, with the size their own classes give them:
  *
  * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
  *   `py-px` and a 1 px border, 24 px tall at every width;
@@ -16,15 +15,19 @@
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
  *   give it, read there.
  *
+ * The touch row reads the view row's menu items, not its one dialog, Keys. The dialog's controls
+ * are already 44 px tall by their own `min-h-11`, so measuring them does not test the floor.
+ *
  * Chromium's emulation reads touch as a coarse primary pointer, and its media-feature overrides
  * do not take `any-pointer`, so no row can drive a device whose primary pointer is a mouse and
- * which also has a touch screen: the last row reads the floor's media conditions instead.
+ * which also has a touch screen. The CSSOM row checks the media conditions in the built stylesheet.
+ * It checks the whole selector for the view row's rule under the coarse condition, including
+ * `:not([role="menu"] *):not([role="dialog"] *)`.
  */
 
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { createAsk, createIssue, createProject } from "./api";
 import { inboxRow } from "./inbox-pane";
 import {
@@ -180,31 +183,6 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
       await box(await inboxLink(page, seed.askId, width), "the Inbox link"),
       "the Inbox link"
     );
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): an issue seeded and the view row's Keys dialog opened with touch on.
-test("a dialog keeps the floor with touch", async ({ browser }) => {
-  const seed = await seedFloor();
-  const context = await aliceWith(browser, true);
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize(viewportAt(1024));
-    await gotoIssue(page, `/issues/${seed.key}?issue_page=new`);
-    await page.getByRole("button", { exact: true, name: CONTROL_LABELS.keys }).click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toBeVisible();
-    // The dialog is drawn, waited for above, and its buttons are drawn with it.
-    const buttons = await dialog.getByRole("button").all();
-    expect(buttons.length, "the Keys dialog draws no button").toBeGreaterThan(0);
-    for (const button of buttons) {
-      expect(
-        (await box(button, "a button of the Keys dialog")).height,
-        "a button of the Keys dialog is under 44 px with touch on at 1024 px"
-      ).toBeGreaterThanOrEqual(44);
-    }
   } finally {
     await context.close();
   }

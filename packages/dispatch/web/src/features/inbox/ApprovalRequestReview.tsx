@@ -130,8 +130,8 @@ function stripName(name: string): string {
 /**
  * The phone's strip mark for a request of multiple documents. Show the name and version of one
  * document known to wait, or count them if several wait. Pending and failed reads contribute
- * nothing. The strip's mark slot does not shrink, so the pill caps its own width. The title has
- * the full label. A screen reader also gets "awaits you" when the pill names one document.
+ * nothing. The pill shows its whole label on one line because the strip's mark slot does not
+ * shrink. A screen reader also gets "awaits you" when the pill names one document.
  */
 export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
   const waiting = documents.filter(({ approved }) => approved === false);
@@ -144,11 +144,11 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
       : `${stripName(only.document.name)} v${only.document.version}`;
   return (
     <span
-      className={`${approvalPillClassName("awaiting", "compact")} max-w-[30vw]`}
+      className={approvalPillClassName("awaiting", "compact")}
       data-request-awaits=""
       title={only === undefined ? shown : `${shown} ${APPROVAL_REQUEST_WORDS.awaits_you}`}
     >
-      <span className="min-w-0 truncate">{shown}</span>
+      <span className="whitespace-nowrap">{shown}</span>
       {only === undefined ? null : (
         <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span>
       )}
