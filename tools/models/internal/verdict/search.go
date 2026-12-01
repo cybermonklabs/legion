@@ -75,6 +75,7 @@ func QuintSearch(out checker.Output, prop manifest.Property, module string, tlc,
 
 func (r searchOutput) property(prop manifest.Property, module string, deferAbsence bool) (v Verdict) {
 	defer func() { v.Exploration = r.exploration }()
+	deferAbsence = deferAbsence && prop.Stage != "simulate"
 	if r.problem.Status != "" {
 		return r.problem
 	}
@@ -152,7 +153,7 @@ func QuintHolds(out checker.Output, props []manifest.Property, tlc bool, samples
 	return results
 }
 
-// QuintWitnesses omits witnesses that a completed simulation did not reach.
+// QuintWitnesses omits unstaged witnesses that a completed simulation did not reach.
 func QuintWitnesses(out checker.Output, props []manifest.Property, samples ...json.Number) map[string]Verdict {
 	r := classifySearch(out, false, samples...)
 	text, problem := r.text, r.problem
@@ -175,6 +176,8 @@ func QuintWitnesses(out checker.Output, props []manifest.Property, samples ...js
 	for _, p := range props {
 		if reached[p.Name] {
 			results[p.Name] = Verdict{Status: Pass, Detail: "observed " + p.Name, Exploration: r.exploration}
+		} else if p.Stage == "simulate" {
+			results[p.Name] = Verdict{Status: Fail, Detail: "no trace reached " + p.Name, Exploration: r.exploration}
 		}
 	}
 	return results

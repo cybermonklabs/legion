@@ -166,7 +166,8 @@ TLC decides the others, or simulation checks each alone if `exhaustive` does not
 Simulation checks each `violate` property in its own run.
 A witness passes if at least one trace reaches it.
 
-A completed sample with no deciding trace records `DEFERRED` when TLC follows, and `NOTRUN` otherwise.
+A property bound to `simulate` fails when a completed sample misses its requested violation or witness.
+For an unstaged property, a completed sample with no deciding trace records `DEFERRED` when TLC follows, and `NOTRUN` otherwise.
 TLC skips an expected violation, witness or fault that simulation decided only when both stages use the same effective main file and module for that property and the check does not explicitly name a stage.
 TLC checks non-temporal `hold` invariants together and checks each alone after a combined violation.
 TLC checks each temporal property, remaining expected violation and remaining witness separately.
@@ -191,7 +192,7 @@ A fault runs only in the stage that decides its named property.
 A fault counts as caught only if the checker refutes that property.
 A witness fault needs TLC to establish that no reachable state satisfies the witness.
 A witness with a fault cannot be bound to `simulate`, and its fault cannot name `simulate`; validation refuses these combinations even when exhaustive bounds are present.
-A fault that names `simulate` is judged by the simulator alone: a completed search that misses its counterexample fails the fault check.
+A fault that names `simulate` or inherits that binding from its property is judged by the simulator alone: a completed search that misses its counterexample fails the fault check.
 An unstaged fault lets TLC decide a sampled miss when both stages check the property.
 For a Lean property checked by Go, the runner uses `go-tests` and does not fuzz.
 
