@@ -320,13 +320,13 @@ type RoleInitConfig struct {
 	Stderr io.Writer `json:"-"`
 }
 
-// MicroVMFlag is the flag `legion launcher` itself, `legion launcher role-init` and `legion
-// launcher volume-trim-delete` are each told a microVM pod by: the pod builder renders it on a
-// microVM pod's launcher (runtime/sandbox's microVMLauncher), the launcher writes it on both of
-// its subcommands' command lines from Config.MicroVM (roleInitLaunch, trimDeleteLaunch), and all
-// three commands register it under this name with MicroVMFlagUsage, the subcommands beside their
-// cover (RoleCoverFlags). It is a bool, which CoverFlagSet, a table of directories, does not
-// register.
+// MicroVMFlag is the flag `legion launcher` itself, `legion launcher role-init`, `legion launcher
+// volume-trim-delete` and `legion launcher workspace-read` are each told a microVM pod by: the pod
+// builder renders it on a microVM pod's launcher (runtime/sandbox's microVMLauncher), the launcher
+// writes it on each of its subcommands' command lines from Config.MicroVM (roleInitLaunch,
+// trimDeleteLaunch, workspaceReadLaunch), and all four commands register it under this name with
+// MicroVMFlagUsage, the subcommands beside their cover (RoleCoverFlags). It is a bool, which
+// CoverFlagSet, a table of directories, does not register.
 const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
@@ -375,11 +375,11 @@ func requireLauncherNamespace(command string) error {
 }
 
 // requireLaunched refuses, naming command, a process run anywhere but where the launcher starts
-// it: role-init and the cache trimmer's deleter each make this check before anything else, so
-// neither run by hand mounts anything or starts anything. Told it runs in a microVM pod (microVM,
-// MicroVMFlag), where it is no init, it refuses unless it runs in the one-uid user namespace the
-// launcher's clone makes (requireLauncherNamespace); otherwise unless it is the init of a PID
-// namespace of its own.
+// it: role-init, the cache trimmer's deleter and the launcher's workspace read each make this check
+// before they mount anything, so none run by hand mounts anything or starts anything. Told it runs
+// in a microVM pod (microVM, MicroVMFlag), where it is no init, it refuses unless it runs in the
+// one-uid user namespace the launcher's clone makes (requireLauncherNamespace); otherwise unless it
+// is the init of a PID namespace of its own.
 func requireLaunched(command string, microVM bool) error {
 	if microVM {
 		return requireLauncherNamespace(command)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -438,6 +439,60 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 			got.Stdout, got.Stderr = nil, nil
 			if !reflect.DeepEqual(got, written) {
 				t.Errorf("legion launcher role-init %q read back as %+v, want the configuration it was written from, %+v", argv[3:], got, written)
+			}
+		})
+	}
+}
+
+// The command line the launcher runs its workspace read with is read by `legion launcher
+// workspace-read` whole (launcher.WorkspaceReadArgv, which answers what workspaceReadLaunch
+// builds): the cover, in a microVM pod --microvm, the workspace and the budget all reach the
+// refusal of a process run by hand, exit 1: a gVisor pod's read is not the init of a PID namespace
+// of its own, and a microVM pod's refuses naming the launcher, which it does only once it has read
+// --microvm. A flag the command did not register would end it with its usage. `legion launcher
+// --help` does not offer it. The control is a workspace given as a relative path and a budget of
+// none, each refused by name before that check, so the flags are read and not merely parsed past.
+func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"legion", "launcher", "--help"}, &stdout, &stderr); code != 0 || strings.Contains(stdout.String()+stderr.String(), launcher.WorkspaceReadSubcommand) {
+		t.Fatalf("launcher --help: exit %d, stdout %q, stderr %q; want its usage without the hidden %s", code, stdout.String(), stderr.String(), launcher.WorkspaceReadSubcommand)
+	}
+	cover := launcher.RoleCover{
+		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
+		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
+	}
+	for _, mode := range []struct {
+		name    string
+		microVM bool
+		refusal string
+	}{
+		{"a gVisor pod", false, "workspace-read: not the init of a PID namespace of its own"},
+		{"a microVM pod", true, "workspace-read: runs only under the launcher"},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", 2*time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.WorkspaceReadSubcommand {
+				t.Fatalf("the launcher runs its workspace read as %q, want this binary's launcher %s", argv, launcher.WorkspaceReadSubcommand)
+			}
+			for _, tc := range []struct {
+				name, says string
+				args       []string
+			}{
+				{"the launcher's own command line", mode.refusal, argv[3:]},
+				{"a relative workspace", `workspace-read: the workspace "acme-4" is no absolute path`,
+					append(slices.Clone(argv[3:len(argv)-4]), "--workspace", "acme-4", "--budget-ms", "1000")},
+				{"no budget", "workspace-read: the budget 0s is no budget",
+					append(slices.Clone(argv[3:len(argv)-4]), "--workspace", "/legion/workspaces/acme/widgets/acme-4")},
+			} {
+				var stdout, stderr bytes.Buffer
+				code := run(context.Background(), append([]string{"legion", "launcher", launcher.WorkspaceReadSubcommand}, tc.args...), &stdout, &stderr)
+				if code != 1 || !strings.Contains(stderr.String(), tc.says) || stdout.Len() != 0 {
+					t.Errorf("%s (%q): exit %d, stdout %q, stderr %q; want exit 1, %q and no answer", tc.name, tc.args, code, stdout.String(), stderr.String(), tc.says)
+				}
 			}
 		})
 	}

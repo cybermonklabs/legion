@@ -942,6 +942,15 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	}
 	m.mu.Unlock()
 	env := mergeEnv(os.Environ(), command.Env)
+	// What this start reads of the pod works the issue's own workspace — the lock sweep, and the
+	// creation record the recreated notice reads — and the reviewer's LEGION_WORKSPACE is its own
+	// clone of the issue (workspace.IssueWorkspace), so those read issueEnv; the child gets env.
+	issueEnv := env
+	if own := shimwire.EnvValue(env, "LEGION_WORKSPACE"); own != "" {
+		if issue := workspace.IssueWorkspace(own); issue != own {
+			issueEnv = mergeEnv(env, []string{"LEGION_WORKSPACE=" + issue})
+		}
+	}
 	// The generation's own directory comes first, since everything else of the generation lives in
 	// it: the session database's connection file and the socket its proxy binds, which the resume
 	// lookup reaches the table through and which the child must find already bound.
@@ -987,7 +996,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	recreated := false
 	var sessions *ompsessions.Conn
 	if command.ResumeFile != "" {
-		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.stderr); err != nil {
+		if recreated, sessions, err = resumable(ctx, issueEnv, command.ResumeFile, clientURL, m.stderr); err != nil {
 			return abandon(err)
 		}
 	}
@@ -998,7 +1007,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	// that had none sweeps it here, before the role's child runs git and jj against that clone,
 	// where a stale lock would fail them (gitLockSweep.learn). A launcher that runs no sweep holds
 	// none here, and the role starts on the clone as it stands.
-	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
+	m.gitLocks.learn(ctx, shimwire.EnvValue(issueEnv, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
 	// The pod's own test database: the DSN this launcher serves, over whatever the daemon's start
 	// command carried, and no such variable at all when this launcher serves none (testPGEnv).
