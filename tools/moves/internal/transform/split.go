@@ -88,7 +88,11 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 			dirs[dir] = true
 		}
 	}
-	oids, err := splitHashBlobs(ctx, r, records)
+	contents := make([][]byte, len(records))
+	for n, rec := range records {
+		contents[n] = rec.content
+	}
+	oids, err := r.HashBlobs(ctx, contents)
 	if err != nil {
 		return "", err
 	}
@@ -264,33 +268,6 @@ func runSplitter(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid str
 	}
 	splitRuns.Store(key, stdout.Bytes())
 	return stdout.Bytes(), nil
-}
-
-// splitHashBlobs writes each record's content into the store as a blob, with one git
-// hash-object for them all, and returns their ids in the records' order.
-func splitHashBlobs(ctx context.Context, r *gitx.Repo, records []splitRecord) ([]string, error) {
-	scratch, err := os.MkdirTemp("", "legion-carry-split-blobs-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-	var paths strings.Builder
-	for n, rec := range records {
-		file := filepath.Join(scratch, fmt.Sprint(n))
-		if err := os.WriteFile(file, rec.content, 0o644); err != nil {
-			return nil, err
-		}
-		paths.WriteString(file + "\n")
-	}
-	out, err := r.Run(ctx, []byte(paths.String()), "hash-object", "-w", "--no-filters", "--stdin-paths")
-	if err != nil {
-		return nil, err
-	}
-	oids := strings.Fields(string(out))
-	if len(oids) != len(records) {
-		return nil, fmt.Errorf("git hash-object --stdin-paths answered %d ids for %d contents", len(oids), len(records))
-	}
-	return oids, nil
 }
 
 // writeRegistry writes every file of m's registry tree under dir, as the tree holds it: a file's
