@@ -314,8 +314,8 @@ func holdsRole(held supervise.ClaimView) bool {
 
 // claimEnded is whether a claim in state will not hold its role again: this daemon does not
 // supervise it (""), or it failed or retired. A child's own architect that failed does start again,
-// at its child's next phase start (workflow's reviveArchitect), but that launch's ready queues a
-// catch-up of its own, so nothing held for the failed claim waits for it. A suspended claim has
+// at its child's next phase start (workflow's reviveArchitect); a notice for an ended claim waits
+// while a start that brings it work is queued (architectComing). A suspended claim has
 // not ended: a resume starts its agent again — the operator's resume or deliver whoever suspended
 // it (`legion claims resume`), and the controller's any suspension but the operator's
 // (supervise.Claim.HeldAgainst) — and so does the workflow's
@@ -349,10 +349,11 @@ func (r *outbox) holdsItsRole(token claim.Token) bool {
 	return holdsRole(r.supervisedClaim(token))
 }
 
-// architectEnded says why nobody will hold the role of the owning architect, in state, for a
-// notice of tree, or "" when its claim can hold the role again: a lingering tree's architects are
-// suspended, and a closed tree's retired, until re-admission, which starts each with the tree's
-// record rather than the notices of its close.
+// architectEnded says why the owning architect's claim, in state, has ended for a notice of tree,
+// or "" when its claim can hold the role again: a lingering tree's architects are suspended, and a
+// closed tree's retired, until re-admission, which starts each with the tree's record rather than
+// the notices of its close. The caller then asks architectComing whether the architect is coming
+// all the same.
 func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 	if tree.root.Lingers() {
 		return "its tree lingers or has closed"

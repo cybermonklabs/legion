@@ -184,8 +184,9 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // state the listener reported it in: a session that will answer for itself is no failure of the
 // row's, so it costs no error line per attempt, where a publish that did fail still costs one.
 // A role no session holds is held for its architect while that architect's claim can hold it
-// again, or while the architect has no claim yet and its start is queued, or has just made it
-// (architectComing), and finishes undelivered once nobody will. Any other failure is the row's,
+// again, or while its claim has ended (no claim, failed or retired) and a start that brings it
+// work is queued, or, with no claim, it has just made one (architectComing), and finishes
+// undelivered once nobody will. Any other failure is the row's,
 // retried on its backoff.
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
 	tree treeSnapshot, architect claim.Token, published error,

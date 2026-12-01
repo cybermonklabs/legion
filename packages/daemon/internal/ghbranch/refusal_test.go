@@ -35,7 +35,7 @@ func creating(t *testing.T, g *github, rules *leakguard.RuleSet, branch string) 
 	if branch == "" {
 		branch = "legion/WIDGETS-12"
 	}
-	_, err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), branch, "main", rules)
+	err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), branch, "main", rules)
 	return err
 }
 
@@ -117,7 +117,7 @@ func TestAFailureARetryMayPassIsNoRefusal(t *testing.T) {
 			}}, nil, "")
 		}},
 		{name: "no answer at all", cause: "connection refused", call: func(t *testing.T) error {
-			_, err := Create(context.Background(), githubrest.Client{Token: "installation-token", API: githubrest.RepositoryAPI(closed.URL, ghrepo.MustParse("acme/widgets"))},
+			err := Create(context.Background(), githubrest.Client{Token: "installation-token", API: githubrest.RepositoryAPI(closed.URL, ghrepo.MustParse("acme/widgets"))},
 				ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "main", nil)
 			return err
 		}},

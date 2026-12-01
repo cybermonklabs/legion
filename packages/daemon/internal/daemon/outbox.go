@@ -5986,7 +5986,7 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", issue.Tree)
 		return nil
 	}
-	if _, err := r.createBranch(ctx, issue); err != nil {
+	if err := r.createBranch(ctx, issue); err != nil {
 		return fmt.Errorf("create the branch of %s, which its roles' starts wait for: %w", issue.Key, err)
 	}
 	return r.branchWritten(ctx, issue.Key)
@@ -6026,22 +6026,21 @@ func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
 // record names under now (serving), at the default branch the record names, unless GitHub
 // already has it, as the implement App for that repository's owner: the App of the roles that
 // write an issue branch (appauth.AppRoleFor), and the one workspace provisioning clones with.
-// It answers whether GitHub created the branch, which a branch GitHub already had is not.
 // The create is a REST write, so a tree recorded before a transfer gets its branch on the
 // repository as GitHub holds it today rather than a write to an owner whose installation has
 // lost it. The ref name passes the deployment's private-name rules first, the ones boot compiled
 // (privateNameRules), so the create runs the same file every role runs.
-func (r *outbox) createBranch(ctx context.Context, issue record.Issue) (bool, error) {
+func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
 	ctx, cancel := context.WithTimeout(ctx, issueBranchTimeout)
 	defer cancel()
 	recorded, err := issue.Repository()
 	if err != nil {
-		return false, err
+		return err
 	}
 	repo := r.repositories.serving(recorded)
 	github, err := implementClient(ctx, r.tokens, r.githubAPI, repo)
 	if err != nil {
-		return false, fmt.Errorf("mint the implement App token for %s: %w", repo, err)
+		return fmt.Errorf("mint the implement App token for %s: %w", repo, err)
 	}
 	return ghbranch.Create(ctx, github, repo, workspace.Bookmark(issue.Key), issue.DefaultBranch, r.privateNameRules)
 }
