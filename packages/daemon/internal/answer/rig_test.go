@@ -117,6 +117,14 @@ func anthropicToolUse(call toolUse) sseBlock {
 	}
 }
 
+// anthropicToolUseCut is call's tool_use block with its input JSON stopped halfway, so that it is
+// no JSON: the block a stream cut at the output bound leaves, or one a model wrote out of JSON.
+func anthropicToolUseCut(call toolUse) sseBlock {
+	block := anthropicToolUse(call)
+	block.deltas = []string{`{"type":"input_json_delta","partial_json":` + quote(call.input[:len(call.input)/2]) + `}`}
+	return block
+}
+
 // anthropicStream is an Anthropic Messages streaming response of blocks.
 func anthropicStream(stopReason string, u usage, blocks ...sseBlock) string {
 	var b strings.Builder
@@ -414,9 +422,12 @@ type rig struct {
 	// session in (withDatabase); "" is the files store under sessions.
 	dsnFile string
 	session string
-	engine  *Engine
-	answers config.Answers
-	gh      *fakeGH
+	// sessionFile is the agent's session file as the agent's Oh My Pi reports it in its state
+	// (omprpc.State.SessionFile): on a database store, the session table's key of the session's row.
+	sessionFile string
+	engine      *Engine
+	answers     config.Answers
+	gh          *fakeGH
 }
 
 // rigOption changes the engine's settings (rig.answers), a file they name, or the store the agent
@@ -496,7 +507,7 @@ func newRig(t *testing.T, api apiCase, options ...rigOption) *rig {
 	for _, option := range options {
 		option(r)
 	}
-	r.session = r.agentSession()
+	r.session, r.sessionFile = r.agentSession()
 	engineDir := filepath.Join(r.dir, "engine")
 	testbin.OMPHome(t, r.omp, filepath.Join(engineDir, "home"))
 	host, err := ReadHostOMP(context.Background(), "", envOf(map[string]string{"LEGION_OMP_PATH": r.omp, "PATH": "/usr/bin:/bin"}), procgroup.NoReaper)
@@ -517,8 +528,9 @@ func newRig(t *testing.T, api apiCase, options ...rigOption) *rig {
 // runs as a pod's Oh My Pi does, with OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming
 // r.dsnFile and no --session-dir, so the session is a row of that database's session table keyed
 // by the path its file would have had: in the folder of the agent's working directory under the
-// agent home's sessions directory. It answers the session's full id.
-func (r *rig) agentSession() string {
+// agent home's sessions directory. It answers the session's full id and its file as the agent's Oh
+// My Pi reports it (omprpc.State.SessionFile).
+func (r *rig) agentSession() (string, string) {
 	t := r.t
 	t.Helper()
 	home := filepath.Join(r.dir, "agent-home")
@@ -558,10 +570,10 @@ func (r *rig) agentSession() string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.SessionID == "" {
-		t.Fatal("the agent's Oh My Pi named no session")
+	if state.SessionID == "" || state.SessionFile == "" {
+		t.Fatalf("the agent's Oh My Pi named the session %q in the file %q; want both named", state.SessionID, state.SessionFile)
 	}
-	return state.SessionID
+	return state.SessionID, state.SessionFile
 }
 
 // waitPromptResult reads client's events until the prompt id's result, which must be completed.

@@ -335,6 +335,14 @@ const (
 type Config struct {
 	// Project is the Legion project token (claim.ProjectToken) the loop answers for.
 	Project string
+	// SessionTableURL is the URL the loop's own pgx client opens the session table at, to look up
+	// a session's row under a database store (sessionStore): "" under the files store, and given
+	// with the DSN file or not at all (New). The DSN file (Answers.ConversationStore.DSNFile) is
+	// the engine's, in the spelling Oh My Pi reads, and under cloudsql-iam pgx cannot read that
+	// spelling: it names the session proxy's socket in a `path` parameter that only Bun's client
+	// reads, where pgx takes the URL for TCP to localhost (ompsessions.Endpoint.AgentURL beside
+	// ClientURL).
+	SessionTableURL string
 	// Answers is `answers`: the bounds the loop keeps itself (concurrent, daily_usd) and names in
 	// its replies, and the conversation store an answer's session is resumed from under a
 	// database store (ConversationStore.DSNFile, sessionStore). The engine reads its own copy of
@@ -394,15 +402,29 @@ type Loop struct {
 	leftForSlot func(session string)
 }
 
-// New is the loop over cfg.
-func New(cfg Config) *Loop {
+// New is the loop over cfg. It refuses a cfg that names one of a database store's two ways into
+// the session table without the other: a DSN file (Answers.ConversationStore.DSNFile) with no
+// SessionTableURL, under which the loop would have no URL its own pgx client can open to look up a
+// session's row, and a SessionTableURL with no DSN file, under which the loop would read each
+// conversation as the files store does (sessionStore), its location as a file on the daemon's own
+// host, and so tell the asker of every question to a conversation the session table keeps, whose
+// key no file of that host lies at, that the conversation is no longer kept
+// (ReasonNoConversation). Each refusal names both settings and neither value, since the URL may
+// hold a password.
+func New(cfg Config) (*Loop, error) {
+	switch dsnFile := cfg.Answers.ConversationStore.DSNFile; {
+	case dsnFile != "" && cfg.SessionTableURL == "":
+		return nil, errors.New("answerloop: the conversation store names a DSN file (Answers.ConversationStore.DSNFile) and no URL for the loop's own lookup of a session's row in the session table (SessionTableURL)")
+	case dsnFile == "" && cfg.SessionTableURL != "":
+		return nil, errors.New("answerloop: the loop names a URL for its own lookup of a session's row in the session table (SessionTableURL) and the conversation store names no DSN file for the engine to resume that row with (Answers.ConversationStore.DSNFile)")
+	}
 	if cfg.Sweep <= 0 {
 		cfg.Sweep = 30 * time.Second
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	return &Loop{cfg: cfg, wake: make(chan struct{}, 1), running: map[string]bool{}, kept: map[string]bool{}}
+	return &Loop{cfg: cfg, wake: make(chan struct{}, 1), running: map[string]bool{}, kept: map[string]bool{}}, nil
 }
 
 // Run works the questions until ctx ends, then waits for the answers in flight to end.

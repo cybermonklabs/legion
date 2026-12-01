@@ -85,9 +85,16 @@ const (
 	// in form.
 	ModelCalls Fault = "model_calls"
 	// Length is a run whose last model call was cut at the output_tokens bound, with no reply in
-	// form before it.
+	// form before it; the engine ends the answer at that call's message_end (run.handle). Oh My Pi
+	// answers a tool call cut at the bound itself and starts its next model call by itself, so that
+	// call's request can reach the provider before the engine's abort lands, and the engine counts
+	// no tokens of it.
 	Length Fault = "length"
-	// Malformed is a run that ended after a reply out of form and before any reply in form.
+	// Malformed is a run that ended after a reply out of form and before any reply in form. On the
+	// last allowed model call, a reply call Oh My Pi refused itself, for arguments that are no JSON,
+	// ends it too (run.refusedReply): Oh My Pi then starts its next model call by itself, so that
+	// call's request can reach the provider before the engine's abort lands, and the engine counts
+	// no tokens of it.
 	Malformed Fault = "malformed"
 	// NoReply is a run that ended with no reply call at all.
 	NoReply Fault = "no_reply"
@@ -186,7 +193,9 @@ type Agent struct {
 // row of the session's id, as ompsessions.FindByID finds it, whose last element ends in
 // `_<the session's id>.jsonl`. That row lies in the folder of the agent's own working directory,
 // never of the answer's (Engine.workDir), so the answer's Oh My Pi is handed the key itself
-// (Engine.process). A files store names no SessionFile.
+// (Engine.process). The key is absolute, as Oh My Pi resolves a relative `--resume=` path against
+// its own working directory, the answer's empty one, where no row lies (Request.validate). A files
+// store names no SessionFile.
 type Store struct {
 	SessionDir  string
 	DSNFile     string
@@ -490,6 +499,8 @@ func (req Request) validate() error {
 		return fmt.Errorf("answer: the request names the session table key %q under a files store", req.Store.SessionFile)
 	case req.Store.DSNFile != "" && req.Store.SessionFile == "":
 		return errors.New("answer: the request names a DSN file and no session table key to resume")
+	case req.Store.DSNFile != "" && !filepath.IsAbs(req.Store.SessionFile):
+		return fmt.Errorf("answer: the session table key %q is not absolute", req.Store.SessionFile)
 	case req.Store.DSNFile != "" && !rowOf(req.Store.SessionFile, req.Agent.Session):
 		return fmt.Errorf("answer: the session table key %q is no row of session %s: its last element does not end in _%s.jsonl",
 			req.Store.SessionFile, req.Agent.Session, req.Agent.Session)

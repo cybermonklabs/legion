@@ -282,28 +282,33 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 // anything starts. Only an Oh My Pi session is resumed: a conversation recorded under any other
 // harness, a Claude Code phase worker's transcript among them, is a format the daemon does not
 // know (ReasonUnknownFormat), for which no Oh My Pi starts and no model is called. Under a
-// database store the session is a row of the database the store's DSN file names
+// database store, the one whose DSN file the conversation store names
 // (answers.conversation_store.dsn_file, or runtime.tmux.session_dsn_file under tmux's database
-// store: config.Answers.ConversationStore): the newest row the session table holds under conv's
-// session id, as the role launcher resumes a session named by its id alone (ompsessions.FindByID,
-// launcher.sessionByID), read on a connection of its own within sessionLookupTimeout, closed once
-// it answers. The store names that row's path (answer.Store.SessionFile), which the engine's Oh My
+// store: config.Answers.ConversationStore), the session is the newest row the session table holds
+// under conv's session id, as the role launcher resumes a session named by its id alone
+// (ompsessions.FindByID, launcher.sessionByID). The loop reads that row within
+// sessionLookupTimeout on a connection of its own, closed once it answers, which its own pgx client
+// opens at Config.SessionTableURL and never at the URL the DSN file holds, as the role launcher
+// reads it with a pgx URL of its own beside the agent's DSN file (launcher.sessionByID's
+// clientURL): that file's text is in the spelling Oh My Pi reads, which under cloudsql-iam names
+// the session proxy's socket where pgx does not look for it (ompsessions.Endpoint.AgentURL beside
+// ClientURL). The store names the DSN file as it is, which the engine's Oh My Pi reads
+// (answer.Store.DSNFile), and that row's path (answer.Store.SessionFile), which the engine's Oh My
 // Pi opens as it is: handed the bare id, it would look the id up in the folder of its own working
 // directory, where the agent's row never lies. A table that holds no such row is a conversation no
 // longer kept (ReasonNoConversation), and a database that cannot be asked, or does not answer
 // within that bound, is an error. Under the files store it is the session file at conv.Location,
 // whose directory is the store's session directory: a file that is gone is a conversation no
-// longer kept (ReasonNoConversation), and a location that is no file's path, such as a session
-// table's key under a store the engine cannot open (cloudsql-iam, which names no DSN file), is
-// again a format the daemon does not know.
+// longer kept (ReasonNoConversation), and a location that is no absolute path, and so no session
+// file's, is again a format the daemon does not know.
 func (l *Loop) sessionStore(ctx context.Context, conv store.AgentConversation) (answer.Store, Reason, error) {
 	if conv.Harness != runtime.BackendOmp {
 		return answer.Store{}, ReasonUnknownFormat, nil
 	}
-	if dsn := l.cfg.Answers.ConversationStore.DSNFile; dsn != "" {
+	if dsnFile := l.cfg.Answers.ConversationStore.DSNFile; dsnFile != "" {
 		lookup, cancel := context.WithTimeout(ctx, sessionLookupTimeout)
 		defer cancel()
-		conn, err := ompsessions.Connect(lookup, dsn)
+		conn, err := ompsessions.ConnectURL(lookup, l.cfg.SessionTableURL)
 		if err != nil {
 			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
 		}
@@ -315,7 +320,7 @@ func (l *Loop) sessionStore(ctx context.Context, conv store.AgentConversation) (
 		case !found:
 			return answer.Store{}, ReasonNoConversation, nil
 		}
-		return answer.Store{DSNFile: dsn, SessionFile: path}, "", nil
+		return answer.Store{DSNFile: dsnFile, SessionFile: path}, "", nil
 	}
 	if !filepath.IsAbs(conv.Location) {
 		return answer.Store{}, ReasonUnknownFormat, nil

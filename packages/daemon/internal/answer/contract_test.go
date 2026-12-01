@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 )
 
@@ -88,6 +89,50 @@ func TestAnswerReplyOutOfFormIsAnErrorResult(t *testing.T) {
 	requests := r.stand.requests()[before:]
 	if len(requests) != 2 || !holds(requests[1].body, "Your reply is not in the reply form, so it reaches no one: a answered reply with no text") {
 		t.Fatalf("the request after the reply out of form does not hold its refusal (%d requests)", len(requests))
+	}
+}
+
+// TestAnswerReplyOutOfFormOnTheLastCallIsMalformed gives the answer a model_calls bound of 1 and a
+// stand-in whose one reply call breaks a rule a JSON schema could state: a kind the form has not,
+// and no kind. Oh My Pi checks none of the form (replySchema) and hands each call to the engine,
+// which ends the answer as Malformed on that one model call, naming the rule the reply broke, with
+// nothing to post; the call left pending, Oh My Pi starts no second model call.
+func TestAnswerReplyOutOfFormOnTheLastCallIsMalformed(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, rule string
+	}{
+		{name: "a kind the form has not", input: `{"kind":"maybe","text":"Perhaps.","needs":""}`, rule: `the reply's kind "maybe" is none of the form's`},
+		{name: "no kind", input: `{"text":"Perhaps.","needs":""}`, rule: "the reply has no kind or no text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
+			before := len(r.stand.requests())
+			r.stand.then(step{body: anthropicMessages.calls(standInUsage, toolUse{id: "call_bad", name: "reply", input: tc.input})})
+			reply := r.answer(r.request())
+			if reply.Fault != Malformed || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 || !strings.Contains(reply.Detail, tc.rule) {
+				t.Fatalf("reply = %+v; want the malformed fault naming %q after the one model call, and nothing to post", reply, tc.rule)
+			}
+			if got := len(r.stand.requests()) - before; got != 1 {
+				t.Errorf("the stand-in got %d model requests for the answer; want the one", got)
+			}
+		})
+	}
+}
+
+// TestAnswerReplyOhMyPiRefusesOnTheLastCallIsMalformed gives the answer a model_calls bound of 1 and
+// a stand-in whose one reply call's arguments are no JSON (stop reason tool_use). Oh My Pi refuses
+// that call itself, whatever the schema, and never hands it to the engine (host_tool_call); the
+// engine reads the refusal (run.refusedReply) and ends the answer as Malformed with Oh My Pi's
+// refusal, with nothing to post. Oh My Pi holds no host tool call then, so whether it starts a
+// second model call before the abort reaches it is not the engine's to hold, and the test does not
+// read it.
+func TestAnswerReplyOhMyPiRefusesOnTheLastCallIsMalformed(t *testing.T) {
+	const refusal = `Oh My Pi refused the reply call on the answer's last allowed model call: Validation failed for tool "reply": Tool call arguments are not valid JSON.`
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
+	r.stand.then(step{body: anthropicStream("tool_use", standInUsage, anthropicToolUseCut(firstReply))})
+	reply := r.answer(r.request())
+	if reply.Fault != Malformed || reply.Kind != NotAnswered || reply.Text != "" || !strings.HasPrefix(reply.Detail, refusal) {
+		t.Fatalf("reply = %+v; want the malformed fault with Oh My Pi's refusal %q, and nothing to post", reply, refusal)
 	}
 }
 
