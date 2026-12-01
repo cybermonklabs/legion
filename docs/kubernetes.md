@@ -5390,7 +5390,10 @@ The launcher makes every such read, this one and the reads below where no role p
 So a configuration a live role writes into the workspace's `.jj` between the read's guards and jj's read, which jj loads, makes jj run a program that reads no launcher token, writes no reviewer's clone and can unmount no cover.
 A pod made by a daemon before that entry runs a role-init that makes no such clone, so a reviewer starts or relaunches only in a pod at or above the floor.
 The Sandbox runtime refuses a reviewer's launch that would keep a pod below it until the pod's update round replaces the pod (`reviewerAwaitsFloor`, `internal/runtime/sandbox/relaunch.go`), and a reviewer whose process already runs in such a pod is handed no task and no held message there (`reviewerPods.waits`, `internal/daemon/reviewer_pod.go`).
-Either way the orphan sweep opens that pod's round at once, outside `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`, or joins the round already open, and logs once for the pod
+The wait exempts the update round from `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`, but an active project pause still prevents replacement.
+After resume, a held merge-forward message does not keep the old pod when the reviewer has no process there and its launch is waiting on that pod's round.
+The message stays queued, and the [ended pause's disk check](#pausing-a-project) still requires a clean read of every head before replacement.
+The daemon logs the wait once for the pod:
 `supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor`, with `issue`, `pod`, `contract` (the contract the pod records, `none` where it records none) and `floor`.
 The round asks each role in the pod to push and answer as every round does, and the reviewer starts in the pod that replaces it.
 The stale-plugin lane relaunches no reviewer in place in such a pod.

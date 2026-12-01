@@ -480,13 +480,21 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Claim, now time.Time) (map[string]podHolds, error) {
 	since := now
 	groups := map[string][]supervise.Claim{}
+	var floorWaits []string
 	for _, c := range claims {
 		if c.UpdateOpenedAt != nil && c.UpdateOpenedAt.Before(since) {
 			since = *c.UpdateOpenedAt
 		}
 		groups[c.Issue] = append(groups[c.Issue], c)
+		if c.Role == claim.RoleReviewer && c.Locator == nil {
+			if uid := podOf(c.AwaitsPod); uid != "" {
+				if pod, _, below := s.reviewerPods.belowFloor(c); below && pod.Pod == uid {
+					floorWaits = append(floorWaits, c.Issue)
+				}
+			}
+		}
 	}
-	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now)
+	read, err := s.supervisor.store.PausePodHoldsSince(ctx, s.cfg.Project, since, now, floorWaits)
 	if err != nil {
 		return nil, err
 	}

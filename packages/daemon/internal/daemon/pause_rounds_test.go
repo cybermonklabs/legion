@@ -1,17 +1,23 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -803,4 +809,140 @@ func TestAPodlessRoundIsNotKeptForAPauseResumeWhoseRoleCameUp(t *testing.T) {
 	t.Run("the launch of the role that came up replaces the pod", func(t *testing.T) {
 		launchReplacesThePod(t, cameUpThenARoundOpened(t), stopped)
 	})
+}
+
+// A queued reviewer message survives the replacement of the pod that cannot deliver it.
+// An ended pause must not block that round when the reviewer has no process in the old pod.
+// The replacement still requires a clean read of every head.
+func TestAPostPauseRoundReplacesABelowFloorPodThatOnlyAHeldReviewerMessageWaitsOn(t *testing.T) {
+	t.Parallel()
+	contracts := sandboxContracts()
+	below := beforeReviewerClone(t)
+	floor, isBelow := contracts.Below(below)
+	if !isBelow {
+		t.Fatalf("a pod recorded at %s is not below the floor %d, so this test holds nothing", below.Recorded, contracts.Floor)
+	}
+	reviewer := claim.RoleReviewer
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{reviewerPods: func(rt *fake.Runtime) func(string) (sandbox.PodContract, bool) {
+		return func(string) (sandbox.PodContract, bool) {
+			if len(rt.CallsOf("ReplacePod")) == 0 {
+				return below, true
+			}
+			return sandbox.PodContract{Pod: podUpdateReplacementPod, Recorded: strconv.Itoa(contracts.Daemon), Present: true}, true
+		}
+	}}, suspendedRole(reviewer, supervise.SuspendedByReleased))
+	token := rig.tokens[reviewer]
+	rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(0), new(0)
+	rig.driftsBy(floor)
+	rig.refuseUntilReplaced(reviewer)
+
+	// The issue stands in reviewing, and its pull request's record holds the implementer's merge
+	// forward of its head, so the workflow holds the reviewer while the merge runs.
+	const head = "c0de"
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := rig.records.Issue(ctx, tx, podUpdateIssue)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("the record holds no issue %s", podUpdateIssue)
+		}
+		issue.Phase = phase.Reviewing
+		if err := rig.records.PutIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
+		return rig.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: podUpdateIssue, Repo: podUpdateRepo,
+			Number: 42, Branch: "legion/" + podUpdateIssue, HeadSHA: head, HeadUpdatedAt: podUpdateStart.Add(-time.Hour), Failing: []string{},
+			CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: &record.MergeForward{Head: head, Base: "main", Phase: phase.Reviewing,
+				Why: record.ConflictCheckNotGreen, AskedAt: podUpdateStart.Add(-time.Hour)}})
+	}); err != nil {
+		t.Fatalf("record the issue in reviewing with its pull request's merge forward: %v", err)
+	}
+
+	heldAt, queuedAt, resumedAt := podUpdateStart.Add(-20*time.Minute), podUpdateStart.Add(-10*time.Minute), podUpdateStart.Add(-time.Minute)
+	pause := openLegionPause(t, rig.pool, heldAt)
+	holdLegionPod(t, rig.st, pause, podUpdateIssue, heldAt)
+	hold := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardHold, Head: head, Base: "main", Phase: phase.Reviewing,
+		PullRequest: 42, Why: record.ConflictCheckNotGreen}
+	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, podUpdateIssue, hold, queuedAt))
+	postgres, ok := rig.records.(*record.Postgres)
+	if !ok {
+		t.Fatalf("the rig's record store is %T, want the Postgres store the pause service marks held rows through", rig.records)
+	}
+	var released []record.PauseHeldRow
+	if _, err := rig.st.Resume(rig.ctx, store.ResumeRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByOperator}, At: resumedAt,
+		MarkHeld: func(ctx context.Context, tx pgx.Tx, held store.Pause) error {
+			var err error
+			released, err = postgres.MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, resumedAt)
+			return err
+		}}); err != nil {
+		t.Fatalf("resume LEGION: %v", err)
+	}
+	if len(released) != 1 || released[0].OutboxRow.Kind != record.OutboxKindMergeForward {
+		t.Fatalf("the resume released %+v, want the reviewer's merge-forward hold alone", released)
+	}
+	rowID := released[0].OutboxRow.ID
+	stillQueued := func(when string) {
+		t.Helper()
+		var marked int64
+		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(held_by_pause, 0) from outbox where id = $1`, rowID).Scan(&marked); err != nil {
+			t.Fatalf("%s: read the reviewer's held merge-forward hold, row %d: %v", when, rowID, err)
+		}
+		if marked != pause {
+			t.Fatalf("%s: the reviewer's merge-forward hold is marked with pause %d, want %d", when, marked, pause)
+		}
+	}
+	stillQueued("after the resume")
+
+	m, ok := rig.sup.Machine(token)
+	if !ok {
+		t.Fatal("the reviewer is not supervised")
+	}
+	if err := m.Handle(rig.ctx, supervise.RequestRuleResume{Claim: token, Reason: "the reviewer's start after the project's resume"}); err != nil &&
+		!errors.Is(err, runtime.ErrAwaitingPodRound) {
+		t.Fatalf("the reviewer's start into the pod below the floor answered %v, want the runtime's wait for the pod's round", err)
+	}
+	if c := rig.claimOf(reviewer); c.State != supervise.StateLaunching || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
+		t.Fatalf("the reviewer's start after the resume left it %s at %+v waiting on %+v, want it launching with no process and waiting on pod %s",
+			c.State, c.Locator, c.AwaitsPod, podUpdatePod)
+	}
+
+	lane := &outbox{pool: rig.pool, records: rig.records, project: podUpdateProject, dispatchProject: "LEGION",
+		supervisor: rig.sup, trees: rig.st, notices: rig.listener, log: rig.log, now: rig.clock.Now}
+	listed, err := lane.listDue(rig.ctx, podUpdateIssue, []record.OutboxKind{record.OutboxKindMergeForward}, rig.clock.Now().UTC())
+	if err != nil {
+		t.Fatalf("list the issue's due merge-forward rows: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != rowID {
+		t.Fatalf("the outbox lists %+v as due after the resume, want the reviewer's held hold, row %d", listed, rowID)
+	}
+	if err := lane.runRow(rig.ctx, listed[0]); err != nil {
+		t.Fatalf("run the reviewer's held merge-forward hold: %v", err)
+	}
+	if !rig.s.reviewerPods.waitsFor(podUpdateIssue, podUpdatePod) {
+		t.Fatal("delivery did not record the reviewer waiting for the below-floor pod")
+	}
+	if attempts, delivered := rig.listener.snapshot(); attempts != 0 || len(delivered) != 0 {
+		t.Fatalf("the held hold was published %d times (%+v) to the reviewer of the pod below the floor, want none", attempts, delivered)
+	}
+	stillQueued("after its attempt")
+
+	rig.tick()
+	rig.awaitPosted(reviewer)
+	if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound {
+		t.Fatalf("after the pause ended, the reviewer still waits for pod %s but records no replacement round: got %q, want %q",
+			podUpdatePod, c.UpdateRound, podUpdateRound)
+	}
+	replaced := rig.awaitReplacement(1, "through the reviewer whose start waits on it, over the ended pause's hold")
+	if got := replaced[0].Pod; got.Claim != token || got.Locator == nil || podOf(got.Locator) != podUpdatePod {
+		t.Fatalf("ReplacePod was asked %+v, want the waiting reviewer's own locator in pod %s", got, podUpdatePod)
+	}
+	if calls := rig.rt.CallsOf("PodWorkspaceWork"); len(calls) != 1 || !calls[0].AllHeads {
+		t.Fatalf("the held pod's disk was read %+v, want one read of every head through the pod's launcher", calls)
+	}
+	rig.awaitClaim(reviewer, "the round's end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	if end := podHoldEnd(t, rig.pool, podUpdateIssue); end != string(store.PausePodHoldDeleted) {
+		t.Fatalf("the pause's hold of the replaced pod ended %q, want %q", end, string(store.PausePodHoldDeleted))
+	}
+	stillQueued("after the replacement")
 }

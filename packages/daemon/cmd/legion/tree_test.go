@@ -24,8 +24,10 @@ var updateTree = flag.Bool("update", false, "rewrite testdata/tree.golden from n
 // moves, appears or goes, or a flag that changes, is a change to this file a reviewer reads.
 const treeGolden = "testdata/tree.golden"
 
-// treeLines records commands and their visible flags. Internal flags shared by processes in the
-// same binary are checked by running the command, not by adding them to the CLI inventory.
+// treeLines is the tree under cmd, one line per command in the order cobra lists them: its path,
+// `hidden` for a command only a program runs, `words unread` for one that hands every word to the
+// program it wraps, then each flag it declares as `--name type`. A flag's default is left out: some
+// are read from the environment or from this build's contract, which are no part of the tree.
 func treeLines(cmd *cobra.Command) []string {
 	line := cmd.CommandPath()
 	if cmd.Hidden {
@@ -34,11 +36,7 @@ func treeLines(cmd *cobra.Command) []string {
 	if cmd.DisableFlagParsing {
 		line += "\twords unread"
 	}
-	cmd.Flags().VisitAll(func(f *pflag.Flag) {
-		if !f.Hidden {
-			line += "\t--" + f.Name + " " + f.Value.Type()
-		}
-	})
+	cmd.Flags().VisitAll(func(f *pflag.Flag) { line += "\t--" + f.Name + " " + f.Value.Type() })
 	lines := []string{line}
 	for _, child := range cmd.Commands() {
 		lines = append(lines, treeLines(child)...)

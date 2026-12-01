@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -108,10 +109,10 @@ type PausePodHold struct {
 	Owed []claim.Role
 	// ClaimsOnlySince is, as PausePodHoldsSince reads it, the end of the latest pause of the project
 	// since the hold's own (holdEnded) where the hold stands and only claims of the issue still need
-	// its pod: no pause of the project stands, no row a pause held is queued, and each role a pause
-	// still owes a launch has a claim (pausePodNeededOnlyByClaims), while a claim may run or a
-	// launch is owed, so the pod is not unused (UnusedSince zero). It is zero otherwise, and every
-	// other read of a hold leaves it zero. ClaimsOnly is those claims: each claim of the issue that
+	// its pod (pausePodNeededOnlyByClaims). It can disregard a queued merge-forward message
+	// addressed to a reviewer waiting for the pod's round at the contract floor. It is zero
+	// when the hold has other work, and every other read of a hold leaves it zero.
+	// ClaimsOnly is those claims: each claim of the issue that
 	// may run (claimMayRun) or whose role a pause still owes a launch, by token. A round reads the
 	// hold as unused where each of them waits for that round to replace the pod (internal/daemon's
 	// podHolds.awaited). Decline is the issue's decline on record (idle_release_declines, as the
@@ -251,20 +252,21 @@ func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PauseP
 // The unowned release reads it (pods.IdleView.PauseUnused, readIdleView), and so does the update
 // round's clock (PausePodHold.UnusedSince, PausePodHoldsSince).
 func unusedPausePod(project, issue string) string {
-	return pausePodNeededOnlyByClaims(project, issue) + `
+	return pausePodNeededOnlyByClaims(project, issue, "false") + `
 		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and ` + claimMayRun + `)
 		and not exists (` + pauseOwesLaunch(project, issue) + `)`
 }
 
-// pausePodNeededOnlyByClaims is the predicate, over project (the claim token's spelling) and issue
-// as SQL expressions, of a pod a pause's hold keeps for claims of the issue alone, if for anything:
-// no pause of the project stands, no row a pause held is queued, and each role a pause still owes
-// a launch (pauseOwesLaunch) has a claim of the issue. unusedPausePod is this and no claim that may
-// run and no launch owed; PausePodHoldsSince reads it for the claims that alone keep a held pod
-// (PausePodHold.ClaimsOnly).
-func pausePodNeededOnlyByClaims(project, issue string) string {
+// pausePodNeededOnlyByClaims requires an ended pause and a claim for each launch still owed.
+// A held merge-forward message for a reviewer cannot need the old pod while that reviewer's
+// claim is waiting for the pod's round at the contract floor. The round may disregard that
+// message without removing it. The idle release always passes false for reviewerWaiting.
+func pausePodNeededOnlyByClaims(project, issue, reviewerWaiting string) string {
 	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
-		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null)
+		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null
+			and ((` + reviewerWaiting + `) and o.kind = '` + string(record.OutboxKindMergeForward) + `'
+				and o.payload->>'role' = '` + string(claim.RoleReviewer) + `'
+				and o.payload->>'step' in ('` + string(record.MergeForwardHold) + `', '` + string(record.MergeForwardLanded) + `', '` + string(record.MergeForwardReview) + `')) is not true)
 		and not exists (` + pauseOwesLaunch(project, issue) + ` and not exists (select 1 from claims oc
 			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.role = owed.role))`
 }
@@ -311,7 +313,9 @@ func pauseOwesLaunch(project, issue string) string {
 // over a hold that stands (OpenPausePodHoldTx), so the standing hold reads what that later pause
 // owes the pod's roles. A later pause that opened a hold of its own belongs to that hold instead.
 // A standing hold can first become unused at the end of the latest pause (holdEnded).
-func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time) ([]PausePodHold, error) {
+// floorWaits names issues where the reviewer launch waits on the live pod's round at the contract
+// floor. Its held merge-forward messages count toward the reviewer's claim, not the old pod.
+func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, floorWaits []string) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select h.id, h.pause_id, h.project, h.issue, h.held_at, h.ended_at, coalesce(h.ended_why, ''),
@@ -320,7 +324,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 					and `+unusedPausePod("lower(h.project)", "h.issue")+`
 					then `+holdEnded+` end,
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
-					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue")+`
+					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])")+`
 					then `+holdEnded+` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
@@ -340,7 +344,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 			left join idle_release_declines d on d.project = lower(h.project) and d.issue = h.issue
 				and h.ended_at is null and k.kept is not null
 			where h.project = $1 and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(l.owed_roles) > 0)
-			order by h.issue, h.held_at`, project, since, now)
+			order by h.issue, h.held_at`, project, since, now, floorWaits)
 		if err != nil {
 			return err
 		}

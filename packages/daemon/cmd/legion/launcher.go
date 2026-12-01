@@ -228,7 +228,6 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	dir := cmd.Flags().String("workspace", "", "the issue's workspace to read, an absolute path")
 	budget := cmd.Flags().Int64("budget-ms", 0, "the read's budget in milliseconds, which its jj commands hold")
 	allHeads := cmd.Flags().Bool("all-heads", false, "read every head of the disk, as a pod a project's pause holds unused needs, in place of the read a role's shim makes")
-	cmd.Flags().Lookup("all-heads").Hidden = true
 	cmd.RunE = runs(func(context.Context, []string) int {
 		if err := launcher.WorkspaceRead(cover(), *dir, time.Duration(*budget)*time.Millisecond, *allHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)

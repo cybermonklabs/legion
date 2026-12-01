@@ -32,17 +32,18 @@ type allHeadsDisk struct {
 	launcher        *rig
 }
 
-// newAllHeadsDisk is a disk for one row of the all-head read. Every git of that read runs with
-// --no-lazy-fetch (workspace's gitReadOptions), which git 2.44 and later take; an older git refuses
-// the option, and every read fails. The worker image's git and GitHub's runners' take it, so a
-// row on a machine whose git does not skips outside CI and fails on GitHub Actions
-// (skipOutsideCI).
-func newAllHeadsDisk(t *testing.T) *allHeadsDisk {
+// requireAllHeadsGit checks the git option that prevents an all-head read from fetching more objects.
+func requireAllHeadsGit(t *testing.T) {
 	t.Helper()
 	if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
 		skipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %v: %s",
 			err, strings.TrimSpace(string(out)))
 	}
+}
+
+func newAllHeadsDisk(t *testing.T) *allHeadsDisk {
+	t.Helper()
+	requireAllHeadsGit(t)
 	root := t.TempDir()
 	run := fixturegit.Isolated(t, filepath.Join(root, "home"))
 	clone, ws := layIssueDisk(t, run, root)

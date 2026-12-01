@@ -18,7 +18,7 @@ import (
 // unowned release's reading of unusedPausePod.
 func unusedHoldOf(t *testing.T, st *Store) (PausePodHold, pods.IdleView) {
 	t.Helper()
-	holds, err := st.PausePodHoldsSince(context.Background(), "LEGION", pausedAt, pausedAt.Add(time.Hour))
+	holds, err := st.PausePodHoldsSince(context.Background(), "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
 	if err != nil || len(holds) != 1 {
 		t.Fatalf("holds = %+v, %v, want the one hold of %s", holds, err, rootIssue)
 	}
@@ -269,7 +269,7 @@ func TestAnEarlierPauseHoldProtectsALaunchOwedByALaterPause(t *testing.T) {
 	laterEnded := pausedAt.Add(3 * time.Minute)
 	check := func(wantUnused bool) {
 		t.Helper()
-		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour))
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
 		if err != nil || len(holds) != 1 {
 			t.Fatalf("holds = %+v, %v, want the original hold", holds, err)
 		}

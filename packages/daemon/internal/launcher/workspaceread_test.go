@@ -103,7 +103,10 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 	return readFixture{root: root, clone: clone, ws: ws, run: run}
 }
 
+// The contained pause read finds an unpublished archive head that the ordinary read omits.
+// An ordinary child reply cannot satisfy a read that requires every head.
 func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
+	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")
