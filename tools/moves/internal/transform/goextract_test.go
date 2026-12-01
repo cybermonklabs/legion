@@ -137,16 +137,6 @@ var Kept = model.Unmoved{}
 	}
 }
 
-// contains fails the test where content lacks any of wants.
-func contains(t *testing.T, name, content string, wants ...string) {
-	t.Helper()
-	for _, want := range wants {
-		if !strings.Contains(content, want) {
-			t.Fatalf("%s has no %q:\n%s", name, want, content)
-		}
-	}
-}
-
 // lacks fails the test where content holds any of unwanted.
 func lacks(t *testing.T, name, content string, unwanted ...string) {
 	t.Helper()
@@ -200,7 +190,7 @@ func TestGoExtractTransform(t *testing.T) {
 		}
 		anchors := testrepo.Show(t, dir, got, anchorsFile) + "\n"
 		gofmtClean(t, anchorsFile, anchors)
-		contains(t, anchorsFile, anchors, "package anchors\n", `"encoding/json"`, `"errors"`, `"strings"`,
+		testrepo.Contains(t, anchorsFile, anchors, "package anchors\n", `"encoding/json"`, `"errors"`, `"strings"`,
 			"// Anchor identifies a document mark.\ntype Anchor struct {", "type Kind int", "KindQuote Kind = iota",
 			"type AnchorInput struct", "type Box[T any] struct{ V T }",
 			"// DecodeAnchor decodes a stored anchor.\nfunc DecodeAnchor(data []byte, anchor *Anchor) error {\n\tif err := json.Unmarshal(data, anchor); err != nil {",
@@ -211,7 +201,7 @@ func TestGoExtractTransform(t *testing.T) {
 
 		model := testrepo.Show(t, dir, got, modelDir+"/model.go") + "\n"
 		gofmtClean(t, modelDir+"/model.go", model)
-		contains(t, modelDir+"/model.go", model, `"example.com/m/wire/anchors"`, `"fmt"`,
+		testrepo.Contains(t, modelDir+"/model.go", model, `"example.com/m/wire/anchors"`, `"fmt"`,
 			"//go:fix inline\ntype Anchor = anchors.Anchor\n", "//go:fix inline\ntype Kind = anchors.Kind\n",
 			"//go:fix inline\ntype Box[T any] = anchors.Box[T]\n",
 			"//go:fix inline\nconst KindQuote = anchors.KindQuote\n", "//go:fix inline\nconst KindMark = anchors.KindMark\n",
@@ -246,17 +236,17 @@ func TestGoExtractTransform(t *testing.T) {
 		}
 		model := testrepo.Show(t, dir, got, modelDir+"/model.go") + "\n"
 		gofmtClean(t, modelDir+"/model.go", model)
-		contains(t, modelDir+"/model.go", model, `"example.com/m/wire/anchors"`, "func Describe(a anchors.Anchor) string", "type Unmoved struct")
+		testrepo.Contains(t, modelDir+"/model.go", model, `"example.com/m/wire/anchors"`, "func Describe(a anchors.Anchor) string", "type Unmoved struct")
 		lacks(t, modelDir+"/model.go", model, "go:fix", "type Anchor", "func DecodeAnchor", "KindMark")
 		other := testrepo.Show(t, dir, got, modelDir+"/other_test.go") + "\n"
 		gofmtClean(t, modelDir+"/other_test.go", other)
-		contains(t, modelDir+"/other_test.go", other, `"example.com/m/wire/anchors"`, "Describe(anchors.Anchor{Version: 2})", "_ = Unmoved{}")
+		testrepo.Contains(t, modelDir+"/other_test.go", other, `"example.com/m/wire/anchors"`, "Describe(anchors.Anchor{Version: 2})", "_ = Unmoved{}")
 		external := testrepo.Show(t, dir, got, modelDir+"/external_test.go") + "\n"
 		gofmtClean(t, modelDir+"/external_test.go", external)
-		contains(t, modelDir+"/external_test.go", external, `"example.com/m/internal/model"`, `"example.com/m/wire/anchors"`, "_ = anchors.Anchor{}", "_ = model.Unmoved{}")
+		testrepo.Contains(t, modelDir+"/external_test.go", external, `"example.com/m/internal/model"`, `"example.com/m/wire/anchors"`, "_ = anchors.Anchor{}", "_ = model.Unmoved{}")
 		api := testrepo.Show(t, dir, got, "api/api.go") + "\n"
 		gofmtClean(t, "api/api.go", api)
-		contains(t, "api/api.go", api, `"example.com/m/internal/model"`, `"example.com/m/wire/anchors"`,
+		testrepo.Contains(t, "api/api.go", api, `"example.com/m/internal/model"`, `"example.com/m/wire/anchors"`,
 			`anchors.First(anchors.NewAnchors("a", "b"))`, "var Mark = anchors.KindMark", "func Decode(data []byte) (anchors.Anchor, error)",
 			"err := anchors.DecodeAnchor(data, &a)", "anchors.Box[anchors.AnchorInput]{}", "var Kept = model.Unmoved{}")
 		sameBlobs(t, dir, tree, got, "go.mod")
@@ -299,12 +289,81 @@ func TestGoExtractTransform(t *testing.T) {
 	})
 
 	t.Run("a moved declaration in a build-constrained file is refused", func(t *testing.T) {
+		for name, file := range map[string]string{
+			"blank_tagged.go":    "//go:build linux\n\npackage model\n\n// Blank ignores its first argument.\nfunc Blank(_ int, s string) string { return s }\n",
+			"blank_linux.gen.go": "package model\n\n// Blank ignores its first argument.\nfunc Blank(_ int, s string) string { return s }\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				files := modelFiles()
+				files[modelDir+"/model.go"] = strings.Replace(modelGo, "// Blank ignores its first argument.\nfunc Blank(_ int, s string) string { return s }\n", "", 1)
+				files[modelDir+"/"+name] = file
+				r, _, tree := repo(t, files)
+				_, err := transform.Apply(ctx, r, tree, anchorsMap(true))
+				refusedAs(t, err, "build-constrained", modelDir+"/"+name+":")
+			})
+		}
+	})
+
+	t.Run("a forwarder reaches the destination past a parameter of the package's name", func(t *testing.T) {
+		r, dir, tree := repo(t, modelFiles())
+		m := anchorsMap(true)
+		m.DestPackage = "example.com/m/wire/anchor"
+		m.Destinations = []string{"wire/anchor/anchor.go", "wire/anchor/anchor_test.go"}
+		got, err := transform.Apply(ctx, r, tree, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
+	})
+
+	t.Run("an exported moved func whose signature names an unexported moved type is refused", func(t *testing.T) {
+		model := "package model\n\n// Anchor identifies a mark.\ntype Anchor struct{ Quote string }\n\ntype option func(*Anchor)\n\n// WithQuote sets the quote.\nfunc WithQuote(q string) option { return func(a *Anchor) { a.Quote = q } }\n"
+		r, _, tree := repo(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", modelDir + "/model.go": model})
+		m := manifest.Manifest{ID: anchorsID, Kind: manifest.GoDeclExtract, Sources: []string{modelDir}, Destinations: []string{anchorsFile},
+			SourcePackage: modelPkg, DestPackage: anchorsPkg, Types: []string{"Anchor", "option"}, Funcs: []string{"WithQuote"}, Aliases: true, Writes: []string{modelDir, anchorsDir}}
+		_, err := transform.Apply(ctx, r, tree, m)
+		refusal := refusedAs(t, err, "private-method", modelDir+"/model.go:9")
+		if !strings.Contains(refusal.Reason, "WithQuote") || !strings.Contains(refusal.Reason, "option") {
+			t.Fatalf("the refusal does not name WithQuote's use of option: %v", refusal)
+		}
+	})
+
+	t.Run("a file whose only import block is empty takes the destination import", func(t *testing.T) {
+		model := "package model\n\nimport ()\n\n// Anchor is a mark.\ntype Anchor struct{ ID string }\n\n// Other stays.\ntype Other struct{ A Anchor }\n"
+		r, dir, tree := repo(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", modelDir + "/model.go": model})
+		m := manifest.Manifest{ID: anchorsID, Kind: manifest.GoDeclExtract, Sources: []string{modelDir}, Destinations: []string{anchorsFile},
+			SourcePackage: modelPkg, DestPackage: anchorsPkg, Types: []string{"Anchor"}, Aliases: true, Writes: []string{modelDir, anchorsDir}}
+		got, err := transform.Apply(ctx, r, tree, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
+	})
+
+	t.Run("a package's name is read from a file go build reads", func(t *testing.T) {
 		files := modelFiles()
-		files[modelDir+"/model.go"] = strings.Replace(modelGo, "// Blank ignores its first argument.\nfunc Blank(_ int, s string) string { return s }\n", "", 1)
-		files[modelDir+"/blank_linux.go"] = "//go:build linux\n\npackage model\n\n// Blank ignores its first argument.\nfunc Blank(_ int, s string) string { return s }\n"
-		r, _, tree := repo(t, files)
-		_, err := transform.Apply(ctx, r, tree, anchorsMap(true))
-		refusedAs(t, err, "build-constrained", modelDir+"/blank_linux.go:")
+		files["internal/text/a_gen.go"] = "//go:build ignore\n\npackage main\n\nfunc main() {}\n"
+		files["internal/text/text.go"] = "package text\n\n// Upper is s, upper.\nfunc Upper(s string) string { return s }\n"
+		files[modelDir+"/model.go"] = strings.Replace(modelGo, "\t\"fmt\"\n", "\t\"fmt\"\n\n\t\"example.com/m/internal/text\"\n", 1) + "\n// Shout stays in model.\nfunc Shout(s string) string { return text.Upper(s) }\n"
+		r, dir, tree := repo(t, files)
+		got, err := transform.Apply(ctx, r, tree, anchorsMap(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
+	})
+
+	t.Run("an init function a moved test file and the destination both declare is no collision", func(t *testing.T) {
+		files := modelFiles()
+		files[modelDir+"/anchor_test.go"] += "\nfunc init() {}\n"
+		files[anchorsDir+"/setup_test.go"] = "package anchors\n\nfunc init() {}\n"
+		files[anchorsDir+"/doc.go"] = "// Package anchors holds document anchors.\npackage anchors\n"
+		r, dir, tree := repo(t, files)
+		got, err := transform.Apply(ctx, r, tree, anchorsMap(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
 	})
 
 	t.Run("a map whose source_package is not the tree's is refused", func(t *testing.T) {
@@ -318,8 +377,7 @@ func TestGoExtractTransform(t *testing.T) {
 	t.Run("a map whose first destination is no Go file is refused", func(t *testing.T) {
 		r, _, tree := repo(t, modelFiles())
 		m := anchorsMap(true)
-		m.Destinations = slices.Clone(m.Destinations)
-		m.Destinations[0] = anchorsDir
+		m.Destinations = []string{anchorsDir, anchorsDir + "/anchor_test.go"}
 		_, err := transform.Apply(ctx, r, tree, m)
 		refusedAs(t, err, "invalid-map", anchorsID)
 	})

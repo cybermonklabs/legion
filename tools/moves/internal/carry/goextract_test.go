@@ -137,18 +137,10 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 	if status := testrepo.Git(t, h.dir, "status", "--porcelain"); status != "" {
 		t.Fatalf("the checkout is not clean after the carry: %s", status)
 	}
-	anchors := testrepo.Show(t, h.dir, "HEAD", anchorsFile)
-	for _, want := range []string{"\tNode       string `json:\"node\"`\n", "// NodeOf is the block the anchor names.\nfunc (a Anchor) NodeOf() string { return a.Node }", `"decode the stored anchor"`, "type AnchorInput struct"} {
-		if !strings.Contains(anchors, want) {
-			t.Fatalf("%s has no %q:\n%s", anchorsFile, want, anchors)
-		}
-	}
-	model := testrepo.Show(t, h.dir, "HEAD", modelDir+"/model.go")
-	for _, want := range []string{"//go:fix inline\ntype Anchor = anchors.Anchor", "//go:fix inline\ntype AnchorInput = anchors.AnchorInput", "return anchors.DecodeAnchor(data, anchor)", "\tID   string\n\tName string\n"} {
-		if !strings.Contains(model, want) {
-			t.Fatalf("%s/model.go has no %q:\n%s", modelDir, want, model)
-		}
-	}
+	testrepo.Contains(t, anchorsFile, testrepo.Show(t, h.dir, "HEAD", anchorsFile),
+		"\tNode       string `json:\"node\"`\n", "// NodeOf is the block the anchor names.\nfunc (a Anchor) NodeOf() string { return a.Node }", `"decode the stored anchor"`, "type AnchorInput struct")
+	testrepo.Contains(t, modelDir+"/model.go", testrepo.Show(t, h.dir, "HEAD", modelDir+"/model.go"),
+		"//go:fix inline\ntype Anchor = anchors.Anchor", "//go:fix inline\ntype AnchorInput = anchors.AnchorInput", "return anchors.DecodeAnchor(data, anchor)", "\tID   string\n\tName string\n")
 	paths := testrepo.Paths(t, h.dir, "HEAD")
 	if slices.Contains(paths, modelDir+"/anchor_node.go") || slices.Contains(paths, modelDir+"/anchor_test.go") || !slices.Contains(paths, anchorsDir+"/anchor_test.go") || !slices.Contains(paths, "carryprobe/probe.go") {
 		t.Fatalf("the carried tree holds %v", paths)
@@ -222,12 +214,9 @@ func TestCarryRefusesUnmovedDependency(t *testing.T) {
 	h := newExtract(t, nil, map[string]string{modelDir + "/model.go": branch})
 	o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 	refused(t, o, "unmoved-dependency", h.dir, h.head, "")
-	for _, use := range []struct{ decl, field, dependency string }{{"Anchor", "\tBox        *AnchorBox", "AnchorBox"}, {"AnchorInput", "\tBox      *AnchorBoxInput", "AnchorBoxInput"}} {
-		want := fmt.Sprintf("%s/model.go:%d: %s uses %s", modelDir, lineOf(t, branch, use.field), use.decl, use.dependency)
-		if !strings.Contains(o.printed, want) {
-			t.Fatalf("the refusal does not list %q:\n%s", want, o)
-		}
-	}
+	testrepo.Contains(t, "the refusal", o.printed,
+		fmt.Sprintf("%s/model.go:%d: Anchor uses AnchorBox", modelDir, lineOf(t, branch, "\tBox        *AnchorBox")),
+		fmt.Sprintf("%s/model.go:%d: AnchorInput uses AnchorBoxInput", modelDir, lineOf(t, branch, "\tBox      *AnchorBoxInput")))
 }
 
 // An unexported method a branch adds on a moved type moves with the type, out of reach of the old
@@ -241,28 +230,18 @@ func TestCarryRefusesPrivateOrTestMethod(t *testing.T) {
 		h := newExtract(t, nil, map[string]string{modelDir + "/private.go": private, modelDir + "/caller.go": caller})
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 		refused(t, o, "private-method", h.dir, h.head, "")
-		for _, want := range []string{
+		testrepo.Contains(t, "the refusal", o.printed,
 			fmt.Sprintf("%s/private.go:%d: UsesPrivateCarryMethod calls privateCarryMethod, an unexported method of moved type Anchor", modelDir, lineOf(t, private, "return a.privateCarryMethod()")),
-			fmt.Sprintf("%s/caller.go:%d: AlsoUses calls privateCarryMethod, an unexported method of moved type Anchor", modelDir, lineOf(t, caller, "return a.privateCarryMethod()")),
-		} {
-			if !strings.Contains(o.printed, want) {
-				t.Fatalf("the refusal does not list %q:\n%s", want, o)
-			}
-		}
+			fmt.Sprintf("%s/caller.go:%d: AlsoUses calls privateCarryMethod, an unexported method of moved type Anchor", modelDir, lineOf(t, caller, "return a.privateCarryMethod()")))
 	})
 	t.Run("a test-only receiver method on an alias", func(t *testing.T) {
 		test := "package model\n\nimport \"testing\"\n\nfunc (a Anchor) CarryTestOnlyMethod() string { return a.Quote }\n\nfunc (a *AnchorInput) reset() { a.Artifact = \"\" }\n\nfunc TestCarry(t *testing.T) {\n\t_ = Anchor{}.CarryTestOnlyMethod()\n\t(&AnchorInput{}).reset()\n}\n"
 		h := newExtract(t, nil, map[string]string{modelDir + "/carry_test.go": test})
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 		refused(t, o, "test-method", h.dir, h.head, "")
-		for _, want := range []string{
+		testrepo.Contains(t, "the refusal", o.printed,
 			fmt.Sprintf("%s/carry_test.go:%d: method CarryTestOnlyMethod on moved type Anchor", modelDir, lineOf(t, test, "func (a Anchor) CarryTestOnlyMethod")),
-			fmt.Sprintf("%s/carry_test.go:%d: method reset on moved type AnchorInput", modelDir, lineOf(t, test, "func (a *AnchorInput) reset")),
-		} {
-			if !strings.Contains(o.printed, want) {
-				t.Fatalf("the refusal does not list %q:\n%s", want, o)
-			}
-		}
+			fmt.Sprintf("%s/carry_test.go:%d: method reset on moved type AnchorInput", modelDir, lineOf(t, test, "func (a *AnchorInput) reset")))
 	})
 }
 
@@ -278,12 +257,7 @@ func TestCarryRefusesGroupedDeclaration(t *testing.T) {
 	h := newExtract(t, nil, map[string]string{modelDir + "/model.go": branch})
 	o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 	refused(t, o, "grouped-declaration", h.dir, h.head, "")
-	for _, want := range []string{
+	testrepo.Contains(t, "the refusal", o.printed,
 		fmt.Sprintf("%s/model.go:%d: Anchor is declared in a grouped type (...) block with Unmoved", modelDir, lineOf(t, branch, "\tAnchor struct {")),
-		fmt.Sprintf("%s/model.go:%d: AnchorInput is declared in a grouped type (...) block with Other", modelDir, lineOf(t, branch, "\tAnchorInput struct")),
-	} {
-		if !strings.Contains(o.printed, want) {
-			t.Fatalf("the refusal does not list %q:\n%s", want, o)
-		}
-	}
+		fmt.Sprintf("%s/model.go:%d: AnchorInput is declared in a grouped type (...) block with Other", modelDir, lineOf(t, branch, "\tAnchorInput struct")))
 }

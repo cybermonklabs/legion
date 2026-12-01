@@ -29,7 +29,7 @@ type auditResult struct {
 }
 
 // declarationAudit is the scripted-carry trial's audit.go as a test helper, its names read from
-// the map rather than fixed to the anchor move. It parses every Go file of the map's source
+// the map. It parses every Go file of the map's source
 // directory in before without comments, and compares each declaration's type and body with the
 // declaration of the same name at its intended home in after: the paired destination for a test
 // file the map moves; the map's first destination for a declaration the map names, or a method
@@ -42,13 +42,14 @@ func declarationAudit(t *testing.T, dir, before, after string, m manifest.Manife
 	for i := 1; i < len(m.Sources); i++ {
 		movedTests[m.Sources[i]] = m.Destinations[i]
 	}
+	afterPaths := testrepo.Paths(t, dir, after)
 	homes := map[string]map[string]string{}
 	home := func(p string) map[string]string {
 		if decls, ok := homes[p]; ok {
 			return decls
 		}
 		decls := map[string]string{}
-		if slices.Contains(testrepo.Paths(t, dir, after), p) {
+		if slices.Contains(afterPaths, p) {
 			decls = declarations(t, p, testrepo.Show(t, dir, after, p))
 		}
 		homes[p] = decls
@@ -222,7 +223,7 @@ func TestTransformedBaseCarryDeclarationAudit(t *testing.T) {
 		{"a declaration the map does not name, moved", map[string]string{anchorsFile: anchors + "\n" + namedUnmoved, modelDir + "/model.go": strings.Replace(model, namedUnmoved, "", 1)},
 			modelDir + "/model.go:type:Unmoved -> " + modelDir + "/model.go"},
 	} {
-		if fault.files[anchorsFile] == anchors || (fault.files[modelDir+"/model.go"] != "" && fault.files[modelDir+"/model.go"] == model) {
+		if fault.files[anchorsFile] == anchors || fault.files[modelDir+"/model.go"] == model {
 			t.Fatalf("%s: the plant changed nothing", fault.name)
 		}
 		got := declarationAudit(t, h.dir, h.head, plant(t, h.repo, headSide, fault.files), m)

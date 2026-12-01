@@ -39,10 +39,6 @@ func init() { Register(manifest.GoDeclExtract, extractTree) }
 //     each exported name that moved, so its callers build unchanged; without it, every reference
 //     to a moved name, in the source package and in every Go file importing it, is rewritten to
 //     the destination package.
-//
-// The trial's move.go (dispatch://INFRA-6474/artifact/trial-sources-md) had the anchor move's
-// names and package fixed in its code; here every name, both packages and the alias choice
-// come from the map.
 
 // declMap is a go_decl_extract map as the transform applies it.
 type declMap struct {
@@ -50,14 +46,15 @@ type declMap struct {
 	srcDir, destFile, destDir string
 	// tests maps each test file that moves whole to where it goes.
 	tests map[string]string
-	// kinds maps each name the map moves to "type", "func" or "const".
-	kinds map[string]string
+	// kinds maps each name the map moves to the kind it moves as: token.TYPE, token.FUNC or
+	// token.CONST.
+	kinds map[string]token.Token
 }
 
 // readDeclMap checks what a go_decl_extract map says on its own, before any tree is read, and
 // refuses every problem it finds in one pass.
 func readDeclMap(m manifest.Manifest) (*declMap, error) {
-	x := &declMap{Manifest: m, tests: map[string]string{}, kinds: map[string]string{}}
+	x := &declMap{Manifest: m, tests: map[string]string{}, kinds: map[string]token.Token{}}
 	var problems []string
 	if len(m.Sources) != len(m.Destinations) {
 		problems = append(problems, fmt.Sprintf("it has %d sources and %d destinations, which a go_decl_extract pairs", len(m.Sources), len(m.Destinations)))
@@ -87,14 +84,14 @@ func readDeclMap(m manifest.Manifest) (*declMap, error) {
 		problems = append(problems, "source_package and dest_package are the same package")
 	}
 	for _, list := range []struct {
-		kind  string
+		kind  token.Token
 		names []string
-	}{{"type", m.Types}, {"func", m.Funcs}, {"const", m.Consts}} {
+	}{{token.TYPE, m.Types}, {token.FUNC, m.Funcs}, {token.CONST, m.Consts}} {
 		for _, name := range list.names {
 			switch prev, dup := x.kinds[name]; {
 			case !token.IsIdentifier(name) || name == "_":
 				problems = append(problems, fmt.Sprintf("%q in its %ss is no Go name", name, list.kind))
-			case list.kind == "func" && (name == "init" || name == "main"):
+			case list.kind == token.FUNC && (name == "init" || name == "main"):
 				problems = append(problems, fmt.Sprintf("func %s cannot move: Go gives it its meaning in its own package", name))
 			case dup:
 				problems = append(problems, fmt.Sprintf("%s is named twice, in its %ss and its %ss", name, prev, list.kind))
@@ -207,12 +204,12 @@ func (x *declMap) refuse(findings []finding) error {
 	return &refuse.Refusal{Kind: first.kind, Subject: first.where, Reason: reason.String(), Next: strings.Join(nexts, "; and ")}
 }
 
-// goFile is one Go file of the tree: its path and mode, its bytes and its syntax.
+// goFile is one Go file of the tree: its path, its bytes and its syntax.
 type goFile struct {
-	path, mode string
-	src        []byte
-	f          *ast.File
-	tf         *token.File
+	path string
+	src  []byte
+	f    *ast.File
+	tf   *token.File
 }
 
 func (g *goFile) test() bool             { return strings.HasSuffix(g.path, "_test.go") }
@@ -244,24 +241,31 @@ type extraction struct {
 	entries []gitx.Entry
 	byPath  map[string]gitx.Entry
 
-	name       string    // the source package's name
-	pkgFiles   []*goFile // its production and internal test files
-	external   []*goFile // its external test files
-	others     []*goFile // the destination directory's Go files the move does not write
-	existing   map[string][]byte
-	destName   string // the destination package's name
-	newPackage bool   // whether the move makes the destination package
+	name       string             // the source package's name
+	pkgFiles   []*goFile          // its production and internal test files
+	pkgByPath  map[string]*goFile // pkgFiles by path
+	others     []*goFile          // the destination directory's Go files the move does not write
+	existing   map[string][]byte  // what the tree holds where the move writes a destination file
+	destName   string             // the destination package's name
+	newPackage bool               // whether the move makes the destination package
 
 	moving []*movedDecl
 	tests  []*goFile       // the test files that move whole
 	types  map[string]bool // the types that move
-	spans  [][2]token.Pos  // what moves: each moved declaration and each moved test file
+	spans  [][2]token.Pos  // what moves, sorted and merged: the moved declarations and test files
 	files  map[*token.File]*goFile
 	pkg    *types.Package
 	info   *types.Info
 	names  map[string]pkgName // each import path's package name
 	fwd    map[types.Object]bool
 	fwdIDs map[string]bool // the names of fwd's objects
+	// For each file of the source package: the uses of fwd's objects outside what moves, which a
+	// move without aliases rewrites; the names the name for the destination package must not
+	// take, as declared below package scope (with aliases, by the signatures a forwarder copies;
+	// without, anywhere in the file); and the names it refers to its imports by (localNames).
+	refs  map[*goFile][]*ast.Ident
+	inner map[*goFile]map[string]bool
+	local map[*goFile]map[string]string
 
 	findings []finding
 }
@@ -351,10 +355,10 @@ func (e *extraction) parse(ctx context.Context, entries []gitx.Entry) ([]*goFile
 	}
 	files := make([]*goFile, 0, len(entries))
 	for _, en := range entries {
-		g := &goFile{path: en.Path, mode: en.Mode, src: blobs[en.OID]}
+		g := &goFile{path: en.Path, src: blobs[en.OID]}
 		f, err := parser.ParseFile(e.fset, en.Path, g.src, parser.ParseComments)
 		if err != nil {
-			e.findings = append(e.findings, finding{kind: "unparsable", where: en.Path, text: err.Error(), path: en.Path})
+			e.findings = append(e.findings, unparsable(en.Path, err))
 			continue
 		}
 		g.f, g.tf = f, e.fset.File(f.Package)
@@ -362,6 +366,11 @@ func (e *extraction) parse(ctx context.Context, entries []gitx.Entry) ([]*goFile
 		files = append(files, g)
 	}
 	return files, nil
+}
+
+// unparsable is the finding for a Go file at p that does not parse.
+func unparsable(p string, err error) finding {
+	return finding{kind: "unparsable", where: p, text: err.Error(), path: p}
 }
 
 // load reads the source package and the destination directory, and finds what moves. It reports
@@ -405,15 +414,14 @@ func (e *extraction) load(ctx context.Context) (bool, error) {
 			e.name = name
 		}
 	}
-	if e.name == "" && len(src) > 0 {
+	if e.name == "" {
 		e.name = strings.TrimSuffix(src[0].f.Name.Name, "_test")
 	}
+	e.pkgByPath = map[string]*goFile{}
 	for _, g := range src {
-		switch g.f.Name.Name {
-		case e.name:
+		if g.f.Name.Name == e.name {
 			e.pkgFiles = append(e.pkgFiles, g)
-		case e.name + "_test":
-			e.external = append(e.external, g)
+			e.pkgByPath[g.path] = g
 		}
 		if _, ok := e.x.tests[g.path]; ok {
 			e.tests = append(e.tests, g)
@@ -461,7 +469,7 @@ func (e *extraction) findMoving() {
 				kind, named := e.x.kinds[d.Name.Name]
 				switch {
 				case !named || isForwardFunc(d, local):
-				case kind != "func":
+				case kind != token.FUNC:
 					e.findings = append(e.findings, g.finding("declaration-kind", d.Name.Pos(), fmt.Sprintf("%s is a func, and map %s moves it as a %s", d.Name.Name, e.x.ID, kind)))
 				default:
 					e.moving = append(e.moving, e.span(g, d))
@@ -520,7 +528,7 @@ func (e *extraction) findGeneral(g *goFile, d *ast.GenDecl, local string) {
 	}
 	bad := false
 	for _, id := range named {
-		if want, is := e.x.kinds[id.Name], d.Tok.String(); want != is {
+		if want, is := e.x.kinds[id.Name], d.Tok; want != is {
 			reason := ""
 			if d.Tok == token.VAR {
 				reason = ", and a var never moves: an alias cannot keep its identity"
@@ -571,8 +579,10 @@ func (e *extraction) span(g *goFile, d ast.Decl) *movedDecl {
 	}
 	line := g.tf.Line(end)
 	for _, c := range g.f.Comments {
-		if c.Pos() >= end && g.tf.Line(c.Pos()) == line {
-			end = c.End()
+		if c.Pos() >= end {
+			if g.tf.Line(c.Pos()) == line {
+				end = c.End()
+			}
 			break
 		}
 	}
@@ -696,19 +706,14 @@ var (
 )
 
 // constrained reports whether g builds only under a constraint: a //go:build or // +build line
-// above its package clause, or a GOOS or GOARCH suffix in its name, as go/build reads them.
+// above its package clause, or a GOOS or GOARCH suffix in its name, as go/build reads them (the
+// name up to its first dot).
 func constrained(g *goFile) bool {
-	for _, c := range g.f.Comments {
-		if c.Pos() >= g.f.Package {
-			break
-		}
-		for _, line := range c.List {
-			if constraint.IsGoBuild(line.Text) || constraint.IsPlusBuild(line.Text) {
-				return true
-			}
-		}
+	if buildConstrained(g.f) {
+		return true
 	}
-	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(g.path), ".go"), "_test")
+	name, _, _ := strings.Cut(path.Base(g.path), ".")
+	name = strings.TrimSuffix(name, "_test")
 	i := strings.Index(name, "_")
 	if i < 0 {
 		return false
@@ -719,6 +724,22 @@ func constrained(g *goFile) bool {
 		return true
 	}
 	return slices.Contains(knownOS, parts[n-1]) || slices.Contains(knownArch, parts[n-1])
+}
+
+// buildConstrained reports whether a //go:build or // +build line stands above f's package
+// clause.
+func buildConstrained(f *ast.File) bool {
+	for _, c := range f.Comments {
+		if c.Pos() >= f.Package {
+			break
+		}
+		for _, line := range c.List {
+			if constraint.IsGoBuild(line.Text) || constraint.IsPlusBuild(line.Text) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var majorVersion = regexp.MustCompile(`^v[0-9]+$`)
@@ -759,6 +780,16 @@ func (e *extraction) analyze(ctx context.Context) error {
 	for _, g := range e.tests {
 		e.spans = append(e.spans, [2]token.Pos{token.Pos(g.tf.Base()), token.Pos(g.tf.Base() + g.tf.Size() + 1)})
 	}
+	slices.SortFunc(e.spans, func(a, b [2]token.Pos) int { return cmp.Compare(a[0], b[0]) })
+	merged := e.spans[:0]
+	for _, s := range e.spans {
+		if n := len(merged); n > 0 && s[0] <= merged[n-1][1] {
+			merged[n-1][1] = max(merged[n-1][1], s[1])
+			continue
+		}
+		merged = append(merged, s)
+	}
+	e.spans = merged
 	if err := e.readPackageNames(ctx); err != nil {
 		return err
 	}
@@ -796,14 +827,81 @@ func (e *extraction) analyze(ctx context.Context) error {
 			}
 		}
 	}
+	e.refs, e.inner, e.local = map[*goFile][]*ast.Ident{}, map[*goFile]map[string]bool{}, map[*goFile]map[string]string{}
 	for id, obj := range e.info.Uses {
 		e.checkUse(id, obj)
+		if !e.x.Aliases && e.fwd[obj] && !e.moved(id.Pos()) {
+			g := e.files[e.fset.File(id.Pos())]
+			e.refs[g] = append(e.refs[g], id)
+		}
+	}
+	if e.x.Aliases {
+		e.checkSignatures()
+	} else {
+		for id, obj := range e.info.Defs {
+			if obj != nil && obj.Parent() != nil && obj.Parent() != e.pkg.Scope() {
+				e.declareInner(e.files[e.fset.File(id.Pos())], id.Name)
+			}
+		}
 	}
 	e.checkMethods()
 	if len(e.findings) > 0 {
 		return e.x.refuse(e.findings)
 	}
 	return nil
+}
+
+// declareInner records name as declared in g below package scope, where the name g refers to the
+// destination package by must not reach.
+func (e *extraction) declareInner(g *goFile, name string) {
+	if e.inner[g] == nil {
+		e.inner[g] = map[string]bool{}
+	}
+	e.inner[g][name] = true
+}
+
+// checkSignatures handles, with aliases, the text a forwarder copies from a moved declaration:
+// an exported func's signature and an exported type's type parameters. Each name they declare
+// is one the name for the destination package must not take in their file, and each unexported
+// moved name they use is refused: the forwarder copies it into the source package, which no
+// longer has it.
+func (e *extraction) checkSignatures() {
+	type copied struct {
+		owner string
+		node  ast.Node
+	}
+	for _, md := range e.moving {
+		var parts []copied
+		switch d := md.decl.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil && d.Name.IsExported() {
+				parts = append(parts, copied{d.Name.Name, d.Type})
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				if s, ok := spec.(*ast.TypeSpec); ok && s.Name.IsExported() && s.TypeParams != nil {
+					parts = append(parts, copied{s.Name.Name, s.TypeParams})
+				}
+			}
+		}
+		g := md.file
+		for _, part := range parts {
+			ast.Inspect(part.node, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				if e.info.Defs[id] != nil {
+					e.declareInner(g, id.Name)
+				}
+				if obj := e.info.Uses[id]; obj != nil && obj.Pkg() == e.pkg && obj.Parent() == e.pkg.Scope() && !obj.Exported() && e.moved(obj.Pos()) {
+					e.findings = append(e.findings, g.finding("private-method", id.Pos(), fmt.Sprintf("%s's signature uses %s, which moves to %s unexported, so the forwarder left in %s cannot name it",
+						part.owner, obj.Name(), e.x.DestPackage, e.x.SourcePackage)))
+				}
+				return true
+			})
+		}
+	}
 }
 
 type importerFunc func(string) (*types.Package, error)
@@ -834,12 +932,16 @@ func declared(d ast.Decl) []*ast.Ident {
 
 // moved reports whether p is in what moves.
 func (e *extraction) moved(p token.Pos) bool {
-	for _, s := range e.spans {
-		if p >= s[0] && p < s[1] {
-			return true
+	_, found := slices.BinarySearchFunc(e.spans, p, func(s [2]token.Pos, p token.Pos) int {
+		switch {
+		case s[1] <= p:
+			return -1
+		case s[0] > p:
+			return 1
 		}
-	}
-	return false
+		return 0
+	})
+	return found
 }
 
 // movedTest is the moved test file that holds p, or nil.
@@ -946,19 +1048,25 @@ func (e *extraction) checkMethods() {
 	}
 }
 
-// readPackageNames learns the package name of each path the source package imports: read from
-// the tree for a package of a module the tree holds, else from the path by Go's convention.
+// readPackageNames learns the package name of each path the source package imports: for a
+// package of a module the tree holds, the clause of the first regular non-test Go file of its
+// directory that holds no build constraint, which go build reads whatever the tags (a
+// //go:build ignore generator in package main is not the package); else, or where every file is
+// constrained, the name Go's convention gives the path.
 func (e *extraction) readPackageNames(ctx context.Context) error {
 	e.names = map[string]pkgName{}
 	var paths []string
 	for _, g := range e.pkgFiles {
 		for _, spec := range g.f.Imports {
-			if p, err := strconv.Unquote(spec.Path.Value); err == nil && !slices.Contains(paths, p) {
-				paths = append(paths, p)
+			p, err := strconv.Unquote(spec.Path.Value)
+			if _, seen := e.names[p]; err != nil || seen {
+				continue
 			}
+			name, sure := guessName(p)
+			e.names[p] = pkgName{name, sure}
+			paths = append(paths, p)
 		}
 	}
-	modules := map[string]string{}
 	var mods []string
 	for _, en := range e.entries {
 		if path.Base(en.Path) == "go.mod" {
@@ -969,21 +1077,19 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	modules := map[string]string{}
+	goFiles := map[string][]string{} // a directory -> its regular non-test Go files' objects, in tree order
 	for _, en := range e.entries {
-		if path.Base(en.Path) == "go.mod" {
+		switch {
+		case path.Base(en.Path) == "go.mod":
 			if mod := modulePath(blobs[en.OID]); mod != "" {
 				modules[mod] = path.Dir(en.Path)
 			}
+		case en.Type == "blob" && en.Mode != "120000" && strings.HasSuffix(en.Path, ".go") && !strings.HasSuffix(en.Path, "_test.go"):
+			goFiles[path.Dir(en.Path)] = append(goFiles[path.Dir(en.Path)], en.OID)
 		}
 	}
-	firstGo := map[string]string{}
-	for _, en := range e.entries {
-		if dir := path.Dir(en.Path); strings.HasSuffix(en.Path, ".go") && !strings.HasSuffix(en.Path, "_test.go") && firstGo[dir] == "" {
-			firstGo[dir] = en.OID
-		}
-	}
-	dirOf := map[string]string{}
-	var oids []string
+	pending := map[string][]string{} // an import path -> the files of its directory not yet read
 	for _, p := range paths {
 		best := ""
 		for mod := range modules {
@@ -992,26 +1098,34 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 			}
 		}
 		if best != "" {
-			dir := path.Join(modules[best], strings.TrimPrefix(p, best))
-			if oid := firstGo[dir]; oid != "" {
-				dirOf[p] = oid
-				oids = append(oids, oid)
-				continue
+			if files := goFiles[path.Join(modules[best], strings.TrimPrefix(p, best))]; len(files) > 0 {
+				pending[p] = files
 			}
 		}
-		name, sure := guessName(p)
-		e.names[p] = pkgName{name, sure}
 	}
-	clauses, err := e.r.Blobs(ctx, oids)
-	if err != nil {
-		return err
-	}
-	for p, oid := range dirOf {
-		if name := packageName(clauses[oid]); name != "" {
-			e.names[p] = pkgName{name, true}
-		} else {
-			name, sure := guessName(p)
-			e.names[p] = pkgName{name, sure}
+	const batch = 8 // files read at once per directory: almost always the first holds no constraint
+	for len(pending) > 0 {
+		var oids []string
+		for _, files := range pending {
+			oids = append(oids, files[:min(batch, len(files))]...)
+		}
+		clauses, err := e.r.Blobs(ctx, oids)
+		if err != nil {
+			return err
+		}
+		for p, files := range pending {
+			read := files[:min(batch, len(files))]
+			pending[p] = files[len(read):]
+			for _, oid := range read {
+				if f, err := parser.ParseFile(token.NewFileSet(), "", clauses[oid], parser.PackageClauseOnly|parser.ParseComments); err == nil && !buildConstrained(f) {
+					e.names[p] = pkgName{f.Name.Name, true}
+					delete(pending, p)
+					break
+				}
+			}
+			if len(pending[p]) == 0 {
+				delete(pending, p)
+			}
 		}
 	}
 	return nil
@@ -1019,8 +1133,11 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 
 // localNames maps each import path of g to the name g refers to it by: the import's own name, or
 // the package's. A package name that is only a guess is settled by the qualifiers g uses that no
-// other import explains; one left unsettled maps to "".
+// other import explains; one left unsettled maps to "". It is computed once per file.
 func (e *extraction) localNames(g *goFile) map[string]string {
+	if local, ok := e.local[g]; ok {
+		return local
+	}
 	local := map[string]string{}
 	qualifiers := qualifiersOf(g.f)
 	explained := map[string]bool{}
@@ -1045,7 +1162,7 @@ func (e *extraction) localNames(g *goFile) map[string]string {
 	if len(unsure) == 1 {
 		var left []string
 		for q := range qualifiers {
-			if !explained[q] && (e.pkg == nil || e.pkg.Scope().Lookup(q) == nil) {
+			if !explained[q] && e.pkg.Scope().Lookup(q) == nil {
 				left = append(left, q)
 			}
 		}
@@ -1053,6 +1170,7 @@ func (e *extraction) localNames(g *goFile) map[string]string {
 			local[unsure[0]] = left[0]
 		}
 	}
+	e.local[g] = local
 	return local
 }
 
@@ -1145,33 +1263,20 @@ func (e *extraction) generate(ctx context.Context) ([]gitx.Edit, error) {
 		edits = append(edits, gitx.Edit{Path: p, Delete: true})
 	}
 	for _, p := range slices.Sorted(maps.Keys(out)) {
-		mode := "100644"
-		if en, ok := e.byPath[p]; ok {
-			if bytes.Equal(e.blobOf(p), out[p]) {
-				continue
-			}
-			mode = en.Mode
-		}
 		oid, err := e.r.HashBlob(ctx, out[p])
 		if err != nil {
 			return nil, err
 		}
+		mode := "100644"
+		if en, ok := e.byPath[p]; ok {
+			if en.OID == oid {
+				continue
+			}
+			mode = en.Mode
+		}
 		edits = append(edits, gitx.Edit{Path: p, Mode: mode, OID: oid})
 	}
 	return edits, nil
-}
-
-// blobOf is the content the tree holds at p, where the extraction read it, or nil.
-func (e *extraction) blobOf(p string) []byte {
-	if old, ok := e.existing[p]; ok {
-		return old
-	}
-	for _, g := range e.pkgFiles {
-		if g.path == p {
-			return g.src
-		}
-	}
-	return nil
 }
 
 // destPackageName is the destination package's name, and whether the move makes the package: the
@@ -1196,7 +1301,6 @@ func (e *extraction) destination() ([]byte, error) {
 	paths := map[string]string{} // the name -> its path
 	for _, md := range e.moving {
 		g := md.file
-		var local map[string]string
 		ast.Inspect(md.decl, func(n ast.Node) bool {
 			sel, ok := n.(*ast.SelectorExpr)
 			if !ok {
@@ -1211,12 +1315,11 @@ func (e *extraction) destination() ([]byte, error) {
 			case *types.PkgName:
 				p = obj.Imported().Path()
 			case nil:
-				if local == nil {
-					local = e.localNames(g)
-				}
-				for candidate, name := range local {
-					if name == id.Name {
+				local := e.localNames(g)
+				for _, candidate := range slices.Sorted(maps.Keys(local)) {
+					if local[candidate] == id.Name {
 						p = candidate
+						break
 					}
 				}
 				if p == "" {
@@ -1234,8 +1337,8 @@ func (e *extraction) destination() ([]byte, error) {
 			if n := e.names[p]; !n.sure || n.name != id.Name {
 				spec = id.Name + " " + spec
 			}
-			for name, s := range specs {
-				if name != id.Name && strings.HasSuffix(s, strconv.Quote(p)) {
+			for _, name := range slices.Sorted(maps.Keys(paths)) {
+				if name != id.Name && paths[name] == p {
 					e.findings = append(e.findings, g.finding("import-conflict", id.Pos(), fmt.Sprintf("%s uses %s as %s, and another moved declaration uses it as %s", declName(g, id.Pos()), p, id.Name, name)))
 				}
 			}
@@ -1308,28 +1411,28 @@ func (e *extraction) destLocal(f *ast.File, taken func(string) bool) (string, bo
 // made to match. It is nil where the move does not touch g, and emptied where nothing but its
 // imports is left of a file the move took declarations from.
 func (e *extraction) editSource(g *goFile) ([]byte, bool, error) {
+	took := slices.ContainsFunc(e.moving, func(md *movedDecl) bool { return md.file == g })
+	if !took && len(e.refs[g]) == 0 {
+		return nil, false, nil
+	}
 	names := e.localNames(g)
+	importNames := map[string]bool{}
+	for _, n := range names {
+		importNames[n] = true
+	}
 	local, imported := e.destLocal(g.f, func(n string) bool {
-		if e.pkg.Scope().Lookup(n) != nil || slices.Contains(slices.Collect(maps.Values(names)), n) {
-			return true
-		}
-		if e.x.Aliases {
-			return false
-		}
-		for id, obj := range e.info.Defs {
-			if obj != nil && id.Name == n && g.contains(id.Pos()) && obj.Parent() != nil && obj.Parent() != e.pkg.Scope() {
-				return true
-			}
-		}
-		return false
+		return e.pkg.Scope().Lookup(n) != nil || importNames[n] || e.inner[g][n]
 	})
+	if imported && e.inner[g][local] {
+		e.findings = append(e.findings, finding{kind: "import-conflict", where: g.path, path: g.path,
+			text: fmt.Sprintf("imports %s as %s, a name a moved declaration of the file also declares, so its forwarder cannot reach the package", e.x.DestPackage, local)})
+	}
 	var splices []splice
-	took, uses := false, false
+	uses := false
 	for _, md := range e.moving {
 		if md.file != g {
 			continue
 		}
-		took = true
 		text := ""
 		if e.x.Aliases {
 			text = e.forwarders(md, local)
@@ -1337,16 +1440,9 @@ func (e *extraction) editSource(g *goFile) ([]byte, bool, error) {
 		uses = uses || text != ""
 		splices = append(splices, splice{g.offset(md.start), g.offset(md.end), text})
 	}
-	if !e.x.Aliases {
-		for id, obj := range e.info.Uses {
-			if e.fwd[obj] && g.contains(id.Pos()) && !e.moved(id.Pos()) {
-				splices = append(splices, splice{g.offset(id.Pos()), g.offset(id.End()), local + "." + id.Name})
-				uses = true
-			}
-		}
-	}
-	if len(splices) == 0 {
-		return nil, false, nil
+	for _, id := range e.refs[g] {
+		splices = append(splices, splice{g.offset(id.Pos()), g.offset(id.End()), local + "." + id.Name})
+		uses = true
 	}
 	for _, p := range slices.Sorted(maps.Keys(names)) {
 		if names[p] == "" {
@@ -1355,19 +1451,24 @@ func (e *extraction) editSource(g *goFile) ([]byte, bool, error) {
 	}
 	addSpec := ""
 	if uses && !imported {
-		addSpec = strconv.Quote(e.x.DestPackage)
-		if local != e.destName {
-			addSpec = local + " " + addSpec
-		}
+		addSpec = e.destSpec(local)
 	}
-	content, err := fixImports(g.path, spliced(g.src, splices), func(p string) string { return names[p] }, addSpec, e.x.DestPackage)
+	content, emptied, err := fixImports(g.path, spliced(g.src, splices), func(p string) string { return names[p] }, addSpec, e.x.DestPackage)
 	if err != nil {
 		return nil, false, err
 	}
-	if took && onlyImports(content) {
+	if took && emptied {
 		return nil, true, nil
 	}
 	return content, false, nil
+}
+
+// destSpec is the import spec of the destination package under the name local.
+func (e *extraction) destSpec(local string) string {
+	if local == e.destName {
+		return strconv.Quote(e.x.DestPackage)
+	}
+	return local + " " + strconv.Quote(e.x.DestPackage)
 }
 
 // forwarders is what a moved declaration leaves at the source package with aliases: a
@@ -1426,13 +1527,7 @@ func typeParams(g *goFile, list *ast.FieldList) (string, string) {
 // parameters and returns what it returns. A parameter with no name, or the blank one, is given
 // one the signature does not use.
 func forwardFunc(g *goFile, d *ast.FuncDecl, local string) string {
-	taken := map[string]bool{}
-	ast.Inspect(d.Type, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok {
-			taken[id.Name] = true
-		}
-		return true
-	})
+	taken := identNames(d.Type)
 	fresh := 0
 	name := func() string {
 		for {
@@ -1472,28 +1567,31 @@ func forwardFunc(g *goFile, d *ast.FuncDecl, local string) string {
 	return fmt.Sprintf("func %s%s(%s)%s {\n\t%s%s.%s%s(%s)\n}", d.Name.Name, params, strings.Join(decl, ", "), results, ret, local, d.Name.Name, targs, strings.Join(call, ", "))
 }
 
-// onlyImports reports whether a Go file declares nothing but imports.
-func onlyImports(src []byte) bool {
-	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
-	if err != nil {
-		return false
-	}
-	for _, d := range f.Decls {
-		if g, ok := d.(*ast.GenDecl); !ok || g.Tok != token.IMPORT {
-			return false
+// identNames is every identifier name in n.
+func identNames(n ast.Node) map[string]bool {
+	names := map[string]bool{}
+	ast.Inspect(n, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			names[id.Name] = true
 		}
-	}
-	return true
+		return true
+	})
+	return names
 }
 
 // fixImports removes from src each import that nameOf names and src no longer uses, adds addSpec
-// (none for "") as an import of addPath, and formats the file.
-func fixImports(name string, src []byte, nameOf func(path string) string, addSpec, addPath string) ([]byte, error) {
+// (none for "") as an import of addPath, and formats the file. It also reports whether the file
+// declares nothing but imports.
+func fixImports(name string, src []byte, nameOf func(path string) string, addSpec, addPath string) ([]byte, bool, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, name, src, parser.ParseComments)
 	if err != nil {
-		return nil, fmt.Errorf("the move's edit of %s is no Go file: %w", name, err)
+		return nil, false, fmt.Errorf("the move's edit of %s is no Go file: %w", name, err)
 	}
+	emptied := !slices.ContainsFunc(f.Decls, func(d ast.Decl) bool {
+		gd, ok := d.(*ast.GenDecl)
+		return !ok || gd.Tok != token.IMPORT
+	})
 	tf := fset.File(f.Package)
 	used := qualifiersOf(f)
 	var splices []splice
@@ -1544,14 +1642,14 @@ func fixImports(name string, src []byte, nameOf func(path string) string, addSpe
 	src = spliced(src, splices)
 	if addSpec != "" {
 		if src, err = addImport(name, src, addSpec, addPath); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	formatted, err := format.Source(src)
 	if err != nil {
-		return nil, fmt.Errorf("the move's edit of %s is no Go file: %w", name, err)
+		return nil, false, fmt.Errorf("the move's edit of %s is no Go file: %w", name, err)
 	}
-	return formatted, nil
+	return formatted, emptied, nil
 }
 
 // wholeLines widens [start, end) to the whole lines it is on, their newline included, where only
@@ -1585,7 +1683,7 @@ func addImport(name string, src []byte, spec, p string) ([]byte, error) {
 	tf := fset.File(f.Package)
 	var last *ast.GenDecl
 	for _, d := range f.Decls {
-		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
+		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT && len(gd.Specs) > 0 {
 			last = gd
 		}
 	}
@@ -1623,13 +1721,11 @@ func (e *extraction) rewriteImporters(ctx context.Context, out map[string][]byte
 	if err != nil {
 		return err
 	}
-	sources := map[string][]byte{}
-	var oids []string
+	var paths, oids []string
 	for _, p := range hits {
 		_, moving := e.x.tests[p]
-		own := slices.ContainsFunc(e.pkgFiles, func(g *goFile) bool { return g.path == p })
-		if !moving && !own {
-			sources[p] = nil
+		if _, own := e.pkgByPath[p]; !moving && !own {
+			paths = append(paths, p)
 			oids = append(oids, e.byPath[p].OID)
 		}
 	}
@@ -1637,7 +1733,8 @@ func (e *extraction) rewriteImporters(ctx context.Context, out map[string][]byte
 	if err != nil {
 		return err
 	}
-	for p := range sources {
+	sources := make(map[string][]byte, len(paths))
+	for _, p := range paths {
 		sources[p] = blobs[e.byPath[p].OID]
 	}
 	for _, g := range e.tests {
@@ -1661,12 +1758,12 @@ func (e *extraction) rewriteImporters(ctx context.Context, out map[string][]byte
 // rewritten, or nil where it refers to none.
 func (e *extraction) rewriteImporter(p string, src []byte) ([]byte, error) {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, p, src, parser.ParseComments)
+	f, err := parser.ParseFile(fset, p, src, 0)
 	if err != nil {
-		e.findings = append(e.findings, finding{kind: "unparsable", where: p, text: err.Error(), path: p})
+		e.findings = append(e.findings, unparsable(p, err))
 		return nil, nil
 	}
-	tf := fset.File(f.Package)
+	g := &goFile{path: p, src: src, f: f, tf: fset.File(f.Package)}
 	var srcLocal string
 	for _, spec := range f.Imports {
 		if q, err := strconv.Unquote(spec.Path.Value); err == nil && q == e.x.SourcePackage {
@@ -1675,7 +1772,7 @@ func (e *extraction) rewriteImporter(p string, src []byte) ([]byte, error) {
 				srcLocal = spec.Name.Name
 			}
 			if srcLocal == "." {
-				e.findings = append(e.findings, finding{kind: "dot-import", where: fmt.Sprintf("%s:%d", p, tf.Line(spec.Pos())), text: fmt.Sprintf("imports %s with no name, and map %s moves names out of it", e.x.SourcePackage, e.x.ID), path: p, offset: tf.Offset(spec.Pos())})
+				e.findings = append(e.findings, g.finding("dot-import", spec.Pos(), fmt.Sprintf("imports %s with no name, and map %s moves names out of it", e.x.SourcePackage, e.x.ID)))
 				return nil, nil
 			}
 		}
@@ -1684,40 +1781,37 @@ func (e *extraction) rewriteImporter(p string, src []byte) ([]byte, error) {
 		return nil, nil
 	}
 	idents := map[string]bool{}
+	var refs []*ast.Ident
 	ast.Inspect(f, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok {
-			idents[id.Name] = true
+		switch n := n.(type) {
+		case *ast.Ident:
+			idents[n.Name] = true
+		case *ast.SelectorExpr:
+			if id, ok := n.X.(*ast.Ident); ok && id.Obj == nil && id.Name == srcLocal && e.fwdIDs[n.Sel.Name] {
+				refs = append(refs, id)
+			}
 		}
 		return true
 	})
-	local, imported := e.destLocal(f, func(n string) bool { return idents[n] })
-	var splices []splice
-	ast.Inspect(f, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && id.Name == srcLocal && e.fwdIDs[sel.Sel.Name] {
-			splices = append(splices, splice{tf.Offset(id.Pos()), tf.Offset(id.End()), local})
-		}
-		return true
-	})
-	if len(splices) == 0 {
+	if len(refs) == 0 {
 		return nil, nil
+	}
+	local, imported := e.destLocal(f, func(n string) bool { return idents[n] })
+	splices := make([]splice, len(refs))
+	for i, id := range refs {
+		splices[i] = splice{g.offset(id.Pos()), g.offset(id.End()), local}
 	}
 	addSpec := ""
 	if !imported {
-		addSpec = strconv.Quote(e.x.DestPackage)
-		if local != e.destName {
-			addSpec = local + " " + addSpec
-		}
+		addSpec = e.destSpec(local)
 	}
-	return fixImports(p, spliced(src, splices), func(q string) string {
+	content, _, err := fixImports(p, spliced(src, splices), func(q string) string {
 		if q == e.x.SourcePackage {
 			return srcLocal
 		}
 		return ""
 	}, addSpec, e.x.DestPackage)
+	return content, err
 }
 
 // checkDestination refuses a destination the tree already holds with other content than the
@@ -1750,7 +1844,7 @@ func (e *extraction) checkDestination(out map[string][]byte) {
 	for _, g := range e.others {
 		for _, d := range g.f.Decls {
 			for _, id := range declared(d) {
-				if brought[g.f.Name.Name][id.Name] && id.Name != "_" {
+				if brought[g.f.Name.Name][id.Name] && id.Name != "_" && id.Name != "init" {
 					e.findings = append(e.findings, g.finding("occupied-destination", id.Pos(), fmt.Sprintf("%s already declares %s, which map %s moves into %s", g.path, id.Name, e.x.ID, e.x.DestPackage)))
 				}
 			}

@@ -27,32 +27,30 @@ func CheckoutTree(t testing.TB, dir, tree string) string {
 	return out
 }
 
-// GoCheck runs go build and then go vet over pkgs (./... for none) in the module at dir, with the
-// local toolchain and no network, as legion-carry's own runs are pinned, and returns the first
-// failure's output with its error. A test of a tree that must not build reads the error.
-func GoCheck(dir string, pkgs ...string) (string, error) {
-	if len(pkgs) == 0 {
-		pkgs = []string{"./..."}
-	}
+// GoBuildVet runs go build ./... and then go vet ./... in the module at dir, with the local
+// toolchain and no network, as legion-carry's own runs are pinned, and fails the test where
+// either fails, naming the command and its output.
+func GoBuildVet(t testing.TB, dir string) {
+	t.Helper()
 	for _, verb := range []string{"build", "vet"} {
-		cmd := exec.Command("go", append([]string{verb}, pkgs...)...)
+		cmd := exec.Command("go", verb, "./...")
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOFLAGS=-mod=mod", "GOWORK=off")
 		var output bytes.Buffer
 		cmd.Stdout = &output
 		cmd.Stderr = &output
 		if err := cmd.Run(); err != nil {
-			return "go " + verb + " " + strings.Join(pkgs, " ") + ":\n" + output.String(), err
+			t.Fatalf("go %s ./...: %v\n%s", verb, err, output.String())
 		}
 	}
-	return "", nil
 }
 
-// GoBuildVet fails the test where go build or go vet of pkgs (./... for none) fails in the module
-// at dir, naming the command and its output.
-func GoBuildVet(t testing.TB, dir string, pkgs ...string) {
+// Contains fails the test where content, named name in the failure, lacks any of wants.
+func Contains(t testing.TB, name, content string, wants ...string) {
 	t.Helper()
-	if output, err := GoCheck(dir, pkgs...); err != nil {
-		t.Fatalf("%v\n%s", err, output)
+	for _, want := range wants {
+		if !strings.Contains(content, want) {
+			t.Fatalf("%s has no %q:\n%s", name, want, content)
+		}
 	}
 }
