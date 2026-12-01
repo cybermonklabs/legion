@@ -1,24 +1,55 @@
 package delivery
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// ErrRunNotFound is a 404 from GitHub listing a specific run's jobs: the run or its repository no
-// longer exists, or no longer reaches this token. A permanent condition, unlike every other
-// ListWorkflowRunJobs failure (a transient 5xx, a rate limit) -- reconcile.reconcileRun marks the
-// run's jobs unfetchable rather than retrying forever, the same treatment github_prs.go's
-// ErrPullRequestNotFound gives a permanently-gone pull request.
+// ErrRunNotFound is a 404 from GitHub reading a specific run (FetchWorkflowRun) or listing its
+// jobs, one attempt's jobs or its artifacts: the run or its repository no longer exists, or no
+// longer reaches this token. A permanent condition, unlike every other failure of those reads (a
+// transient 5xx, a rate limit) -- reconcile.reconcileRun marks the run's jobs unfetchable rather
+// than retrying forever, the same treatment github_prs.go's ErrPullRequestNotFound gives a
+// permanently-gone pull request.
 var ErrRunNotFound = errors.New("workflow run not found or gone")
+
+// ErrRunRefused is GitHub's 403 that is no rate limit to a read of a run, a listing of its jobs,
+// one attempt's jobs or its artifacts, or an artifact's download: the installation may not read the
+// repository's Actions. A rate limit behind a 403 is the *githubapp.RateLimitError instead.
+var ErrRunRefused = errors.New("GitHub refused the read of the workflow run")
+
+// The refusals of ReadArtifactFile, each wrapped with what it found, so a caller tells them apart
+// with errors.Is.
+var (
+	// ErrArtifactNotFound is GitHub's 404 to an artifact's download, an artifact it does not hold,
+	// or its 410, an artifact past its retention.
+	ErrArtifactNotFound = errors.New("artifact not found, expired or gone")
+	// ErrArtifactTooLarge is an artifact GitHub lists over the caller's bound, a zip past it, or a
+	// zip whose file is past it.
+	ErrArtifactTooLarge = errors.New("artifact is over the bound")
+	// ErrArtifactDigestMismatch is a zip whose sha256 is not the digest GitHub lists for the
+	// artifact, or an artifact whose digest is no sha256 (sha256:<hex>), whose bytes nothing holds.
+	ErrArtifactDigestMismatch = errors.New("artifact bytes are not its sha256 digest")
+	// ErrArtifactShape is a zip of another shape than one file of the name asked for: bytes that
+	// are no zip, a zip of no entry or of more than one, an entry of another name or one that is
+	// no regular file, or a file that does not read whole.
+	ErrArtifactShape = errors.New("artifact is not a zip of the one file asked for")
+)
 
 // FetchedRun is one workflow run's GitHub facts.
 //
@@ -30,25 +61,56 @@ var ErrRunNotFound = errors.New("workflow run not found or gone")
 // the caller's job to map a run's Conclusion to DeliveryRunConclusion and drop or ignore a value
 // the schema's constraint would refuse, so an unrecognized or future GitHub conclusion value is
 // handled by that documented policy rather than causing this package to panic or guess.
+//
+// Path, Status, Repository, HeadRepository and ReferencedWorkflows are what a CI-results reader
+// holds a run to: GitHub's path (the workflow file the run is of, .github/workflows/<file>), its
+// status (queued, in_progress, completed, ...), repository.full_name and head_repository.full_name
+// (a fork's, for a fork's pull request; empty where GitHub names none), and every reusable
+// workflow the run called, in GitHub's order.
 type FetchedRun struct {
-	RunID        int64
-	RunAttempt   *int
-	HeadSHA      string
-	HeadCommitAt time.Time
-	StartedAt    time.Time // GitHub's run_started_at (created_at when it sends none): a re-run's start
-	CreatedAt    time.Time // GitHub's created_at, which a re-run keeps
-	CompletedAt  *time.Time
-	Conclusion   *string
-	PRNumber     *int // non-nil only when GitHub associates the run with exactly one pull request
-	URL          string
-	HeadBranch   *string // GitHub's head_branch; nil when it sends none or an empty one
-	Event        *string // GitHub's event (push, pull_request, workflow_dispatch, ...); nil likewise
+	RunID               int64
+	RunAttempt          *int
+	HeadSHA             string
+	HeadCommitAt        time.Time
+	StartedAt           time.Time // GitHub's run_started_at (created_at when it sends none): a re-run's start
+	CreatedAt           time.Time // GitHub's created_at, which a re-run keeps
+	CompletedAt         *time.Time
+	Conclusion          *string
+	PRNumber            *int // non-nil only when GitHub associates the run with exactly one pull request
+	URL                 string
+	HeadBranch          *string // GitHub's head_branch; nil when it sends none or an empty one
+	Event               *string // GitHub's event (push, pull_request, workflow_dispatch, ...); nil likewise
+	Path                string
+	Status              string
+	Repository          string
+	HeadRepository      string
+	ReferencedWorkflows []ReferencedWorkflow
+}
+
+// ReferencedWorkflow is one reusable workflow a run called, as GitHub's referenced_workflows names
+// it: Path is `<owner>/<repo>/<file path>@<ref or sha>` as the call wrote it, Ref the ref GitHub
+// resolved the call at (refs/heads/main; empty where it names none) and SHA the commit it ran.
+type ReferencedWorkflow struct {
+	Path string `json:"path"`
+	Ref  string `json:"ref"`
+	SHA  string `json:"sha"`
 }
 
 // FetchedJob is one job of a FetchedRun, with its steps: the apply step's result is what tells a
 // production job that applied from one that stood down (Production.Conclusion).
+//
+// ID is GitHub's job id. CheckRunID is the id of the job's check run, read from the check_run_url
+// GitHub gives each job (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not
+// document that a job's id is its check run's, so nothing here takes one for the other.
+// RunAttempt is the attempt the job ran in (zero where GitHub names none), and HeadSHA the commit
+// it ran at.
 type FetchedJob struct {
+	ID          int64
+	CheckRunID  int64
 	Name        string
+	Status      string
+	RunAttempt  int
+	HeadSHA     string
 	StartedAt   *time.Time
 	CompletedAt *time.Time
 	Conclusion  *string
@@ -77,6 +139,11 @@ const workflowRunsPageSize = 10
 // request per run, with the same margin under the 1 MiB cap.
 const runJobsPageSize = 40
 
+// artifactsPageSize is one page of a run's artifacts listing: GitHub's most. An artifact is under
+// 1 KB (id, name, size, digest, three URLs, three times and its run's ids), so a page is about
+// 100 KB, far under the 1 MiB cap.
+const artifactsPageSize = 100
+
 // workflowRunsPayload is GET /repos/{owner}/{repo}/actions/workflows/{workflow_path}/runs's
 // answer, limited to the fields ListWorkflowRuns reads.
 type workflowRunsPayload struct {
@@ -85,18 +152,22 @@ type workflowRunsPayload struct {
 }
 
 type workflowRunItem struct {
-	ID           int64      `json:"id"`
-	RunAttempt   *int       `json:"run_attempt"`
-	HeadSHA      string     `json:"head_sha"`
-	HTMLURL      string     `json:"html_url"`
-	Status       string     `json:"status"`
-	Conclusion   *string    `json:"conclusion"`
-	RunStartedAt *time.Time `json:"run_started_at"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
-	HeadBranch   string     `json:"head_branch"`
-	Event        string     `json:"event"`
-	PullRequests []struct {
+	ID                  int64                `json:"id"`
+	RunAttempt          *int                 `json:"run_attempt"`
+	HeadSHA             string               `json:"head_sha"`
+	HTMLURL             string               `json:"html_url"`
+	Status              string               `json:"status"`
+	Conclusion          *string              `json:"conclusion"`
+	RunStartedAt        *time.Time           `json:"run_started_at"`
+	CreatedAt           time.Time            `json:"created_at"`
+	UpdatedAt           time.Time            `json:"updated_at"`
+	HeadBranch          string               `json:"head_branch"`
+	Event               string               `json:"event"`
+	Path                string               `json:"path"`
+	Repository          *repositoryItem      `json:"repository"`
+	HeadRepository      *repositoryItem      `json:"head_repository"`
+	ReferencedWorkflows []ReferencedWorkflow `json:"referenced_workflows"`
+	PullRequests        []struct {
 		Number int `json:"number"`
 	} `json:"pull_requests"`
 	HeadCommit *struct {
@@ -104,17 +175,35 @@ type workflowRunItem struct {
 	} `json:"head_commit"`
 }
 
+// repositoryItem is a repository a run names, as far as the run reads read it.
+type repositoryItem struct {
+	FullName string `json:"full_name"`
+}
+
+// fullName is the repository's owner/name, empty where GitHub names no repository.
+func (r *repositoryItem) fullName() string {
+	if r == nil {
+		return ""
+	}
+	return r.FullName
+}
+
 func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	run := FetchedRun{
-		RunID:      item.ID,
-		RunAttempt: item.RunAttempt,
-		HeadSHA:    item.HeadSHA,
-		StartedAt:  item.CreatedAt,
-		CreatedAt:  item.CreatedAt,
-		Conclusion: item.Conclusion,
-		URL:        item.HTMLURL,
-		HeadBranch: nonEmpty(item.HeadBranch),
-		Event:      nonEmpty(item.Event),
+		RunID:               item.ID,
+		RunAttempt:          item.RunAttempt,
+		HeadSHA:             item.HeadSHA,
+		StartedAt:           item.CreatedAt,
+		CreatedAt:           item.CreatedAt,
+		Conclusion:          item.Conclusion,
+		URL:                 item.HTMLURL,
+		HeadBranch:          nonEmpty(item.HeadBranch),
+		Event:               nonEmpty(item.Event),
+		Path:                item.Path,
+		Status:              item.Status,
+		Repository:          item.Repository.fullName(),
+		HeadRepository:      item.HeadRepository.fullName(),
+		ReferencedWorkflows: item.ReferencedWorkflows,
 	}
 	if item.HeadCommit != nil {
 		run.HeadCommitAt = item.HeadCommit.Timestamp
@@ -203,7 +292,8 @@ func fetchWorkflowRunsPage(ctx context.Context, client *githubapp.Client, owner,
 // same workflowRunItem/fetchedRunFromItem. Used by intake.go to re-verify a live NATS
 // workflow-run envelope's run_id against GitHub's own answer before trusting anything about it:
 // an Envoy /v1 bearer can publish an arbitrary envelope naming any repo/run_id/conclusion, so the
-// envelope is only ever used to know which run to look up, never to supply the facts stored.
+// envelope is only ever used to know which run to look up, never to supply the facts stored. A
+// 404 is ErrRunNotFound and a 403 that is no rate limit ErrRunRefused (checkActionsAnswer).
 func FetchWorkflowRun(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64) (FetchedRun, error) {
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
@@ -214,7 +304,7 @@ func FetchWorkflowRun(ctx context.Context, client *githubapp.Client, owner, repo
 	if err != nil {
 		return FetchedRun{}, fmt.Errorf("fetch %s/%s run %d: %w", owner, repo, runID, err)
 	}
-	if err := githubapp.CheckResponse(status, header, body); err != nil {
+	if err := checkActionsAnswer(status, header, body, ErrRunNotFound); err != nil {
 		return FetchedRun{}, fmt.Errorf("fetch %s/%s run %d: %w", owner, repo, runID, err)
 	}
 	var item workflowRunItem
@@ -224,15 +314,39 @@ func FetchWorkflowRun(ctx context.Context, client *githubapp.Client, owner, repo
 	return fetchedRunFromItem(item), nil
 }
 
-// jobsPayload is GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs's answer, limited to the
-// fields ListRunJobs reads.
+// checkActionsAnswer reads GitHub's answer to a read of a run, a listing of one of its parts or an
+// artifact's download: a 200 is no error; a 404 is notFound and a 403 ErrRunRefused, each beside
+// the *githubapp.StatusError CheckResponse makes of the answer; and any other answer is
+// CheckResponse's error, a rate limit's *githubapp.RateLimitError at a 403 among them.
+func checkActionsAnswer(status int, header http.Header, body []byte, notFound error) error {
+	err := githubapp.CheckResponse(status, header, body)
+	var limited *githubapp.RateLimitError
+	switch {
+	case err == nil, errors.As(err, &limited):
+		return err
+	case status == http.StatusNotFound:
+		return fmt.Errorf("%w: %w", notFound, err)
+	case status == http.StatusForbidden:
+		return fmt.Errorf("%w: %w", ErrRunRefused, err)
+	default:
+		return err
+	}
+}
+
+// jobsPayload is the answer of GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs and of
+// …/attempts/{attempt}/jobs, one shape, limited to the fields DecodeJobsPage reads.
 type jobsPayload struct {
 	TotalCount int       `json:"total_count"`
 	Jobs       []jobItem `json:"jobs"`
 }
 
 type jobItem struct {
+	ID          int64      `json:"id"`
+	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
+	Status      string     `json:"status"`
+	RunAttempt  int        `json:"run_attempt"`
+	HeadSHA     string     `json:"head_sha"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
@@ -245,44 +359,58 @@ type stepItem struct {
 }
 
 // ListWorkflowRunJobs lists every job of one run's latest attempt via GET
-// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest, paginated fully. Named
-// distinctly from store.go's ListRunJobs (a Postgres read of already-stored jobs): this is the
-// GitHub fetch that feeds it. Each page asks for its own token, by readGitHubPage's rule.
+// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest, paginated fully (readRunPages).
+// Named distinctly from store.go's ListRunJobs (a Postgres read of already-stored jobs): this is
+// the GitHub fetch that feeds it.
 func ListWorkflowRunJobs(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, error) {
-	var jobs []FetchedJob
+	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/jobs?filter=latest&", url.PathEscape(owner), url.PathEscape(repo), runID)
+	return readRunPages(ctx, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID), path, runJobsPageSize, DecodeJobsPage)
+}
+
+// ListWorkflowRunAttemptJobs lists every job of one attempt of a run, whichever attempt is the
+// run's latest, via GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs,
+// paginated fully as ListWorkflowRunJobs is (readRunPages), each job with its id, its check run's
+// id, its status, its attempt and its commit.
+func ListWorkflowRunAttemptJobs(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64, attempt int) ([]FetchedJob, error) {
+	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/attempts/%d/jobs?", url.PathEscape(owner), url.PathEscape(repo), runID, attempt)
+	return readRunPages(ctx, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt), path, runJobsPageSize, DecodeJobsPage)
+}
+
+// readRunPages reads every page of one of a run's listings whose answer names how many items it
+// holds in all (total_count): path is the listing's, its query ending in `?` or `&`, what names
+// the listing in errors, and decode reads one page's items and that count. Each page asks for its
+// own token, by readGitHubPage's rule. A 404 is ErrRunNotFound and a 403 that is no rate limit
+// ErrRunRefused (checkActionsAnswer).
+func readRunPages[Item any](ctx context.Context, client *githubapp.Client, owner, repo, what, path string, pageSize int, decode func([]byte) ([]Item, int, error)) ([]Item, error) {
+	var items []Item
 	total := -1
-	for page := 1; total < 0 || len(jobs) < total; page++ {
+	for page := 1; total < 0 || len(items) < total; page++ {
 		token, err := client.RepositoryToken(ctx, owner, repo)
 		if err != nil {
-			return nil, fmt.Errorf("mint installation token for %s/%s run %d jobs (page %d): %w", owner, repo, runID, page, err)
+			return nil, fmt.Errorf("mint installation token for %s (page %d): %w", what, page, err)
 		}
-		path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/jobs?filter=latest&per_page=%d&page=%d",
-			url.PathEscape(owner), url.PathEscape(repo), runID, runJobsPageSize, page)
-		body, status, header, err := readGitHubPage(ctx, client, token, path)
+		body, status, header, err := readGitHubPage(ctx, client, token, fmt.Sprintf("%sper_page=%d&page=%d", path, pageSize, page))
 		if err != nil {
-			return nil, fmt.Errorf("list jobs of %s/%s run %d (page %d, %s): %w", owner, repo, runID, page, pageAttemptsNote(), err)
+			return nil, fmt.Errorf("list %s (page %d, %s): %w", what, page, pageAttemptsNote(), err)
 		}
-		if status == http.StatusNotFound {
-			return nil, fmt.Errorf("list jobs of %s/%s run %d (page %d): %w (status %d)", owner, repo, runID, page, ErrRunNotFound, status)
+		if err := checkActionsAnswer(status, header, body, ErrRunNotFound); err != nil {
+			return nil, fmt.Errorf("list %s (page %d): %w", what, page, err)
 		}
-		if err := githubapp.CheckResponse(status, header, body); err != nil {
-			return nil, fmt.Errorf("list jobs of %s/%s run %d (page %d): %w", owner, repo, runID, page, err)
-		}
-		fetched, pageTotal, err := DecodeJobsPage(body)
+		fetched, pageTotal, err := decode(body)
 		if err != nil {
-			return nil, fmt.Errorf("decode jobs of %s/%s run %d (page %d): %w", owner, repo, runID, page, err)
+			return nil, fmt.Errorf("decode %s (page %d): %w", what, page, err)
 		}
 		total = pageTotal
 		if len(fetched) == 0 {
 			break
 		}
-		jobs = append(jobs, fetched...)
+		items = append(items, fetched...)
 	}
-	return jobs, nil
+	return items, nil
 }
 
-// DecodeJobsPage decodes one page of GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs: its
-// jobs, and how many jobs the run has in all.
+// DecodeJobsPage decodes one page of GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs, or of
+// one attempt's jobs: its jobs, and how many jobs the listing has in all.
 func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 	var payload jobsPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -295,10 +423,201 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 			steps[n] = FetchedStep{Name: step.Name, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			Name: j.Name, StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
+			ID: j.ID, CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, Status: j.Status, RunAttempt: j.RunAttempt, HeadSHA: j.HeadSHA,
+			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}
 	return jobs, payload.TotalCount, nil
+}
+
+// checkRunOf is the id a job's check_run_url ends in (`…/check-runs/<id>`), and zero for a URL
+// that ends in no such id.
+func checkRunOf(checkRunURL string) int64 {
+	const segment = "/check-runs/"
+	at := strings.LastIndex(checkRunURL, segment)
+	if at < 0 {
+		return 0
+	}
+	id, err := strconv.ParseInt(checkRunURL[at+len(segment):], 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+// FetchedArtifact is one artifact of a run, as GitHub's artifacts listing names it. Digest is
+// GitHub's `sha256:<hex>` of the artifact's zip, empty where it names none (GitHub's schema lets it
+// be null). RunID is the run GitHub says made it (workflow_run.id), zero where it names none.
+// ArchiveDownloadURL is GitHub's link to the zip's download; ReadArtifactFile asks for the
+// download by the artifact's id under the client's own API base, and never follows this link.
+type FetchedArtifact struct {
+	ID                 int64
+	Name               string
+	SizeInBytes        int64
+	Digest             string
+	Expired            bool
+	RunID              int64
+	ArchiveDownloadURL string
+}
+
+// artifactsPayload is GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts's answer, limited
+// to the fields decodeArtifactsPage reads. A null digest or workflow_run decodes as its zero value.
+type artifactsPayload struct {
+	TotalCount int `json:"total_count"`
+	Artifacts  []struct {
+		ID                 int64  `json:"id"`
+		Name               string `json:"name"`
+		SizeInBytes        int64  `json:"size_in_bytes"`
+		Digest             string `json:"digest"`
+		Expired            bool   `json:"expired"`
+		ArchiveDownloadURL string `json:"archive_download_url"`
+		WorkflowRun        struct {
+			ID int64 `json:"id"`
+		} `json:"workflow_run"`
+	} `json:"artifacts"`
+}
+
+// ListWorkflowRunArtifacts lists the artifacts of one run via GET
+// /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts, paginated fully (readRunPages); name,
+// where it is not empty, keeps the artifacts of that name alone (GitHub's name filter). An expired
+// artifact is listed as GitHub lists it, with Expired set.
+func ListWorkflowRunArtifacts(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64, name string) ([]FetchedArtifact, error) {
+	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/artifacts?", url.PathEscape(owner), url.PathEscape(repo), runID)
+	what := fmt.Sprintf("artifacts of %s/%s run %d", owner, repo, runID)
+	if name != "" {
+		path += "name=" + url.QueryEscape(name) + "&"
+		what += fmt.Sprintf(" named %q", name)
+	}
+	return readRunPages(ctx, client, owner, repo, what, path, artifactsPageSize, decodeArtifactsPage)
+}
+
+// decodeArtifactsPage decodes one page of a run's artifacts listing: its artifacts, and how many
+// the listing has in all.
+func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
+	var payload artifactsPayload
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, 0, err
+	}
+	artifacts := make([]FetchedArtifact, len(payload.Artifacts))
+	for i, a := range payload.Artifacts {
+		artifacts[i] = FetchedArtifact{
+			ID: a.ID, Name: a.Name, SizeInBytes: a.SizeInBytes, Digest: a.Digest, Expired: a.Expired,
+			RunID: a.WorkflowRun.ID, ArchiveDownloadURL: a.ArchiveDownloadURL,
+		}
+	}
+	return artifacts, payload.TotalCount, nil
+}
+
+// SpecReportLimit is the bound a reader of a job's spec report gives ReadArtifactFile: the
+// artifact's zip and the report inside it are each held to 8 MiB. The client's own limits do not
+// fit a report. Its 1 MiB bounds one JSON page of an API answer and its 2 MiB the base64 of a
+// repository file at notes.MaxFileSize; a report is neither, but the whole `go test -json` stream
+// of the tests that a job's checks name, which specgraph.ReadGoTestJSON cuts to 64 KiB of output
+// per test once it has read it. 8 MiB is 128 times that cut, so it holds tens of tests whose
+// output reaches the cut, with the JSON of each line around it, and thousands of tests whose
+// output is a few lines. A report past it is refused (ErrArtifactTooLarge), never cut, since a cut
+// report would read as tests that did not run. A read holds at most twice the bound, the zip and
+// the file.
+const SpecReportLimit = 8 << 20
+
+// ReadArtifactFile reads name, the one file of artifact's zip, of a run of owner/repo. The zip is
+// GitHub's download of the artifact (githubapp.Client.ArtifactZip, which carries the installation
+// token to GitHub and none to the storage GitHub redirects to), read within limit, and its sha256
+// must be the artifact's digest before anything inside it is read. The zip must hold exactly one
+// entry, the regular file name, of at most limit bytes, which reads whole and matches its
+// checksum.
+//
+// Each refusal is an error a caller tells apart: an expired artifact, before any request, and
+// GitHub's 404 or 410 (ErrArtifactNotFound); an artifact GitHub lists over limit, before any
+// request, a zip past limit and a file past it (ErrArtifactTooLarge); an artifact whose digest is
+// no sha256, before any request, and a zip whose sha256 is not the digest
+// (ErrArtifactDigestMismatch); GitHub's 403 that is no rate limit (ErrRunRefused); and a zip of
+// another shape (ErrArtifactShape). Any other failure -- a rate limit, a 5xx, storage refusing or
+// not answering -- is an error of none of those.
+//
+// The download is one read under one token, asked again on a timeout or GitHub's gateway timeout
+// as a page is (askGitHubPage); each try is a new redirect, since GitHub's lasts a minute.
+func ReadArtifactFile(ctx context.Context, client *githubapp.Client, owner, repo string, artifact FetchedArtifact, name string, limit int64) ([]byte, error) {
+	what := fmt.Sprintf("artifact %d of %s/%s", artifact.ID, owner, repo)
+	if artifact.Expired {
+		return nil, fmt.Errorf("%s: %w: GitHub lists it expired", what, ErrArtifactNotFound)
+	}
+	if artifact.SizeInBytes > limit {
+		return nil, fmt.Errorf("%s: %w: GitHub lists %d bytes, over %d", what, ErrArtifactTooLarge, artifact.SizeInBytes, limit)
+	}
+	want, ok := sha256Digest(artifact.Digest)
+	if !ok {
+		return nil, fmt.Errorf("%s: %w: GitHub names the digest %q, not sha256:<hex>", what, ErrArtifactDigestMismatch, githubapp.ShownBody(artifact.Digest))
+	}
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return nil, fmt.Errorf("mint installation token for %s: %w", what, err)
+	}
+	zipped, status, header, err := askGitHubPage(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
+		return client.ArtifactZip(asked, token, owner, repo, artifact.ID, limit)
+	})
+	var tooLarge *githubapp.ResponseTooLargeError
+	switch {
+	case errors.As(err, &tooLarge):
+		return nil, fmt.Errorf("download %s: %w: %w", what, ErrArtifactTooLarge, err)
+	case err != nil:
+		return nil, fmt.Errorf("download %s (%s): %w", what, pageAttemptsNote(), err)
+	case status == http.StatusGone:
+		return nil, fmt.Errorf("download %s: %w (status %d)", what, ErrArtifactNotFound, status)
+	}
+	if err := checkActionsAnswer(status, header, zipped, ErrArtifactNotFound); err != nil {
+		return nil, fmt.Errorf("download %s: %w", what, err)
+	}
+	if sum := sha256.Sum256(zipped); sum != want {
+		return nil, fmt.Errorf("%s: %w: its zip's sha256 is %x, GitHub names %s", what, ErrArtifactDigestMismatch, sum, artifact.Digest)
+	}
+	return zipFile(what, zipped, name, limit)
+}
+
+// sha256Digest is the sum a digest of GitHub's names, `sha256:<64 hex>`, and false for any other
+// digest, an empty one among them.
+func sha256Digest(digest string) (sum [sha256.Size]byte, ok bool) {
+	hexed, ok := strings.CutPrefix(digest, "sha256:")
+	if !ok || len(hexed) != hex.EncodedLen(sha256.Size) {
+		return sum, false
+	}
+	_, err := hex.Decode(sum[:], []byte(hexed))
+	return sum, err == nil
+}
+
+// zipFile is the file name inside zipped, what's zip, read whole within limit: the zip holds one
+// entry, that regular file, whose bytes match its length and its checksum.
+func zipFile(what string, zipped []byte, name string, limit int64) ([]byte, error) {
+	archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %w", what, ErrArtifactShape, err)
+	}
+	if len(archive.File) != 1 {
+		return nil, fmt.Errorf("%s: %w: its zip holds %d entries, not the one file %q", what, ErrArtifactShape, len(archive.File), name)
+	}
+	file := archive.File[0]
+	if file.Name != name || !file.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w: its zip holds %q (%s), not the file %q", what, ErrArtifactShape, githubapp.ShownBody(file.Name), file.Mode(), name)
+	}
+	if file.UncompressedSize64 > uint64(limit) {
+		return nil, fmt.Errorf("%s: %w: its file %q is %d bytes, over %d", what, ErrArtifactTooLarge, name, file.UncompressedSize64, limit)
+	}
+	opened, err := file.Open()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: open %q: %w", what, ErrArtifactShape, name, err)
+	}
+	defer opened.Close()
+	content := make([]byte, file.UncompressedSize64)
+	if _, err := io.ReadFull(opened, content); err != nil {
+		return nil, fmt.Errorf("%s: %w: read %q: %w", what, ErrArtifactShape, name, err)
+	}
+	// The read past the file's last byte is where the zip reader checks the file's length and
+	// checksum.
+	var past [1]byte
+	if n, err := opened.Read(past[:]); n != 0 || !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: %w: %q does not end as its zip entry says: %v", what, ErrArtifactShape, name, err)
+	}
+	return content, nil
 }
 
 // StoredRun is a fetched run as intake, the reconcile and its backfills store it (UpsertRun), its

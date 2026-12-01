@@ -426,6 +426,9 @@ type Client struct {
 	base string
 	http *http.Client
 	now  func() time.Time
+	// noRedirect is http answering a redirect where http would follow it: the client of the one
+	// read whose redirect leaves GitHub's API for another host (ArtifactZip), built once by New.
+	noRedirect *http.Client
 	// limits is the shared rate limits request obeys and records; nil is no shared limit.
 	limits Limits
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
@@ -578,6 +581,9 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		counted.Transport = c.rate.Transport(counted.Transport)
 		c.http = &counted
 	}
+	noRedirect := *c.http
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c.noRedirect = &noRedirect
 	nowFunc := func() time.Time { return c.now() }
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installations = newTTLCache[string, []Installation](installationsCacheTTL, nowFunc, c.sharedFetchContext)
@@ -1027,7 +1033,7 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 	}
 	installation := c.TokenScope(token)
 	target := c.base + "/graphql"
-	body, status, header, err := c.send(ctx, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	body, status, header, err := c.send(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1326,11 +1332,11 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 // answer has not changed and charges no rate limit; an empty one sends no such header.
 //
 // It is send with GitHub's own REST limit read, once (keepAnsweredLimit). Every REST call of this
-// package goes through here but ReadPastHold's, which keeps the limit its answer names the same
-// way. GraphQL calls send itself and reads, notes and records the limit in its answer itself,
-// which is another detection and another scope (recordGraphQLLimit).
+// package goes through here but ReadPastHold's and ArtifactZip's, which keep the limit their answer
+// names the same way. GraphQL calls send itself and reads, notes and records the limit in its
+// answer itself, which is another detection and another scope (recordGraphQLLimit).
 func (c *Client) request(ctx context.Context, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
-	responseBody, status, header, err := c.send(ctx, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
+	responseBody, status, header, err := c.send(ctx, c.http, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
 	if err != nil {
 		return responseBody, status, header, err
 	}
@@ -1385,7 +1391,7 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 	scope := c.TokenScope(token)
 	// No scope, so send obeys no shared limit; the limit the answer names is kept under the
 	// token's own scope below.
-	body, status, header, err := c.send(ctx, "", http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
+	body, status, header, err := c.send(ctx, c.http, "", http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1411,10 +1417,14 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 // held limit (noted, though nothing was sent), a 5xx and a 401. A context with no attempt changes
 // nothing.
 //
+// via is the HTTP client the request goes through: the client's http, which follows a redirect as
+// Go does, for every read but ArtifactZip's, which sends through noRedirect and follows GitHub's
+// redirect itself.
+//
 // Each error send words itself names target as ShownBody shows it. A target holds names Dispatch
 // keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
 // passes the bound in send's errors.
-func (c *Client) send(ctx context.Context, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
+func (c *Client) send(ctx context.Context, via *http.Client, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
 	if c.limits != nil && scope != "" {
 		wait, recorded, err := c.limitWait(ctx, scope)
 		switch {
@@ -1441,7 +1451,7 @@ func (c *Client) send(ctx context.Context, scope, method, target, authorization,
 		request.Header.Set("Content-Type", "application/json")
 	}
 	githubreads.NoteSent(ctx)
-	response, err := c.http.Do(request)
+	response, err := via.Do(request)
 	if err != nil {
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)

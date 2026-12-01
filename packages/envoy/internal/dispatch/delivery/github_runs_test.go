@@ -1,14 +1,25 @@
 package delivery
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"hash/crc32"
+	"io/fs"
 	"net/http"
+	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // expiringTokens makes fake mint installation tokens that live 250 ms, under githubapp's own
@@ -438,6 +449,552 @@ func TestListWorkflowRunJobsUpstream500IsWrapped(t *testing.T) {
 	_, err := ListWorkflowRunJobs(t.Context(), client, "acme", "widgets", 500)
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("ListWorkflowRunJobs: err = %v, want an error naming the 500 status", err)
+	}
+}
+
+// TestFetchWorkflowRunReadsThePathTheRepositoriesAndTheReferencedWorkflows: the run read gives what
+// a reader of a CI-results run holds it to, as GitHub's answer names it: its path, event, status,
+// conclusion, branch, commit and attempt, its repository and its head's, and each reusable
+// workflow it called, with the ref and the commit GitHub ran it at, in GitHub's order. A call
+// pinned to a commit names no ref, and a run whose head repository GitHub names as null and that
+// called nothing reads as an empty head repository and no referenced workflow.
+func TestFetchWorkflowRunReadsThePathTheRepositoriesAndTheReferencedWorkflows(t *testing.T) {
+	t.Parallel()
+	const head, called = "480dd5d418bb723d963c83e62504b328cfb96d18", "dc2fbe47174859d64c1f2b3ee14c459bfdc503ed"
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
+		run := map[string]any{
+			"id": 46005406939, "run_attempt": 2, "path": ".github/workflows/ci-results-push.yaml", "event": "push",
+			"status": "completed", "conclusion": "success", "head_branch": "feature", "head_sha": head,
+			"created_at": "2026-11-27T13:14:34Z", "updated_at": "2026-11-27T13:39:29Z",
+			"repository":      map[string]any{"full_name": "acme/widgets"},
+			"head_repository": map[string]any{"full_name": "fork/widgets"},
+			"referenced_workflows": []map[string]any{
+				{"path": "acme/widgets/.github/workflows/ci-results.yaml@refs/heads/main", "sha": called, "ref": "refs/heads/main"},
+				{"path": "acme/widgets/.github/workflows/lint.yaml@" + called, "sha": called},
+			},
+		}
+		if r.PathValue("run_id") == "8" {
+			run["id"], run["path"], run["event"], run["head_repository"], run["referenced_workflows"] = 8, ".github/workflows/ci-results.yaml", "schedule", nil, []any{}
+		}
+		mustEncode(t, w, run)
+	})
+	client := fake.newTestClient()
+
+	run, err := FetchWorkflowRun(t.Context(), client, "acme", "widgets", 46005406939)
+	if err != nil {
+		t.Fatalf("FetchWorkflowRun: %v", err)
+	}
+	if run.RunID != 46005406939 || run.RunAttempt == nil || *run.RunAttempt != 2 || run.Path != ".github/workflows/ci-results-push.yaml" ||
+		run.Event == nil || *run.Event != "push" || run.Status != "completed" || run.Conclusion == nil || *run.Conclusion != "success" ||
+		run.HeadBranch == nil || *run.HeadBranch != "feature" || run.HeadSHA != head {
+		t.Fatalf("run = %+v, want GitHub's id, attempt, path, event, status, conclusion, branch and commit", run)
+	}
+	if run.Repository != "acme/widgets" || run.HeadRepository != "fork/widgets" {
+		t.Fatalf("repository, head repository = %q, %q; want acme/widgets, fork/widgets", run.Repository, run.HeadRepository)
+	}
+	want := []ReferencedWorkflow{
+		{Path: "acme/widgets/.github/workflows/ci-results.yaml@refs/heads/main", Ref: "refs/heads/main", SHA: called},
+		{Path: "acme/widgets/.github/workflows/lint.yaml@" + called, SHA: called},
+	}
+	if !slices.Equal(run.ReferencedWorkflows, want) {
+		t.Fatalf("referenced workflows = %+v, want %+v", run.ReferencedWorkflows, want)
+	}
+
+	scheduled, err := FetchWorkflowRun(t.Context(), client, "acme", "widgets", 8)
+	if err != nil {
+		t.Fatalf("FetchWorkflowRun: %v", err)
+	}
+	if scheduled.Path != ".github/workflows/ci-results.yaml" || scheduled.Event == nil || *scheduled.Event != "schedule" ||
+		scheduled.Repository != "acme/widgets" || scheduled.HeadRepository != "" || len(scheduled.ReferencedWorkflows) != 0 {
+		t.Fatalf("scheduled run = %+v, want its path and event, its repository, no head repository and no referenced workflow", scheduled)
+	}
+}
+
+// TestRunReadsTellNotFoundAndRefusedApart: the run read and each listing of a run's parts answer
+// GitHub's 404 as ErrRunNotFound and its 403 as ErrRunRefused, each with GitHub's status beside it.
+// A rate limit behind a 403 is the *githubapp.RateLimitError and no refusal, and a 500 is neither.
+func TestRunReadsTellNotFoundAndRefusedApart(t *testing.T) {
+	t.Parallel()
+	reads := map[string]func(*githubapp.Client) error{
+		"the run": func(c *githubapp.Client) error {
+			_, err := FetchWorkflowRun(t.Context(), c, "acme", "widgets", 7)
+			return err
+		},
+		"the latest attempt's jobs": func(c *githubapp.Client) error {
+			_, err := ListWorkflowRunJobs(t.Context(), c, "acme", "widgets", 7)
+			return err
+		},
+		"one attempt's jobs": func(c *githubapp.Client) error {
+			_, err := ListWorkflowRunAttemptJobs(t.Context(), c, "acme", "widgets", 7, 2)
+			return err
+		},
+		"the artifacts": func(c *githubapp.Client) error {
+			_, err := ListWorkflowRunArtifacts(t.Context(), c, "acme", "widgets", 7, "spec-report--go-checks")
+			return err
+		},
+	}
+	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	for _, row := range []struct {
+		name    string
+		status  int
+		header  map[string]string
+		is      error
+		limited bool
+	}{
+		{name: "a 404", status: http.StatusNotFound, is: ErrRunNotFound},
+		{name: "a 403", status: http.StatusForbidden, is: ErrRunRefused},
+		{name: "a rate limit at 403", status: http.StatusForbidden, header: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, limited: true},
+		{name: "a 500", status: http.StatusInternalServerError},
+	} {
+		fake := newFakeGitHub(t)
+		answer := func(w http.ResponseWriter, _ *http.Request) {
+			for name, value := range row.header {
+				w.Header().Set(name, value)
+			}
+			w.WriteHeader(row.status)
+			mustEncode(t, w, map[string]any{"message": http.StatusText(row.status)})
+		}
+		for _, route := range []string{"/runs/7", "/runs/7/jobs", "/runs/7/attempts/2/jobs", "/runs/7/artifacts"} {
+			fake.handle("GET /repos/acme/widgets/actions"+route, answer)
+		}
+		client := fake.newTestClient()
+		for name, read := range reads {
+			err := read(client)
+			var limited *githubapp.RateLimitError
+			var answered *githubapp.StatusError
+			switch {
+			case err == nil:
+				t.Errorf("%s answered %s: no error", name, row.name)
+			case errors.As(err, &limited) != row.limited:
+				t.Errorf("%s answered %s: err = %v, a rate limit: %v, want %v", name, row.name, err, !row.limited, row.limited)
+			case errors.Is(err, ErrRunNotFound) != (row.is == ErrRunNotFound), errors.Is(err, ErrRunRefused) != (row.is == ErrRunRefused):
+				t.Errorf("%s answered %s: err = %v, want an error that is %v and no other kind", name, row.name, err, row.is)
+			case !row.limited && (!errors.As(err, &answered) || answered.Status != row.status):
+				t.Errorf("%s answered %s: err = %v, want GitHub's status beside it", name, row.name, err)
+			}
+		}
+	}
+}
+
+// TestListWorkflowRunAttemptJobsReadsARecordedAnswer: testdata/run-attempt-jobs.json is GitHub's
+// answer to GET /repos/cybermonklabs/legion/actions/runs/46572710309/attempts/1/jobs, recorded on
+// 2026-12-01 and cut to five of its jobs and the fields the read decodes: two jobs of the workflow
+// itself, one of them skipped, two jobs of a called workflow, which GitHub names `<caller> /
+// <job>`, and a leg of one. The read asks for that attempt's jobs with no filter and gives each
+// job's id, the check run its check_run_url names, its name, status, conclusion, attempt and
+// commit. Here each job's check run has the job's id, as each of the 100 jobs of that answer's first
+// page had; GitHub does not document that, and the read takes the check run from check_run_url.
+func TestListWorkflowRunAttemptJobsReadsARecordedAnswer(t *testing.T) {
+	t.Parallel()
+	const commit = "9c715778818bddbafebc9b15e6ab5b11b8e246d4"
+	recorded, err := os.ReadFile("testdata/run-attempt-jobs.json")
+	if err != nil {
+		t.Fatalf("read the recorded answer: %v", err)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/runs/46572710309/attempts/1/jobs", func(w http.ResponseWriter, r *http.Request) {
+		if query := r.URL.Query(); query.Has("filter") || query.Get("per_page") != strconv.Itoa(runJobsPageSize) || query.Get("page") != "1" {
+			t.Errorf("jobs request query = %q, want per_page=%d&page=1 and no filter", r.URL.RawQuery, runJobsPageSize)
+		}
+		w.Write(recorded)
+	})
+
+	jobs, err := ListWorkflowRunAttemptJobs(t.Context(), fake.newTestClient(), "acme", "widgets", 46572710309, 1)
+	if err != nil {
+		t.Fatalf("ListWorkflowRunAttemptJobs: %v", err)
+	}
+	want := []struct {
+		id         int64
+		name       string
+		conclusion string
+	}{
+		{142387493149, "changes", "success"},
+		{142387495043, "changelog-fragments", "skipped"},
+		{142387788929, "lint / lint", "success"},
+		{142387789012, "lint / private-names", "success"},
+		{142387789228, "daemon-go / daemon-go (leg 2)", "success"},
+	}
+	if len(jobs) != len(want) {
+		t.Fatalf("listed %d jobs, want %d", len(jobs), len(want))
+	}
+	for i, job := range jobs {
+		if job.ID != want[i].id || job.CheckRunID != want[i].id || job.Name != want[i].name || job.Status != "completed" ||
+			job.Conclusion == nil || *job.Conclusion != want[i].conclusion || job.RunAttempt != 1 || job.HeadSHA != commit {
+			t.Errorf("job %d = %+v, want id and check run %d, %q, completed, %s, attempt 1, at %s", i, job, want[i].id, want[i].name, want[i].conclusion, commit)
+		}
+	}
+}
+
+// TestAJobsCheckRunIsTheOneItsURLNames: a job's check run is the id its check_run_url ends in, and
+// none where that URL ends in no id.
+func TestAJobsCheckRunIsTheOneItsURLNames(t *testing.T) {
+	t.Parallel()
+	for url, want := range map[string]int64{
+		"https://api.github.com/repos/acme/widgets/check-runs/42": 42,
+		"": 0,
+		"https://api.github.com/repos/acme/widgets/check-runs/":    0,
+		"https://api.github.com/repos/acme/widgets/check-runs/x":   0,
+		"https://api.github.com/repos/acme/widgets/check-runs/-3":  0,
+		"https://api.github.com/repos/acme/widgets/check-suites/9": 0,
+	} {
+		jobs, _, err := DecodeJobsPage([]byte(`{"total_count":1,"jobs":[{"id":42,"name":"build","check_run_url":"` + url + `"}]}`))
+		if err != nil || len(jobs) != 1 || jobs[0].CheckRunID != want {
+			t.Errorf("check_run_url %q: jobs = %+v, %v; want the check run %d", url, jobs, err, want)
+		}
+	}
+}
+
+// TestListWorkflowRunAttemptJobsAsksForATokenPerPage: an attempt's jobs pages each ask for a
+// token, as the latest attempt's do, so a page answered after the previous page's token expired is
+// asked for with a new one, and every page is read.
+func TestListWorkflowRunAttemptJobsAsksForATokenPerPage(t *testing.T) {
+	fake := newFakeGitHub(t)
+	refuse, expired := expiringTokens(t, fake)
+	fake.handle("GET /repos/acme/widgets/actions/runs/7/attempts/2/jobs", func(w http.ResponseWriter, r *http.Request) {
+		if refuse(w, r) {
+			return
+		}
+		switch r.URL.Query().Get("page") {
+		case "1":
+			time.Sleep(400 * time.Millisecond)
+			mustEncode(t, w, map[string]any{"total_count": runJobsPageSize + 5, "jobs": repeatJobItems(runJobsPageSize)})
+		default:
+			mustEncode(t, w, map[string]any{"total_count": runJobsPageSize + 5, "jobs": repeatJobItems(5)})
+		}
+	})
+	jobs, err := ListWorkflowRunAttemptJobs(t.Context(), fake.newTestClient(), "acme", "widgets", 7, 2)
+	if err != nil {
+		t.Fatalf("ListWorkflowRunAttemptJobs across a token's expiry: %v", err)
+	}
+	if len(jobs) != runJobsPageSize+5 || expired.Load() != 0 {
+		t.Fatalf("listed %d jobs, want %d; %d requests carried an expired token, want none", len(jobs), runJobsPageSize+5, expired.Load())
+	}
+}
+
+// TestListWorkflowRunArtifactsReadsEveryPageOfTheName: the artifacts read asks for the run's
+// artifacts of the name given, GitHub's most to a page, reads every page up to the total GitHub
+// names, and gives each artifact's id, name, size, digest, expiry, run and download link as
+// GitHub's answer names them, in the shape of a recorded listing
+// (packages/dispatch/e2e/__tests__/fixtures/shard-weights-run/run-46005406939-artifacts.json). A
+// null digest and a null run read as empty.
+func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
+	t.Parallel()
+	const name, digest = "spec-report--go-checks", "sha256:8b0954edd39155146c732d28a4681bec288cd5c087174ed029778b7c832171ef"
+	fake := newFakeGitHub(t)
+	var pages atomic.Int64
+	fake.handle("GET /repos/acme/widgets/actions/runs/7/artifacts", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		page, err := strconv.Atoi(query.Get("page"))
+		if err != nil || query.Get("name") != name || query.Get("per_page") != strconv.Itoa(artifactsPageSize) {
+			t.Errorf("artifacts request query = %q, want name=%s, per_page=%d and a page", r.URL.RawQuery, name, artifactsPageSize)
+		}
+		pages.Add(1)
+		count := artifactsPageSize
+		if page == 2 {
+			count = 1
+		}
+		artifacts := make([]map[string]any, count)
+		for i := range artifacts {
+			id := 15201889647 + int64((page-1)*artifactsPageSize+i)
+			artifacts[i] = map[string]any{
+				"id": id, "node_id": "MDg6QXJ0aWZhY3QxNTIwMTg4OTY0Nw==", "name": name, "size_in_bytes": 35079686,
+				"url":                  "https://api.github.com/repos/acme/widgets/actions/artifacts/" + strconv.FormatInt(id, 10),
+				"archive_download_url": "https://api.github.com/repos/acme/widgets/actions/artifacts/" + strconv.FormatInt(id, 10) + "/zip",
+				"expired":              false, "digest": digest,
+				"created_at": "2026-11-27T13:39:05Z", "updated_at": "2026-11-27T13:39:05Z", "expires_at": "2026-12-04T13:39:05Z",
+				"workflow_run": map[string]any{"id": 7, "repository_id": 1, "head_repository_id": 1, "head_branch": "main", "head_sha": "480dd5d418bb723d963c83e62504b328cfb96d18"},
+			}
+		}
+		if page == 2 {
+			artifacts[0]["expired"], artifacts[0]["digest"], artifacts[0]["workflow_run"] = true, nil, nil
+		}
+		mustEncode(t, w, map[string]any{"total_count": artifactsPageSize + 1, "artifacts": artifacts})
+	})
+
+	artifacts, err := ListWorkflowRunArtifacts(t.Context(), fake.newTestClient(), "acme", "widgets", 7, name)
+	if err != nil {
+		t.Fatalf("ListWorkflowRunArtifacts: %v", err)
+	}
+	if len(artifacts) != artifactsPageSize+1 || pages.Load() != 2 {
+		t.Fatalf("listed %d artifacts over %d pages, want %d over 2", len(artifacts), pages.Load(), artifactsPageSize+1)
+	}
+	first := FetchedArtifact{
+		ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7,
+		ArchiveDownloadURL: "https://api.github.com/repos/acme/widgets/actions/artifacts/15201889647/zip",
+	}
+	if artifacts[0] != first {
+		t.Fatalf("artifacts[0] = %+v, want %+v", artifacts[0], first)
+	}
+	last := artifacts[artifactsPageSize]
+	if last.ID != 15201889647+artifactsPageSize || !last.Expired || last.Digest != "" || last.RunID != 0 {
+		t.Fatalf("the last artifact = %+v, want it expired with no digest and no run", last)
+	}
+}
+
+// storageSignature stands for the query of a storage location, which grants its read and so is
+// named in no error.
+const storageSignature = "sig=storage-signature"
+
+// artifactStorage stands in for GitHub's artifact storage, which must never be handed the
+// installation token: it refuses a request that carries an Authorization header, failing the test,
+// and answers every other request with answer. It returns the location GitHub's stand-in redirects
+// to.
+func artifactStorage(t *testing.T, answer http.HandlerFunc) string {
+	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if _, carried := r.Header["Authorization"]; carried {
+			t.Errorf("storage was sent an Authorization header")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		answer(w, r)
+	}}) + "/blobs/9?" + storageSignature
+}
+
+// storing is a storage answer of zipped.
+func storing(zipped []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { w.Write(zipped) }
+}
+
+// serveDownload makes fake answer the download of artifact 9 of acme/widgets with answer, failing
+// the test for a download asked without an installation token, and counts the downloads asked for.
+func serveDownload(t *testing.T, fake *fakeGitHub, answer http.HandlerFunc) *atomic.Int64 {
+	t.Helper()
+	asked := &atomic.Int64{}
+	fake.handle("GET /repos/acme/widgets/actions/artifacts/9/zip", func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
+			t.Errorf("GitHub's download was asked with Authorization %q, want the installation token", r.Header.Get("Authorization"))
+		}
+		answer(w, r)
+	})
+	return asked
+}
+
+// redirectTo is GitHub's answer to a download: its redirect to location.
+func redirectTo(location string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", location)
+		w.WriteHeader(http.StatusFound)
+	}
+}
+
+// reportArtifact is artifact 9 of run 7 as GitHub lists it: a zip of zipped's size and digest.
+func reportArtifact(zipped []byte) FetchedArtifact {
+	sum := sha256.Sum256(zipped)
+	return FetchedArtifact{ID: 9, Name: "spec-report--go-checks", SizeInBytes: int64(len(zipped)), Digest: "sha256:" + hex.EncodeToString(sum[:]), RunID: 7}
+}
+
+// zipOf is a zip of each entry, a name and its content, deflated.
+func zipOf(t *testing.T, entries ...[2]string) []byte {
+	t.Helper()
+	var zipped bytes.Buffer
+	writer := zip.NewWriter(&zipped)
+	for _, entry := range entries {
+		file, err := writer.Create(entry[0])
+		if err != nil {
+			t.Fatalf("zip %s: %v", entry[0], err)
+		}
+		if _, err := file.Write([]byte(entry[1])); err != nil {
+			t.Fatalf("zip %s: %v", entry[0], err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close the zip: %v", err)
+	}
+	return zipped.Bytes()
+}
+
+// TestReadArtifactFileReadsTheReportWithoutHandingStorageTheToken: the report is read from GitHub's
+// download, which GitHub's stand-in answers only to the installation token, with a redirect to
+// storage, whose stand-in refuses a request that carries any Authorization header. The zip's
+// sha256 is the artifact's digest, and the one file of the zip is the answer, within the bound a
+// report is given.
+func TestReadArtifactFileReadsTheReportWithoutHandingStorageTheToken(t *testing.T) {
+	t.Parallel()
+	const report = `{"Action":"pass","Package":"example.com/widgets","Test":"TestWidgets"}` + "\n"
+	zipped := zipOf(t, [2]string{"report.jsonl", report})
+	var stored atomic.Int64
+	location := artifactStorage(t, func(w http.ResponseWriter, r *http.Request) {
+		stored.Add(1)
+		if r.URL.RawQuery != storageSignature {
+			t.Errorf("storage was asked %q, want the location GitHub named", r.URL.String())
+		}
+		w.Write(zipped)
+	})
+	fake := newFakeGitHub(t)
+	asked := serveDownload(t, fake, redirectTo(location))
+
+	read, err := ReadArtifactFile(t.Context(), fake.newTestClient(), "acme", "widgets", reportArtifact(zipped), "report.jsonl", SpecReportLimit)
+	if err != nil || string(read) != report {
+		t.Fatalf("ReadArtifactFile = %q, %v; want the report", read, err)
+	}
+	if asked.Load() != 1 || stored.Load() != 1 {
+		t.Fatalf("GitHub was asked %d times and storage %d, want once each", asked.Load(), stored.Load())
+	}
+}
+
+// TestReadArtifactFileRefusesBytesThatAreNotTheDigest: a zip whose sha256 is not the digest GitHub
+// lists is ErrArtifactDigestMismatch, and nothing inside it is read; an artifact whose digest is
+// no sha256 is refused the same, before GitHub is asked for it.
+func TestReadArtifactFileRefusesBytesThatAreNotTheDigest(t *testing.T) {
+	t.Parallel()
+	zipped := zipOf(t, [2]string{"report.jsonl", "{}\n"})
+	other := reportArtifact([]byte("another zip")).Digest
+	for _, row := range []struct {
+		digest string
+		asked  int64
+	}{
+		{other, 1},
+		{"", 0},
+		{"sha1:" + strings.Repeat("ab", 20), 0},
+		{"sha256:" + strings.Repeat("zz", 32), 0},
+		{reportArtifact(zipped).Digest + "0", 0},
+	} {
+		fake := newFakeGitHub(t)
+		asked := serveDownload(t, fake, redirectTo(artifactStorage(t, storing(zipped))))
+		artifact := reportArtifact(zipped)
+		artifact.Digest = row.digest
+		read, err := ReadArtifactFile(t.Context(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", SpecReportLimit)
+		if !errors.Is(err, ErrArtifactDigestMismatch) || read != nil || asked.Load() != row.asked {
+			t.Errorf("digest %q: ReadArtifactFile = %q, %v after %d downloads; want ErrArtifactDigestMismatch after %d", row.digest, read, err, asked.Load(), row.asked)
+		}
+	}
+}
+
+// TestReadArtifactFileHoldsTheArtifactToTheBound: an artifact GitHub lists over the bound is
+// ErrArtifactTooLarge before GitHub is asked for it, and so is a zip past the bound however small
+// GitHub lists it, and a zip whose file is past the bound however small the zip. A file at the
+// bound reads whole.
+func TestReadArtifactFileHoldsTheArtifactToTheBound(t *testing.T) {
+	t.Parallel()
+	const limit = 1024
+	noise := make([]byte, 0, 2*limit)
+	for seed := sha256.Sum256([]byte("noise")); len(noise) < 2*limit; seed = sha256.Sum256(seed[:]) {
+		noise = append(noise, seed[:]...)
+	}
+	atBound := strings.Repeat("a", limit)
+	for _, row := range []struct {
+		name   string
+		zipped []byte
+		listed int64
+		asked  int64
+		whole  string
+	}{
+		{name: "an artifact listed over the bound", zipped: zipOf(t, [2]string{"report.jsonl", "{}"}), listed: limit + 1},
+		{name: "a zip past the bound", zipped: zipOf(t, [2]string{"report.jsonl", string(noise)}), listed: 100, asked: 1},
+		{name: "a file past the bound", zipped: zipOf(t, [2]string{"report.jsonl", atBound + "a"}), asked: 1},
+		{name: "a file at the bound", zipped: zipOf(t, [2]string{"report.jsonl", atBound}), asked: 1, whole: atBound},
+	} {
+		fake := newFakeGitHub(t)
+		asked := serveDownload(t, fake, redirectTo(artifactStorage(t, storing(row.zipped))))
+		artifact := reportArtifact(row.zipped)
+		if row.listed != 0 {
+			artifact.SizeInBytes = row.listed
+		}
+		read, err := ReadArtifactFile(t.Context(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", limit)
+		if row.whole != "" && (err != nil || string(read) != row.whole) {
+			t.Errorf("%s: ReadArtifactFile = %d bytes, %v; want the file whole", row.name, len(read), err)
+		}
+		if row.whole == "" && (!errors.Is(err, ErrArtifactTooLarge) || read != nil) {
+			t.Errorf("%s: ReadArtifactFile = %d bytes, %v; want ErrArtifactTooLarge", row.name, len(read), err)
+		}
+		if asked.Load() != row.asked {
+			t.Errorf("%s: GitHub was asked for the download %d times, want %d", row.name, asked.Load(), row.asked)
+		}
+	}
+}
+
+// TestReadArtifactFileRefusesAZipOfAnotherShape: a zip that is not one regular file of the name
+// asked for, whose bytes match its checksum, is ErrArtifactShape, however its bytes match the
+// digest: bytes that are no zip, a zip of no entry, of another file, of two files, of a link by the
+// name, and of a file whose bytes fail its checksum.
+func TestReadArtifactFileRefusesAZipOfAnotherShape(t *testing.T) {
+	t.Parallel()
+	raw := func(header *zip.FileHeader, content string) []byte {
+		var zipped bytes.Buffer
+		writer := zip.NewWriter(&zipped)
+		file, err := writer.CreateRaw(header)
+		if err == nil {
+			_, err = file.Write([]byte(content))
+		}
+		if err == nil {
+			err = writer.Close()
+		}
+		if err != nil {
+			t.Fatalf("zip %s: %v", header.Name, err)
+		}
+		return zipped.Bytes()
+	}
+	link := &zip.FileHeader{Name: "report.jsonl", Method: zip.Store, CRC32: crc32.ChecksumIEEE([]byte("target")), CompressedSize64: 6, UncompressedSize64: 6}
+	link.SetMode(fs.ModeSymlink | 0o777)
+	corrupt := &zip.FileHeader{Name: "report.jsonl", Method: zip.Store, CRC32: crc32.ChecksumIEEE([]byte("{}\n")) ^ 1, CompressedSize64: 3, UncompressedSize64: 3}
+	for _, row := range []struct {
+		name   string
+		zipped []byte
+	}{
+		{"bytes that are no zip", []byte("not a zip")},
+		{"a zip of no entry", zipOf(t)},
+		{"a zip of another file", zipOf(t, [2]string{"other.jsonl", "{}\n"})},
+		{"a zip of two files", zipOf(t, [2]string{"report.jsonl", "{}\n"}, [2]string{"extra.txt", "x"})},
+		{"a zip of a link by the name", raw(link, "target")},
+		{"a zip of a file that fails its checksum", raw(corrupt, "{}\n")},
+	} {
+		fake := newFakeGitHub(t)
+		serveDownload(t, fake, redirectTo(artifactStorage(t, storing(row.zipped))))
+		read, err := ReadArtifactFile(t.Context(), fake.newTestClient(), "acme", "widgets", reportArtifact(row.zipped), "report.jsonl", SpecReportLimit)
+		if !errors.Is(err, ErrArtifactShape) || read != nil {
+			t.Errorf("%s: ReadArtifactFile = %q, %v; want ErrArtifactShape", row.name, read, err)
+		}
+	}
+}
+
+// TestReadArtifactFileTellsGoneAndRefusedApart: an artifact GitHub lists expired is
+// ErrArtifactNotFound before GitHub is asked for it, as GitHub's 404 and 410 to its download are;
+// GitHub's 403 is ErrRunRefused; and storage refusing the read is an error of neither kind, which
+// names no storage location.
+func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
+	t.Parallel()
+	zipped := zipOf(t, [2]string{"report.jsonl", "{}\n"})
+	answering := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			mustEncode(t, w, map[string]any{"message": http.StatusText(status)})
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		expired bool
+		github  func(t *testing.T) http.HandlerFunc
+		is      error
+		asked   int64
+	}{
+		{name: "an expired artifact", expired: true, github: func(*testing.T) http.HandlerFunc { return answering(http.StatusGone) }, is: ErrArtifactNotFound},
+		{name: "GitHub's 404", github: func(*testing.T) http.HandlerFunc { return answering(http.StatusNotFound) }, is: ErrArtifactNotFound, asked: 1},
+		{name: "GitHub's 410", github: func(*testing.T) http.HandlerFunc { return answering(http.StatusGone) }, is: ErrArtifactNotFound, asked: 1},
+		{name: "GitHub's 403", github: func(*testing.T) http.HandlerFunc { return answering(http.StatusForbidden) }, is: ErrRunRefused, asked: 1},
+		{name: "storage's 403", github: func(t *testing.T) http.HandlerFunc {
+			return redirectTo(artifactStorage(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+		}, asked: 1},
+	} {
+		fake := newFakeGitHub(t)
+		asked := serveDownload(t, fake, row.github(t))
+		artifact := reportArtifact(zipped)
+		artifact.Expired = row.expired
+		_, err := ReadArtifactFile(t.Context(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", SpecReportLimit)
+		kinds := []error{ErrArtifactNotFound, ErrRunRefused, ErrArtifactTooLarge, ErrArtifactDigestMismatch, ErrArtifactShape}
+		if err == nil || strings.Contains(err.Error(), storageSignature) {
+			t.Errorf("%s: err = %v, want an error that names no storage location", row.name, err)
+		}
+		for _, kind := range kinds {
+			if errors.Is(err, kind) != (kind == row.is) {
+				t.Errorf("%s: err = %v, is %v: %v, want %v", row.name, err, kind, kind != row.is, kind == row.is)
+			}
+		}
+		if asked.Load() != row.asked {
+			t.Errorf("%s: GitHub was asked for the download %d times, want %d", row.name, asked.Load(), row.asked)
+		}
 	}
 }
 
