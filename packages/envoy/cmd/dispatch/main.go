@@ -162,9 +162,10 @@ type bootConfig struct {
 	NATSReplicas     int
 	StreamMaxBytes   int64
 	TestHooksEnabled bool
-	// ConsumerNames is ENVOY_CONSUMER_NAMES (consumernames.ParseMode), how the delivery intakes name
-	// their durables' consumers: the fixed names by default, or a fresh name at each creation behind
-	// a selection record (delivery.IntakeNaming). Read once here; only a restart changes it.
+	// ConsumerNames is ENVOY_CONSUMER_NAMES (consumernames.ParseMode), how Dispatch's held durables
+	// (the delivery intakes' two and the Legion state intake's) name their consumers: the fixed
+	// names by default, or a fresh name at each creation behind a selection record
+	// (delivery.IntakeNaming). Read once here; only a restart changes it.
 	ConsumerNames consumernames.Mode
 	// StreamsOperatorMade is ENVOY_STREAMS_OPERATOR_MADE exactly as the process was given it, ""
 	// when unset: the consumer names line carries it (logConsumerNames).
@@ -531,7 +532,7 @@ func main() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
-	// The delivery intakes' consumer naming mode, read once at boot (ENVOY_CONSUMER_NAMES): a fixed
+	// The held durables' consumer naming mode, read once at boot (ENVOY_CONSUMER_NAMES): a fixed
 	// process refuses a selection table the cutover converted (delivery.CheckNamingMode).
 	if err := delivery.CheckNamingMode(ctx, database.Pool, boot.ConsumerNames); err != nil {
 		slog.Error("dispatch: consumer names", "error", err)
@@ -3134,7 +3135,7 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
 //
-// `consumer_names` is the delivery intakes' consumer naming mode, ENVOY_CONSUMER_NAMES as the
+// `consumer_names` is the held durables' consumer naming mode, ENVOY_CONSUMER_NAMES as the
 // process read it at its boot (`fixed` or `fresh`): a fact of the process, never of the probe.
 func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads, consumerNames consumernames.Mode) http.HandlerFunc {
 	var reportedCommit *string
@@ -3207,11 +3208,11 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			SchemaVersion   *int               `json:"schema_version"`
 			OutboxPublisher bool               `json:"outbox_publisher"`
 			IdempotencyKeys bool               `json:"idempotency_keys"`
-			ConsumerNames   string             `json:"consumer_names"`
+			ConsumerNames   consumernames.Mode `json:"consumer_names"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
-			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true, ConsumerNames: string(consumerNames),
+			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true, ConsumerNames: consumerNames,
 		})
 	}
 }

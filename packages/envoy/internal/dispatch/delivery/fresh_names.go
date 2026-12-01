@@ -819,12 +819,7 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 	d.nats, d.recorded, d.subject, f.current = candidate.client, bound, subject, current
 	d.tuning.log.Info("dispatch delivery: NATS consumer bound", "name", d.name, "physical", current, "subject", d.config(d.tuning).FilterSubject,
 		"start_seq", sel.Record.Start, "generation", bus.MetadataGeneration(sel.Info.Config.Metadata, consumerGenerationKey))
-	if d.bound != nil {
-		d.bound()
-	}
-	if d.boundHook != nil {
-		d.boundHook()
-	}
+	d.notifyBound()
 }
 
 // natsInfo is the part of a consumernames info boundElsewhere reads.

@@ -451,8 +451,9 @@ balancer's or Kubernetes' readiness probe at it.
 - `outbox_publisher` is whether this server is the one publishing notifications to NATS now. One
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
   turned off. It never decides `ok` or the status.
-- `consumer_names` is how this server names its GitHub intakes' consumers, `fixed` or `fresh`: the
-  `ENVOY_CONSUMER_NAMES` it read at start. It never decides `ok` or the status.
+- `consumer_names` is how this server names its three held durables' consumers (its GitHub intakes'
+  and its Legion state intake's), `fixed` or `fresh`: the `ENVOY_CONSUMER_NAMES` it read at start.
+  It never decides `ok` or the status.
 
 A check that needs NATS, the bucket or sign-in asserts `nats: true`, `files: true` or `signin: true`
 itself.
@@ -591,7 +592,8 @@ here rather than with the failures above, and its event's back-off is logged at 
 threshold logs at ERROR however it was held.
 
 `envoy_dispatch_durable_names_total` counts the steps of the fresh consumer names
-(`ENVOY_CONSUMER_NAMES=fresh`), labelled `durable` (`delivery-events` or `delivery-jobs`), `op`
+(`ENVOY_CONSUMER_NAMES=fresh`), labelled `durable` (`delivery-events`, `delivery-jobs` or
+`legion-state-events`), `op`
 (`select`, `create`, `replace`, `recover`, `missing_current`, `last_floor`, `cleanup`) and `outcome`
 (`ok`, `adopted`, `retired`, `refused`, `conflict`, `limit`, `error`). `refused` is a call stopped
 before anything changed: the cutover not run, the `intake_consumers` table, its sentinel or the

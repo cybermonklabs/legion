@@ -620,6 +620,12 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	d.recorded, d.subject, d.resumeAt = bound, create.DeliverSubject, create.OptStartSeq
 	d.tuning.log.Info("dispatch delivery: NATS consumer bound", "name", d.name, "subject", create.FilterSubject,
 		"start_seq", create.OptStartSeq, "generation", bus.MetadataGeneration(create.Metadata, consumerGenerationKey))
+	d.notifyBound()
+}
+
+// notifyBound runs, once a take-over of either mode has bound the durable, the owner's callback
+// (NewHeldDurable's bound) and then a test's (boundHook).
+func (d *heldDurable) notifyBound() {
 	if d.bound != nil {
 		d.bound()
 	}

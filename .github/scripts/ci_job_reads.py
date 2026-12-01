@@ -932,18 +932,22 @@ ENVOY_FORCED_ORDER_TEST_STEP = "Test forced-order.sh's refusals"
 ENVOY_FORCED_ORDER_TEST_PKGS = ["./internal/testnats/hooktest/skiponly/"]
 
 
+def on_hooked_server(title, server):
+    """An envoy-go-race step's name: `title` on hooked nats-server `server`, or, for "", on the
+    version the workspace links."""
+    return f"{title} on the hooked nats-server v{server}" if server else \
+        f"{title} on the hooked nats-server the module links"
+
+
 def envoy_forced_order_step(server):
-    """The envoy-go-race step that runs the forced-order tests on nats-server `server`, or, for "",
-    on the version the workspace links."""
-    return f"Forced-order tests on the hooked nats-server v{server}" if server else \
-        "Forced-order tests on the hooked nats-server the module links"
+    """The envoy-go-race step that runs the forced-order tests on nats-server `server`."""
+    return on_hooked_server("Forced-order tests", server)
 
 
 def envoy_held_write_step(server):
     """The envoy-go-race step that runs delivery's held-write forced-order test on nats-server
-    `server`, or, for "", on the version the workspace links."""
-    return f"Delivery's held-write forced-order test on the hooked nats-server v{server}" if server else \
-        "Delivery's held-write forced-order test on the hooked nats-server the module links"
+    `server`."""
+    return on_hooked_server("Delivery's held-write forced-order test", server)
 
 
 def forced_order_run(job, step, workdir, pkgs, workflow=""):

@@ -980,7 +980,7 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 	}
 }
 
-// /healthz names the delivery intakes' consumer naming mode the process read at its boot
+// /healthz names the held durables' consumer naming mode the process read at its boot
 // (ENVOY_CONSUMER_NAMES), so a deploy check reads which mode each process runs; both modes are
 // told apart (the default is the settings row's to show, TestEverySettingReachesItsReader).
 func TestHealthzReportsTheConsumerNamingMode(t *testing.T) {
