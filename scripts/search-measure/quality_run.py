@@ -244,7 +244,7 @@ def valid_server_url(url: str) -> bool:
         parts = urllib.parse.urlsplit(url)
         return (parts.scheme in ("http", "https") and bool(parts.hostname)
                 and parts.username is None and parts.password is None
-                and not parts.query and not parts.fragment
+                and "?" not in url and "#" not in url
                 and (parts.port is None or parts.port > 0)
                 and all("!" <= character <= "~" for character in url))
     except ValueError:

@@ -603,6 +603,8 @@ class EarlyRefusalTest(unittest.TestCase):
             case(command, "invalid gateway URL", "gateway URL", {"--gateway-url": url + "?query=parcel"})
             case(command, "control character in gateway URL", "gateway URL", {"--gateway-url": url + "/\x7f"})
             case(command, "non-ASCII gateway URL", "gateway URL", {"--gateway-url": url + "/p\u00e4rcel"})
+            case(command, "gateway URL ending in ?", "gateway URL", {"--gateway-url": url + "?"})
+            case(command, "gateway URL ending in #", "gateway URL", {"--gateway-url": url + "/#"})
             case(command, "missing gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": ""})
             case(command, "invalid gateway key", "PARCEL_TEST_KEY", variables={"PARCEL_TEST_KEY": "a\nb"})
             case(command, "missing set issue", absent_issue, {"--set-issue": absent_issue})
@@ -651,6 +653,8 @@ class EarlyRefusalTest(unittest.TestCase):
             case(command, "missing baseline artifact", "baseline-answers-jsonl-gz", {"--baseline": None})
         case("production", "missing DISPATCH_URL", "DISPATCH_URL", variables={"DISPATCH_URL": ""})
         case("production", "invalid DISPATCH_URL", "DISPATCH_URL", variables={"DISPATCH_URL": "invalid"})
+        case("production", "DISPATCH_URL ending in ?", "DISPATCH_URL", variables={"DISPATCH_URL": url + "?"})
+        case("production", "DISPATCH_URL ending in #", "DISPATCH_URL", variables={"DISPATCH_URL": url + "/#"})
         case("production", "missing DISPATCH_TOKEN_FILE", "DISPATCH_TOKEN_FILE", variables={"DISPATCH_TOKEN_FILE": ""})
         for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
             case("production", f"{name} bearer file", "DISPATCH_TOKEN_FILE", variables={"DISPATCH_TOKEN_FILE": str(path)})
@@ -693,6 +697,8 @@ class EarlyRefusalTest(unittest.TestCase):
         case("read-set", "invalid local sample", "sample", {"--set-version": "1", "--sample": invalid})
         case("run", "missing URL", "--url", {"--url": None}, status=2)
         case("run", "invalid URL", "--url", {"--url": "invalid"})
+        case("run", "URL ending in ?", "--url", {"--url": url + "?"})
+        case("run", "URL ending in #", "--url", {"--url": url + "/#"})
         case("run", "missing bearer option", "--bearer-file", {"--bearer-file": None}, status=2)
         for name, path in (("unreadable", missing), ("empty", empty), ("invalid", multiline)):
             case("run", f"{name} bearer file", "bearer file", {"--bearer-file": path})
