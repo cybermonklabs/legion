@@ -1,0 +1,36 @@
+# Made 2026-12-01 in the same container as indextargets.txt, by: /usr/lib/apt/apt-helper cat-file /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_resolute-security_main_source_Sources.lz4 | awk 'BEGIN{RS="";ORS="\n\n"} /^Package: tar\n/'
+Package: tar
+Binary: tar, tar-scripts
+Version: 1.35+dfsg-4ubuntu0.4
+Priority: required
+Section: utils
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Build-Depends: debhelper-compat (= 13), dh-exec, gettext, autoconf, automake, autopoint, bison, libacl1-dev, libselinux1-dev [linux-any]
+Architecture: any all
+Standards-Version: 4.6.2
+Format: 3.0 (quilt)
+Directory: pool/main/t/tar
+Files:
+ 9e853834ac6ec4dc3b62b0325b7a33f6 2111608 tar_1.35+dfsg.orig.tar.xz
+ 674b6b56c2c4cf968e4bb2ca2990fe85 52824 tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz
+ ddbe5ea096c71e3972ab378dfad3a376 2124 tar_1.35+dfsg-4ubuntu0.4.dsc
+Checksums-Sha1:
+ d910d9a9dc1252a793ca1837ac4f1080a64fca1f 2111608 tar_1.35+dfsg.orig.tar.xz
+ 1e22deb24a5a3612e44956a0e4d18bd36c0d520b 52824 tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz
+ 4569bcc410533dd631f45a578df2ecf707ac2757 2124 tar_1.35+dfsg-4ubuntu0.4.dsc
+Checksums-Sha256:
+ 9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8 2111608 tar_1.35+dfsg.orig.tar.xz
+ 25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d 52824 tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz
+ e42458c1675ec7ba43cca2ea8e085231337e7a4553d7c6e2c21d2003761e5d43 2124 tar_1.35+dfsg-4ubuntu0.4.dsc
+Checksums-Sha512:
+ 3aea32b5c8de229131308420d8a7aa57f7fd1b376980456dd1aa66f97509572750c3833ab9cc2edc6fdea51f802033598c83a0d6e7f18680b1638996f0acaae7 2111608 tar_1.35+dfsg.orig.tar.xz
+ 44493db9d25f2bebf7c65c7e44eedec35efcc7e07c41f0c45833b4f11d9712b64002f8d611fe5390d03f4a436142b18fe769d6f8d8da7c289e0cd5724fbdb280 52824 tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz
+ e07a3f1d08e737f295ab61ae81e3e80fd26b14ca7e809d321a2df037a8498f36fa230017f3db395cbeeac112a482550242310f69c9b40695c8bd467584e57d60 2124 tar_1.35+dfsg-4ubuntu0.4.dsc
+Homepage: https://www.gnu.org/software/tar/
+Uploaders: Carl Worth <cworth@cworth.org>
+Vcs-Browser: https://salsa.debian.org/debian/tar
+Vcs-Git: https://salsa.debian.org/debian/tar.git
+Package-List: tar deb utils required arch=any essential=yes
+ tar-scripts deb utils optional arch=all
+Original-Maintainer: Janos Lenart <ocsi@debian.org>
+

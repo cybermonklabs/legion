@@ -1,0 +1,2 @@
+# The tar-check: line of `sh packages/daemon/docker/tar/tar-check.sh --imports /usr/bin/tar`, written by hand in tar-check.sh's form, not captured from a run of it, from the planner's read of Ubuntu 26.04's stock tar 1.35+dfsg-4ubuntu0.4, a dynamic ELF whose nm -D --undefined-only listed U openat2@GLIBC_2.43; the lines of the first e2e.yaml run of tar-pin.sh replace them
+tar-check: imports FAIL

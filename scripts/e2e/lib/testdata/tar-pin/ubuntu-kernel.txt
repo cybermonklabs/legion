@@ -1,0 +1,12 @@
+# The tar-check: lines of `sh packages/daemon/docker/tar/tar-check.sh /usr/bin/tar kernel ubuntu-kernel`, written by hand in tar-check.sh's form, not captured from a run of it, from the planner's run of an earlier draft of the same checks on Ubuntu 26.04's stock tar 1.35+dfsg-4ubuntu0.4 as uid 1000, which passed every case; the lines of the first e2e.yaml run of tar-pin.sh replace them
+tar-check: ubuntu-kernel create pass
+tar-check: ubuntu-kernel extract pass
+tar-check: ubuntu-kernel create-gzip pass
+tar-check: ubuntu-kernel extract-gzip pass
+tar-check: ubuntu-kernel create-nested pass
+tar-check: ubuntu-kernel list-nested pass
+tar-check: ubuntu-kernel tree-plain pass
+tar-check: ubuntu-kernel tree-gzip pass
+tar-check: ubuntu-kernel jail-rel pass
+tar-check: ubuntu-kernel jail-abs pass
+tar-check: ubuntu-kernel PASS

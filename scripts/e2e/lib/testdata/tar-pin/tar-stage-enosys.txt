@@ -1,0 +1,12 @@
+# The tar-check: lines of `openat2-enosys run sh packages/daemon/docker/tar/tar-check.sh <tar> enosys tar-stage-enosys`, run as uid 1000 outside CI on the static GNU tar that the planner built on Alpine 3.24.4 from Ubuntu's tar source 1.35+dfsg-4ubuntu0.4 with gnulib's openat2, by the recipe the tar stage of worker.Dockerfile follows; the tar stage's lines in the worker-image build log of the change that adds this file replace them
+tar-check: tar-stage-enosys create pass
+tar-check: tar-stage-enosys extract pass
+tar-check: tar-stage-enosys create-gzip pass
+tar-check: tar-stage-enosys extract-gzip pass
+tar-check: tar-stage-enosys create-nested pass
+tar-check: tar-stage-enosys list-nested pass
+tar-check: tar-stage-enosys tree-plain pass
+tar-check: tar-stage-enosys tree-gzip pass
+tar-check: tar-stage-enosys jail-rel pass
+tar-check: tar-stage-enosys jail-abs pass
+tar-check: tar-stage-enosys PASS

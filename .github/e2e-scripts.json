@@ -370,6 +370,17 @@
       "jj": false
     },
     {
+      "script": "tar-pin.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "TAR_PIN_EVIDENCE_DIR",
+      "timeout_minutes": 20,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, as bash scripts/e2e/tar-pin.sh; its three containers are the alpine 3.24.4, ubuntu 26.04 and debian trixie-slim copies .github/ci-images.yaml makes by digest, apt reads Ubuntu's and Debian's archives through each image's own keyring, and it needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit, so the label's merge commit and the nightly's main both run it, the nightly being what reports a newer tar in resolute-security. A run pulls three images, compiles one small C file and runs two apt updates and five tar checks",
+      "jj": false
+    },
+    {
       "script": "shared-clone-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
