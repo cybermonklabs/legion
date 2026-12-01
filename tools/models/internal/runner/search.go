@@ -363,7 +363,7 @@ func (st *searchStages) faults(s *session, tasks faultTasks) {
 		if st.tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
 			eligible = append(eligible, faultSearch{st.tlc.forProperty(p), st.exhaustive[p.Name].Verdict})
 		}
-		tasks[f.Name] = func(ctx context.Context) []report.Row {
+		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			return s.quintFault(ctx, st.model.Model, p, f, eligible, st.backed(p))
 		}
 	}

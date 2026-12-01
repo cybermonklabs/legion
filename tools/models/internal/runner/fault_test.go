@@ -33,7 +33,7 @@ func TestFaultVerdictsPrintInManifestOrder(t *testing.T) {
 	secondFinished := make(chan struct{})
 	tasks := make(faultTasks)
 	for _, f := range slices.Backward(m.Faults) {
-		tasks[f.Name] = func(ctx context.Context) []report.Row {
+		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			if f.Name == "first" {
 				select {
 				case <-secondFinished:
@@ -43,7 +43,7 @@ func TestFaultVerdictsPrintInManifestOrder(t *testing.T) {
 			} else {
 				defer close(secondFinished)
 			}
-			return []report.Row{{Model: m.ID, Property: "mutex", Fault: f.Name, Stage: "simulate", Verdict: verdict.Verdict{Status: verdict.Fail, Detail: "escaped"}}}
+			return unmetered(report.Row{Model: m.ID, Property: "mutex", Fault: f.Name, Stage: "simulate", Verdict: verdict.Verdict{Status: verdict.Fail, Detail: "escaped"}})
 		}
 	}
 	s.runFaults(ctx, *m, tasks, 1, nil)
@@ -83,14 +83,14 @@ func TestInterruptKillsBothRunningFaultCheckers(t *testing.T) {
 	outputs := make(chan [2]checker.Output, 2)
 	tasks := make(faultTasks)
 	for _, f := range m.Faults[:2] {
-		tasks[f.Name] = func(ctx context.Context) []report.Row {
+		tasks[f.Name] = func(ctx context.Context) []faultCheck {
 			out := checker.Capture(ctx, checker.Command{Args: []string{"sh", "-c", `printf '%s\n' "$$" > "$1"; exec sleep 30`, "checker", f.Name}, Dir: s.work, Timeout: 20 * time.Second})
 			next := checker.Capture(ctx, checker.Command{Args: []string{"sleep", "0"}, Dir: s.work})
 			outputs <- [2]checker.Output{out, next}
 			return nil
 		}
 	}
-	tasks["never"] = func(context.Context) []report.Row { t.Error("started a queued fault after cancellation"); return nil }
+	tasks["never"] = func(context.Context) []faultCheck { t.Error("started a queued fault after cancellation"); return nil }
 	done := make(chan struct{})
 	go func() { s.runFaults(ctx, *m, tasks, 1, nil); close(done) }()
 	tick := time.NewTicker(5 * time.Millisecond)

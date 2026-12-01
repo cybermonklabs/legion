@@ -344,10 +344,10 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 						continue
 					}
 					waits[f.Name] = true
-					tasks[f.Name] = func(ctx context.Context) []report.Row {
+					tasks[f.Name] = func(ctx context.Context) []faultCheck {
 						<-goTested
 						if task := goTasks[f.Name]; task != nil {
-							return task(ctx)
+							return task(ctx) // Its check is metered from here, once the Go stage ended.
 						}
 						return nil
 					}
@@ -554,8 +554,10 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 			s.record(report.Row{Model: m.ID, Property: prop.Name, Stage: "axioms", Verdict: v, Backend: backend, Elapsed: check.Elapsed})
 			for _, f := range m.Faults {
 				if f.Violates == prop.Name {
-					tasks[f.Name] = func(ctx context.Context) []report.Row {
-						return s.leanFault(ctx, m, prop, f, tree, backend, v.Status == verdict.Pass)
+					tasks[f.Name] = func(ctx context.Context) []faultCheck {
+						return oneCheck(ctx, func(ctx context.Context) []report.Row {
+							return s.leanFault(ctx, m, prop, f, tree, backend, v.Status == verdict.Pass)
+						})
 					}
 				}
 			}

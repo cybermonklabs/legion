@@ -58,8 +58,8 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 					for _, f := range m.Faults {
 						if f.Violates == prop.Name {
 							baseline := row
-							tasks[f.Name] = func(ctx context.Context) []report.Row {
-								return s.goFault(ctx, m, f, test, exe, warm, depth, baseline)
+							tasks[f.Name] = func(ctx context.Context) []faultCheck {
+								return oneCheck(ctx, func(ctx context.Context) []report.Row { return s.goFault(ctx, m, f, test, exe, warm, depth, baseline) })
 							}
 						}
 					}
