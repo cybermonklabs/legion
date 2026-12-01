@@ -1,7 +1,7 @@
--- 20261121002206_intake_consumers.up.sql
+-- 20261201112218_intake_consumers.up.sql
 --
 -- The selection records of the delivery intakes' two durables, delivery-events and delivery-jobs,
--- under the fresh consumer naming mode (ENVOY_CONSUMER_NAMES=fresh; consumernames.PGStore). Each
+-- under the fresh consumer naming mode (ENVOY_CONSUMER_NAMES=fresh; consumernames/pgstore). Each
 -- durable keeps its logical name, and every consumer created for it has a physical name of its
 -- own, <logical>~<generation>, created once and never again: nats-server can leave a deleted
 -- consumer's late state write in a new consumer of the same name, which then skips messages after
