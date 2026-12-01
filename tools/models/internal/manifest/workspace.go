@@ -29,6 +29,7 @@ type GoWorkspace struct {
 	links        map[string]string
 	left         map[string]bool // directories a ".." in link text goes up from
 	root         string
+	original     string // the checkout a tree was copied from, whose absolute paths it relocates
 	roots        []string
 }
 
@@ -97,6 +98,121 @@ func components(path string) []string {
 	return parts
 }
 
+func outside(path string) error {
+	return fmt.Errorf("Go module %s is outside the repository", path)
+}
+
+// relocate maps a path of the original checkout into this workspace's root,
+// and refuses one outside the repository.
+func (w *GoWorkspace) relocate(path string) (string, error) {
+	if w.original != "" && filepath.IsAbs(path) && Within(w.original, path) {
+		local, err := filepath.Rel(w.original, path)
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(w.root, local)
+	}
+	if !Within(w.root, filepath.Clean(path)) {
+		return "", outside(path)
+	}
+	return path, nil
+}
+
+// resolve follows a path one component at a time, as the kernel and
+// filepath.EvalSymlinks do: a link's text stands in place of the link, and
+// the components after it are read from where that text leads. Joining the
+// text instead would clean away a ".." before the link it follows and read
+// another module. As in the kernel, no component may follow one that is not
+// a directory (ENOTDIR), and one lookup follows at most 40 links (ELOOP).
+// Every link passed through is an input of the model, and so is every
+// directory a ".." goes up from, since the kernel reads it, and
+// every step stays inside the repository. An absolute target is measured
+// against the repository boundary as text, which cleans a ".." in it, so a
+// ".." there is refused rather than read where the kernel would follow a
+// link.
+func (w *GoWorkspace) resolve(path string) (string, error) {
+	if w.links == nil {
+		w.links, w.left = map[string]string{}, map[string]bool{}
+	}
+	path, err := w.relocate(path)
+	if err != nil {
+		return "", err
+	}
+	local, err := filepath.Rel(w.root, path)
+	if err != nil {
+		return "", err
+	}
+	current, rest := w.root, components(local)
+	for followed := 0; len(rest) > 0; {
+		part := rest[0]
+		rest = rest[1:]
+		if part == ".." {
+			if left, _ := filepath.Rel(w.root, current); left != "." {
+				w.Inputs = append(w.Inputs, left)
+				w.left[left] = true
+			}
+			current = filepath.Dir(current)
+			if !Within(w.root, current) {
+				return "", outside(current)
+			}
+			continue
+		}
+		next := filepath.Join(current, part)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return "", err
+		}
+		link, _ := filepath.Rel(w.root, next)
+		if info.Mode()&os.ModeSymlink == 0 {
+			if !info.IsDir() && len(rest) > 0 {
+				return "", fmt.Errorf("Go replacement path %s: %s: %w", local, link, syscall.ENOTDIR)
+			}
+			current = next
+			continue
+		}
+		followed++
+		if followed > maxReplacementLinks {
+			return "", fmt.Errorf("Go replacement path %s: symlink %s is past the kernel's limit of %d links: %w", local, link, maxReplacementLinks, syscall.ELOOP)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", err
+		}
+		destination, from := target, filepath.Dir(next)
+		if filepath.IsAbs(target) {
+			if slices.Contains(components(target), "..") {
+				return "", fmt.Errorf("Go replacement symlink %s has an absolute target with a \"..\" component (%s); an absolute link target must hold none", link, target)
+			}
+			if target, err = w.relocate(target); err != nil {
+				return "", err
+			}
+			if destination, err = filepath.Rel(from, target); err != nil {
+				return "", err
+			}
+			if target, err = filepath.Rel(w.root, target); err != nil {
+				return "", err
+			}
+			from = w.root
+		}
+		w.Inputs = append(w.Inputs, link)
+		w.links[link] = destination
+		current, rest = from, append(components(target), rest...)
+	}
+	return current, nil
+}
+
+// Resolve returns the repository-relative path the kernel reads name from,
+// name being repository-relative too, and records each link it passes through
+// and each directory a ".." goes up from, so a copy of the workspace leads
+// where the kernel reads.
+func (w *GoWorkspace) Resolve(name string) (string, error) {
+	resolved, err := w.resolve(filepath.Join(w.root, name))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Rel(w.root, resolved)
+}
+
 func workspace(ctx context.Context, root, original string, modules ...string) (GoWorkspace, error) {
 	result := GoWorkspace{modulePaths: map[string]string{}, links: map[string]string{}, left: map[string]bool{}, roots: modules}
 	root, err := filepath.Abs(root)
@@ -107,102 +223,8 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 	if err != nil {
 		return result, err
 	}
-	result.root = root
-	outside := func(path string) error {
-		return fmt.Errorf("Go module %s is outside the repository", path)
-	}
-	relocate := func(path string) (string, error) {
-		if original != "" && filepath.IsAbs(path) && Within(original, path) {
-			local, err := filepath.Rel(original, path)
-			if err != nil {
-				return "", err
-			}
-			path = filepath.Join(root, local)
-		}
-		if !Within(root, filepath.Clean(path)) {
-			return "", outside(path)
-		}
-		return path, nil
-	}
-	// resolve follows a path one component at a time, as the kernel and
-	// filepath.EvalSymlinks do: a link's text stands in place of the link, and
-	// the components after it are read from where that text leads. Joining the
-	// text instead would clean away a ".." before the link it follows and read
-	// another module. As in the kernel, no component may follow one that is not
-	// a directory (ENOTDIR), and one lookup follows at most 40 links (ELOOP).
-	// Every link passed through is an input of the model, and so is every
-	// directory a ".." goes up from, since the kernel reads it, and
-	// every step stays inside the repository. An absolute target is measured
-	// against the repository boundary as text, which cleans a ".." in it, so a
-	// ".." there is refused rather than read where the kernel would follow a
-	// link.
-	resolve := func(path string) (string, error) {
-		path, err := relocate(path)
-		if err != nil {
-			return "", err
-		}
-		local, err := filepath.Rel(root, path)
-		if err != nil {
-			return "", err
-		}
-		current, rest := root, components(local)
-		for followed := 0; len(rest) > 0; {
-			part := rest[0]
-			rest = rest[1:]
-			if part == ".." {
-				if left, _ := filepath.Rel(root, current); left != "." {
-					result.Inputs = append(result.Inputs, left)
-					result.left[left] = true
-				}
-				current = filepath.Dir(current)
-				if !Within(root, current) {
-					return "", outside(current)
-				}
-				continue
-			}
-			next := filepath.Join(current, part)
-			info, err := os.Lstat(next)
-			if err != nil {
-				return "", err
-			}
-			link, _ := filepath.Rel(root, next)
-			if info.Mode()&os.ModeSymlink == 0 {
-				if !info.IsDir() && len(rest) > 0 {
-					return "", fmt.Errorf("Go replacement path %s: %s: %w", local, link, syscall.ENOTDIR)
-				}
-				current = next
-				continue
-			}
-			followed++
-			if followed > maxReplacementLinks {
-				return "", fmt.Errorf("Go replacement path %s: symlink %s is past the kernel's limit of %d links: %w", local, link, maxReplacementLinks, syscall.ELOOP)
-			}
-			target, err := os.Readlink(next)
-			if err != nil {
-				return "", err
-			}
-			destination, from := target, filepath.Dir(next)
-			if filepath.IsAbs(target) {
-				if slices.Contains(components(target), "..") {
-					return "", fmt.Errorf("Go replacement symlink %s has an absolute target with a \"..\" component (%s); an absolute link target must hold none", link, target)
-				}
-				if target, err = relocate(target); err != nil {
-					return "", err
-				}
-				if destination, err = filepath.Rel(from, target); err != nil {
-					return "", err
-				}
-				if target, err = filepath.Rel(root, target); err != nil {
-					return "", err
-				}
-				from = root
-			}
-			result.Inputs = append(result.Inputs, link)
-			result.links[link] = destination
-			current, rest = from, append(components(target), rest...)
-		}
-		return current, nil
-	}
+	result.root, result.original = root, original
+	resolve, relocate := result.resolve, result.relocate
 	newest := func(v string) {
 		if v != "" && (result.Go == "" || version.Compare("go"+v, "go"+result.Go) > 0) {
 			result.Go = v
@@ -398,13 +420,9 @@ func (w GoWorkspace) moveCopiedThrough(tree, name string) error {
 		if err != nil {
 			return err
 		}
-		source, err := filepath.EvalSymlinks(filepath.Join(w.root, local))
+		read, err := w.Resolve(local)
 		if err != nil {
 			return err
-		}
-		read, err := filepath.Rel(w.root, source)
-		if err != nil || !Within(w.root, source) {
-			return fmt.Errorf("copied %s is read from %s, outside the repository", local, source)
 		}
 		moved := filepath.Join(tree, read)
 		if _, err := os.Lstat(moved); !errors.Is(err, fs.ErrNotExist) {

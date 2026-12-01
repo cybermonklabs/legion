@@ -236,14 +236,12 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 	if err != nil {
 		return nil, err
 	}
-	module, err := filepath.EvalSymlinks(filepath.Join(root, test.Module))
-	if err != nil {
-		return nil, err
-	}
 	workspace, err := manifest.Workspace(ctx, root, test.Module)
 	if err != nil {
 		return nil, err
 	}
+	// go list runs where the kernel reads the module, as the walk resolves it.
+	module := filepath.Join(root, workspace.Directories[0])
 	work, err := os.MkdirTemp("", "model-go-work-")
 	if err != nil {
 		return nil, err
