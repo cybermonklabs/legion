@@ -40,22 +40,23 @@ func (s Standing) String() string { return s.workingCopy + s.lines + s.owners }
 
 // WorkingCopy is the standing of a start of an issue with no plan rows, its working copy line
 // alone: `Working copy: branch legion/<KEY>, directory <dir>.`, with the directory dir gives the
-// issue's key on the repository its record holds (Config.WorkspaceDir), and
-// `Working copy: branch legion/<KEY>.` where dir is nil or gives none, or the record holds no
-// repository or one that does not parse: no launch of such a record reaches the runtime (the
-// daemon's workerSpawnSpec refuses it), so it has no directory to name. The branch is the issue's
-// (claim.IssueBranch), which its workspace's bookmark names. The task that holds the issue's own
-// branch is told this line too, and a task on a branch of its own the line of its own working copy
-// (taskWorkingCopy).
+// issue's key on the repository its record holds for the worker of the issue's phase
+// (Config.WorkspaceDir, given RoleFor of issue.Phase: the reviewer's own clone for the reviewer,
+// the issue's workspace for every other role), and `Working copy: branch legion/<KEY>.` where dir
+// is nil or gives none, or the record holds no repository or one that does not parse: no launch
+// of such a record reaches the runtime (the daemon's workerSpawnSpec refuses it), so it has no
+// directory to name. The branch is the issue's (claim.IssueBranch), which its workspace's bookmark
+// names. The task that holds the issue's own branch is told this line too, and a task on a branch
+// of its own the line of its own working copy (taskWorkingCopy).
 //
 // The line a task is composed with is the record's at the composing, and the task is kept as
 // composed (record.PhaseRow.EntryTask, the claim's pending delivery) and sent later. So every send
 // writes the line again for the process the task goes to (Engine.WorkingCopyAtSend), from the
-// repository that process was launched on (supervise's Claim.WorkingRepository), and the two are
-// the one writer's words: a correction of the issue's repository
+// repository that process was launched on (supervise's Claim.WorkingRepository) and its role, and
+// the two are the one writer's words: a correction of the issue's repository
 // (record.Store.CorrectIssueRepository) moves the record at once and the process only at its next
 // launch, so the role is told the workspace it is in, and its next launch moves the directory.
-func WorkingCopy(issue record.Issue, dir func(key string, repo ghrepo.Repository) string) Standing {
+func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 	return workingCopyOf(issue, issue.Key, dir)
 }
 
@@ -63,11 +64,13 @@ func WorkingCopy(issue record.Issue, dir func(key string, repo ghrepo.Repository
 // copy line alone: WorkingCopy's for "" and for the issue's own branch, the line of today, and for
 // the branch of a task of its own `Working copy: branch legion/<KEY>.<part>, directory <dir>.`,
 // with the directory dir gives the name of that task's working copy, <KEY>.<part>
-// (workingCopyName), on the repository the issue's record holds: the directory the runtime places
-// that working copy at, beside the issue's in the same directory of workspaces
-// (workspace.Location). A branch of another issue, or of no task, is refused, naming it: no task's
-// row holds one, since record.Store.AssignTaskBranch gives each task a name of its own issue's.
-func taskWorkingCopy(issue record.Issue, branch string, dir func(key string, repo ghrepo.Repository) string) (Standing, error) {
+// (workingCopyName), on the repository the issue's record holds for the worker of the issue's
+// phase, as WorkingCopy asks it: the directory the runtime places that working copy at, beside the
+// issue's in the same directory of workspaces (workspace.Location), or of reviewers' clones for the
+// reviewer (workspace.ReviewLocation). A branch of another issue, or of no task, is refused, naming
+// it: no task's row holds one, since record.Store.AssignTaskBranch gives each task a name of its
+// own issue's.
+func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Standing, error) {
 	if branch == "" {
 		return WorkingCopy(issue, dir), nil
 	}
@@ -79,14 +82,15 @@ func taskWorkingCopy(issue record.Issue, branch string, dir func(key string, rep
 }
 
 // workingCopyOf is the standing whose working copy line names issue's working copy name
-// (workingCopyName) under the directory dir gives it on the repository issue's record holds, and
-// the branch alone where the record holds no repository or one that does not parse (WorkingCopy).
-func workingCopyOf(issue record.Issue, name string, dir func(key string, repo ghrepo.Repository) string) Standing {
+// (workingCopyName) under the directory dir gives the worker of issue's phase (RoleFor) on the
+// repository issue's record holds, and the branch alone where the record holds no repository or
+// one that does not parse (WorkingCopy).
+func workingCopyOf(issue record.Issue, name string, dir WorkspaceDir) Standing {
 	repo, err := issue.Repository()
 	if err != nil {
-		return Standing{workingCopy: workingCopyAt(name, ghrepo.Repository{}, nil)}
+		return Standing{workingCopy: workingCopyAt(name, ghrepo.Repository{}, "", nil)}
 	}
-	return Standing{workingCopy: workingCopyAt(name, repo, dir)}
+	return Standing{workingCopy: workingCopyAt(name, repo, RoleFor(issue.Phase), dir)}
 }
 
 // workingCopyName is the name of the working copy of the issue key on branch, which the working
@@ -106,14 +110,18 @@ func workingCopyName(key, branch string) (string, bool) {
 	return name, true
 }
 
+// WorkspaceDir is the directory the runtime starts role's process of the issue key in, when it
+// works repo (Config.WorkspaceDir), "" where it names none.
+type WorkspaceDir func(key string, repo ghrepo.Repository, role claim.Role) string
+
 // workingCopyAt is the working copy line of the working copy name (workingCopyName: an issue key,
-// or a task's <KEY>.<part>) under the directory dir gives that name on repo, and the branch alone
-// where dir is nil or gives none: the one writer of the line, for a composing (WorkingCopy,
-// taskWorkingCopy) and for a send (Engine.WorkingCopyAtSend).
-func workingCopyAt(name string, repo ghrepo.Repository, dir func(key string, repo ghrepo.Repository) string) string {
+// or a task's <KEY>.<part>) under the directory dir gives role's process of that name on repo, and
+// the branch alone where dir is nil or gives none: the one writer of the line, for a composing
+// (WorkingCopy, taskWorkingCopy) and for a send (Engine.WorkingCopyAtSend).
+func workingCopyAt(name string, repo ghrepo.Repository, role claim.Role, dir WorkspaceDir) string {
 	where := ""
 	if dir != nil {
-		where = dir(name, repo)
+		where = dir(name, repo, role)
 	}
 	if where == "" {
 		return workingCopyOpening(name) + "."
@@ -149,18 +157,18 @@ const workingCopyEnd = "\n"
 // WorkingCopyAtSend is task, a worker's task as this package composed it (task, resumeText) and
 // as it is kept until its send, with the working copy line of the issue key written again from
 // repo, the repository the process the task goes to works (the daemon's workingCopy), the zero
-// Repository for a launch that named none: the line of the working copy the kept line names
-// (keptWorkingCopy), the issue's own or, for a task on a branch of its own, that task's, never the
-// issue's in its place, under the directory this engine names (Config.WorkspaceDir) for that
-// working copy on that repository, the zero one included, in the place of the line the task holds
-// (workingCopyLine). Every other byte of the task is sent as it was kept.
-// It is the one place a kept task's line is found and replaced, and the daemon asks it at every
-// send of a worker's task (supervise's Deps.WorkingCopy). A task in which workingCopyLine finds no
-// line is answered as it is: a task a release before that line composed holds none, and so is a
-// task whose line is already the one repo gives.
-func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
+// Repository for a launch that named none, and role, that process's role: the line of the working
+// copy the kept line names (keptWorkingCopy), the issue's own or, for a task on a branch of its
+// own, that task's, never the issue's in its place, under the directory this engine names
+// (Config.WorkspaceDir) for that role's process of that working copy on that repository, the zero
+// one included, in the place of the line the task holds (workingCopyLine). Every other byte of the
+// task is sent as it was kept. It is the one place a kept task's line is found and replaced, and
+// the daemon asks it at every send of a worker's task (supervise's Deps.WorkingCopy). A task in
+// which workingCopyLine finds no line is answered as it is: a task a release before that line
+// composed holds none, and so is a task whose line is already the one repo gives.
+func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository, role claim.Role) string {
 	name := keptWorkingCopy(task, key)
-	line := workingCopyAt(name, repo, e.cfg.WorkspaceDir)
+	line := workingCopyAt(name, repo, role, e.cfg.WorkspaceDir)
 	start, end, ok := workingCopyLine(task, name, line)
 	if !ok || task[start:end] == line {
 		return task
@@ -447,7 +455,7 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue
 // standingText is standingPart's text for the worker of issue's phase, from the walk w of its
 // run, the directory dir gives each working copy, and its phases rows, which only a step's text
 // reads.
-func standingText(issue record.Issue, dir func(key string, repo ghrepo.Repository) string, w Walk, rows []record.PhaseRow) (Standing, error) {
+func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow) (Standing, error) {
 	at, err := taskWorkingCopy(issue, w.Branch, dir)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, issue.Phase, w.Task, err)

@@ -29,7 +29,9 @@ const earlierOpening = "Continue root. Issue: LEGION-208. Phase: reviewing. "
 func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *testing.T) {
 	t.Parallel()
 	engine := stepEngine(nil)
-	engine.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string { return "/work/" + repo.String() + "/" + key }
+	engine.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository, _ claim.Role) string {
+		return "/work/" + repo.String() + "/" + key
+	}
 	const (
 		old     = "Working copy: branch legion/LEGION-208, directory /work/acme/widgets/LEGION-208."
 		now     = "Working copy: branch legion/LEGION-208, directory /work/zeta/tools/LEGION-208."
@@ -87,14 +89,14 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 			if !strings.HasPrefix(tc.kept[tc.at:], old) || tc.owners != strings.Contains(tc.kept, planted) {
 				t.Fatalf("the kept task %q, want it to name %q at byte %d, and the owner's line %q where it carries the owner's text: the case's own premise", tc.kept, old, tc.at, planted)
 			}
-			sent := engine.WorkingCopyAtSend(tc.kept, composed.Key, corrected)
+			sent := engine.WorkingCopyAtSend(tc.kept, composed.Key, corrected, claim.RoleReviewer)
 			if want := tc.kept[:tc.at] + now + tc.kept[tc.at+len(old):]; sent != want {
 				t.Fatalf("the task sent after the correction = %q,\nwant %q: the working copy of zeta/tools in the daemon's line, every other byte as composed, the title too", sent, want)
 			}
 			if tc.owners && !strings.Contains(sent, "\n"+planted+"\n") {
 				t.Fatalf("the task sent after the correction = %q, want the owner's line %q inside its fence as the owner wrote it", sent, planted)
 			}
-			if again := engine.WorkingCopyAtSend(tc.kept, composed.Key, ghrepo.MustParse(composed.Repo)); again != tc.kept {
+			if again := engine.WorkingCopyAtSend(tc.kept, composed.Key, ghrepo.MustParse(composed.Repo), claim.RoleReviewer); again != tc.kept {
 				t.Fatalf("the task sent with no correction = %q, want it as it was composed, %q", again, tc.kept)
 			}
 		})
@@ -103,7 +105,7 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 	// A text an earlier release composed: the continue line and no working copy line, with the
 	// owner's text after it, whose planted line is the owner's.
 	earlier := continueLine(composed) + " Resume the existing phase work." + step.owners
-	if sent := engine.WorkingCopyAtSend(earlier, composed.Key, corrected); sent != earlier {
+	if sent := engine.WorkingCopyAtSend(earlier, composed.Key, corrected, claim.RoleReviewer); sent != earlier {
 		t.Fatalf("the earlier release's task sent after the correction = %q, want it as it was kept, %q", sent, earlier)
 	}
 }

@@ -511,14 +511,11 @@ func (e *Engine) lateReport(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // role's last one (record.PhaseRow.LastHandoff), and writes nothing else: the issue, its task and
 // the rest of the row stand as they were, and no movement is marked. The record counts as used, so
 // the step's next run is refused it (HANDOFF_NOT_NEW) and writes a handoff of its own, as the
-// refusal tells the agent. A report that names no record writes nothing.
-func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) error {
-	if fact.HandoffRecord == "" {
+// refusal tells the agent. A report that names no record writes nothing. row is the role's phases
+// row as handoff read it in this transaction, which nothing has written since.
+func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete, row record.PhaseRow) error {
+	if fact.HandoffRecord == "" || row.LastHandoff == fact.HandoffRecord {
 		return nil
-	}
-	row, err := e.phaseRow(ctx, tx, fact.Issue, fact.Role)
-	if err != nil || row.LastHandoff == fact.HandoffRecord {
-		return err
 	}
 	row.LastHandoff = fact.HandoffRecord
 	return e.store.PutPhase(ctx, tx, row)

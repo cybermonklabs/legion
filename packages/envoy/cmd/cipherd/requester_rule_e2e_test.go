@@ -269,6 +269,16 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 
 	ctx := context.Background()
 	db := connectToBroker(t, databaseURL)
+	// The access review below reads a period whose end is at least an hour old, which the route
+	// requires because an audit id is not commit order: a row of a period still open could be
+	// written after the review read it. audit is only appended to (migration 0054), so this run's
+	// rows are not moved into such a period afterwards: before the first request, the default of
+	// audit.at in this test's own database is set to an instant two days back, and every row the
+	// broker writes takes it, exactly as internal/cipher/api's own TestGrantLog does.
+	reviewedAt := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
+	if _, err := db.Exec(ctx, fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, reviewedAt.Format(time.RFC3339))); err != nil {
+		t.Fatalf("date this run's audit rows in a closed period: %v", err)
+	}
 
 	dispatchToken := accountToken(t, issuer, clusterKey, apiAccount)
 	reviewToken := accountToken(t, issuer, clusterKey, reviewAccount)
@@ -549,18 +559,11 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 	})
 
 	t.Run("the access review reads every refusal in the grant log, with its session and its person", func(t *testing.T) {
-		// The route refuses a period whose end is less than an hour old, because an audit id is
-		// not commit order: a row of a period still open could be written after the review read
-		// it. This run's rows were written seconds ago, so the test moves them into a period that
-		// closed two days back rather than waiting the hour out, exactly as
-		// internal/cipher/api's own TestGrantLog does.
-		at := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
-		if _, err := db.Exec(ctx, `update audit set at = $1`, at); err != nil {
-			t.Fatalf("move this run's audit rows into a closed period: %v", err)
-		}
+		// Every row this run wrote is dated reviewedAt (above), in a period that closed two days
+		// back, rather than seconds ago, so the route reads it.
 		params := url.Values{
-			"since": {at.Add(-time.Hour).Format(time.RFC3339)},
-			"until": {at.Add(time.Hour).Format(time.RFC3339)},
+			"since": {reviewedAt.Add(-time.Hour).Format(time.RFC3339)},
+			"until": {reviewedAt.Add(time.Hour).Format(time.RFC3339)},
 		}
 		status, answer := plain.send(t, plain.plain, brokerCall{
 			method: http.MethodGet, path: grantLogRoute + "?" + params.Encode(),
