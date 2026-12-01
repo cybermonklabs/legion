@@ -18,11 +18,10 @@ const issueViewReferences = DISPATCH_DASHBOARD_PAGES.tabs
   .filter((reference) => !["log", "activity", "children"].includes(reference));
 
 /** An issue's own references: the issue, its spec, its events, its children, its comments, a view
- *  tab, its Decisions page, a document at a version, and an ask, a comment and an issue message.
- *  Each kind's group stands in the order `parseDispatchRef` reads the match in; the Decisions page
- *  names the issue, so it has no group. */
+ *  tab, a document at a version, and an ask, a comment and an issue message. Each kind's group
+ *  stands in the order `parseDispatchRef` reads the match in. */
 const issueReferencePattern = new RegExp(
-  `^dispatch://([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?:/(spec)|/(log|activity)|/(children)|/(comments)|/(${issueViewReferences.join("|")})|/decisions|/artifact/([^/@]+)(?:@v(\\d+))?|/ask/([^/]+)|/comment/([^/]+)|/message/([^/]+))?$`
+  `^dispatch://([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?:/(spec)|/(log|activity)|/(children)|/(comments)|/(${issueViewReferences.join("|")})|/artifact/([^/@]+)(?:@v(\\d+))?|/ask/([^/]+)|/comment/([^/]+)|/message/([^/]+))?$`
 );
 
 /**
