@@ -3,11 +3,10 @@ package api
 // v2_projects.go is the projects, architecture, repositories, priorities and deployment settings
 // of /api/v2 (R1 of dispatch://INFRA-4071/spec): the projects and the patch of one, which takes
 // the default assignee, the gated steps, the default repository and the proven-sessions setting
-// that PUTs and a DELETE of /api/v1 wrote (the route map's J16, and #4725's setting); a
-// project's architecture, its sources and the sync route the syncs of /api/v1 become
-// (J15); the finished issues with their plans and ratings, a row #4488 added; the related-item
-// search; the near-copy gate's records, in the envelope (rows #4103 added); the App's installation
-// on one repository; the priorities and the acts of one (J29); the deployment
+// that PUTs and a DELETE of /api/v1 wrote (the route map's J16); a project's architecture, its
+// sources and the sync route the syncs of /api/v1 become (J15); the finished issues with their
+// plans and ratings; the related-item search; the near-copy gate's records, in the envelope; the
+// App's installation on one repository; the priorities and the acts of one (J29); the deployment
 // settings (J19); and the counts of the related-item checks (J30). The app-installation
 // read's {owner}/{repo} keeps the answer /api/v1 gives it (R7).
 

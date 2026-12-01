@@ -30,12 +30,13 @@ const v2RouteBound = 137
 const c8a44f97Rows = 184
 
 // v1RowsMainRemoved counts the rows of c8a44f97 that main removed from /api/v1, by change.
-// Record each removal when merging main forward, without keeping the old path in the test.
+// The change that removes a row of c8a44f97 from /api/v1 adds its count here, without keeping the
+// removed path in the test.
 // TestAV1OnlyRowOutsideTheFrozenListFails rejects a route file without a list entry and a list
 // entry without a route file. Restoring a removed row in both makes the count too high.
 var v1RowsMainRemoved = map[string]int{
-	"#4457":                 2, // Dispatch writes no repository mapping.
-	"dispatch://INFRA-6783": 1, // Dispatch reads no repository mapping.
+	"#4457": 2, // Dispatch writes no repository mapping.
+	"#6497": 1, // Dispatch reads no repository mapping.
 }
 
 // readV1OnlyRoutes reads the frozen list: by "<METHOD> <path>", whether the row is one other work

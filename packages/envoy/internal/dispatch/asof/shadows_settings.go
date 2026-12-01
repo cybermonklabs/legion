@@ -54,8 +54,8 @@ func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 //     projectDefaultRepoBegan gives its default_repo (null if the payload omits it).
 //     Otherwise, use the present value if the cut is at or after that time and no such event
 //     is later than the cut. In all other cases the default is unknown and reads as null,
-//     as default_assignee does before Dispatch records it. An issue with no repository of its own
-//     resolves to none at such a cut.
+//     as default_assignee does before Dispatch records it. An issue that names no repository of
+//     its own, and has no issue above it that names one, resolves to none at such a cut.
 //   - next_number: the present value less the project's issue.created events after the cut,
 //     since each create numbers its issue in the transaction that appends it (api/issue_create.go).
 //   - last_seq: the newest seq of the project's own events at the cut, as the append sets it.

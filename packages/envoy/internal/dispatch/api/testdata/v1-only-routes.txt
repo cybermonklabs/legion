@@ -8,12 +8,11 @@
 # refuses a route /api/v1 alone serves that this list does not hold, and a line no route file
 # declares.
 #
-# It holds the 184 rows of c8a44f97's testdata/routes.txt that are no rows of the INFRA-979 tree
-# (those five are rows marked OfINFRA979, served in both versions), less the three that pull
-# requests merged into main took out of /api/v1 (two by #4457 and one by dispatch://INFRA-6783,
-# so 181), and each row another pull request
-# merged into main before /api/v2's change merged. Such a row is added here at the forward merge
-# that brings it, with its successor and its route-map entry in the same commit, and ends in a
+# It holds 181 rows of c8a44f97's testdata/routes.txt: the 184 that are no rows of the INFRA-979
+# tree (those five are rows marked OfINFRA979, served in both versions), less the rows that
+# v1RowsMainRemoved in routes_versions_test.go counts. It also holds each row another pull
+# request merged into main before /api/v2's change merged. Such a row is added here at the forward
+# merge that brings it, with its successor and its route-map entry in the same commit, and ends in a
 # ` # ` note naming that pull request: it is outside the bound of 137 /api/v2 routes for the rows
 # of c8a44f97 (TestEveryV1RowNamesItsV2Route). A row a pull request merged into main after
 # /api/v2's freeze (67bcd7c7) is added here the same way and to v1-awaiting-v2-routes.txt too: it

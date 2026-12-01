@@ -581,9 +581,9 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 // keeps every prompt with the moment it arrived. A prompt that reaches it between turns is worked
 // at once, as Oh My Pi works a prompt. The claimant tracks a prompt's turn apart from the step's
 // own turn so the two never overlap. Like a real agent's plugin, it reports activity at every
-// turn's end, before the AgentEnd frame. The daemon holds the issue's next phase task
-// until the report arrives (cybermonklabs/legion#6270), and this proof's clock never fires the
-// grace timer. The report must already be recorded when AgentEnd wakes the waiting claims.
+// turn's end, before the AgentEnd frame. The daemon holds the issue's next phase task until the
+// report arrives, and this proof's clock never fires the grace timer. The report must already be
+// recorded when AgentEnd wakes the waiting claims.
 type versionNewsClaimant struct {
 	r       *versionNewsLive
 	token   claim.Token

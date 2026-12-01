@@ -390,25 +390,13 @@ func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing
 		t.Fatalf("create RESY-1: status=%d body=%s", created.Code, created.Body.String())
 	}
 
-	// Let the issue create's writes finish before reading the newest event's time.
-	time.Sleep(10 * time.Millisecond)
-	var lastEvent time.Time
-	if err := database.Pool.QueryRow(ctx, `select max(created_at) from events`).Scan(&lastEvent); err != nil {
-		t.Fatalf("read the newest event's time: %v", err)
-	}
-	// Move the migration after the issue's events so the earlier cut can still see the issue.
-	tag, err := database.Pool.Exec(ctx, `
-		update schema_migrations set applied_at = $1 where version = 20261119000230
-	`, lastEvent.Add(2*time.Millisecond))
-	if err != nil {
+	// Put applied_at after every event of RESY-1 so a cut just before it still finds the issue.
+	var appliedAt time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		update schema_migrations set applied_at = clock_timestamp() where version = 20261119000230 returning applied_at
+	`).Scan(&appliedAt); err != nil {
 		t.Fatalf("move the migration's applied_at: %v", err)
 	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("moving the migration's applied_at updated %d rows, want 1", tag.RowsAffected())
-	}
-	// Wait until lastEvent+1ms and lastEvent+2ms are past on the database's clock: Dispatch refuses
-	// a cut after its now(), and the present cut must fall at or after the moved applied_at.
-	time.Sleep(10 * time.Millisecond)
 	if _, err := database.Pool.Exec(ctx, `drop table repo_projects`); err != nil {
 		t.Fatalf("drop repo_projects: %v", err)
 	}
@@ -418,7 +406,7 @@ func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing
 		cut  asof.Cut
 		want *string
 	}{
-		{"before the migration", asof.CutAt(lastEvent.Add(time.Millisecond)), nil},
+		{"before the migration", asof.CutAt(appliedAt.Add(-time.Microsecond)), nil},
 		{"at the present time", databaseCut(t, database), new("acme/widgets")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
