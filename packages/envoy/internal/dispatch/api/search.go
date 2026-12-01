@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -887,6 +888,13 @@ var searchStatementBound = 15 * time.Second
 // The fallback uses a short budget so a slow meaning search cannot consume two full allowances.
 const searchTimeoutFallbackBudget = time.Second
 
+// searchFallbackAllowance is the budget the keyword fallback after a meaning timeout runs under:
+// searchTimeoutFallbackBudget on every server the deployment builds, since register sets no
+// searchFallbackBudget, and whatever a test set otherwise.
+func (s *server) searchFallbackAllowance() time.Duration {
+	return cmp.Or(s.searchFallbackBudget, searchTimeoutFallbackBudget)
+}
+
 // searchClientConnectionCheck is the connection check both scans set (searchMeaningScan says
 // what it is for).
 const searchClientConnectionCheck = `set local client_connection_check_interval = '1s'`
@@ -1642,7 +1650,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 // search route answer: a q of fewer than two characters, and one past the cap `dispatch search`
 // caps it at, counted after trimming so a query the command sends is never refused here. Nil for
 // a q they take. It rides in the URL, as the projects do; the URL budget in SEARCH_QUERY_MAX's doc
-// comment (packages/contracts/src/dispatch-tools.ts) says what keeps it short.
+// comment (packages/contracts/src/dispatch-tools-constants.ts) says what keeps it short.
 func searchTextProblem(searchText string) *apiError {
 	if utf8.RuneCountInString(searchText) < 2 {
 		return errorf(apicode.InvalidQuery, "q must be at least 2 characters")
@@ -1811,7 +1819,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		return response, err
 	}
 
-	fallbackCtx, cancel := context.WithTimeout(ctx, searchTimeoutFallbackBudget)
+	fallbackCtx, cancel := context.WithTimeout(ctx, s.searchFallbackAllowance())
 	defer cancel()
 	deadline, _ := fallbackCtx.Deadline()
 	bound := time.Until(deadline)

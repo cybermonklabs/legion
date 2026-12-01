@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
@@ -33,6 +36,9 @@ type HTTPClient struct {
 	// session is the session every write names as its actor (WritesAs). It is empty for a client
 	// made with no option, whose writes name the session of the key's project (DaemonSession).
 	session string
+	// log takes the Warn line IssueRow and IssueChildren log before each read of an issue's
+	// detail (Logs).
+	log *slog.Logger
 }
 
 type Option func(*HTTPClient)
@@ -56,12 +62,24 @@ func Release(release string) Option {
 	}
 }
 
+// Logs makes the client log through log: the Warn line IssueRow and IssueChildren log before each
+// read of an issue's detail. A nil log names none, and the client keeps slog.Default(), as a
+// client made without this option does.
+func Logs(log *slog.Logger) Option {
+	return func(c *HTTPClient) {
+		if log != nil {
+			c.log = log
+		}
+	}
+}
+
 func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPClient {
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		userAgent:  unstampedUserAgent,
 		timeout:    requestTimeout,
 		httpClient: &http.Client{Transport: transport},
+		log:        slog.Default(),
 	}
 	for _, option := range options {
 		option(c)
@@ -136,9 +154,9 @@ func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []
 // ParkedStatuses>: the issues of project that carry LegionLabel and stand in a parked status, in
 // Dispatch's order, each as the listing answers it. A person's approval queues a handover only of
 // an issue among them (intake.DispatchArtifact.MayQueueHandover). A listing row carries no
-// document, ask or child of its issue, where the issue's detail (GetIssue) carries each version of
-// each of its documents, so this read does not grow with one issue's history. Dispatch matches the
-// label without case, as CarriesLegionLabel does.
+// document, ask or child of its issue, where the issue's detail carries each version of each of
+// its documents, so this read does not grow with one issue's history. Dispatch matches the label
+// without case, as CarriesLegionLabel does.
 func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
@@ -156,12 +174,82 @@ func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]Issu
 	return issues, nil
 }
 
-func (c *HTTPClient) GetIssue(ctx context.Context, key string) (Issue, error) {
+// IssueRow is Client.IssueRow over HTTP. Each read is a request of its own, bounded by
+// requestTimeout, and the caller's context bounds them all.
+func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 	var response issueResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key), nil, &response); err != nil {
+	if _, err := c.readIssue(ctx, key, issueReads[:], issueRowFallback, &response); err != nil {
 		return Issue{}, err
 	}
 	return response.issue(), nil
+}
+
+// IssueChildren is Client.IssueChildren over HTTP, its reads made as IssueRow makes its own.
+func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChild, error) {
+	var response struct {
+		// Children is nil where the answer has no `children` member, and a slice, empty for an
+		// issue with no child, where it has one.
+		Children *[]IssueChild `json:"children"`
+	}
+	path, err := c.readIssue(ctx, key, childrenReads[:], issueChildrenFallback, &response)
+	if err != nil {
+		return nil, err
+	}
+	if response.Children == nil {
+		return nil, fmt.Errorf("Dispatch's answer of GET %s has no children member", path)
+	}
+	return *response.Children, nil
+}
+
+// issueRowFallback and issueChildrenFallback are the Warn lines IssueRow and IssueChildren log
+// before each read they make past their first (readIssue).
+const (
+	issueRowFallback      = "Dispatch does not serve the issue row read; reading the issue's whole detail"
+	issueChildrenFallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
+)
+
+// readIssue makes reads of the issue key in their order and decodes into into the answer of the
+// last read it makes, whose path it returns with that read's error. It moves to the next read
+// only on a refusal issueReadNotServed names, and logs fallback before it, with the issue, the
+// refusal and the read it makes next; it returns every other answer of a read as it is.
+func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRead, fallback string, into any) (string, error) {
+	escaped := url.PathEscape(key)
+	path := reads[0].path(escaped)
+	for _, next := range reads[1:] {
+		err := c.request(ctx, http.MethodGet, path, nil, into)
+		refusal, notServed := issueReadNotServed(err)
+		if !notServed {
+			return path, err
+		}
+		path = next.path(escaped)
+		c.log.Warn(fallback, "issue", key, "refused", refusalName(refusal), "read", http.MethodGet+" "+path)
+	}
+	return path, c.request(ctx, http.MethodGet, path, nil, into)
+}
+
+// issueRead is one read IssueRow or IssueChildren makes of an issue: the route its key follows,
+// and the query after the key.
+type issueRead struct{ route, query string }
+
+func (r issueRead) path(escaped string) string { return r.route + escaped + r.query }
+
+// issueReads are the reads IssueRow makes of one issue, in its order: the row alone, then the
+// /api/v2 detail, which every Dispatch that serves /api/v2 answers, then the /api/v1 detail, for a
+// Dispatch with no /api/v2. The /api/v2 detail comes before the /api/v1 detail because it reads an
+// issue with many documents in a fraction of the /api/v1 detail's time.
+var issueReads = [...]issueRead{
+	{route: "/api/v2/issues/", query: "?exclude=artifacts"},
+	{route: "/api/v2/issues/"},
+	{route: "/api/v1/issues/"},
+}
+
+// childrenReads are the reads IssueChildren makes of one issue, in IssueRow's order, each one
+// asking for the children: the /api/v2 reads answer them only where include=children asks for
+// them, and the /api/v1 detail lists them unasked.
+var childrenReads = [...]issueRead{
+	{route: "/api/v2/issues/", query: "?exclude=artifacts&include=children"},
+	{route: "/api/v2/issues/", query: "?include=children"},
+	{route: "/api/v1/issues/"},
 }
 
 // IssueResults reads GET /api/v1/issues/{key}/results, with no query: Dispatch's computed state of
@@ -193,6 +281,35 @@ func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (Issu
 		return IssueResults{}, fmt.Errorf("read the results of %s: Dispatch answered the results of %q", key, response.Issue)
 	}
 	return response, nil
+}
+
+// issueReadNotServed is IssueRow's rule: whether err is Dispatch refusing a read of one issue as a
+// read it does not serve, and that refusal. Such a refusal is a Dispatch *Error whose status is a
+// 4xx other than a 404 IssueNotFound, a 408 and a 429: a 400 QUERY_KEY_UNKNOWN from a Dispatch
+// older than the row read, a router's 404 for a path it does not serve, a codeless 4xx from a
+// proxy, and a 401 or a 403 the row read gives a credential. A 404 IssueNotFound is the issue
+// missing, and a 5xx, a 408 and a 429 (httpoutage.Is) say to come back later, as a transport
+// failure and a deadline do: another read does not answer any of them.
+func issueReadNotServed(err error) (*Error, bool) {
+	var refusal *Error
+	if !errors.As(err, &refusal) {
+		return nil, false
+	}
+	switch {
+	case refusal.Status < http.StatusBadRequest, httpoutage.Is(refusal.Status),
+		refusal.Status == http.StatusNotFound && refusal.Code == IssueNotFound:
+		return nil, false
+	}
+	return refusal, true
+}
+
+// refusalName is a refusal as the Warn line of IssueRow and IssueChildren names it: its status and
+// its code, or its status alone where Dispatch's answer carried no code.
+func refusalName(refusal *Error) string {
+	if refusal.Code == "" {
+		return strconv.Itoa(refusal.Status)
+	}
+	return strconv.Itoa(refusal.Status) + " " + refusal.Code
 }
 
 // WebhookAppInstalled reads GET /api/v1/github/app-installation/{owner}/{repo}: whether

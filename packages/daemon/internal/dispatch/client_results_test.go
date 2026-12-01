@@ -1,9 +1,12 @@
 package dispatch
 
-//ci:reads packages/contracts/fixtures/dispatch-results/* TestIssueResultsReadsEachCheckState and TestGetIssueKeepsEachChild read Dispatch's captured answers
+//ci:reads packages/contracts/fixtures/dispatch-results/* TestIssueResultsReadsEachCheckState and TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead read Dispatch's captured answers
 
 import (
 	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -37,7 +41,7 @@ func resultsFixture(t *testing.T, name string) []byte {
 // request's head, a branch with the merge of the work on it, a linked repository's branch) and why
 // nothing is, its answer and reason, the results that decide it and their commit, each subject's
 // state, and the current deploy of a live check. Every fixture of the directory is one of these
-// reads but issue-with-a-backlog-child, an issue read TestGetIssueKeepsEachChild decodes. An
+// reads but issue-with-a-backlog-child, an issue read the children read's test decodes. An
 // answer for another issue than the one read is refused.
 func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	const (
@@ -207,39 +211,125 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	})
 }
 
-// The issue read keeps each child Dispatch lists, by key and status, as Dispatch's own answer of
-// an issue with one child in backlog holds it.
-func TestGetIssueKeepsEachChild(t *testing.T) {
-	body := resultsFixture(t, "issue-with-a-backlog-child")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertBearer(t, r)
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/ACME-1" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues/ACME-1", r.Method, r.URL.Path)
-		}
-		_, _ = w.Write(body)
-	}))
-	defer server.Close()
-	issue, err := New(server.URL, BearerTransport(dispatchToken, nil)).GetIssue(context.Background(), "ACME-1")
-	if err != nil {
-		t.Fatalf("read the issue: %v", err)
+// TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead: IssueChildren reads one
+// issue's row with its children, GET /api/v2/issues/{key}?exclude=artifacts&include=children, and
+// keeps each child Dispatch lists by key and status. Where Dispatch refuses that read as one it
+// does not serve, it reads GET /api/v2/issues/{key}?include=children, and on the same refusal of
+// that the /api/v1 detail, which lists the children unasked, logging one Warn line before each of
+// those reads. A 200 answer with no `children` member is an error, never an issue with no child,
+// and `"children": []` is an issue with none. A missing issue is Missing at the first read, which
+// makes no other. The /api/v1 answer is Dispatch's own of an issue with one child in backlog
+// (packages/contracts/fixtures/dispatch-results); the other captured bodies are
+// testdata/issue-row's, and the rest are written here, since the rule reads a refusal's status and
+// code alone.
+func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *testing.T) {
+	const fallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
+	withChildren := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts&include=children"}
+	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "include=children"}
+	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", ""}
+	warned := func(refused, read string) loggedLine {
+		return loggedLine{level: slog.LevelWarn, message: fallback, attrs: map[string]string{"issue": "ACME-1", "refused": refused, "read": read}}
 	}
-	if want := []IssueChild{{Key: "ACME-2", Status: "backlog"}}; !reflect.DeepEqual(issue.Children, want) {
-		t.Fatalf("the children = %+v, want %+v", issue.Children, want)
+	written := func(status int, body string) issueRowAnswer {
+		return issueRowAnswer{status: status, contentType: "application/json", body: body}
+	}
+	backlogChild := []IssueChild{{Key: "ACME-2", Status: "backlog"}}
+	rowWithAChild := written(http.StatusOK, `{"key":"ACME-1","project":"ACME","title":"A parent","status":"triage","parent":null,"rank":"U",`+
+		`"labels":[],"last_seq":3,"resolved_repo":"acme/widgets","blocked_by":[],"claim":null,"external_links":[],"children":[`+
+		`{"key":"ACME-2","title":"A child","status":"backlog","subtree_done":0,"subtree_total":1,`+
+		`"active_at":"2026-01-01T00:00:05Z","external_links":[]}]}`)
+	rowWithNoChild := written(http.StatusOK, `{"key":"ACME-1","project":"ACME","title":"A parent","status":"triage","parent":null,"rank":"U",`+
+		`"labels":[],"last_seq":3,"resolved_repo":"acme/widgets","blocked_by":[],"claim":null,"external_links":[],"children":[]}`)
+	includeRefused := written(http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"include names children, which this route does not answer"}`)
+	detailV1Body := written(http.StatusOK, string(resultsFixture(t, "issue-with-a-backlog-child")))
+	for _, tc := range []struct {
+		name     string
+		answers  []issueRowAnswer
+		requests []madeRead
+		want     []IssueChild
+		// fails is the error text of a row that reads no children; "" where the read answers want.
+		fails   string
+		missing bool
+		warns   []loggedLine
+	}{
+		{name: "a. a Dispatch with the read", answers: []issueRowAnswer{rowWithAChild}, requests: []madeRead{withChildren}, want: backlogChild},
+		{name: "b. a Dispatch with neither /api/v2 read",
+			answers:  []issueRowAnswer{issueRowFixture(t, http.StatusBadRequest, "query-key-unknown.json"), includeRefused, detailV1Body},
+			requests: []madeRead{withChildren, detailV2, detailV1}, want: backlogChild,
+			warns: []loggedLine{warned("400 QUERY_KEY_UNKNOWN", "GET /api/v2/issues/ACME-1?include=children"),
+				warned("400 INVALID_QUERY", "GET /api/v1/issues/ACME-1")}},
+		{name: "c. an answer with no children member", answers: []issueRowAnswer{issueRowFixture(t, http.StatusOK, "row.json")},
+			requests: []madeRead{withChildren},
+			fails:    "Dispatch's answer of GET /api/v2/issues/ACME-1?exclude=artifacts&include=children has no children member"},
+		{name: "d. an issue that does not exist", answers: []issueRowAnswer{issueRowFixture(t, http.StatusNotFound, "issue-not-found.json")},
+			requests: []madeRead{withChildren}, fails: "ISSUE_NOT_FOUND: no issue ACME-1", missing: true},
+		{name: "e. an issue with no child", answers: []issueRowAnswer{rowWithNoChild}, requests: []madeRead{withChildren}, want: []IssueChild{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var made []madeRead
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				mu.Lock()
+				made = append(made, madeRead{r.Method, r.URL.Path, r.URL.RawQuery})
+				n := len(made)
+				mu.Unlock()
+				if n > len(tc.answers) {
+					t.Errorf("request %d, %s %s?%s, is past the row's %d answers", n, r.Method, r.URL.Path, r.URL.RawQuery, len(tc.answers))
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				answer := tc.answers[n-1]
+				w.Header().Set("Content-Type", answer.contentType)
+				w.WriteHeader(answer.status)
+				_, _ = io.WriteString(w, answer.body)
+			}))
+			defer server.Close()
+			records := &keptRecords{}
+			client := New(server.URL, BearerTransport(dispatchToken, nil), Logs(slog.New(records)))
+
+			got, err := client.IssueChildren(context.Background(), "ACME-1")
+			switch {
+			case tc.fails == "" && err != nil:
+				t.Errorf("IssueChildren = %v, want the children of ACME-1", err)
+			case tc.fails != "" && (err == nil || err.Error() != tc.fails):
+				t.Errorf("IssueChildren = %v, want the error %q", err, tc.fails)
+			}
+			var refusal *Error
+			if tc.missing && (!errors.As(err, &refusal) || refusal.Code != IssueNotFound) {
+				t.Errorf("IssueChildren = %#v, want Dispatch's 404 %s", err, IssueNotFound)
+			}
+			if Missing(err) != tc.missing {
+				t.Errorf("Missing(%v) = %t, want %t", err, Missing(err), tc.missing)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("IssueChildren read %#v, want %#v", got, tc.want)
+			}
+			mu.Lock()
+			requests := slices.Clone(made)
+			mu.Unlock()
+			if !slices.Equal(requests, tc.requests) {
+				t.Errorf("requests = %q, want %q", requests, tc.requests)
+			}
+			if lines := records.kept(); !reflect.DeepEqual(lines, tc.warns) && (len(lines) != 0 || len(tc.warns) != 0) {
+				t.Errorf("logged %#v, want %#v", lines, tc.warns)
+			}
+		})
 	}
 }
 
-// The issue read keeps each external link Dispatch lists, by URL and kind, in Dispatch's order,
-// and a link Dispatch names no kind of keeps none.
-func TestGetIssueKeepsItsLinks(t *testing.T) {
+// The issue's row read keeps each external link Dispatch lists, by URL and kind, in Dispatch's
+// order, and a link Dispatch names no kind of keeps none.
+func TestIssueRowKeepsItsLinks(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/ACME-1" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues/ACME-1", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-1" || r.URL.RawQuery != "exclude=artifacts" {
+			t.Fatalf("request = %s %s?%s, want GET /api/v2/issues/ACME-1?exclude=artifacts", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
 		writeJSON(t, w, map[string]any{"key": "ACME-1", "external_links": []map[string]any{{"url": "https://github.com/acme/widgets/pull/70", "kind": "github_pr"}, {"url": "https://tracker.example/ACME-1"}}})
 	}))
 	defer server.Close()
-	issue, err := New(server.URL, BearerTransport(dispatchToken, nil)).GetIssue(context.Background(), "ACME-1")
+	issue, err := New(server.URL, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-1")
 	if err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}
