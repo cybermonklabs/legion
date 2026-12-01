@@ -1431,7 +1431,7 @@ func TestTwoBuildsKeepTheEarlierBuildsWritesToADeletedDocument(t *testing.T) {
 	current.createProject(t, project, "A deleted document the previous build writes")
 	issue, _ := createDocument(t, current, project, "A document this build deletes and the previous build writes", "The spec.\n")
 	const name = "design.md"
-	artifactID, _ := uploadDocument(t, current, issue, name, "# Design\n\nThe design as this build wrote it.\n")
+	artifactID, _ := uploadVersionedDocument(t, current, issue, name, "# Design\n\nThe design as this build wrote it.\n")
 	before := current.documentText(t, artifactID)
 	room := openDocumentSocket(t, previous, artifactID, builds.documentSides(t)[0].page)
 	room.awaitRoomAnswer(t)
@@ -1451,7 +1451,7 @@ func TestTwoBuildsKeepTheEarlierBuildsWritesToADeletedDocument(t *testing.T) {
 		return
 	}
 
-	again, version := uploadDocument(t, previous, issue, name, uploaded)
+	again, version := uploadVersionedDocument(t, previous, issue, name, uploaded)
 	if again != artifactID {
 		t.Fatalf("the %s stored its upload under %s as %s, want the next version of the deleted document %s",
 			builds.previousName(), name, again, artifactID)
@@ -1507,7 +1507,7 @@ func TestTwoBuildsLeaveTheAsksOfADeletedDocumentClosed(t *testing.T) {
 	project := uniqueProjectKey(t, "DELA")
 	current.createProject(t, project, "The asks of a deleted document")
 	issue, _ := createDocument(t, current, project, "A deleted document's ask and the previous build's reopen", "The spec.\n")
-	artifactID, _ := uploadDocument(t, current, issue, "design.md", "# Design\n\n"+
+	artifactID, _ := uploadVersionedDocument(t, current, issue, "design.md", "# Design\n\n"+
 		":::ask{#design_q urgency=\"med\" multiple=\"false\"}\nWhich store keeps the design?\n\n"+
 		"- Postgres: The store Dispatch runs on.\n- Files: A directory beside it.\n:::\n")
 	askID := waitForBlockAsk(t, current, issue, "design_q")
@@ -1563,10 +1563,10 @@ func documentUpload(t *testing.T, name, markdown string) string {
 	return jsonBody(t, map[string]string{"name": name, "content": markdown})
 }
 
-// uploadDocument uploads markdown as the issue's document name through p: a new document, or the
+// uploadVersionedDocument uploads markdown as the issue's document name through p: a new document, or the
 // next version of the document the name finds. It answers the document's id and the number of
 // the version the upload wrote.
-func uploadDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
+func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
 	t.Helper()
 	uploaded := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", documentUpload(t, name, markdown), http.StatusCreated)
 	var answer struct {
