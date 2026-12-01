@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# legion: tool - makes ci-report-long-output.live.test.ts's go test report again from cases/ with the Go packages/envoy/go.mod names, for a person who moves that Go or changes the case
 # Makes again go-test-long-output.jsonl, which ci-report-long-output.live.test.ts hands ci-report:
 # a real run of Go 1.27.3, the Go that packages/envoy/go.mod names, of the package in cases/, in a
 # scratch module example.com/acc, `go test -json -count=1 -trimpath ./output/`, which exits 1,

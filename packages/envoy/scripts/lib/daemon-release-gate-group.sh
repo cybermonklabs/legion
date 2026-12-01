@@ -22,12 +22,17 @@ scripts="${project_root}/packages/envoy/scripts"
 case "$group" in
   daemons) cases=daemon-release-gate-cases-daemons.sh ;;
   developer-box) cases=daemon-release-gate-cases-developer-box.sh ;;
+  developer-box-records) cases=daemon-release-gate-cases-developer-box-records.sh ;;
+  developer-box-surfaces) cases=daemon-release-gate-cases-developer-box-surfaces.sh ;;
   image-clients) cases=daemon-release-gate-cases-image-clients.sh ;;
+  image-clients-pins) cases=daemon-release-gate-cases-image-clients-pins.sh ;;
   listeners) cases=daemon-release-gate-cases-listeners.sh ;;
   project-fields) cases=daemon-release-gate-cases-project-fields.sh ;;
   short-reads) cases=daemon-release-gate-cases-short-reads.sh ;;
+  short-reads-clients) cases=daemon-release-gate-cases-short-reads-clients.sh ;;
   versions) cases=daemon-release-gate-cases-versions.sh ;;
   vm-hub) cases=daemon-release-gate-cases-vm-hub.sh ;;
+  vm-hub-archive) cases=daemon-release-gate-cases-vm-hub-archive.sh ;;
   *)
     echo "daemon-release-gate-group.sh: no scenario file for the group ${group}" >&2
     exit 2
