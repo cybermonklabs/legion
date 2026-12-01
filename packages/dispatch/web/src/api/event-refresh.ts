@@ -1,4 +1,6 @@
-import { ISSUE_KEY_PATTERN, isIdPrefix, PROJECT_KEY_PATTERN } from "@legion/contracts";
+import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
@@ -42,6 +44,7 @@ import type {
   MyReplyRow,
   ReferenceQuestions,
 } from "./types";
+import { isViewer } from "./write-events";
 
 /**
  * Which cached reads one event of the feed can change, and nothing else: `eventRefreshTargets`
@@ -233,15 +236,6 @@ function payloadStrings(event: DispatchEvent, key: string): readonly string[] | 
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : undefined;
-}
-
-/** Whether `login` is the signed-in viewer's, compared as the server compares logins. */
-export function isViewer(login: string | undefined, viewer: string | undefined): boolean {
-  return (
-    login !== undefined &&
-    viewer !== undefined &&
-    login.trim().toLowerCase() === viewer.trim().toLowerCase()
-  );
 }
 
 /** A list read's rows, as the reader that holds the query wrote them; none for a query with no
@@ -1128,6 +1122,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
   "settings.repo_project.updated": "none",
+  "settings.spec_source.updated": "none",
   "subscription.remove_requested": "none",
   "subscription.removed": "none",
   "suggestion.accepted": "none",
@@ -1354,6 +1349,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // history. A project's default repository is on the project now, so it changes nothing that a
   // page reads.
   if (event.type === "settings.repo_project.updated") {
+    return [];
+  }
+  // A project's spec sources: no page reads them yet, so the write moves nothing a page reads.
+  if (event.type === "settings.spec_source.updated") {
     return [];
   }
   // The Settings table always, and the Inbox, issue, document and Reply-thread reads of a question

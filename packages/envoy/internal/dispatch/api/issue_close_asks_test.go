@@ -144,7 +144,7 @@ var closers = []closer{
 		},
 	},
 	sessionCloser("an agent session", "session-0123456789abcdef"),
-	// The Legion daemon's request (packages/daemon/internal/dispatch/client.go SetStatus).
+	// The Legion daemon's request (packages/daemon/internal/dispatch/client.go SetStatusAt).
 	sessionCloser("the Legion daemon", "legion-daemon:TEST"),
 }
 
