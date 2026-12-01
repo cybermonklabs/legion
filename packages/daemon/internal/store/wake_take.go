@@ -37,7 +37,8 @@ import (
 // (claim.ProjectToken, internal/daemon/bootreads.go) and its outbox carries that, so nothing is
 // derived again here.
 func (s *Store) TakePodWake(ctx context.Context, project, issue string, token claim.Token, kind string, at time.Time, mark int64) (bool, error) {
-	role, ok := token.Role()
+	slot, ok := token.Slot()
+	role := claim.Role(slot)
 	if !ok {
 		return false, fmt.Errorf("take a wake of %s: claim token %q names no role", issue, token)
 	}
@@ -184,7 +185,8 @@ type DeliveryWake struct {
 //
 // project is the project token the claim-keyed tables hold, as it is for TakePodWake.
 func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, generation uint64, at time.Time, mark int64) (DeliveryWake, error) {
-	role, ok := token.Role()
+	slot, ok := token.Slot()
+	role := claim.Role(slot)
 	if !ok {
 		return DeliveryWake{}, fmt.Errorf("take a delivery wake of %s: claim token %q names no role", issue, token)
 	}

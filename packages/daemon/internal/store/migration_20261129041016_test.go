@@ -27,7 +27,7 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After 20261129041016
 // the check admits every kind the outbox's lanes run (record.OutboxLanes) except the three added
-// above it (close_read and close_wait_publish of 20261130081101, and merge_read of 20261130081102),
+// above it (close_read and close_wait_publish of 20261201223437, and merge_read of 20261201223438),
 // and once Migrate applies those migrations too the check admits exactly record.OutboxLanes and
 // still refuses merge_holds_changed. Its way back, the last paragraph of the migration's header
 // (migrations.WayBack), writes the check again with merge_holds_changed, which the release before

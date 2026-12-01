@@ -851,6 +851,14 @@ func (s *Store) idleRecordsOf() IdleRecords {
 	return nil
 }
 
+// idleIssueSQL is readIdleView's read of the issue and its tree root. The root's generation it
+// reads is the tree's run, root.tree_generation, which fences the release and the close it decides:
+// a root's next change raises the root's own generation and ends no member's pod.
+var idleIssueSQL = `select i.tree, i.phase, i.status, i.generation, i.linger_until,
+		root.phase, root.status, root.tree_generation, root.linger_until,
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + retroHoldsPod + `, ` + pods.StepRoleSQL("i.key", "i.generation") + `
+		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`
+
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
 // the project token, as the claims hold it, and records the record's half of the view
 // (IdleRecords), nil to read none of it.
@@ -868,18 +876,17 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // is this project's too. The root's generation the view carries is the tree's run (its
 // tree_generation), which fences the release and the close it decides: a root's next change raises
 // the root's own generation and ends no member's pod. Whether a retro after a close holds the pod
-// (pods.IdleView.RetroHolds) is read in the same statement (retroHoldsPod).
+// (pods.IdleView.RetroHolds) is read in the same statement (retroHoldsPod, idleIssueSQL), and so is
+// the role of the step the issue's task stands at (pods.IdleView.StepRole, over the issue's own key
+// and generation).
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue}
 	var issueGeneration, rootGeneration int64
-	var issuePhase, rootPhase string
-	err := tx.QueryRow(ctx, `select i.tree, i.phase, i.status, i.generation, i.linger_until,
-		root.phase, root.status, root.tree_generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, `+retroHoldsPod+`
-		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`, issue, project).Scan(
+	var issuePhase, rootPhase, stepRole string
+	err := tx.QueryRow(ctx, idleIssueSQL, issue, project).Scan(
 		&view.Tree, &issuePhase, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
-		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds)
+		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &stepRole)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil
@@ -888,6 +895,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Found = true
 	view.Phase, view.Root.Phase = phase.Phase(issuePhase), phase.Phase(rootPhase)
+	view.StepRole = claim.Role(stepRole)
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)
 
 	claims, err := tx.Query(ctx, `select c.role, c.state, c.plugin_contract,

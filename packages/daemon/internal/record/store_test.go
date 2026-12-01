@@ -1885,10 +1885,11 @@ func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
 }
 
 // An issue's lifecycle rows run one at a time, and the store says so, not the lane alone: while one
-// lifecycle row of an issue is under a live lease — a lane of this daemon's, or of another's in a
-// rolling restart — a due lifecycle row of the issue is listed by nobody and ClaimRow refuses it,
-// while a due board row of the same issue and another issue's lifecycle row are listed and run.
-// Once the leased row finishes, the row is listed and claimable.
+// lifecycle row of an issue is under a live lease — a lane of this daemon's, or of another daemon's:
+// a daemon of an earlier release during an upgrade, which takes no project hold, or a stopped
+// daemon whose lease has not lapsed — a due lifecycle row of the issue is listed by nobody and
+// ClaimRow refuses it, while a due board row of the same issue and another issue's lifecycle row
+// are listed and run. Once the leased row finishes, the row is listed and claimable.
 func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1926,7 +1927,8 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 		}
 		suspend = leased
 	})
-	// Another daemon's lane holds the suspend: this one lists and claims nothing of 208's lifecycle.
+	// Another daemon's lane holds the suspend (an earlier release's daemon, or a stopped daemon's
+	// lease): this one lists and claims nothing of 208's lifecycle.
 	inTx(t, st, func(tx pgx.Tx) {
 		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows while the suspend runs = %v, want %v: 208's board row and 209's close, not 208's removal", got, want)
@@ -1956,7 +1958,8 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	})
 }
 
-// Two daemons' lanes claim different lifecycle rows of one issue at the same moment: the first
+// Two daemons' lanes claim different lifecycle rows of one issue at the same moment, as a daemon of
+// an earlier release, which takes no project hold, and this one can during an upgrade: the first
 // daemon's claim of the suspend is still uncommitted when the second daemon's claim of the removal
 // runs. The rule outboxLaneFree states — no lifecycle row of an issue runs while another of its
 // lifecycle rows is under a live lease, across daemons — holds only if at most one of the two is
@@ -2810,12 +2813,12 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from",
 			"merge_number", "merge_head", "merge_sha", "merge_base", "merge_repo", "merged_at", "close_wait_since",
 			"close_wait", "closed_on_checks_at", "next_change", "next_change_follows", "branch_started_generation", "next_changes", "merger_completion_owed", "standing_told_at", "tree_generation",
-			"never_merged_confirmed", "claim_left"},
+			"never_merged_confirmed", "claim_left", "observed_step_role"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
 		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice"},
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
 		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told"},
-		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key"},
+		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
 		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation"},
 		"defects": {"id", "issue", "generation", "kind", "text", "role", "head", "check_block", "result_id", "reported_at", "carried_by", "merged_at",
 			"withdrawn_at", "withdraw_reason"},

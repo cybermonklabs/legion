@@ -273,6 +273,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the daemon's own record that the merger's completion of the merged generation has not landed, which holds a next change back until it lands or the hour after the merge passes: a reader acts on the change's start, which the `next-change` notice tells, and never on the mark"},
 	{Field: "StandingToldAt", Column: ColumnWithheld,
 		Reason: "the mark that holds the daily notice of the terms that still hold the close to once a day: it is the daemon's own record of what it has already told the owning architect, and a reader is told the terms themselves"},
+	{Field: "StepRole", Column: ColumnWithheld,
+		Reason: "the role of the step the issue's task stands at, read from its run's plan rows: no contract entry of the state names a key for it, so no surface carries it"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 }

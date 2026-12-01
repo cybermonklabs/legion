@@ -215,8 +215,8 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
 // state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240), the removal
-// of the merge holds (20261129041016) and this change's done-by-checks migrations 20261130081101
-// and 20261130081102, whose list is the last word of the check. This change's 20261130081103
+// of the merge holds (20261129041016) and this change's done-by-checks migrations 20261201223437
+// and 20261201223438, whose list is the last word of the check. This change's 20261201223439
 // writes no kind list. Main has recorded none of the nine, and the upgrade applies all of them
 // whatever main's newest version is: Store.apply asks each migration whether its own version is
 // recorded.
@@ -238,11 +238,11 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // re-parented root (20261122154643). The upgrade applies this branch's kind lists with the merge
 // holds change (20261126110259), the state events (20261126163320), the run retros
 // (20261126164240), the removal of the merge holds (20261129041016) and the done-by-checks
-// migrations (20261130081101 and 20261130081102) over those rows, and `ADD CONSTRAINT … CHECK`
+// migrations (20261201223437 and 20261201223438) over those rows, and `ADD CONSTRAINT … CHECK`
 // validates the rows the table holds, so a list that left any of the eight kinds out would fail
 // Migrate (SQLSTATE 23514) and leave the daemon unable to boot. After the upgrade the outbox
 // refuses a merge_holds_changed row, the kind 20261126110259 adds: the removal's list and the two
-// done-by-checks lists above it leave it out, and 20261130081102's list is the last word of the
+// done-by-checks lists above it leave it out, and 20261201223438's list is the last word of the
 // check. The negative controls are each of the eight kinds taken out of any of the six lists,
 // where the Migrate below then fails on that pending row, and merge_holds_changed put back in the
 // last one, where the row queued after the upgrade is taken.

@@ -3808,9 +3808,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("role message requires body")
 		}
 		if c := value.Conflict; c != nil {
-			if _, valid := claim.Token(value.Role).Role(); !valid || c.Generation == 0 ||
+			if _, _, valid := claim.Token(value.Role).Cut(); !valid || c.Generation == 0 ||
 				c.Phase == "" || c.Repo == "" || c.Number <= 0 || c.Head == "" {
-				return fmt.Errorf("conflict notice requires a role token, generation, phase, repository, pull request and head")
+				return fmt.Errorf("conflict notice requires a claim token, generation, phase, repository, pull request and head")
 			}
 		}
 	case GatedStepsPublish:
@@ -4270,7 +4270,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // (internal/daemon's permanentRefusal, finishRefused, branchRefusedNotice). The owning architect is
 // told once for each generation of the issue (Store.RefuseBranch). The reason names the branch,
 // whether the row created or moved it, the refusal's kind and the row's error, and that the roles
-// start without it. No earlier release decodes it, so the way back of migration 20261130081103
+// start without it. No earlier release decodes it, so the way back of migration 20261201223439
 // deletes its unsent rows.
 //
 // `owner-step` is the owner's acceptance (`acceptance:owner`), told to the owner, the issue's own
@@ -4329,7 +4329,7 @@ const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 // BranchRefusedNotice is the architect's notice of a branch row refused for good: the branch, the
 // write, the refusal's kind and the row's error, told once for each generation of the issue
 // (Store.RefuseBranch). No earlier release decodes it, so the way back of migration
-// 20261130081103 deletes its unsent rows.
+// 20261201223439 deletes its unsent rows.
 const BranchRefusedNotice NoticeKind = "branch-refused"
 
 // VolumeNearFullNotice is the architect's notice of a sweep of its issue pod's volume that left

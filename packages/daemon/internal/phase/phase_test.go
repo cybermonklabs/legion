@@ -32,7 +32,7 @@ func TestAnImplementersCompletionAfterItsRetroIsOfTheRetro(t *testing.T) {
 func TestPhaseValuesMatchWorkflowWireContract(t *testing.T) {
 	want := []string{
 		"admitted", "awaiting_person", "awaiting_children", "planning", "implementing", "testing", "reviewing",
-		"accepting", "retro", "merging", "verifying", "done", "held",
+		"step", "accepting", "retro", "merging", "verifying", "done", "held",
 	}
 	got := make([]string, len(All))
 	for index, value := range All {
