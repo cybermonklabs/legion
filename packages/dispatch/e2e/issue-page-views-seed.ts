@@ -34,9 +34,9 @@
  * - **The landing issue** (`LANDING_TITLE`): 40 notes of the reader's and, as its last thread, an
  *   open question that waits on the reader, so the page lands at its end (rows A14 and A17).
  *
- * **Why once per file.** `e2e/seed.ts` empties the database before every row, as the automatic
+ * **Why in a `beforeAll`.** `e2e/seed.ts` empties the database before every row, as the automatic
  * fixture of `e2e/test.ts` runs it, and the suite pays for a costly seed inside the one row
- * that reads it (`scale-seed.ts`, `issue-page-n-header.e2e.ts`). These rows are 33 on one seed,
+ * that reads it (`scale-seed.ts`, `issue-page-n-header.e2e.ts`). These rows share one seed,
  * so the rows file takes Playwright's own `test`, as the specs that manage their database
  * themselves do (`graph-store.e2e.ts`, `inbox-pane-scroll.e2e.ts`), and its `beforeAll` calls
  * `viewsSeedOnce`: that reads the stack's database back first (`readViewsSeed`), and empties it

@@ -1,3 +1,7 @@
+/** Every row reads, on the real server, a tree of the largest real issues' counts that the seed
+ *  writes through the API and waits on until the server's reads hold it; F1 to F6 have another
+ *  session change or delete a node through the API while the page is open, so the live update
+ *  and the refetch it starts must reach the page. */
 /*
  * INFRA-6968's browser rows: A1 to A26 of the design's part 8 - the new issue page's
  * Conversation with its Outline and Contents, Spec, Verification, Plan and Decisions, at every
@@ -215,10 +219,14 @@ import { settledState, settledValue } from "./settled";
 import { touchDrag } from "./touch";
 
 // The rows share one seed of the design's part 2 sizes, which costs minutes to write
-// (`issue-page-views-seed.ts`'s head says why it is written once per file): one worker runs the
-// file's rows in turn, so the database holds the seed from the first row to the last, and no row
-// of another file empties it between two of them.
-test.describe.configure({ mode: "default" });
+// (`issue-page-views-seed.ts`'s head says why it is written in a `beforeAll`). The file sets no
+// mode: a `describe` that runs in `serial` or `default` mode is one unit of the sharded lane,
+// and these rows take about half an hour, more than a leg's guard holds
+// (.github/workflows/dispatch-browser.yaml). Under a `beforeAll`, Playwright 1.64.1 packs a
+// fully parallel file's rows into one group for each worker (`createTestGroups`,
+// playwright/lib/runner/index.js:2421-2423 and :2443-2450), and a worker runs its group's rows
+// in turn, so each group reads the seed, or writes it, once, and no row of another file empties
+// its database between two rows of the group.
 
 let written: ViewsSeed | undefined;
 
