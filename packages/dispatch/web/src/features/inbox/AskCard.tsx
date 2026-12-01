@@ -15,20 +15,22 @@ import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   askUrgencyAccent,
-  badgeBlocking,
   badgeHigh,
   badgeLow,
   badgeMed,
-  card,
   pageFailedText,
   pageHairBorder,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
+} from "../../theme/classes";
+import {
+  badgeBlocking,
+  card,
+  pageQuietText,
   surfaceBg,
   textMutedHoverToSecondary,
   textMutedOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AskBody, askUploadOwner } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
