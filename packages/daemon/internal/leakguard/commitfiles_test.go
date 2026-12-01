@@ -61,7 +61,7 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 // which then decides from its attributes and drivers (diff_filespec_is_binary). -diff, binary and
 // the rest of .gitattributes, the pushed commit's own included, change nothing for a file with no
 // zero byte, where git's own diff would write "Binary files ... differ" for it. A binary file adds
-// no line, and a line added to one adds none. Each row with a zero byte follows main's patch of the
+// no line, and a line added to one adds none. Each row with a zero byte follows git's patch of the
 // same commit: diff set, a driver whose diff.<name>.binary is false, and the default driver's
 // diff.default.binary false, for no attribute or a driver no diff.<name> key defines, make it
 // text; a driver the config defines (binary true or auto, or any other key), python and -diff
@@ -105,7 +105,7 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			added: map[string]string{"notes.lock": "\x00\n" + named},
 		},
 		// The parent's file holds a zero byte and a line naming the host, and the destination's
-		// .gitattributes sets diff on it, so git's diff calls it text: main's patch of such a
+		// .gitattributes sets diff on it, so git's diff calls it text: git's patch of such a
 		// commit shows the added line alone, so the kept line passes and the added one is refused.
 		{
 			name:  "a line the commit keeps in a file with a zero byte the parent holds, whose path .gitattributes sets diff on",
@@ -116,6 +116,14 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			name:  "a line naming the host added to a file with a zero byte the parent holds, whose path .gitattributes sets diff on",
 			held:  map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": "\x00\n" + named},
 			added: map[string]string{"notes.lock": "\x00\n" + named + "a second line names " + leakguardtest.RulesHost + "\n"},
+			want:  refused,
+		},
+		// The parent's binary file gives no line to compare with, so every line of the text file is
+		// added: each side is decided alone, though git's patch shows "Binary files ... differ".
+		{
+			name:  "a line the parent's binary file holds too, in the text file that replaces it",
+			held:  map[string]string{"notes.lock": "\x00\n" + named},
+			added: map[string]string{"notes.lock": named + "a line of ordinary prose\n"},
 			want:  refused,
 		},
 		// A file the destination holds, which .gitattributes marks -diff or binary, is compared
@@ -213,8 +221,8 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 		},
 		// A hook inherits the global pathspec settings git --glob-pathspecs push and git
 		// --icase-pathspecs push export to it. The guard's numstat call runs with
-		// --literal-pathspecs, which git refuses beside a global glob or icase setting, and main
-		// names no pathspec, so both settings change none of main's answers.
+		// --literal-pathspecs, which git refuses beside a global glob or icase setting, and git's
+		// patch of the commit names no pathspec, so neither setting changes what it shows.
 		{
 			name:  "a file whose first zero byte is at 300, whose path .gitattributes sets diff on, under GIT_GLOB_PATHSPECS=1",
 			added: map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
@@ -434,9 +442,7 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 // error quoted, for a stand-in cat-file that writes a fatal: line and exits 128 without answering,
 // as a partial clone's failed fetch does. What cat-file wrote on its standard error follows its
 // own failure, named as its: a stand-in that writes an error: line and then runs the real
-// cat-file, which answers "<id> missing" for the blob the repository lacks. A git diff-tree
-// --numstat that fails so (Guard.binaries) refuses the push too, named by git's command,
-// diff-tree, and its standard error quoted.
+// cat-file, which answers "<id> missing" for the blob the repository lacks.
 func TestABlobCatFileDoesNotAnswerRefusesNamingTheCommitAndThePath(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	const failed = "LEAK CHECK SETUP ERROR: the push to origin: the push's commits could not be read: "
@@ -471,20 +477,6 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 			t.Errorf("the setup failure is %q, want %q", got, want)
 		}
 	})
-	t.Run("a numstat that fails without answering", func(t *testing.T) {
-		repo, base, head, destination := pushOf(t, nil,
-			map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": "\x00\n" + named}, nil)
-		bin := t.TempDir()
-		writeProgram(t, bin, "git", `case " $* " in
-*" --numstat "*) echo 'fatal: the stand-in numstat failed' >&2; exit 128 ;;
-esac
-exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
-`)
-		want := failed + "git diff-tree --numstat of commit " + short(head) + ": git diff-tree exited 128: fatal: the stand-in numstat failed"
-		if got := read(t, repo, base, head, destination, pathWith(bin)); got != want {
-			t.Errorf("the setup failure is %q, want %q", got, want)
-		}
-	})
 	t.Run("a missing blob whose cat-file writes on its standard error", func(t *testing.T) {
 		repo, base, head, destination := pushOf(t,
 			map[string]string{"notes.md": "a line of the parent\n"},
@@ -503,6 +495,27 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 			t.Errorf("the setup failure is %q, want %q", got, want)
 		}
 	})
+}
+
+// A git diff-tree --numstat that fails (Guard.binaries), here a stand-in that writes a fatal: line
+// and exits 128, refuses the push as a setup failure named by git's command, diff-tree, with its
+// standard error quoted.
+func TestAFailedNumstatRefusesNamedByGitsCommand(t *testing.T) {
+	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
+	const failed = "LEAK CHECK SETUP ERROR: the push to origin: the push's commits could not be read: "
+	repo, base, head, destination := pushOf(t, nil,
+		map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": "\x00\n" + named}, nil)
+	bin := t.TempDir()
+	writeProgram(t, bin, "git", `case " $* " in
+*" --numstat "*) echo 'fatal: the stand-in numstat failed' >&2; exit 128 ;;
+esac
+exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
+`)
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, pathWith(bin))
+	want := failed + "git diff-tree --numstat of commit " + short(head) + ": git diff-tree exited 128: fatal: the stand-in numstat failed"
+	if got := setupFailure(t, guard.Push(bound(t), mainPush(repo, base, head, "origin", destination))).Error(); got != want {
+		t.Errorf("the setup failure is %q, want %q", got, want)
+	}
 }
 
 // A file no line can be taken from is never asked of cat-file, so git neither writes it nor, in a
