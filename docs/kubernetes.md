@@ -2362,7 +2362,7 @@ The cutover, in this order:
    The pushed branch is the one copy of the issue's work that survives the cutover.
 
 2. **Stop those issues.**
-   A person moves each out of the workflow (`backlog`, from the Dispatch dashboard or with `legion issue status <KEY> backlog --operator-token-file <file>`);
+   A person moves each out of the workflow (`backlog`, from the Dispatch dashboard or with that earlier release's own `legion issue status <KEY> backlog --operator-token-file <file>`, since the earlier daemon refuses the `expectedSequence` that a later `legion issue status --sequence` sends);
    for a root that takes its tree out, whose cleanup deletes every issue Sandbox of the tree, volumes and all, which is why its children's pushes are confirmed first.
    The earlier daemon ends the issue's processes and leaves its Sandbox `Suspended`, owning its volume, with no pod.
    A claim with no running process is not one the boot replaces, so the issue waits, disk intact, for the launch the operator chooses in step 7.
@@ -4268,6 +4268,36 @@ A boot with the workflow after a boot of this release without it resets as above
 The roll forward applies nothing, because the migration's version row stands, and its first boot finds the earlier release's boot and resets as above.
 `TestHashGateMigrationAndWayBack` in `internal/store` runs the way back for one project on a migrated database, writes gates with the earlier release's `PutGate` statement before and after it, runs the boot after an earlier release's boot and after a boot of this release without the workflow, and rolls forward.
 
+#### Rolling out and rolling back the release whose status writes name their reading
+
+This release writes each status that `set_status`, `release_children` and `rerun_child` write for a caller at the Dispatch sequence of the reading that the status was decided on (daemon API contract entry 20261129202346, status-writes-name-their-reading).
+So Dispatch refuses a write over a change it recorded after that reading, such as a person's move, and the route answers `409 ISSUE_CHANGED` and writes nothing.
+The status route, `POST /legion/v1/issues/status`, takes a new member, `expectedSequence`, the `last_seq` of the caller's reading, and refuses a request without it, or with one below 1, with `400 MISSING_FIELD` (`expectedSequence is required`).
+All three routes refuse an issue of another Dispatch project with `403 ISSUE_OF_ANOTHER_PROJECT` before any Dispatch read or write and any write of the daemon's record, and a release that names one such child writes none of its wave.
+The release adds no store migration, no outbox kind or payload key, and no `legion.yaml` key.
+
+**The daemon, the plugin and the worker image pair on this entry.**
+An earlier daemon refuses `expectedSequence`, a member it does not read, since it decodes the request body strictly.
+An earlier `pi-legion` sends no `expectedSequence`, which this daemon refuses as above.
+The boot and image gates hold the daemon-launched controller and every role to the pair, as for every entry ([Contract discipline](#contract-discipline)).
+
+**An operator-launched controller needs this release's `pi-legion` before it can write a status.**
+Under `controller: operator`, the daemon refuses to mint a grant for a controller whose registration recorded another plugin contract than its own: it answers `409 STALE_PLUGIN_CONTRACT`, with the remedy `run legion controller start from the release built with this daemon` (`refuseIfStaleController` in `internal/api/controller.go`).
+Every `set_status` mints its grant first, so the controller that ran before the upgrade writes no status, and none of its other operations that mint a grant runs either.
+Its `read_state`, which mints no grant, still answers.
+The daemon relaunches no controller of this kind.
+So once the daemon runs this release, stop `legion controller start` and run it again with this release's `legion` and `pi-legion` installed.
+
+**The operator's `legion issue status` takes `--sequence`.**
+This release's `legion issue status <KEY> <status> --sequence <last_seq> --operator-token-file <file>` requires `--sequence`, the issue's `last_seq` in Dispatch (`dispatch api --path /api/v1/issues/<KEY> | jq .last_seq`), and exits 2 without it.
+An earlier `legion` sends no `expectedSequence`, and this daemon refuses it with `400 MISSING_FIELD`.
+This release's `legion` sends one, and an earlier daemon refuses it.
+So run the `legion` of the daemon's own release.
+
+**To roll back, re-pin the earlier daemon with its own plugin and worker image.**
+No statement runs on the database, because this release writes nothing there that the earlier release cannot read.
+Run that release's `legion controller start` and its `legion issue status`, with no `--sequence`, against the earlier daemon.
+
 #### Rolling back below the release that trims an issue pod's volume
 
 The release that added the cache trimmer added one architect notice kind, `volume-near-full`, and one member of the notice payload, `volume`.
@@ -4926,6 +4956,7 @@ The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
 20261130050204_claim_review_launch adds `claims.review_launch_head` and `claims.review_launch_generation`, both nullable with no default, so every row already there holds null in both, which the claim store reads as no recorded launch; it touches none of the six, so the block holds over it and leaves the columns standing, which the earlier release names in no statement; it has no down file, and nothing of it need come off for a rollback, since every launch the earlier release makes moves a claim's generation past the one recorded there.
+20261130114611_claim_start_work, of dispatch://INFRA-4333, adds `claims.start_phase` and `claims.start_generation` at their defaults, the empty string and 0, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which drops the two columns and deletes its version row.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:
@@ -5842,7 +5873,7 @@ an operator who knows the root volume raises `ephemeral_storage_request` so the 
   runtime.kubernetes.resources.issue, its cpu and memory limits with optional lower cpu_request and
   memory_request, and a field absent there takes the daemon's default`;
 
-- a workflow role's key under `resources`: `runtime.kubernetes.resources.<role> is gone: an issue
+- a key of one of Legion's six roles under `resources`: `runtime.kubernetes.resources.<role> is gone: an issue
   pod has one reservation, runtime.kubernetes.resources.issue`;
   any other key but `issue` and `controller`:
   `runtime.kubernetes.resources key "<k>" must be issue or controller`;
@@ -7233,7 +7264,7 @@ Each row's check, and the fact a passing one reports:
 - `dispatch-envoy-tools`: the eleven Envoy tools (the ten `envoy_*` tools and `slack_post`) are registered and `dispatch read --issue <issue>` answers, which is why the row's summary reads "reaches Dispatch through the `dispatch` command and Envoy through the pi-envoy tools" — `11
   Envoy tools registered; dispatch read <issue> answered from <path>`.
 
-- `github`: `gh api graphql -f query='{ viewer { login } }'` answers the role's App login under the role's token file (REST `GET /user` is not a call an App installation token may make, so the row never reads it) — `gh viewer login: <login>`.
+- `github`: `gh api graphql -f query='{ viewer { login } }'` answers the role's App login under the role's token file (REST `GET /user` is not a call an App installation token may make, so the row never reads it), and runs from `/`, a directory that is no git repository, so a workspace whose remotes name two owners (a fork checkout) cannot turn the row into the `legion gh` wrapper's refusal — `gh viewer login: <login>`.
 
 The daemon renders a live row from its live sessions' reports.
 A live session is a claim that is ready, working or idle whose report came from its current process (the report's `incarnation` is the claim's locator's), so a claim relaunched, suspended or retired since its session reported keeps no row open until the new process reports.
@@ -11959,7 +11990,11 @@ each issue's pod (every role of it alike) and the image probe's.
   The plain `legion state` line prints it as `none`.
   `on` gives every new unit the arm `on_variant` names, and `random` draws among the arms by their weights (`crypto/rand`).
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the same arm, or `issue`, which draws for each issue of the project on its own.
-  `roles` lists the issue roles whose launches load the experiment's arms, each once, and every issue role where the block names none: a launch of a role the list leaves out loads none of this experiment's overlays or instructions while its unit keeps the arm it drew (the operator's and the role's own overlays, and other experiments' arms that reach it, still apply), so an experiment can leave the roles that judge the work (the reviewer, the tester, the architect who accepts it) out of what it changes.
+
+  - `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may name only Legion's six.
+    Where the block names none, every issue role loads them.
+    A launch of a role the list leaves out loads none of this experiment's overlays or instructions while its unit keeps the arm it drew (the operator's and the role's own overlays, and other experiments' arms that reach it, still apply), so an experiment can leave the roles that judge the work (the reviewer, the tester, the architect who accepts it) out of what it changes.
+
   `variants` are the arms it compares, and a mode other than `off` needs at least two of them, since a draw among one arm measures nothing.
   Each arm takes a `name` (the same characters, named once in its experiment), a `weight` (a whole number above zero, `1` where the arm names none), `config_files`, the Oh My Pi overlays a role of a unit drawn into it names, `instructions`, one markdown file on the daemon's own disk, and `plan`, how the issues drawn into it are done (below).
   Neither file key is required:

@@ -1083,7 +1083,7 @@ What each part is for:
   each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
   ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
-  `worker_backends: {implementer: claude}`. Each key is an issue role, each value `omp` (the
+  `worker_backends: {implementer: claude}`. Each key is an issue role or a role of `roles`, each value `omp` (the
   default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
   `reviewer`, `merger`) under either runtime; the loader refuses `claude` for the architect, naming
   why, and refuses any other value. The controller always runs on Oh My Pi. A tmux daemon running a
@@ -1143,7 +1143,7 @@ What each part is for:
   ```
 
   Each key is a Legion role (`architect`, `planner`, `implementer`, `tester`, `reviewer`,
-  `merger`, or `controller`), each value a decimal number of hours, and `0` switches the backstop
+  `merger`, or `controller`) or a role of `roles`, each value a decimal number of hours, and `0` switches the backstop
   off for that role, which nothing else does. The last recorded step is the last the daemon
   received from that agent, or the turn's own start when nothing has come since the turn began; a
   claim whose record holds neither is judged from nothing and left alone, as is a claim in no turn
@@ -1309,8 +1309,8 @@ Exposure checks: kept-pod drops from the launch log; the date any arm left the f
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-  `legion project`, `legion intake` and `legion issue status <issue> <status>` from an operator's
-  shell. Make one long random string in a file only you can read:
+  `legion project`, `legion intake` and `legion issue status <issue> <status> --sequence <last_seq>`
+  from an operator's shell. Make one long random string in a file only you can read:
 
   ```sh
   openssl rand -hex 32 > operator-token && chmod 0600 operator-token
@@ -2035,11 +2035,20 @@ Closing the terminal leaves the project without one, and the daemon logs
 ## Take a tree out
 
 From an operator's shell, `legion issue status` sets a root's Dispatch status through the daemon, as
-the controller does through its `legion` tool's `set_status`:
+the controller does through its `legion` tool's `set_status`. Read the issue first, decide on that
+reading, and pass its `last_seq` as `--sequence`:
 
 ```sh
-legion issue status WIDGETS-12 backlog --config legion.yaml --operator-token-file operator-token
+dispatch api --path /api/v1/issues/WIDGETS-12 | jq '{status, last_seq}'
+legion issue status WIDGETS-12 backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
 ```
+
+The daemon writes the status at that sequence, so it does not write over a change that Dispatch
+recorded after your reading, such as a person's move. `--sequence` is required and at least 1:
+without it the command exits 2 and sends nothing. When the issue changed after your reading, the
+daemon answers `409 ISSUE_CHANGED`, writes nothing, and the command exits 1: read the issue again,
+decide again, and run the command with the new `last_seq`. An issue of another Dispatch project is
+refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 
 A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
 its issues held go to the next issues in line. `todo` admits a labelled root again, as a new generation that starts from its

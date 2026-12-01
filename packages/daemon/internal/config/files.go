@@ -441,21 +441,38 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 	if !nameShape(hook.Name) {
 		key = fmt.Sprintf("%s[%d].prompt_file", hooksKey, index)
 	}
-	contents, err := os.ReadFile(hook.PromptFile)
+	return readPromptFile(key, hook.PromptFile, hook.promptUnshaped)
+}
+
+// ReadRolePrompt is the words of the prompt_file of role, a role of `roles` (Role.PromptFile),
+// read and refused as ReadHookPrompt reads and refuses a hook's, under the key
+// `roles.<name>.prompt_file`: the role's name has passed the role grammar, so the key names it.
+// Boot reads it beside the hooks' (internal/daemon's readBoot), and so `legion config check` and
+// `legion probe-boot` do too.
+func ReadRolePrompt(role Role) (string, error) {
+	return readPromptFile(rolesKey+"."+string(role.Name)+".prompt_file", role.PromptFile, role.promptUnshaped)
+}
+
+// readPromptFile is the words of the prompt file at path, which key names, refused naming key and
+// path when the file is missing, unreadable, or blank; where unshaped (the file writes the path in
+// no path's shape, pathShape), the refusal names key and why in fileerr's words (unreadable), never
+// the path. It is the one reader of a prompt file: ReadHookPrompt's and ReadRolePrompt's.
+func readPromptFile(key, path string, unshaped bool) (string, error) {
+	contents, err := os.ReadFile(path)
 	switch {
-	case err != nil && hook.promptUnshaped:
+	case err != nil && unshaped:
 		return "", unreadable(key, err)
 	case err != nil:
-		return "", fmt.Errorf("%s %s could not be read: %w", key, hook.PromptFile, err)
+		return "", fmt.Errorf("%s %s could not be read: %w", key, path, err)
 	}
 	words := strings.TrimSpace(string(contents))
 	switch {
 	case words != "":
 		return words, nil
-	case hook.promptUnshaped:
+	case unshaped:
 		return "", fmt.Errorf("%s names a file that is empty", key)
 	}
-	return "", fmt.Errorf("%s %s is empty", key, hook.PromptFile)
+	return "", fmt.Errorf("%s %s is empty", key, path)
 }
 
 // WriteVariantInstructions writes the copy of contents ReadVariantInstructions answered (or, for
