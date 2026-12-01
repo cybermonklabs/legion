@@ -251,7 +251,7 @@ jobs:
       - name: Test the Go daemon
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-unit.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestStallNoticeAgreesWithTheModel|TestStallNoticeCapturedTraceAgreesWithTheModel|TestStallNoticeModelControls|TestStallNoticeReadmeNamesEveryClaim|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-unit.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestReview3FollowupOverlappingSameBasisRows|TestStallNoticeAgreesWithTheModel|TestStallNoticeCapturedTraceAgreesWithTheModel|TestStallNoticeModelControls|TestStallNoticeReadmeNamesEveryClaim|TestStallR4AgreesWithTheModel|TestStallR4ModelControls|TestStallR4ProbeCatalogue|TestStallR4ReadmeNamesEveryClaim|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
         working-directory: packages/daemon
 
       # internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting, which the next step runs,
@@ -607,7 +607,7 @@ jobs:
       - name: Test the concurrent packages under the race detector
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestStallNoticeDeliveryAgreesWithTheModel|TestStallNoticeReadsAgreeWithTheModel|TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestStallNoticeDeliveryAgreesWithTheModel|TestStallNoticeReadsAgreeWithTheModel|TestStallR4DeliveryAgreesWithTheModel|TestStallR4ReadsAgreeWithTheModel|TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
         working-directory: packages/daemon
 
       - name: Report the service's peak connections
