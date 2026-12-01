@@ -346,7 +346,8 @@ func TestDeepFamilyNeedsRunNumberBeforeStartingTools(t *testing.T) {
 
 func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/sub/approved_{shard}.qnt","shards":16,
-		"depth":"deep","use":"tlc-main","timeout":"75m","generate":["generate","data/source.txt","{shard}","unrelated.txt"]}]`, 1)
+		"depth":"deep","use":"tlc-main","timeout":"75m","generate":["generate","data/source.txt","{shard}","unrelated.txt"]},
+		{"family":"root","path":"approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
 	root := runRepo(t, catalog)
 	if err := os.Mkdir(filepath.Join(root, "data"), 0o700); err != nil {
 		t.Fatal(err)

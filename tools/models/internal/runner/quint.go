@@ -23,6 +23,9 @@ func (s *session) quintStatic(ctx context.Context, selected selection.Model, dep
 			return err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if slices.Contains(selected.Stages, "test") {
 		return s.quintTest(ctx, selected.Model, depth)
 	}
@@ -48,10 +51,16 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := os.Remove(result); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		out := s.Capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "typecheck", filepath.Join(dir, file), "--out", result}, Dir: dir, Env: s.env})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		bounds := "main=" + file
 		s.results.Time(m.ID, "typecheck", bounds, out.Elapsed)
 		s.record(report.Row{Model: m.ID, Stage: "typecheck", Verdict: verdict.Typecheck(out, result), Backend: backend, Bounds: bounds, Elapsed: out.Elapsed})
@@ -83,6 +92,9 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 	}
 	seen := map[string]bool{}
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if seen[file] {
 			continue
 		}
@@ -93,6 +105,9 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 			args = append(args, "--main", m.Quint.Module)
 		}
 		out := s.Capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		bounds := "file=" + file + " samples=" + samples
 		s.results.Time(m.ID, "test", bounds, out.Elapsed)
 		s.record(report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed})

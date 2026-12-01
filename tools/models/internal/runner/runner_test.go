@@ -389,6 +389,66 @@ func TestGoTestsGetOnlyTheSeedsAndCasesFromTheDepth(t *testing.T) {
 	}
 }
 
+func TestInterruptDuringSimulateStopsLaterChecks(t *testing.T) {
+	s, m := searchFixture(t)
+	t.Setenv("MODELS_JAVA", "0")
+	s.env["APALACHE_VERSION"] = "0.62.4"
+	m.Depths["deep"] = m.Depths["ci"]
+	m.Properties = append(m.Properties,
+		manifest.Property{Name: "expected", Kind: "violate"},
+		manifest.Property{Name: "agrees", Kind: "hold", GoTest: "comparison"},
+	)
+	m.Inputs = append(m.Inputs, manifest.Input{
+		Family: "approved", Path: "shard_{shard}.qnt", Shards: 2, Depth: "deep", Use: "tlc-main", Timeout: "1m",
+	})
+	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+		t.Fatal("listed Go packages after interrupting simulate")
+		return nil, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls int
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		calls++
+		switch {
+		case c.Args[1] == "run" && slices.Contains(c.Args, "--invariants"):
+			return checker.Output{Text: simOK}
+		case c.Args[1] == "run" && slices.Contains(c.Args, "--invariant=expected"):
+			cancel()
+			return checker.Output{Code: -1, Problem: "interrupted"}
+		default:
+			t.Fatalf("unexpected checker: %v", c.Args)
+			return checker.Output{}
+		}
+	}
+	path := filepath.Join(s.work, "report.jsonl")
+	model := selected(*m, "simulate", "exhaustive", "go-tests")
+	status, err := s.Run(ctx, []selection.Model{model}, Options{Depth: "deep", Report: path})
+	if status != 1 || err != nil || calls != 2 {
+		t.Fatalf("status=%d, calls=%d, err=%v", status, calls, err)
+	}
+	lines := func(text string) []string {
+		var rows []string
+		for line := range strings.SplitSeq(text, "\n") {
+			if strings.Contains(line, " [backend=") {
+				rows = append(rows, strings.SplitN(line, " [backend=", 2)[0])
+			}
+		}
+		return rows
+	}
+	var output strings.Builder
+	for _, e := range reportEvents(t, path) {
+		output.WriteString(e.Output)
+	}
+	want := []string{"PASS fixture mutex simulate: no violation of mutex found", "NORESULT fixture selection: interrupted"}
+	for _, text := range []string{s.Stdout.(*bytes.Buffer).String(), output.String()} {
+		if got := lines(text); !slices.Equal(got, want) {
+			t.Errorf("rows %q, want %q", got, want)
+		}
+	}
+}
+
 func TestInterruptedRunFailsEachUnstartedModel(t *testing.T) {
 	r, first, stdout := leanFixture(t)
 	first.Stages = []string{"build"}

@@ -44,8 +44,8 @@ The validator refuses unknown fields.
 | `depths.<depth>.exhaustive.timeouts` | Optional object that overrides `timeout` by run kind: `hold`, `violate`, `temporal`, `witness` or `fault`. |
 | `depths.<depth>.fuzz` | Positive Go duration per Go fuzz target. Required at each Lean depth if any `go_tests` entry names a `fuzz` target. Not allowed otherwise. |
 | `inputs` | Additional inputs with `path`, `depth` (`ci` or `deep`) and `use` (`quint-test`, `go-test-data` or `tlc-main`). `quint-test` needs a file and a Quint model. `tlc-main` needs a family. |
-| `inputs[].family` | A unique name for a Quint `tlc-main` input at `deep`. Set `shards` to a positive count, `path` to a file template with exactly one `{shard}`, and `timeout` to a positive Go duration for TLC. |
-| `inputs[].generate` | Optional generator command with exactly one `{shard}` in the arguments after the program. The program must be a regular repository file or a pinned `bun`, `go` or `quint`. The runner replaces `{shard}` in the program and arguments. It runs the command without a shell from the scratch tree root. |
+| `inputs[].family` | A unique name for a Quint `tlc-main` input at `deep`. Set `shards` to a positive count and `path` to a file template with exactly one `{shard}`. Set `timeout` to a positive Go duration. The generator and TLC share that time limit. |
+| `inputs[].generate` | Optional generator command. The program must be a regular repository file or a pinned `bun`, `go` or `quint`. It must not contain `{shard}`. Exactly one argument after the program contains one `{shard}`, which the runner replaces with the shard number. The runner executes the command without a shell from the scratch tree root. |
 
 A `hold` property must have no counterexample, a `violate` property must have one, and a `witness` must be reached.
 A Quint property without `go_test` names a definition in the main module.

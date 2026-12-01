@@ -53,11 +53,17 @@ printf 'module approved_%s { invariant mutex = true }\n' "$1" > "shards/approved
 	expected := []string{"shards/approved_3.qnt", "other/committed_3.qnt"}
 	calls := 0
 	trees := map[string]bool{}
+	var generatorDeadline time.Time
 	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 		if c.Args[0] != "/quint" {
 			if c.Args[1] != "3" || c.Args[0] != filepath.Join(c.Dir, "generators/fake") {
 				t.Fatal(c)
 			}
+			deadline, ok := ctx.Deadline()
+			if !ok || c.Timeout != 75*time.Minute || time.Until(deadline) > c.Timeout {
+				t.Fatalf("generator deadline: %v (set=%t), timeout: %v", deadline, ok, c.Timeout)
+			}
+			generatorDeadline = deadline
 			return checker.Capture(ctx, c)
 		}
 		if calls >= len(expected) {
@@ -69,6 +75,9 @@ printf 'module approved_%s { invariant mutex = true }\n' "$1" > "shards/approved
 		}
 		if want := []time.Duration{75 * time.Minute, 10 * time.Second}[calls]; c.Timeout != want {
 			t.Fatalf("timeout: %v want %v", c.Timeout, want)
+		}
+		if deadline, ok := ctx.Deadline(); !ok || calls == 0 && !deadline.Equal(generatorDeadline) {
+			t.Fatalf("TLC deadline: %v (set=%t), generator deadline: %v", deadline, ok, generatorDeadline)
 		}
 		trees[c.Dir] = true
 		calls++
@@ -123,6 +132,35 @@ func TestFamilyGeneratorFailureMissingShardAndJavaGate(t *testing.T) {
 				t.Fatal(s.results.Rows)
 			}
 		})
+	}
+}
+
+func TestFamilyGeneratorTimeoutSkipsTLC(t *testing.T) {
+	s, m := searchFixture(t)
+	s.options.Depth = "deep"
+	m.Inputs = []manifest.Input{{
+		Family: "approved", Path: "shard_{shard}.qnt", Shards: 2, Depth: "deep", Use: "tlc-main",
+		Timeout: "100ms", Generate: []string{"fake", "{shard}"},
+	}}
+	file(t, s.Root, "fake", "")
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "/quint" {
+			t.Fatal("started TLC after the family deadline")
+		}
+		select {
+		case <-ctx.Done():
+			return checker.Output{Code: -1, Problem: "interrupted"}
+		case <-time.After(time.Second):
+			t.Fatal("the generator did not receive the family deadline")
+			return checker.Output{}
+		}
+	}
+	if err := s.families(t.Context(), selected(*m, "exhaustive"), nil); err != nil {
+		t.Fatal(err)
+	}
+	rows := s.results.Rows
+	if len(rows) != 1 || rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != "family timed out after 100ms" {
+		t.Fatal(rows)
 	}
 }
 

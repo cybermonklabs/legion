@@ -30,10 +30,16 @@ func fuzzApplies(test manifest.GoTest, duration string) bool {
 
 func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm string, depth manifest.Depth, fuzz bool, tasks faultTasks) error {
 	for _, test := range m.GoTests {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if fuzz && !fuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
 		row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -120,6 +126,9 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	}
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
+		if ctx.Err() != nil {
+			return checker.Output{Code: -1, Problem: "interrupted"}
+		}
 		out := s.Capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
 		outputs = append(outputs, out)
 		return out
@@ -178,6 +187,9 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	out := capture(append(argv, pkg), timeout, true)
+	if err := ctx.Err(); err != nil {
+		return report.Row{}, err
+	}
 	keepEvents := s.options.Report != "" && row.Fault == ""
 	v, events := verdict.Go(out, expected, importPath, fuzz != "", keepEvents)
 	if keepEvents {

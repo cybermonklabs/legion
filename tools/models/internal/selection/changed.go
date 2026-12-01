@@ -65,7 +65,9 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 				keys = append(keys, input.Path)
 			} else {
 				prefix, _, _ := strings.Cut(input.Path, manifest.ShardToken)
-				keys = append(keys, filepath.Dir(prefix))
+				if dir := filepath.Dir(prefix); dir != "." {
+					keys = append(keys, dir)
+				}
 				keys = append(keys, input.GeneratorFiles...)
 			}
 		}

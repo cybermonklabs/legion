@@ -34,6 +34,9 @@ func (s *session) inputs(model manifest.Model, use string) []string {
 }
 
 func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	paths := append([]string{model.Dir}, opts.extra...)
 	copyCode := opts.lean || opts.test != nil
 	for path := range opts.patched {
@@ -55,6 +58,9 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			return "", err
 		}
 		for dir, embeds := range packages {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			entries, err := os.ReadDir(filepath.Join(s.Root, dir))
 			if err != nil {
 				return "", err
@@ -73,6 +79,9 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			paths = append(paths, manifest.ToolRows)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	tree, err := os.MkdirTemp(s.work, "tree-")
 	if err != nil {
 		return "", err
@@ -85,7 +94,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 }
 
 func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {
-	if err := copyPaths(s.Root, tree, paths); err != nil {
+	if err := copyPaths(ctx, s.Root, tree, paths); err != nil {
 		return err
 	}
 	if opts.warm != "" {
@@ -97,12 +106,15 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 				return err
 			}
 			defer root.Close()
-			if err := copyPath(root, lake, filepath.Join(tree, lake), info, nil, true); err != nil {
+			if err := copyPath(ctx, root, lake, filepath.Join(tree, lake), info, nil, true); err != nil {
 				return err
 			}
 		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if opts.fault != "" {
 		out := s.Capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
@@ -113,10 +125,10 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 			return fmt.Errorf("patch did not apply in the copy: %s", manifest.OneLine(out.Text))
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
-func copyPaths(source, target string, paths []string) error {
+func copyPaths(ctx context.Context, source, target string, paths []string) error {
 	paths = slices.Clone(paths)
 	for i, p := range paths {
 		paths[i] = filepath.Clean(p)
@@ -131,6 +143,9 @@ func copyPaths(source, target string, paths []string) error {
 	defer root.Close()
 	var directories []string
 	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if slices.ContainsFunc(directories, func(dir string) bool { return manifest.Within(dir, p) }) {
 			continue
 		}
@@ -141,7 +156,7 @@ func copyPaths(source, target string, paths []string) error {
 		if err != nil {
 			return err
 		}
-		if err := copyPath(root, p, filepath.Join(target, p), info, nil, false); err != nil {
+		if err := copyPath(ctx, root, p, filepath.Join(target, p), info, nil, false); err != nil {
 			return err
 		}
 		if info.IsDir() {
@@ -151,7 +166,10 @@ func copyPaths(source, target string, paths []string) error {
 	return nil
 }
 
-func copyPath(root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo, verbatim bool) error {
+func copyPath(ctx context.Context, root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo, verbatim bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if info.IsDir() {
 		for _, parent := range parents {
 			if os.SameFile(parent, info) {
@@ -167,6 +185,9 @@ func copyPath(root *os.Root, source, target string, info fs.FileInfo, parents []
 		}
 		parents = append(parents, info)
 		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			name := entry.Name()
 			if !verbatim && (name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake") {
 				continue
@@ -186,7 +207,7 @@ func copyPath(root *os.Root, source, target string, info fs.FileInfo, parents []
 			if err != nil {
 				return err
 			}
-			if err := copyPath(root, p, filepath.Join(target, name), child, parents, verbatim); err != nil {
+			if err := copyPath(ctx, root, p, filepath.Join(target, name), child, parents, verbatim); err != nil {
 				return err
 			}
 		}
