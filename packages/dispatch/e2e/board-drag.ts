@@ -1,7 +1,9 @@
 /** A whole-card drag on the project board with the mouse, and the waits it rests on: the board
  *  at rest before the press, the view at rest at the aim and at the release, and clicks
- *  delivered again after the drop. `board.e2e.ts` and `parent-status-choice.e2e.ts` drag cards
- *  with it, so each takes this one body, and `board.e2e.ts` waits on `viewAtRest` itself too. */
+ *  delivered again after the drop. `board.e2e.ts`, the parent-status specs
+ *  (`parent-status-choice.e2e.ts`, `parent-status-focus.e2e.ts`) and their shared module
+ *  (`parent-status.ts`) drag cards with it, so each takes this one body, and `board.e2e.ts` waits
+ *  on `viewAtRest` itself too. */
 
 import type { Locator, Page } from "@playwright/test";
 

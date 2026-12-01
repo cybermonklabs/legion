@@ -9,6 +9,7 @@ import { keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { goOffline, stopOfflineWrite } from "./offline-writes";
 import {
+  boardDropLeftOut,
   choiceLabel,
   entryLine,
   expectQuestion,
@@ -579,32 +580,17 @@ test("parent-status-choice: while a chosen change is out, the question offers Cl
 test("parent-status-choice: a chosen change refused after its question closed is still said on the board once another card's move, pressed before the refusal, lands", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const tree = await seedTree("Refused");
-  const parent = tree.parent.key;
-  const lone = await createIssue({ project: "CORE", title: "Lone card" });
-  await patchIssue(lone.key, { status: "todo" });
   const refusal = "The status change was refused.";
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    const change = await holdChosenChange(page, parent);
-    const loneSaves = await holdIssuePatches(page, lone.key);
-    const listReads = logReads(page, listRead("project", "CORE"));
-    await page.goto("/projects/CORE");
-    await page.getByRole("button", { name: "Board", exact: true }).click();
+    const { change, lone, watched } = await boardDropLeftOut(page, "Refused", async (seed) => {
+      const loneSaves = await holdIssuePatches(page, seed.lone.key);
+      const listReads = logReads(page, listRead("project", "CORE"));
+      return { listReads, loneSaves };
+    });
+    const { listReads, loneSaves } = watched;
     const inProgress = page.getByRole("region", { name: "In progress", exact: true });
-    await mouseDrag(
-      page,
-      inProgress.getByRole("article", { name: `${parent} ${tree.parent.title}` }),
-      page.getByRole("region", { name: "Backlog", exact: true })
-    );
-    const shelving = question(page, parent, "backlog");
-    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(shelving).toHaveCount(0);
 
     // The reader moves the lone card into In progress, and its PATCH is held at the route.
     await mouseDrag(
@@ -901,29 +887,22 @@ test("parent-status-choice: a drop made while an earlier drop's chosen change is
 test("parent-status-choice: a drag made while a late place waits in the board's scope is placed, and that place writes nothing", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const tree = await seedTree("Waiting");
-  const parent = tree.parent.key;
-  const lone = await createIssue({ project: "CORE", title: "Lone card" });
-  await patchIssue(lone.key, { status: "todo" });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.setViewportSize({ width: 1920, height: 900 });
-    const change = await holdChosenChange(page, parent);
-    const patches = watchWrites(page, "PATCH", `/api/v1/issues/${parent}`);
-    await page.goto("/projects/CORE");
-    await page.getByRole("button", { name: "Board", exact: true }).click();
+    const {
+      change,
+      lone,
+      tree,
+      watched: patches,
+    } = await boardDropLeftOut(page, "Waiting", async (seed) =>
+      watchWrites(page, "PATCH", `/api/v1/issues/${seed.tree.parent.key}`)
+    );
+    const parent = tree.parent.key;
     const backlog = page.getByRole("region", { name: "Backlog", exact: true });
     const inProgress = page.getByRole("region", { name: "In progress", exact: true });
     const todo = page.getByRole("region", { name: "Todo", exact: true });
     const card = page.locator(`[data-board-card="${parent}"]`);
-    await mouseDrag(page, card, backlog);
-    const shelving = question(page, parent, "backlog");
-    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
-    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(shelving).toHaveCount(0);
 
     // The reader moves the lone card, whose PATCH is held at the route: that move holds the
     // board's scope, so the late place the landing below makes waits behind it.

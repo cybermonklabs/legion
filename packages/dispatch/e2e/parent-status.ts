@@ -1,8 +1,9 @@
 /** What the rows of the rule's question read: the tree a question is asked of, the question
- *  itself and what each choice says, the chosen change held at the route, and the lane drop that
- *  leaves a question closed with its change still out. `parent-status-choice.e2e.ts` drives the
- *  moves the question stops and `parent-status-focus.e2e.ts` the focus every way out of it gives
- *  back, so each takes this one body; this module holds no row. */
+ *  itself and what each choice says, the chosen change held at the route, the board's opening,
+ *  and the drops on the board, with its lanes and without, that leave a question closed with its
+ *  change still out. `parent-status-choice.e2e.ts` drives the moves the question stops and
+ *  `parent-status-focus.e2e.ts` the focus every way out of it gives back, so each takes this one
+ *  body; this module holds no row. */
 
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
@@ -19,6 +20,7 @@ import {
 } from "./api";
 import { mouseDrag } from "./board-drag";
 import { type KeyedWrite, watchWrites } from "./keyed-writes";
+import { settledState } from "./settled";
 
 /** What each choice's button says (`CHOICE_LABELS`, ParentStatusDialog.tsx), as a person reads
  *  it and clicks it. */
@@ -29,7 +31,7 @@ export const choiceLabel: Readonly<Record<ParentStatusOption, string>> = {
 };
 
 /** An issue as Dispatch holds it: its status and its parent. */
-export interface Standing {
+interface Standing {
   readonly parent: string | null;
   readonly status: string;
 }
@@ -37,7 +39,7 @@ export interface Standing {
 /** The issues `seedTree` seeds: a parent in work with open issues two levels under it - a child
  *  in `todo` over a grandchild in `in_progress`, and a child in `backlog` - and how each was
  *  seeded. */
-export interface SeededTree {
+interface SeededTree {
   readonly grandchild: Issue;
   readonly parent: Issue;
   readonly seeded: Record<string, Standing>;
@@ -172,7 +174,7 @@ export async function expectQuestion(
 /** The chosen change `holdChosenChange` holds at the route: let through to Dispatch (`land`), or
  *  answered with a refusal (`refuse`), and the hold taken off the route once that change has gone
  *  through it (`release`), so no handler of a past change is left on the page. */
-export interface HeldChange {
+interface HeldChange {
   readonly land: () => void;
   readonly refuse: (message: string) => void;
   readonly release: () => Promise<void>;
@@ -209,7 +211,7 @@ export async function holdChosenChange(page: Page, key: string): Promise<HeldCha
 /** Watches the PATCHes of `key` the page has out, and answers a wait for a quiet window of two
  *  seconds with none out: a card's late place goes within a moment of its change's landing, so a
  *  row that waits for the window reads Dispatch as that place left it, whether it wrote or not. */
-export function patchesQuiet(page: Page, key: string): () => Promise<void> {
+function patchesQuiet(page: Page, key: string): () => Promise<void> {
   let out = 0;
   let movedAt = Date.now();
   const isPatch = (request: Request) =>
@@ -230,8 +232,25 @@ export function patchesQuiet(page: Page, key: string): () => Promise<void> {
     expect.poll(() => out === 0 && Date.now() - movedAt > 2_000, { timeout: 15_000 }).toBe(true);
 }
 
+/** Opens CORE's board, with the lanes on where `lanes` asks for them. The board keeps the
+ *  reader's choice of lanes (`project.board-lanes`, `features/project/ProjectPage.tsx`), so a
+ *  later load of it draws them on already and its one control reads Hide lanes. */
+export async function openBoard(page: Page, lanes: boolean): Promise<void> {
+  await page.goto("/projects/CORE");
+  await page.getByRole("button", { exact: true, name: "Board" }).click();
+  if (!lanes) return;
+  const show = page.getByRole("button", { exact: true, name: "Show lanes" });
+  const hide = page.getByRole("button", { exact: true, name: "Hide lanes" });
+  const lanesOn = await settledState("the board's lanes control", [
+    ["on", hide],
+    ["off", show],
+  ]);
+  if (lanesOn === "off") await show.click();
+  await expect(hide).toBeVisible();
+}
+
 /** The lane drop `laneDropLeftOut` leaves a row at, once its question has closed. */
-export interface LaneDropLeftOut {
+interface LaneDropLeftOut {
   readonly card: Locator;
   readonly cell: Locator;
   readonly change: HeldChange;
@@ -245,11 +264,11 @@ export interface LaneDropLeftOut {
  * The lane drop the rows of `parent-status-choice.e2e.ts` begin with, its question closed while
  * its chosen change is out: the P0 lane's anchor and the tree `name`, with `seeded` run on that
  * tree before the board loads for a row that seeds more; that tree's parent's chosen change held
- * at the route (`holdChosenChange`); the board with Show lanes; the parent's card dragged from
- * the No priority lane into the P0 lane's Backlog; Move them with it, which puts the change out;
- * and Escape once the question says Saving…, which closes it while the change is still held.
- * Answers that card, the cell of the No priority lane it is drawn in, the held change, the P0
- * lane's Backlog it was dropped in, the card's PATCHes from before the board loaded
+ * at the route (`holdChosenChange`); the board with its lanes on (`openBoard`); the parent's card
+ * dragged from the No priority lane into the P0 lane's Backlog; Move them with it, which puts the
+ * change out; and Escape once the question says Saving…, which closes it while the change is
+ * still held. Answers that card, the cell of the No priority lane it is drawn in, the held change,
+ * the P0 lane's Backlog it was dropped in, the card's PATCHes from before the board loaded
  * (`watchWrites`), a wait for a window with none of them out (`patchesQuiet`) and the tree.
  */
 export async function laneDropLeftOut(
@@ -269,9 +288,7 @@ export async function laneDropLeftOut(
   const change = await holdChosenChange(page, parent);
   const patches = watchWrites(page, "PATCH", `/api/v1/issues/${parent}`);
   const quiet = patchesQuiet(page, parent);
-  await page.goto("/projects/CORE");
-  await page.getByRole("button", { name: "Board", exact: true }).click();
-  await page.getByRole("button", { name: "Show lanes" }).click();
+  await openBoard(page, true);
   const cell = page
     .getByRole("region", { name: "No priority lane" })
     .getByRole("region", { name: "In progress", exact: true });
@@ -287,4 +304,58 @@ export async function laneDropLeftOut(
   await page.keyboard.press("Escape");
   await expect(shelving).toHaveCount(0);
   return { card, cell, change, p0Backlog, patches, quiet, tree };
+}
+
+/** What `boardDropLeftOut` seeds: the tree, and a lone card in Todo that a row moves once the
+ *  question has closed. */
+interface BoardDropSeed {
+  readonly lone: Issue;
+  readonly tree: SeededTree;
+}
+
+/** The drop `boardDropLeftOut` leaves a row at, once its question has closed. */
+interface BoardDropLeftOut<Watched> extends BoardDropSeed {
+  readonly change: HeldChange;
+  readonly watched: Watched;
+}
+
+/**
+ * The drop on the board without its lanes that the rows of `parent-status-choice.e2e.ts` which
+ * then move a lone card begin with, its question closed while its chosen change is out: the tree
+ * `name` and a lone card in Todo; that tree's parent's chosen change held at the route
+ * (`holdChosenChange`), and `watch` run on what was seeded, which sets the row's own watchers,
+ * before the board loads; the board as a new reader opens it, without its lanes (`openBoard`);
+ * the parent's card dragged from In progress into Backlog; Move them with it, which puts the
+ * change out; and Escape once the question says Saving…, which closes it while the change is
+ * still held. Answers the tree, the lone card, the held change and what `watch` answered.
+ */
+export async function boardDropLeftOut<Watched>(
+  page: Page,
+  name: string,
+  watch: (seed: BoardDropSeed) => Promise<Watched>
+): Promise<BoardDropLeftOut<Watched>> {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree(name);
+  const lone = await createIssue({ project: "CORE", title: "Lone card" });
+  await patchIssue(lone.key, { status: "todo" });
+  const parent = tree.parent.key;
+  await page.setViewportSize({ width: 1920, height: 900 });
+  // The chosen change, which is no dry run, waits at the route until the row lets it through.
+  const change = await holdChosenChange(page, parent);
+  const watched = await watch({ lone, tree });
+  await openBoard(page, false);
+  await mouseDrag(
+    page,
+    page
+      .getByRole("region", { name: "In progress", exact: true })
+      .getByRole("article", { name: `${parent} ${tree.parent.title}` }),
+    page.getByRole("region", { name: "Backlog", exact: true })
+  );
+  const shelving = question(page, parent, "backlog");
+  await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+  await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+  // Escape closes the question while the change is out, and the change goes on.
+  await page.keyboard.press("Escape");
+  await expect(shelving).toHaveCount(0);
+  return { change, lone, tree, watched };
 }
