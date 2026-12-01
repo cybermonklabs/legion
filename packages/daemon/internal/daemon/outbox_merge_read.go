@@ -41,7 +41,6 @@ const (
 	mergeStageResults    = record.MergeReadStageResults
 	mergeStageBases      = record.MergeReadStageBases
 	mergeStageCandidates = record.MergeReadStageCandidates
-	mergeStageMetadata   = record.MergeReadStageMetadata
 
 	mergeStateUnread  = record.MergeReadStateUnread
 	mergeStateStopped = record.MergeReadStateStopped
@@ -88,18 +87,13 @@ type mergeReader struct {
 // mergeReadFailed is progress after a failed attempt of its stage: the failure counted and its
 // cause kept as the daemon stores a far side's error, the third failure stopping the read, and
 // else the next attempt due a minute and then five minutes on, or later where GitHub's rate limit
-// asks. An uncertain attempt, one reserved and never answered, is counted apart too. A failed
-// refresh of a read that ended (unread or stopped) keeps it as it ended, its failures as they
-// were and the refresh still asked, which the read's next look sends again.
+// asks. An uncertain attempt, one reserved and never answered, is counted apart too.
 func mergeReadFailed(progress record.MergeReadProgress, cause error, now time.Time, uncertain bool) record.MergeReadProgress {
 	progress.Reserved = false
 	if uncertain {
 		progress.Uncertain++
 	}
 	progress.Cause = storetext.FarSideError(cause.Error())
-	if progress.State != "" {
-		return progress
-	}
 	progress.Failures++
 	if progress.Failures >= mergeReadAttempts {
 		progress.State, progress.RetryAt = mergeStateStopped, time.Time{}
@@ -118,44 +112,11 @@ func mergeReadFailed(progress record.MergeReadProgress, cause error, now time.Ti
 // which it marks unread in progress). It seeds progress with the candidates the record holds, so
 // a clock moved to the issue since the last turn is read too.
 //
-// An issue whose evidence is ANSWERED takes no candidate read: its known merge answers it, after
-// one ordinary read of its pull request where the merge lacks the base or the final head (stage
-// metadata). Otherwise the stages run in order: the issue's links, its results, each merge
-// commit's pull requests page by page, and each candidate. A read that is unread or stopped makes
-// a request only for a links refresh.
+// The stages run in order: the issue's links, its results, each merge commit's pull requests page
+// by page, and each candidate. A read that ended unread or stopped makes no further request.
 func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.MergeEvidence, progress *record.MergeReadProgress) (mergeRequest, record.Merge, bool) {
-	if evidence.Class() == record.MergeHistoryAnswered {
-		known := evidence.Merge
-		if known.Head != "" && known.Base != "" || known.Number <= 0 {
-			return mergeRequest{}, known, true
-		}
-		// The known merge's own pull request is the one candidate, kept as the row the merge was
-		// known from: the production check where only it holds the merge, else the retained row.
-		repo, source := known.Repo, mergeSourceRetained
-		if repo == "" {
-			repo = recorded.String()
-		}
-		if evidence.MergeOnlyCheck && !evidence.Snapshot && !evidence.MergedRow {
-			source = mergeSourceProduction
-		}
-		addMergeCandidate(progress, repo, known.Number, source)
-		progress.Stage = mergeStageMetadata
-		for i, candidate := range progress.Candidates {
-			if candidate.Number != known.Number || !strings.EqualFold(candidate.Repo, repo) {
-				continue
-			}
-			if candidate.Answer != nil || progress.State == mergeStateStopped {
-				return mergeRequest{}, mergeWithMetadata(known, progress), true
-			}
-			return mergeRequest{stage: mergeStageMetadata, candidate: i}, record.Merge{}, false
-		}
-		return mergeRequest{}, known, true
-	}
 	seedMergeCandidates(recorded, evidence, progress)
 	if progress.State != "" {
-		if progress.RefreshAsked() {
-			return mergeRequest{stage: mergeStageLinks}, record.Merge{}, false
-		}
 		return mergeRequest{}, record.Merge{}, true
 	}
 	switch progress.Stage {
@@ -180,36 +141,9 @@ func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.
 	if merge, ok := newestMerge(issue, *progress); ok {
 		return mergeRequest{}, merge, true
 	}
-	// The search ended at its candidates: a later new link reads only what it adds.
+	// The search ended at its candidates with no answering merge: the read ends unread.
 	progress.State, progress.Stage, progress.Cursor, progress.Failures, progress.Cause, progress.RetryAt = mergeStateUnread, mergeStageCandidates, "", 0, "", time.Time{}
 	return mergeRequest{}, record.Merge{}, true
-}
-
-// mergeWithMetadata is known, the merge an ANSWERED issue's record holds, with the fields its one
-// metadata read answered where the record lacks them; it is known as it is where no read answered.
-func mergeWithMetadata(known record.Merge, progress *record.MergeReadProgress) record.Merge {
-	for _, candidate := range progress.Candidates {
-		answer := candidate.Answer
-		if answer == nil || candidate.Number != known.Number || !answer.Merged {
-			continue
-		}
-		if known.Head == "" {
-			known.Head = answer.Head
-		}
-		if known.Base == "" {
-			known.Base = answer.Base
-		}
-		if known.SHA == "" {
-			known.SHA = answer.SHA
-		}
-		if known.MergedAt.IsZero() {
-			known.MergedAt = answer.MergedAt
-		}
-		if known.Repo == "" {
-			known.Repo = candidate.Repo
-		}
-	}
-	return known
 }
 
 // seedMergeCandidates adds to progress the candidates the record holds of the issue, each once:
@@ -324,8 +258,7 @@ func (m mergeReader) send(ctx context.Context, issue string, progress record.Mer
 		}
 		return mergeReadAnswer{page: page}, nil
 	default:
-		// A candidate's read, or an ANSWERED issue's one read of its known merge's pull request
-		// (stage metadata), which nextMergeRequest kept as a candidate too.
+		// A candidate's read.
 		candidate := progress.Candidates[request.candidate]
 		repository, err := ghrepo.Parse("the pull request's repository", candidate.Repo)
 		if err != nil {
@@ -348,39 +281,18 @@ func (m mergeReader) send(ctx context.Context, issue string, progress record.Mer
 // repository as a candidate (linkOfIssue); the results add each merge commit a check is compared
 // with as a base, and each merged pull request basis as a candidate; a page adds each pull request
 // it lists and saves where the next page is; a pull request's read is that candidate's answer.
-//
-// A links read answers every refresh asked when its turn began (RefreshesRead): one asked while it
-// runs stays asked. A links refresh of a read that ended (unread or stopped) is new input only
-// where it adds a candidate, or where the stage that stopped was the links read itself, which it
-// now answered. Then the read goes on at the stage it ended at, its failures counted from zero.
-// Otherwise the read stays as it ended: unchanged links reset no failed stage and replay no
-// completed read.
 func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.MergeReadProgress, request mergeRequest, answer mergeReadAnswer) record.MergeReadProgress {
-	ended := progress.State != ""
-	if !ended {
-		progress.Failures, progress.Cause, progress.RetryAt = 0, "", time.Time{}
-	}
+	progress.Failures, progress.Cause, progress.RetryAt = 0, "", time.Time{}
 	switch request.stage {
 	case mergeStageLinks:
-		progress.RefreshesRead = progress.Refreshes
 		progress.Links = nil
-		added := false
 		for _, link := range answer.links {
 			progress.Links = append(progress.Links, link.URL)
-			if repo, number, ok := pullRequestOfLink(link.URL); ok && linkOfIssue(repo, recorded, answer.resolved) && addMergeCandidate(&progress, repo, number, mergeSourceLink) {
-				added = true
+			if repo, number, ok := pullRequestOfLink(link.URL); ok && linkOfIssue(repo, recorded, answer.resolved) {
+				addMergeCandidate(&progress, repo, number, mergeSourceLink)
 			}
 		}
-		linksStage := progress.Stage == "" || progress.Stage == mergeStageLinks
-		if ended && !added && !linksStage {
-			return progress
-		}
-		if ended {
-			progress.State, progress.Failures, progress.Cause, progress.RetryAt = "", 0, "", time.Time{}
-		}
-		if linksStage {
-			progress.Stage = mergeStageResults
-		}
+		progress.Stage = mergeStageResults
 	case mergeStageResults:
 		for _, check := range answer.results.Checks {
 			for _, basis := range check.ComparedWith {
@@ -408,9 +320,6 @@ func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.
 		default:
 			base.Done, progress.Cursor = true, ""
 		}
-	case mergeStageMetadata:
-		progress.Candidates[request.candidate].Answer = mergeAnswerOf(issue, answer.pull)
-		progress.MetadataReads++
 	default:
 		progress.Candidates[request.candidate].Answer = mergeAnswerOf(issue, answer.pull)
 	}

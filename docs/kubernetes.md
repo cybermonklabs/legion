@@ -1964,7 +1964,7 @@ It reads each issue's links and results from Dispatch and each candidate pull re
 `--progress` names the private file (`0600`) the reads save their progress in and resume from, and is required with `--read-candidates`.
 `--max-gets` bounds how many GETs one run sends, at most one pass's eight, which is also the default; a run that stops short resumes from the progress file at its next run.
 `--github-api` is GitHub's REST root the reads ask, `https://api.github.com` by default.
-The candidate reads print, for `PARTIAL`, `NONE` and their total, the `candidates`, those `answering`, those completed and `unread`, and those `unfinished` (`unfinished_active` where their automatic retries go on, `unfinished_wait` where they stopped), and a `read_cost` line of the `gets`, `retries`, `uncertain` attempts, `passes` and their `passes_lower_bound`, and `token_requests`.
+The candidate reads print, for `PARTIAL`, `NONE` and their total, the `candidates`, those `answering`, those completed and `unread`, and those `unfinished` (`unfinished_active` where their automatic retries go on, `unfinished_wait` where they stopped), and a `read_cost` line of the `gets`, `retries`, `uncertain` attempts, `passes` and their `passes_lower_bound`, `token_requests`, and `dispatch_downstream`, Dispatch's downstream work the daemon cannot see, which is always `UNKNOWN`.
 A run that could not read prints each candidate count `UNKNOWN` and exits 1.
 
 ### Daemon migration identifiers and release order

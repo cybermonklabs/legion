@@ -2244,7 +2244,6 @@ const (
 	MergeReadStageResults    = "results"
 	MergeReadStageBases      = "bases"
 	MergeReadStageCandidates = "candidates"
-	MergeReadStageMetadata   = "metadata"
 )
 
 // The states of a merge read beside the stage it stands at (MergeReadProgress.State). The empty
@@ -2269,30 +2268,21 @@ const MergeReadMaxFailures = 3
 // reserved, retries and redirects included, and Failures the failed attempts of the current stage,
 // with Cause the last failure's text and RetryAt the stage's next attempt after it. Reserved is an
 // attempt reserved whose answer is not saved yet, and Uncertain counts such attempts a crash left.
-// MetadataReads counts the pull-request reads of missing branch metadata of a known merge.
-// Refreshes counts the asks for one links read each, and RefreshesRead how many of them the links
-// reads answered: a refresh asked while a links read runs is one more than that read answers, so it
-// stays asked (RefreshAsked). No token or credential is kept here.
+// No token or credential is kept here.
 type MergeReadProgress struct {
-	Stage         string               `json:"stage,omitempty"`
-	State         string               `json:"state,omitempty"`
-	Cursor        string               `json:"cursor,omitempty"`
-	Links         []string             `json:"links,omitempty"`
-	Bases         []MergeReadBase      `json:"bases,omitempty"`
-	Candidates    []MergeReadCandidate `json:"candidates,omitempty"`
-	Attempts      int                  `json:"attempts,omitempty"`
-	Failures      int                  `json:"failures,omitempty"`
-	Cause         string               `json:"cause,omitempty"`
-	RetryAt       time.Time            `json:"retryAt,omitzero"`
-	Reserved      bool                 `json:"reserved,omitempty"`
-	Uncertain     int                  `json:"uncertain,omitempty"`
-	MetadataReads int                  `json:"metadataReads,omitempty"`
-	Refreshes     int                  `json:"refreshes,omitempty"`
-	RefreshesRead int                  `json:"refreshesRead,omitempty"`
+	Stage      string               `json:"stage,omitempty"`
+	State      string               `json:"state,omitempty"`
+	Cursor     string               `json:"cursor,omitempty"`
+	Links      []string             `json:"links,omitempty"`
+	Bases      []MergeReadBase      `json:"bases,omitempty"`
+	Candidates []MergeReadCandidate `json:"candidates,omitempty"`
+	Attempts   int                  `json:"attempts,omitempty"`
+	Failures   int                  `json:"failures,omitempty"`
+	Cause      string               `json:"cause,omitempty"`
+	RetryAt    time.Time            `json:"retryAt,omitzero"`
+	Reserved   bool                 `json:"reserved,omitempty"`
+	Uncertain  int                  `json:"uncertain,omitempty"`
 }
-
-// RefreshAsked says whether a links read was asked that no links read has answered yet.
-func (p MergeReadProgress) RefreshAsked() bool { return p.Refreshes > p.RefreshesRead }
 
 // The sources of a merge read's base (MergeReadBase.Source): Dispatch's results read, or the
 // issue's production check.

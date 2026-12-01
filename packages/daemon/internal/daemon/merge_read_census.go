@@ -73,9 +73,6 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 		limit = mergeReadPassGETs
 	}
 	progress.Passes++
-	if err := read.Save(progress); err != nil {
-		return progress, nil, err
-	}
 	reader := mergeReader{dispatch: read.Dispatch, github: func(ctx context.Context, repository ghrepo.Repository) (githubrest.Client, error) {
 		progress.TokenRequests++
 		return implementClient(ctx, read.Tokens, read.GitHubAPI, repository)
