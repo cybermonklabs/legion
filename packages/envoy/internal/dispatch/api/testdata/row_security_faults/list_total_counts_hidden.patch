@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/dispatch/api/issue_queries.go b/packages/envoy/internal/dispatch/api/issue_queries.go
+index 9ea18387551d..df508017fe4a 100644
+--- a/packages/envoy/internal/dispatch/api/issue_queries.go
++++ b/packages/envoy/internal/dispatch/api/issue_queries.go
+@@ -1117,6 +1117,14 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	if inSQL {
++		// A planted fault (INFRA-7193's metamorphic run, R3): the page's total counts every issue
++		// as the table owner, the hidden project's among them.
++		if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, func(q store.Queryer) error {
++			return q.QueryRow(r.Context(), `select count(*) from issues`).Scan(&total)
++		}); err != nil {
++			s.writeHandlerError(w, r, err)
++			return
++		}
+ 		WriteJSON(w, http.StatusOK, page.holding(issues, total))
+ 		return
+ 	}
