@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -22,9 +23,18 @@ var (
 	projectToken = regexp.MustCompile(`^[a-z0-9]+$`)
 	// notAlphanumeric is everything ProjectToken drops.
 	notAlphanumeric = regexp.MustCompile(`[^a-z0-9]`)
+	// roleName is the role grammar (IsRoleName).
+	roleName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	// roleToken is the token of a claim on an issue's role, the shape NewToken builds and the
+	// pattern of Envoy's legionrole (its tokenPattern): the issue's part, `legion-<project>-<issue
+	// project, lowercased>-<number>`, then "-" and the role. Neither a project token nor an issue
+	// key's two parts hold a "-", so the issue's part is the token's first four fields, and the
+	// role is the rest, which may hold a "-" of its own (`code-checker`).
+	roleToken = regexp.MustCompile(`^(legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+)-(.+)$`)
 )
 
-// Roles are the six roles a claim can be on, in the order of the default steps (each task names its own).
+// Roles are Legion's six roles, in the order of the default steps (each task names its own). A
+// claim can also be on a role the deployment defines (IsRole).
 var Roles = []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger}
 
 // ProjectToken is the project as every token, and the private tmux server, spell it: the
@@ -83,15 +93,35 @@ func KeyOfProject(project, key string) bool {
 // so the write fails instead, and the caller's transaction rolls back.
 var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another project's issue, whose rows only that project's daemon runs")
 
-// IsRole reports whether role is one of the six a claim can be on.
+// IsRoleName reports whether name is of the role grammar, `^[a-z][a-z0-9-]{0,31}$`: the grammar
+// IsRole reads, and config's roleWordShape, which reads each role's name the settings give, and
+// the grammar of Envoy's legionrole (packages/envoy/internal/legionrole/legionrole.go, Grammar),
+// which Dispatch's step record takes too. A plan's step parser (plan.ParseSteps) reads a step's
+// role by its own word, plan's nameWord, which has no bound; plan.Validate refuses a step whose
+// role neither the deployment nor a role block of the plan defines, and plan.Supported refuses
+// every role block in this release, so no step of a role longer than 32 characters is taken.
+// Each of Legion's six is of the grammar, and so are the controller's name and the sub-owner's.
+func IsRoleName(name string) bool { return roleName.MatchString(name) }
+
+// IsRole reports whether a claim of an issue can be on role: a name of the role grammar
+// (IsRoleName) but the controller's and the sub-owner's (RoleSubOwner). The controller's claim holds
+// no issue, and no pod's role list holds the sub-owner, which writes the parts of a task in
+// Dispatch, so NewToken builds a token of neither. Envoy's legionrole.IsRole reads the same grammar
+// and refuses the controller alone, so it takes the sub-owner, which this refuses. IsRole is the
+// grammar and no list: it takes Legion's six (IsBuiltin) and every other name of the grammar
+// (IsDeploymentRole), `acceptance`, the name of Legion's own step of acceptance, which the
+// architect works, among them. Which of those names a deployment defines is its settings' to say.
 func IsRole(role Role) bool {
-	for _, known := range Roles {
-		if role == known {
-			return true
-		}
-	}
-	return false
+	return role != RoleController && role != RoleSubOwner && IsRoleName(string(role))
 }
+
+// IsBuiltin reports whether role is one of Legion's six (Roles).
+func IsBuiltin(role Role) bool { return slices.Contains(Roles, role) }
+
+// IsDeploymentRole reports whether role is a role a claim of an issue can be on (IsRole) and none
+// of Legion's six: the shape of a role a deployment defines. Whether the deployment defines it is
+// the deployment's to say (plan.Deployment.Defines).
+func IsDeploymentRole(role Role) bool { return IsRole(role) && !IsBuiltin(role) }
 
 // NewToken is the token of the claim on issue's role: `legion-<project>-<issue project,
 // lowercased>-<number>-<role>`, byte for byte the shipped roleToken
@@ -112,24 +142,24 @@ func NewToken(project, issue string, role Role) (Token, error) {
 	return Token(fmt.Sprintf("legion-%s-%s-%s-%s", project, strings.ToLower(match[1]), match[2], role)), nil
 }
 
-// Cut splits a role claim's token into the issue's part, `legion-<project>-<issue>`, which every
-// role claim of the issue shares, and the role the token ends in; ok is false for a token that
-// ends in no role, such as the controller's.
+// Cut splits a role claim's token, `legion-<project>-<issue project>-<number>-<role>` (roleToken),
+// into the issue's part, `legion-<project>-<issue>`, which every role claim of the issue shares,
+// and the role after it, which may hold a "-" of its own (`code-checker`). ok is false for a token
+// of any other shape, and for one whose role is no role (IsRole), such as the controller's.
 func (t Token) Cut() (issue string, role Role, ok bool) {
-	for _, role := range Roles {
-		if prefix, found := strings.CutSuffix(string(t), "-"+string(role)); found {
-			return prefix, role, true
-		}
+	match := roleToken.FindStringSubmatch(string(t))
+	if match == nil || !IsRole(Role(match[2])) {
+		return string(t), "", false
 	}
-	return string(t), "", false
+	return match[1], Role(match[2]), true
 }
 
 // ControllerToken is the project controller's role token, `legion-<project>-controller`
 // (legion-roles.ts:66-69). project is already a ProjectToken.
 func ControllerToken(project string) Token { return Token("legion-" + project + "-controller") }
 
-// Role is the role t names: the workflow role it ends in (Cut), or RoleController for the
-// project controller's token (ControllerToken); ok is false for a token that is neither.
+// Role is the role t names: the role it ends in (Cut), or RoleController for the project
+// controller's token (ControllerToken); ok is false for a token that is neither.
 func (t Token) Role() (role Role, ok bool) {
 	if _, role, ok := t.Cut(); ok {
 		return role, true
