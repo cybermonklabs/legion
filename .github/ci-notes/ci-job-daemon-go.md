@@ -66,8 +66,9 @@ cmd/legion's tests beside each other and internal/store beside it in one leg, cm
 With cmd/legion alone beside three packages that need neither cores nor Postgres, it took 194.5 s,
 but the other leg then held every Postgres package, and internal/store took 407.4 s there and the
 leg 611 s of job (run 45737777272, jobs 139637308654 and 139637308512). So the plain step runs in
-three legs, a runner each: leg 1 is cmd/legion's with internal/leakguard, internal/record and
-internal/repocache; leg 2 is internal/store's with the small packages and the race-impossible
+three legs, a runner each: leg 1 is cmd/legion's with internal/leakguard, internal/record,
+internal/repocache and the simulator's packages (cmd/legion-sim, internal/sim), which need neither
+cores nor Postgres; leg 2 is internal/store's with the small packages and the race-impossible
 tests, the session client's left-setting test (a step of its own, which runs that test of
 internal/ompsessions by name with -v so that its summary line reaches the log), the forced-order
 tests and Stage 1; leg 3 is internal/workspace, internal/runtime/sandbox, internal/workflow,

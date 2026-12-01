@@ -1,0 +1,207 @@
+// Command legion-sim simulates a recorded window of a Legion project's work under admission,
+// merge and priority rules picked by name (internal/sim): a dev tool of its own, which the legion
+// CLI neither holds nor imports, with all of its state in memory. Its one command is `rules`,
+// which lists the rules a caller can pick.
+//
+// Its command line keeps the rules cmd/legion's does, which packages/envoy/clitest checks: help
+// on every command, a usage error that names the word it refuses and exits 2, flags read after a
+// positional, and completion for each shell. The helpers below that keep them follow cmd/legion's
+// cli.go, which this command, a program of its own, cannot import.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/legion/daemon/internal/sim"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, sim.Rules))
+}
+
+// run is `legion-sim` on args, the words after its name, listing rules: its exit status what the
+// command answered. A usage error, cobra's or a command's own, exits 2 and names the command and
+// the help that says how to call it.
+func run(args []string, stdout, stderr io.Writer, rules *sim.Registry) int {
+	root := newRoot(stdout, stderr, rules)
+	root.SetArgs(args)
+	cmd, err := root.ExecuteC()
+	var code exitCode
+	var usage usageError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &code):
+		return int(code)
+	case errors.As(err, &usage):
+		return refuse(cmd, "%v", usage.error)
+	}
+	fmt.Fprintf(root.ErrOrStderr(), "%s: %v\n", cmd.CommandPath(), err)
+	return 1
+}
+
+// newRoot is `legion-sim`'s command line, each command writing to stdout and stderr and reading
+// rules, the registry it lists. cobra prints help on stdout and nothing else: every error is
+// run's to print, so a command that fails prints one line in one shape.
+func newRoot(stdout, stderr io.Writer, rules *sim.Registry) *cobra.Command {
+	root := group(&cobra.Command{
+		Use:           "legion-sim",
+		Short:         "Simulate a recorded window of a Legion project's work under admission, merge and priority rules picked by name",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	},
+		newRulesCommand(stdout, rules),
+	)
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	// cobra's completion command runs nothing of its own, so a word naming none of its shells
+	// would print its help and exit 0: it is a group like every other. Each shell's own NoArgs
+	// returns a plain error, which exits 1: a word after a shell is a usage error, as after any
+	// command that takes none.
+	root.InitDefaultCompletionCmd()
+	for _, command := range root.Commands() {
+		if command.Name() == "completion" {
+			group(command)
+			for _, shell := range command.Commands() {
+				shell.Args = noArguments
+			}
+		}
+	}
+	root.SetHelpCommand(newHelpCommand())
+	return root
+}
+
+// newRulesCommand is `legion-sim rules`: each kind of rule on a line of its own, in sim.Kinds'
+// order; under it, indented by two spaces, each rule of that kind rules holds, by name, as
+// `<name>: <doc>`, or `(none)` when it holds none; and under each rule, indented by four, each
+// parameter it takes, as `+<name>=<value>: <doc>`.
+func newRulesCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
+	return &cobra.Command{
+		Use:   "rules",
+		Short: "list the rules a run can pick, by kind, each with the parameters it takes",
+		Long: "List the rules a run can pick, by kind (admission, merge and priority), each with the parameters it takes.\n" +
+			"A run names a rule by its name, then +<parameter>=<value> for each parameter it gives, as main+cap=150+p0bound=20.",
+		Args: noArguments,
+		RunE: func(*cobra.Command, []string) error {
+			for _, kind := range sim.Kinds {
+				fmt.Fprintln(stdout, kind)
+				described := rules.Describe(kind)
+				if len(described) == 0 {
+					fmt.Fprintln(stdout, "  (none)")
+				}
+				for _, rule := range described {
+					fmt.Fprintf(stdout, "  %s: %s\n", rule.Name, rule.Doc)
+					for _, param := range rule.Params {
+						fmt.Fprintf(stdout, "    +%s=<value>: %s\n", param.Name, param.Doc)
+					}
+				}
+			}
+			return nil
+		},
+	}
+}
+
+// newHelpCommand is `legion-sim help [command]`, cobra's own but for a topic it cannot find:
+// cobra resolves every word under a command with an Args of its own to that command, so `help
+// nope` would print the root's help and exit 0. Here a word that names no command is a usage
+// error.
+func newHelpCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "help [command]",
+		Short: "Help about any command",
+		Long:  "Help provides help for any command in the application.\nSimply type legion-sim help [path to command] for full details.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if target, rest, err := cmd.Root().Find(args); err != nil || target == nil || len(rest) > 0 {
+				return usageError{fmt.Errorf("unknown help topic %q", strings.Join(args, " "))}
+			}
+			return nil
+		},
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
+			target, _, err := cmd.Root().Find(args)
+			if err != nil || target == nil {
+				return nil, cobra.ShellCompDirectiveNoFileComp
+			}
+			var names []cobra.Completion
+			for _, child := range target.Commands() {
+				if child.IsAvailableCommand() && strings.HasPrefix(child.Name(), toComplete) {
+					names = append(names, cobra.CompletionWithDesc(child.Name(), child.Short))
+				}
+			}
+			return names, cobra.ShellCompDirectiveNoFileComp
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target, _, _ := cmd.Root().Find(args)
+			target.InitDefaultHelpFlag()
+			return target.Help()
+		},
+	}
+}
+
+// exitCode ends a command with that status, once the command has printed what it had to say.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
+
+// usageError is a call the command line cannot run as written: a flag or a word it does not
+// know, or a command it does not have. run prints it (refuse) and exits 2.
+type usageError struct{ error }
+
+func (e usageError) Unwrap() error { return e.error }
+
+// refuse prints a usage error of cmd, as one line naming the command and one naming its help,
+// and answers 2, the status of a usage error.
+func refuse(cmd *cobra.Command, format string, a ...any) int {
+	path := cmd.CommandPath()
+	fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\nRun '%s --help' for usage.\n", path, fmt.Sprintf(format, a...), path)
+	return 2
+}
+
+// group is cmd as a command that holds children: a word naming none of them is a usage error
+// with cobra's suggestions (commandNamed), and the group with no word prints its usage on stderr
+// and exits 2. cobra would answer both with the group's help and exit 0, and its suggestions read
+// SuggestionsMinimumDistance only where cobra itself looks a word up. Every flag error of cmd,
+// and of each command under it that sets none of its own, is a usage error; a word that names no
+// command, followed by a flag that is not cmd's, is refused for the word.
+func group(cmd *cobra.Command, children ...*cobra.Command) *cobra.Command {
+	cmd.Args = commandNamed
+	cmd.SetFlagErrorFunc(func(failed *cobra.Command, err error) error {
+		if words := failed.Flags().Args(); failed == cmd && len(words) > 0 {
+			return commandNamed(failed, words)
+		}
+		return usageError{err}
+	})
+	cmd.SuggestionsMinimumDistance = 2
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
+		return exitCode(2)
+	}
+	cmd.AddCommand(children...)
+	return cmd
+}
+
+// commandNamed refuses a word that names none of cmd's commands, suggesting the ones it may have
+// meant as cobra does: "Did you mean this?", then one name a line.
+func commandNamed(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	err := fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
+	if names := cmd.SuggestionsFor(args[0]); len(names) > 0 {
+		err = fmt.Errorf("%w\n\nDid you mean this?\n\t%s", err, strings.Join(names, "\n\t"))
+	}
+	return usageError{err}
+}
+
+// noArguments refuses any word: the command takes its flags alone.
+func noArguments(_ *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return usageError{fmt.Errorf("unexpected argument %q", args[0])}
+	}
+	return nil
+}
