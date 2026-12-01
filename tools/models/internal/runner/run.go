@@ -40,7 +40,7 @@ type Runner struct {
 	Capture        checker.Run
 	Packages       selection.ListPackages
 	Tools          func(context.Context, string, bool, io.Writer) (map[string]string, error)
-	InstallLake    func(context.Context, checker.Env) error
+	InstallLean    func(context.Context, checker.Env, string) error
 }
 
 func (r Runner) Run(ctx context.Context, models []selection.Model, options Options) (int, error) {
@@ -53,8 +53,8 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 	if r.Tools == nil {
 		r.Tools = modeltools.Tools
 	}
-	if r.InstallLake == nil {
-		r.InstallLake = r.installLake
+	if r.InstallLean == nil {
+		r.InstallLean = r.installLean
 	}
 	if options.Jobs <= 0 {
 		options.Jobs = DefaultJobs
@@ -145,11 +145,16 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 		depth.Limit = m.Depths["sim"].Limit
 	}
 	checks := checksFor(model, depth)
+	if checks.lean {
+		defer func() { s.leanEnv = nil }()
+	}
 	expired := ""
 	if ctx.Err() == nil {
-		if m.Kind == "quint" && toolsErr != nil {
-			s.record(report.Row{Model: m.ID, Stage: "tools", Verdict: noResult(manifest.OneLine(toolsErr.Error())), Backend: "ci-tools manifest"})
-		} else {
+		if backend, err := s.prepareModelTools(ctx, m, checks, toolsErr); err != nil {
+			if ctx.Err() == nil {
+				s.record(report.Row{Model: m.ID, Stage: "tools", Verdict: noResult(manifest.OneLine(err.Error())), Backend: backend})
+			}
+		} else if ctx.Err() == nil {
 			var err error
 			expired, err = s.runModelChecks(ctx, model, depth, checks)
 			if err != nil && ctx.Err() == nil && expired == "" {
@@ -288,6 +293,35 @@ func (s *session) recordMissing(model selection.Model, start int, fuzz, expired 
 	}
 }
 
+func (s *session) prepareModelTools(ctx context.Context, m manifest.Model, checks modelChecks, quintErr error) (string, error) {
+	if m.Kind == "quint" {
+		return "ci-tools manifest", quintErr
+	}
+	if !checks.lean {
+		return "", nil
+	}
+	s.leanEnv = maps.Clone(s.env)
+	return "lake", s.InstallLean(ctx, s.leanEnv, filepath.Join(s.Root, m.Dir))
+}
+
+func (r Runner) installLean(ctx context.Context, env checker.Env, dir string) error {
+	if err := r.installLake(ctx, env); err != nil {
+		return err
+	}
+	// Elan's lake shim resolves lean-toolchain here without building the project.
+	start := time.Now()
+	out := r.Capture(ctx, checker.Command{Args: []string{"lake", "--version"}, Dir: dir, Env: env, Timeout: 30 * time.Minute})
+	fmt.Fprint(r.Stderr, out.Text)
+	fmt.Fprintf(r.Stderr, "Lean toolchain setup (lake --version): %.3fs\n", time.Since(start).Seconds())
+	if out.Problem != "" {
+		return fmt.Errorf("lake --version: %s", out.Problem)
+	}
+	if out.Code != 0 {
+		return fmt.Errorf("lake --version exited %d: %s", out.Code, manifest.OneLine(out.Text))
+	}
+	return nil
+}
+
 func (r Runner) installLake(ctx context.Context, env checker.Env) error {
 	if _, err := env.LookPath("lake"); err == nil {
 		return nil
@@ -392,14 +426,6 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 
 func (s *session) leanBuild(ctx context.Context, m manifest.Model, dir string) (checker.Output, verdict.BuildResult, string, checker.Env, error) {
 	env := s.leanEnv
-	if env == nil {
-		env = maps.Clone(s.env)
-		if err := s.InstallLake(ctx, env); err != nil {
-			out := checker.Output{Code: -1, Problem: err.Error()}
-			baseline, err := verdict.LeanBuild(out, m.Lean.Proofs, dir)
-			return out, baseline, "", env, err
-		}
-	}
 	out := s.capture(ctx, checker.Command{Args: []string{"lake", "build"}, Dir: dir, Env: env, Timeout: 30 * time.Minute})
 	baseline, err := verdict.LeanBuild(out, m.Lean.Proofs, dir)
 	exe := filepath.Join(dir, ".lake", "build", "bin", m.Lean.Exe)

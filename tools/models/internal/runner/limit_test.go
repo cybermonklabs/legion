@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -47,6 +48,9 @@ func TestModelLimitStopsCheckerAndReportsRemainingChecks(t *testing.T) {
 	}
 	var simulate int
 	for _, row := range s.results.Rows {
+		if row.Stage == "test" && (row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Line(), "seed=none")) {
+			t.Fatal(row.Line())
+		}
 		if row.Stage == "simulate" {
 			if row.Fault == "" {
 				simulate++
@@ -205,7 +209,7 @@ func TestModelLimitsAreIndependent(t *testing.T) {
 		}
 		return lakeOutput(t, c)
 	}
-	r.InstallLake = func(ctx context.Context, _ checker.Env) error {
+	r.InstallLean = func(ctx context.Context, _ checker.Env, _ string) error {
 		if _, has := ctx.Deadline(); has {
 			t.Error("tool installation inherited the model deadline")
 		}
@@ -214,5 +218,126 @@ func TestModelLimitsAreIndependent(t *testing.T) {
 	run(t, r, []selection.Model{m, other}, Options{Depth: "ci"}, 1)
 	if calls != 2 || !strings.Contains(stdout.String(), "NORESULT airlock T1 build: reached the ci limit of 1s") || !strings.Contains(stdout.String(), "PASS other T1 build:") {
 		t.Fatal(stdout.String())
+	}
+}
+
+func TestModelLimitReportsOnlyUsedGoSeeds(t *testing.T) {
+	for _, stopAt := range []string{"before list", "list", "test", "before fault"} {
+		t.Run(stopAt, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			test := m.GoTests[0]
+			test.Run = "^TestComparison$"
+			depth := manifest.Depth{Seeds: []string{"42"}}
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			cause := &modelLimit{"ci", "1s"}
+			if stopAt == "before list" {
+				cancel(cause)
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				switch {
+				case c.Args[1] == "list" && stopAt == "list":
+					cancel(cause)
+				case c.Args[1] == "list":
+					return checker.Output{Text: goPackage + "\n"}
+				case c.Args[1] == "test" && stopAt == "test":
+					cancel(cause)
+				case c.Args[1] == "test" && stopAt == "before fault":
+					return checker.Output{Text: goEvents("TestComparison", "pass")}
+				default:
+					t.Fatalf("unexpected checker: %v", c.Args)
+				}
+				return checker.Output{Code: -1, Problem: cause.Error(), Elapsed: new(time.Millisecond)}
+			}
+			row, err := s.checkGo(ctx, m, test, "", depth, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stopAt == "before fault" {
+				if row.Verdict.Status != verdict.Pass || row.Seed != "42" {
+					t.Fatal(row.Line())
+				}
+				cancel(cause)
+				row = s.goFault(ctx, m, manifest.Fault{Name: "planted"}, test, "", "", depth, row)[0]
+			}
+			want := ""
+			if stopAt == "test" {
+				want = "42"
+			}
+			if row.Verdict.Status != verdict.NoResult || row.Verdict.Detail != cause.Error() || row.Seed != want {
+				t.Fatal(row.Line())
+			}
+		})
+	}
+}
+
+func TestLeanToolchainSetupRunsBeforeModelLimit(t *testing.T) {
+	r, m, stdout := leanFixture(t)
+	r.InstallLean = nil
+	var stderr bytes.Buffer
+	r.Stderr = &stderr
+	m.Stages = []string{"build"}
+	const budget = 100 * time.Millisecond
+	m.Depths["ci"] = manifest.Depth{Limit: budget.String()}
+	home := t.TempDir()
+	file(t, home, "bin/lake", "")
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("ELAN_HOME", home)
+
+	var installed time.Time
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Env["ELAN_HOME"] != home || !strings.HasPrefix(c.Env["PATH"], filepath.Join(home, "bin")+":") {
+			t.Fatal("Lake did not get the model's Elan environment")
+		}
+		if slices.Equal(c.Args, []string{"lake", "--version"}) {
+			if _, ok := ctx.Deadline(); ok {
+				t.Fatal("toolchain setup has the model deadline")
+			}
+			if c.Dir != filepath.Join(r.Root, m.Dir) || contents(t, filepath.Join(c.Dir, "lean-toolchain")) != "leanprover/lean4:test\n" {
+				t.Fatalf("toolchain setup used the wrong project: %s", c.Dir)
+			}
+			time.Sleep(2 * budget)
+			installed = time.Now()
+			return checker.Output{Text: "stub: installed toolchain\n"}
+		}
+		if deadline, ok := ctx.Deadline(); installed.IsZero() || !ok || deadline.Before(installed.Add(budget)) {
+			t.Fatalf("build deadline %v did not start after toolchain setup ended at %v", deadline, installed)
+		}
+		return lakeOutput(t, c)
+	}
+	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
+	if !strings.Contains(stderr.String(), "stub: installed toolchain\nLean toolchain setup (lake --version): ") ||
+		!strings.Contains(stdout.String(), "1.4s total checker time (") {
+		t.Fatalf("stdout:\n%s\nstderr:\n%s", stdout, &stderr)
+	}
+}
+
+func TestLeanToolchainFailureIsLocalToModel(t *testing.T) {
+	r, m, stdout := leanFixture(t)
+	r.InstallLean = nil
+	m.Stages = []string{"build"}
+	other := m
+	other.ID, other.Dir = "other", "other"
+	file(t, r.Root, "other/lean-toolchain", "leanprover/lean4:other\n")
+	file(t, r.Root, "other/Proofs.lean", "theorem T1 : True := by trivial\n")
+	home := t.TempDir()
+	file(t, home, "bin/lake", "")
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("ELAN_HOME", home)
+	builds := 0
+	r.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		if slices.Equal(c.Args, []string{"lake", "--version"}) {
+			if c.Dir == filepath.Join(r.Root, m.Dir) {
+				return checker.Output{Code: 1, Text: "cannot download toolchain\n"}
+			}
+			return checker.Output{}
+		}
+		builds++
+		return lakeOutput(t, c)
+	}
+	run(t, r, []selection.Model{m, other}, Options{Depth: "ci"}, 1)
+	if builds != 1 || !strings.Contains(stdout.String(), "NORESULT airlock tools: lake --version exited 1: cannot download toolchain") ||
+		!strings.Contains(stdout.String(), "PASS other T1 build:") {
+		t.Fatal(stdout)
 	}
 }

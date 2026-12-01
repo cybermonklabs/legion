@@ -135,7 +135,11 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, flags []
 		args = append(args, "--main", module)
 	}
 	args = append(args, flags...)
-	return q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: limit}), seed
+	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: limit})
+	if limitBeforeStart(ctx, out) {
+		seed = ""
+	}
+	return out, seed
 }
 
 func (q *search) run(ctx context.Context, tree string, flags []string, kind string, fault bool) (checker.Output, string) {

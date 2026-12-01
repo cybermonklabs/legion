@@ -88,9 +88,9 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 	}
 	defer os.RemoveAll(tree)
 	backend := s.rustBackend()
-	seed, samples := "0x51a7", "10000"
+	pin, samples := "0x51a7", "10000"
 	if depth.Simulate != nil {
-		seed, samples = depth.Simulate.Seed, depth.Simulate.Samples.String()
+		pin, samples = depth.Simulate.Seed, depth.Simulate.Samples.String()
 	}
 	seen := map[string]bool{}
 	for _, file := range files {
@@ -101,12 +101,19 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 			continue
 		}
 		seen[file] = true
-		seed = s.simulationSeed(seed)
-		args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=rust", "--seed=" + seed, "--max-samples=" + samples, "--verbosity=3"}
-		if file == filepath.Join(m.Dir, m.Quint.Main) {
-			args = append(args, "--main", m.Quint.Module)
+		var seed string
+		out := checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+		if ctx.Err() == nil {
+			seed = s.simulationSeed(pin)
+			args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=rust", "--seed=" + seed, "--max-samples=" + samples, "--verbosity=3"}
+			if file == filepath.Join(m.Dir, m.Quint.Main) {
+				args = append(args, "--main", m.Quint.Module)
+			}
+			out = s.capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
+			if limitBeforeStart(ctx, out) {
+				seed = ""
+			}
 		}
-		out := s.capture(ctx, checker.Command{Args: args, Dir: filepath.Join(tree, m.Dir), Env: s.env})
 		if err := interruptErr(ctx); err != nil {
 			return err
 		}

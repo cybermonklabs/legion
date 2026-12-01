@@ -22,7 +22,7 @@ func leanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer) {
 	t.Helper()
 	root := t.TempDir()
 	var stdout bytes.Buffer
-	r := Runner{Root: root, Stdout: &stdout, Stderr: io.Discard, InstallLake: func(context.Context, checker.Env) error { return nil }, Packages: func(context.Context, manifest.GoTest) (map[string][]string, error) { return nil, nil }}
+	r := Runner{Root: root, Stdout: &stdout, Stderr: io.Discard, InstallLean: func(context.Context, checker.Env, string) error { return nil }, Packages: func(context.Context, manifest.GoTest) (map[string][]string, error) { return nil, nil }}
 	for name, contents := range map[string]string{"lean/lean-toolchain": "leanprover/lean4:test\n", "lean/README.md": "", "lean/Proofs.lean": "theorem T1 : True := by\n  trivial\ntheorem T2 : True := by trivial\n", "scripts/axioms.sh": ""} {
 		file(t, root, name, contents)
 	}

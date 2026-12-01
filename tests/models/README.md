@@ -134,13 +134,16 @@ At `ci`, `quint run` uses `simulate.seed`. At `sim`, it uses `--seed`.
 Quint `test` uses the depth's simulation sample count, or 10,000 if the depth lacks a `simulate` entry.
 At `ci` it uses the simulation seed, or `0x51a7` if the depth lacks a `simulate` entry.
 At `deep`, each `quint run` or `quint test` draws a new seed and includes it in its result rows.
+A check that the limit stops before it starts reports `seed=none`.
 
 Lean `axioms`, `go-tests` and `fuzz` first need a successful build, even if you omit `build`.
 Only `axioms` can pass a theorem. Lean can build a theorem that uses `sorry`.
 If `lake` is not on `PATH`, `run` uses elan from `$ELAN_HOME` or, when unset, `MODELS_TOOLS_DIR/elan`.
 When needed, it installs elan with [the pinned installer](../../.github/actions/install-elan/install.sh).
 Use the same installation prerequisites as for `tools` below.
-Elan downloads the version in the model's `lean-toolchain` file.
+Before the model's limit starts, `run` calls `lake --version` in the model's directory.
+Elan installs the version in the model's `lean-toolchain` file if necessary.
+The command and its time appear on standard error, not in the model's checker or wall time.
 
 Put `go` on `PATH` for `go-tests` and `fuzz`.
 The runner uses the test entry's build tags to resolve packages, list tests and run them.

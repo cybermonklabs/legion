@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"fmt"
-	"maps"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -37,15 +36,8 @@ func (s *session) runModelChecks(ctx context.Context, model selection.Model, dep
 	if depth.Limit == "" {
 		return "", s.runChecks(ctx, model, depth, checks)
 	}
-	// Tool installation and reading the version pin are outside the checks' budget.
-	if checks.lean {
-		env := maps.Clone(s.env)
-		if err := s.InstallLake(ctx, env); err != nil {
-			return "", err
-		}
-		s.leanEnv = env
-		defer func() { s.leanEnv = nil }()
-	} else if model.NeedsJava(s.options.Depth) {
+	// Reading the Apalache version pin is outside the checks' budget.
+	if model.NeedsJava(s.options.Depth) {
 		if _, err := s.apalacheVersion(ctx); err != nil {
 			return "", err
 		}
@@ -72,4 +64,9 @@ func (s *session) capture(ctx context.Context, command checker.Command) checker.
 		out.Problem = limitDetail(ctx, out.Problem)
 	}
 	return out
+}
+
+// A checker that never started has no elapsed time or seed to report.
+func limitBeforeStart(ctx context.Context, out checker.Output) bool {
+	return out.Elapsed == nil && out.Problem != "" && out.Problem == limitDetail(ctx, "")
 }
