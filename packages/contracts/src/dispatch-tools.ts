@@ -2704,7 +2704,7 @@ export const dispatchToolSpecs = [
       json: z
         .boolean()
         .describe(
-          "Print the full results response as JSON. With issue, this ignores brief. With project, each stored result is an in-toto statement."
+          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, each stored result is an in-toto statement.'
         )
         .optional(),
     }),

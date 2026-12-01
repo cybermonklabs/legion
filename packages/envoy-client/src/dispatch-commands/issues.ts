@@ -745,10 +745,10 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
 
 /** Whether a call prints JSON that a program reads without the CLI's own lines. */
 export function printsJson(tool: string, args: Readonly<Record<string, unknown>>): boolean {
-  const { issue, json } = args;
+  const { project, json } = args;
   return (
     json === true &&
-    (tool === "dispatch_issues" || (tool === "dispatch_results" && issue !== undefined))
+    (tool === "dispatch_issues" || (tool === "dispatch_results" && project === undefined))
   );
 }
 

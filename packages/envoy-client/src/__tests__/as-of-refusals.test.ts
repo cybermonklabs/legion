@@ -6,7 +6,14 @@ import {
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_INVALID_AS_OF,
 } from "@legion/contracts";
-import { READ_COMMANDS, READ_FORMS, type Run, refusal, startAsOfStandIn } from "./as-of-stand-in";
+import {
+  READ_COMMANDS,
+  READ_FORMS,
+  type Run,
+  leftOutParts,
+  refusal,
+  startAsOfStandIn,
+} from "./as-of-stand-in";
 import { ISSUE } from "./dispatch-command-surface-responses";
 
 // Dispatch's refusals of a read at a cut (dispatch://INFRA-4620): each read command prints the
@@ -137,7 +144,24 @@ test("issue results put the historical notice beside the JSON output", async () 
   const answer = JSON.parse(run.stdout);
   expect(answer.checks[0].results).toMatchObject([{ verdict: "pass" }]);
   expect(answer.checks[0]).not.toHaveProperty("compared_with");
-  expect(run.stderr).toContain(`Left out at ${CUT}:`);
+  expect(leftOutParts(run.stderr, CUT)).toContain("what each check is compared with on GitHub now");
+});
+
+test("token-cut JSON results exclude CLI notices when the issue comes from the session", async () => {
+  const run = await standIn.run(["results", "--json"], {
+    whoamiCut: TOKEN_CUT,
+    legionIssue: ISSUE,
+    legacyCheckoutConfig: true,
+  });
+  expect(run.code, output(run)).toBe(0);
+  expect(JSON.parse(run.stdout)).toMatchObject({
+    issue: ISSUE,
+    checks: [{ block_id: "k1", results: [{ verdict: "pass" }] }],
+  });
+  expect(run.stderr).toContain(".opencode/envoy.json");
+  expect(leftOutParts(run.stderr, TOKEN_CUT)).toContain(
+    "what each check is compared with on GitHub now"
+  );
 });
 
 describe.each(["text", "JSON"] as const)("results --at with a cut (%s)", (format) => {
