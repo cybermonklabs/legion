@@ -667,8 +667,11 @@ func TestSignalInputInventory(t *testing.T) {
 func TestDaemonSignalDeadlineLive(t *testing.T) {
 	t.Parallel()
 	r := newSignalRig(t, map[string]float64{signals.Kills: 1})
-	r.boot(time.Now().Add(-7*time.Hour), time.Now())
-	r.wallClock()
+	// The daemon's clock stands at the kill's own moment while it applies the kill, so the kill's
+	// pass commits the deadline of the moment the kill leaves its hour however late that pass runs;
+	// it reads the wall clock again once that deadline is committed, before the wait for the firing.
+	killAt := time.Now().Add(-signals.KillSpan + 2*time.Second)
+	r.boot(time.Now().Add(-7*time.Hour), killAt)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -678,12 +681,13 @@ func TestDaemonSignalDeadlineLive(t *testing.T) {
 	before := r.passCount()
 	if err := r.kills.killed(context.Background(), memoryGuardIssue, hostToken(t, memoryGuardIssue, claim.RoleTester), "pod-1",
 		shimwire.LauncherMemoryKill{Guard: "guard-1", Sequence: 1, PID: 4242, Executable: "python3", LimitBytes: 4 << 30,
-			At: time.Now().Add(-signals.KillSpan + 2*time.Second)}); err != nil {
+			At: killAt}); err != nil {
 		t.Fatalf("apply the kill: %v", err)
 	}
 	if committed := r.committed(); !committed.Set {
 		t.Fatalf("the kill committed no deadline: %+v", committed)
 	}
+	r.wallClock()
 	testwait.Eventually(t, "the deadline's pass", func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -777,7 +781,9 @@ func TestADaemonWhoseBootReadOfTheDeadlineFailedStillFiresIt(t *testing.T) {
 		t.Fatalf("after the second boot's pass the committed deadline is %+v, want %+v as it stood", got, committed)
 	}
 	second.wallClock()
-	testwait.WithinPolling(t, time.Until(committed.Due)+10*time.Second, 50*time.Millisecond,
+	// The wait's budget counts from here: the time left until the committed deadline, none where it
+	// has passed, and 10 s, which covers the boot read's retry (bootRetryFirst) and the firing.
+	testwait.WithinPolling(t, max(time.Until(committed.Due), 0)+10*time.Second, 50*time.Millisecond,
 		fmt.Sprintf("the deadline's pass at the committed deadline %s, after a boot whose read of it failed once", committed.Due.Format(time.RFC3339)),
 		func() bool {
 			second.mu.Lock()

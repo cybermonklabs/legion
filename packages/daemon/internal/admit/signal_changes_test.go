@@ -31,7 +31,7 @@ type changeSeries struct {
 }
 
 // changeRows is one row for each series of signals.Names(), which TestSignalChangeInventory
-// holds to signals.Names().
+// holds to signals.Names() and to each series' step.
 var changeRows = map[string]changeSeries{
 	signals.Idle:      {step: 0.05, base: 0.30, atStep: 0.35, below: 0.34, downBelow: 0.31},
 	signals.Queue:     {step: 0.25, base: 0.10, atStep: 0.35, below: 0.34, downBelow: 0.11},
@@ -42,8 +42,9 @@ var changeRows = map[string]changeSeries{
 
 // Every series of signals.Names() is a row of changeRows, which every row of TestSignalChanges
 // runs over: a series with no row fails here, and so does a row of a series the live daemon does
-// not compute. A row whose step is not its series' fails TestSignalChanges, through
-// signals.ValueMoved, and signals' own test holds each series' step to S6.
+// not compute, and a row whose step, or whose move from base to atStep, is not its series' step to
+// a millionth: a move by it must move the series' value (signals.ValueMoved), and a move a
+// millionth short of it must not. signals' own test holds each series' step to S6.
 func TestSignalChangeInventory(t *testing.T) {
 	for _, name := range signals.Names() {
 		if _, held := changeRows[name]; !held {
@@ -52,6 +53,15 @@ func TestSignalChangeInventory(t *testing.T) {
 	}
 	if len(changeRows) != len(signals.Names()) {
 		t.Errorf("changeRows holds %d series, want the %d of signals.Names()", len(changeRows), len(signals.Names()))
+	}
+	for name, row := range changeRows {
+		moves := func(by float64) bool {
+			return signals.ValueMoved(name, signals.Value{Recorded: true, Value: by}, &signals.Value{Recorded: true})
+		}
+		isStep := func(by float64) bool { return moves(by) && !moves(by*(1-1e-6)) }
+		if !isStep(row.step) || !isStep(row.atStep-row.base) {
+			t.Errorf("the row of %s steps by %v and moves base %v to atStep %v, want each by the series' step", name, row.step, row.base, row.atStep)
+		}
 	}
 }
 
