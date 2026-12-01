@@ -1056,6 +1056,10 @@ such as through a NATS outage. That answer is "try again", never an empty list: 
 from it is not a session that ended, and neither is one whose row reads `unresponsive`. A read of
 the bucket again keeps every row until it completes.
 
+`GET /v1/interests/?subject=<subject>` lists persisted interests whose topics match the subject in either name form.
+It includes stopped sessions and returns each matching session once, with all its topics.
+Edge listeners refuse the interest list with or without `subject`.
+
 Give the listener about 30 seconds to stop after `SIGTERM`. It stops taking requests, lets
 deliveries in progress finish, then exits with a non-zero code so a restart policy brings it back.
 

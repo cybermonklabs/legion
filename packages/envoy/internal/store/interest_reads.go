@@ -1,15 +1,16 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 )
 
@@ -256,17 +257,33 @@ func (r *Registry) matchLocked(walk func(visit func(key string))) []Interest {
 // kvwatch.ErrRefilling while the copy cannot be served (Servable): before its first complete read
 // of the bucket, and once it has not followed the bucket for longer than the stale bound.
 func (r *Registry) List() ([]Interest, error) {
+	return r.ListMatching("")
+}
+
+// ListMatching returns cached interests whose topics match any form of subject on any machine,
+// including stopped rows. An empty subject lists every row. Like List, it returns each session
+// once, in SessionID order, or refuses while the copy cannot be served.
+func (r *Registry) ListMatching(subject string) ([]Interest, error) {
 	if err := r.Servable(); err != nil {
 		return nil, err
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]Interest, 0, r.cache.Len())
-	for _, item := range r.cache.All() {
-		out = append(out, item.Interest)
+	var out []Interest
+	if subject == "" {
+		out = make([]Interest, 0, r.cache.Len())
+		for _, item := range r.cache.All() {
+			out = append(out, item.Interest)
+		}
+	} else {
+		out = r.matchLocked(func(visit func(string)) {
+			for _, form := range contracts.TopicForms(subject) {
+				r.index.matchAllMachines(form, visit)
+			}
+		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].SessionID < out[j].SessionID
+	r.mu.RUnlock()
+	slices.SortFunc(out, func(a, b Interest) int {
+		return cmp.Compare(a.SessionID, b.SessionID)
 	})
 	return out, nil
 }
