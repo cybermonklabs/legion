@@ -95,9 +95,9 @@ type Runtime struct {
 	pod                            Pod
 	// issueRoles are the runtime's issue roles: Legion's six (claim.Roles), then each role the
 	// deployment defines, sorted by name (issueRolesOf over Options.DeploymentApps).
-	// deploymentApps is that map, the App each role of the deployment acts as. Both are set once
-	// in configureProber and only read after, and no package variable holds either: two runtimes
-	// of one process keep their own.
+	// deploymentApps is that map, the App each role of the deployment acts as, which a pod's Apps
+	// are read over (podAppRoles). Both are set once in configureProber and only read after, and
+	// no package variable holds either: two runtimes of one process keep their own.
 	issueRoles      []claim.Role
 	deploymentApps  appauth.DeploymentApps
 	roleConfigFiles map[claim.Role][]string
@@ -125,7 +125,7 @@ type Runtime struct {
 	probeInterval           time.Duration
 	slowCommandTimeout      time.Duration
 	tokens                  ProvisionTokens
-	gitHubCredential        runtime.GitHubCredential
+	newGitHubBundles        func() *appauth.Bundles
 	controllerCredential    runtime.ControllerCredential
 	gitHubDirs              func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	store                   Store
@@ -134,6 +134,10 @@ type Runtime struct {
 	launcherAuth            launcherCredentials
 	now                     func() time.Time
 	log                     *slog.Logger
+	// testPostgresDisk is Options.TestPostgresDisk: the size of the disk of its own an issue pod
+	// that serves the test database keeps the cluster on, nil while the cluster stays in the
+	// testpg emptyDir.
+	testPostgresDisk *resource.Quantity
 	// controllerWatchedWorkflows is Options.ControllerWatchedWorkflows as the controller's address
 	// record holds it (watchedWorkflowsValue), computed once; no variable carries it.
 	controllerWatchedWorkflows string
@@ -334,8 +338,8 @@ func checkSupervision(opts Options) error {
 	switch {
 	case opts.Tokens == nil:
 		return refuse("no provisioning token source")
-	case opts.GitHubCredential == nil:
-		return refuse("no github credential function for the roles' gh files")
+	case opts.GitHubBundles == nil:
+		return refuse("no github bundle source for the roles' gh files")
 	case opts.ControllerCredential == nil:
 		return refuse("no github credential function for the controller's gh files")
 	case opts.GitHubDirs == nil:
@@ -512,10 +516,10 @@ func configureProber(opts Options) (*Runtime, error) {
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
-		testPostgres: opts.TestPostgres, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
+		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, gitHubCredential: opts.GitHubCredential, controllerCredential: opts.ControllerCredential,
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},

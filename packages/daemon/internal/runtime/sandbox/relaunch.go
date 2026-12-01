@@ -18,7 +18,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -1588,7 +1587,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 }
 
 // gitHubBundles mints each launcher role's gh bundle for the issue's repository
-// (Options.GitHubCredential) and records on l the directories the pod projects and the bundles'
+// (Options.GitHubBundles) and records on l the directories the pod projects and the bundles'
 // default, which the pod's gh volumes and every agent's GH_CONFIG_DIR are built from. A mint
 // that fails, a bundle Validate refuses, and a role whose bundle names another default fail the
 // launch, naming the role, since a pod whose gh holds no token would start every role unable to
@@ -1622,14 +1621,14 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // read-only.
 //
 // The launch's roles run as two Apps and work the one repository, and a bundle is that pair and
-// nothing else, so the six roles of an issue pod are two bundles built once each (appauth.Bundles):
-// the launch opens with two live reads of the Apps' installations rather than six serial round
-// trips to GitHub before its first role starts.
+// nothing else, so the six roles of an issue pod are two bundles built once each, through one memo
+// the launch takes from the daemon's source: the launch opens with two live reads of the Apps'
+// installations rather than six serial round trips to GitHub before its first role starts.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = nil, ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
 	held := make(map[claim.Role][]string, len(l.roles))
-	memo := appauth.NewBundles(r.gitHubCredential)
+	memo := r.newGitHubBundles()
 	for i, role := range l.roles {
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle

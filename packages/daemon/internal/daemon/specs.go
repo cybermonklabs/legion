@@ -99,6 +99,9 @@ type specs struct {
 	// before it asks identity; nil for a daemon with no workflow and in a test whose specs literal
 	// leaves it out, whose launches read every identity through identity.
 	knownIdentity func(role claim.Role) (runtime.GitIdentity, bool)
+	// deployed is plan.deploymentApps, which a launch's role identities read the claim's own App
+	// over (roleIdentities).
+	deployed appauth.DeploymentApps
 	// log is where a launch says what it carries less of than it would (roleIdentities); nil logs
 	// to slog.Default, as a test's specs literal does.
 	log *slog.Logger
@@ -412,23 +415,24 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string,
 
 // roleIdentities is the table of every role's identity a launch of c carries
 // (runtime.RoleIdentitiesVariable), given own, c's own identity: Legion's roles and each role the
-// deployment defines, by the App each acts as (appauth.AppRoleFor). A role of c's own App takes
-// own, since one App commits as one identity, and asks nothing more. The other App's roles take
-// that App's identity, resolved once for all of them (otherAppIdentity). When it cannot be
-// resolved, the table leaves them out and the daemon logs one warning naming c, that App and the
-// error, so a failed mint of one App's lease fails no launch of the other App's role, and the push
-// step leaves the author of a commit whose trailer names a role left out as it is. A resolution
-// that failed once ctx had ended is the launch's own end rather than the other App's failure: it
-// is the error, and nothing is logged.
+// deployment defines (s.deployed), by the App each acts as (appauth.AppRoleFor). A role of c's own
+// App takes own, since one App commits as one identity, and asks nothing more. The other App's
+// roles take that App's identity, resolved once for all of them (otherAppIdentity). When it cannot
+// be resolved, the table leaves them out and the daemon logs one warning naming c, that App and
+// the error, so a failed mint of one App's lease fails no launch of the other App's role, and the
+// push step leaves the author of a commit whose trailer names a role left out as it is. A
+// resolution that failed once ctx had ended is the launch's own end rather than the other App's
+// failure: it is the error, and nothing is logged.
 func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository ghrepo.Repository, own runtime.GitIdentity) (map[claim.Role]runtime.GitIdentity, error) {
-	deployed := deploymentApps(s.roles)
-	app, err := appauth.AppRoleFor(c.Role, deployed)
+	app, err := appauth.AppRoleFor(c.Role, s.deployed)
 	if err != nil {
 		return nil, err
 	}
 	roles := slices.Clone(claim.Roles)
-	for _, role := range s.roles {
-		roles = append(roles, role.Name)
+	for _, role := range slices.Sorted(maps.Keys(s.deployed)) {
+		if !slices.Contains(roles, role) {
+			roles = append(roles, role)
+		}
 	}
 	identities := make(map[claim.Role]runtime.GitIdentity, len(roles))
 	var others []claim.Role
@@ -437,13 +441,10 @@ func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository
 		otherApp = appauth.Review
 	}
 	for _, role := range roles {
-		roleApp, err := appauth.AppRoleFor(role, deployed)
-		switch {
-		case err != nil:
-			continue
-		case roleApp == app:
+		// roles are Legion's and the keys of s.deployed, each of which AppRoleFor answers.
+		if roleApp, _ := appauth.AppRoleFor(role, s.deployed); roleApp == app {
 			identities[role] = own
-		default:
+		} else {
 			others = append(others, role)
 		}
 	}

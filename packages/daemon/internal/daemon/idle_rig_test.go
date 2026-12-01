@@ -680,15 +680,13 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	tools := r.toolsDir()
 	opts.Conns, opts.StreamURL, opts.Store = listener, address, st
 	opts.Tokens = idleRigTokens{}
-	opts.GitHubCredential = func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, opts.DeploymentApps)
-		if err != nil {
-			return ghconfig.Bundle{}, err
-		}
-		rendered := ghconfig.Render("ghs_idle_rig", string(app), time.Now().Add(time.Hour))
-		owner := strings.ToLower(repo.Owner())
-		return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
-	}
+	// The deployment's roles, which the daemon's plan hands the runtime (plan.deploymentApps), and
+	// every role's gh bundle built as the daemon builds it over them (appauth.GitHubBundles): the
+	// review App's or the implement App's over liveRepo's owner, the rig's one, so a role the rig's
+	// settings define (cfg.Roles) takes the bundle of its App as each of Legion's roles does.
+	opts.DeploymentApps = deploymentApps(r.cfg.Roles)
+	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
+		ghrepo.Renames{}, nil, nil, opts.DeploymentApps, opts.Log)
 	// The controller's own bundle, which its launch and its refresh both ask for by owner
 	// (sandbox.Options.ControllerCredential, appauth.ControllerCredential): the review App's, over
 	// liveRepo's owner, the rig's one.
@@ -755,6 +753,23 @@ type idleRigTokens struct{}
 
 func (idleRigTokens) Token(context.Context, ghrepo.Repository) (string, error) {
 	return "idle-rig-provision", nil
+}
+
+// idleRigBundleTokens is the App token source the rig's gh bundles are built over
+// (appauth.GitHubBundles): each App installed on liveRepo's owner alone, leasing a placeholder
+// token for an hour.
+type idleRigBundleTokens struct{}
+
+func (idleRigBundleTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+	return appauth.Lease{Token: "ghs_idle_rig", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+func (t idleRigBundleTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return t.Token(ctx, role, owner)
+}
+
+func (idleRigBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
+	return []string{strings.Split(liveRepo, "/")[0]}, nil
 }
 
 // launch waits until the issue's pod runs its role: its process registered, and its claim ready,

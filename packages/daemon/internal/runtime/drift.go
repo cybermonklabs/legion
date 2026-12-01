@@ -40,7 +40,6 @@ const (
 	DriftGhOwner                DriftKind = "gh_owner"
 	DriftGhRepositoryDir        DriftKind = "gh_repository_dir"
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
-	DriftGhApps                 DriftKind = "gh_apps"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
 )
@@ -115,9 +114,6 @@ var driftDeclarations = []DriftDeclaration{
 		"contract 152 (version.go's entry 152): its wrappers answer a moved repository with the old " +
 		"owner's token, a push GitHub refuses, and the deployment repository records pods with no " +
 		"renames file whose pushes failed with 403."},
-	{Kind: DriftGhApps, Reason: "A role of the pod that acts as no GitHub App under the deployment's roles " +
-		"(appauth.AppRoleFor) leaves nobody able to say which owner directories its gh volume should " +
-		"hold, so nothing shows its roles can still push."},
 	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a shim, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +

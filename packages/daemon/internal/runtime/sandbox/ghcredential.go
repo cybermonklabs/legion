@@ -20,11 +20,12 @@ import (
 )
 
 // gitHubRefreshInterval is how often refreshGitHubCredentials walks the pod store unless the
-// runtime's Options set another (Options.GitHubRefreshInterval). The daemon's function
-// (Options.GitHubCredential) holds each App's lease and re-mints it as the lease nears its expiry,
-// so most ticks render the hosts.yml the Secret already holds and write nothing; a minute keeps the
-// time a role's gh runs on a token the daemon has already replaced short against an installation
-// token's hour, at one Secret read per live role.
+// runtime's Options set another (Options.GitHubRefreshInterval). The token source the daemon's
+// bundles are built over (Options.GitHubBundles, an appauth.Manager) holds each App's lease and
+// re-mints it as the lease nears its expiry, so most ticks render the hosts.yml the Secret
+// already holds and write nothing; a minute keeps the time a role's gh runs on a token the
+// daemon has already replaced short against an installation token's hour, at one Secret read per
+// live role.
 const gitHubRefreshInterval = time.Minute
 
 // refreshGitHubCredentialsEvery runs refreshGitHubCredentials, then refreshCacheTokens, then
@@ -74,8 +75,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // gives an installation token, could not fetch its repository again. The lease is minted once per
 // repository a tick, however many of that repository's pods the walk holds, and a repository whose
 // mint fails is logged once and left to the next tick, where its pods are tried again. The gh
-// bundles are built once per App role and repository of the tick in the same way (appauth.Bundles),
-// so a tick over an issue pod reads its two Apps' installations and not each of its roles'.
+// bundles are built once per App role and repository of the tick in the same way, through one memo
+// the walk takes from the daemon's source (Options.GitHubBundles), so a tick over an issue pod reads
+// its two Apps' installations and not each of its roles'.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	// mints memoizes this tick's provisioning leases by lower-cased repository — nothing here
 	// knows of a configured repository rename, which the daemon's adapter maps, so Acme/legion
@@ -87,7 +89,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		token string
 		ok    bool
 	}
-	bundles := appauth.NewBundles(r.gitHubCredential)
+	bundles := r.newGitHubBundles()
 	mints := map[string]mint{}
 	provisioning := func(repo ghrepo.Repository) (string, bool) {
 		key := strings.ToLower(repo.String())
