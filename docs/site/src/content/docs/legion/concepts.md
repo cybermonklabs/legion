@@ -750,17 +750,19 @@ each read of its watch that gives `UNMERGEABLE`, the merger decides the cause it
 turn, in this order. A head that conflicts with the tip of the base, which the merger fetches alone
 with an explicit refspec and tests with `git merge-tree`: the merger takes the entry out, merges
 the base forward as above, and queues the new head once the required checks pass. A required check
-that failed on the entry's own merge group, as a check run or as a commit status of that commit:
-the merger takes the entry out and decides it as a check that failed. A head with no merge group
-that conflicts only with the merge group of an entry ahead: the merger makes no forward merge
-and keeps its entry in the queue while that entry is queued; once no entry ahead conflicts and
-its entry is still `UNMERGEABLE` with no merge group, it takes the entry out and queues the same
-head once more, the head's one further enqueue. Where the head has used that enqueue already,
-the merger keeps the entry in the queue and tells the architect once. An entry with a merge group
-that merges cleanly onto the base and on which no required check failed has no cause the merger
-can find: it keeps the entry in the queue and tells the architect once. `git merge-tree` exits 1
-both for a conflict and for a revision it cannot read, so the merger counts a conflict only where
-the first line it prints is a tree id. A fetch or any other read that fails decides nothing until
+other than `merge-window` that failed on the entry's own merge group, as a check run or as a commit
+status of that commit: the merger takes the entry out and decides it as a check that failed. A
+failed `merge-window` there is the merge window's verdict, not a check that failed: it takes
+nothing out. A head with no merge group that conflicts only with the merge group of an entry
+ahead: the merger makes no forward merge and keeps its entry in the queue while that entry is
+queued; once no entry ahead conflicts and its entry is still `UNMERGEABLE` with no merge group, it
+takes the entry out and queues the same head once more, the head's one further enqueue. Where the
+head has used that enqueue already, the merger keeps the entry in the queue and tells the
+architect once. An entry with a merge group that merges cleanly onto the base and on which no
+required check other than `merge-window` failed has no cause the merger can find: it keeps the
+entry in the queue and tells the architect once. `git merge-tree` exits 1 both for a conflict and
+for a revision it cannot read, so the merger counts a conflict only where the first line it prints
+is a tree id. A fetch or any other read that fails decides nothing until
 the next read. The merger records each removal it makes, and the further enqueue, in a comment on
 the issue whose first line starts `Merge queue entry UNMERGEABLE at <head>:`, and a removal that
 such a comment records is its own act, not a person's dequeue. The daemon adds no read, wake or
