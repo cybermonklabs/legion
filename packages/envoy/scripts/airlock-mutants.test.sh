@@ -30,11 +30,12 @@
 #     fixture holds a Lean project of two files and a stand-in `lake` that fails where the
 #     mutated Model.lean's BREAKS line says.
 #   - proxy mutants are caught only if their named test fails in both protocol runs;
-#   - a pass or a timeout with no verdict in the patched h2 run is a hole, even if HTTP/1.1
-#     caught the mutant;
-#   - a named test that skips, or a test binary that crashes, in the patched h2 run is a hole too,
-#     and its line says the test was skipped, or that the binary ended with no verdict, and never
-#     that a deadline or a kill ended it, which did not happen;
+#   - a named test that passes or skips in the patched h2 run is a hole, even if HTTP/1.1 caught
+#     the mutant, and the line of a skip says the test was skipped in that run;
+#   - a named test that times out, or whose test binary crashes, in the patched h2 run gives no
+#     verdict and is refused as a test that did not run to a verdict; the line of a timeout says
+#     its deadline or a kill ended it, and the line of a crash says the binary ended before the
+#     test gave a verdict, and never that a deadline or a kill ended it, which did not happen;
 #   - a failure in the unpatched h2 run leaves the mutant UNKNOWN;
 #   - the unpatched and patched tests have separate processes for each protocol, each with
 #     the default deadline of 90s;
