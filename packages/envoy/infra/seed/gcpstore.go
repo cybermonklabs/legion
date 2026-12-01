@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"time"
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
@@ -155,7 +154,7 @@ func (s *gcpStore) Describe(ctx context.Context, name string) (Description, erro
 		return Description{}, failed("get-secret", name, err)
 	}
 	if expire := secret.GetExpireTime(); expire != nil {
-		return Description{Exists: true, ScheduledForDeletion: true, DeletionDate: pythonDate(expire.AsTime(), time.Local)}, nil
+		return Description{Exists: true, ScheduledForDeletion: true, DeletionDate: pythonDate(expire.AsTime(), deletionZone)}, nil
 	}
 	d := Description{Exists: true}
 	latest := name + "/versions/" + gcpLatest
