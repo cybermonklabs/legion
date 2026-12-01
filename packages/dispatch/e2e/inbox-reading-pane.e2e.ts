@@ -965,9 +965,11 @@ test("an approval whose Verification changed since its request is approved from 
 // waiting document and its version, on one line beside the item's key. Row 802 reads it with the
 // key PAIR-1 and a Verification document at version 2; this row reads it with a key of ten
 // characters, as long as INFRA-6757 or LEGION-123, and a Verification document at version 12, as
-// a long review reaches, at 390, 360 and 320 px. At 320 px the mark's name may end in an
-// ellipsis, but its version stays whole and all controls fit inside the screen
-// (dispatch://INFRA-6757/comment/d30eb92c-bc8b-4839-9173-00cb6c0b2766).
+// a long review reaches, at 390, 360 and 320 px. At every width the key keeps at least its first
+// three characters and an ellipsis ("INF…"), the owner link keeps its whole text as its title and
+// accessible name, the version "v12" stays whole and all four controls fit inside the screen; at
+// 390 px "Verification v12" stays whole, and at 360 and 320 px "Verification" may end in an
+// ellipsis (dispatch://INFRA-6757/comment/d2a302b4-10de-4a13-b033-d65b36882f83).
 const LONG_KEY_PROJECT = "INFRAXYZ";
 
 // SLOW(>=2s): a request of two documents seeded through fourteen writes, then read at three widths.
@@ -1014,6 +1016,9 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
         const awaitsText = "Verification v12 awaits you";
         await expect(awaits).toHaveText(awaitsText);
         await expect(awaits).toHaveAttribute("title", awaitsText);
+        const owner = strip.locator("[data-inbox-reading-title] a");
+        await expect(owner).toHaveAttribute("title", "INFRAXYZ-1 A key as long as the owner's");
+        await expect(owner).toHaveAccessibleName(/^INFRAXYZ-1\s?A key as long as the owner's$/);
         // The mark is drawn, waited for above, and the strip draws nothing more after it.
         const fit = await strip.evaluate((bar, screen) => {
           const title = bar.querySelector("[data-inbox-reading-title]");
@@ -1038,12 +1043,32 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
           const markLeft = mark.getBoundingClientRect().left;
           const range = document.createRange();
           const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
-          if (key === null) throw new Error("the strip's title draws no key");
+          if (key === null || key.parentElement === null) {
+            throw new Error("the strip's title draws no key");
+          }
           range.selectNodeContents(key);
           const keyClip = clipOf(key);
           const keyUnderMark = [...range.getClientRects()].some(
             (rect) => rect.width > 0 && Math.min(rect.right, keyClip) > markLeft + 0.5
           );
+          range.setStart(key, 0);
+          range.setEnd(key, 3);
+          const keyHead = range.getBoundingClientRect();
+          const keyHolder = key.parentElement;
+          const keyStyle = getComputedStyle(keyHolder);
+          const keyHeadCut =
+            keyHead.width === 0 ||
+            keyHead.right > keyClip + 0.5 ||
+            keyStyle.visibility !== "visible";
+          // keyEllipsis passes if the whole key fits or the cut key has room for "…" after "INF".
+          let keyEllipsis = true;
+          // The owner link and mark checks above wait for the strip content before this measurement.
+          if (keyHolder.scrollWidth > keyHolder.clientWidth + 0.5) {
+            const canvas = document.createElement("canvas").getContext("2d");
+            if (canvas === null) throw new Error("could not measure the key's ellipsis");
+            canvas.font = keyStyle.font;
+            keyEllipsis = keyHolder.clientWidth - keyHead.width >= canvas.measureText("…").width;
+          }
           // Whether `text` in the mark is drawn cut: a character past a box that clips it, or an
           // ellipsis in the element that holds it.
           const cut = (text: string): boolean => {
@@ -1069,17 +1094,30 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
             const { left, right } = control.getBoundingClientRect();
             return { name, onScreen: left >= 0 && right <= screen + 0.5 };
           });
-          return { controls, keyUnderMark, nameCut: cut("Verification"), versionCut: cut("v12") };
+          return {
+            controls,
+            keyEllipsis,
+            keyHeadCut,
+            keyUnderMark,
+            nameCut: cut("Verification"),
+            versionCut: cut("v12"),
+          };
         }, width);
         // Soft assertions report each fault without skipping the narrower widths.
         expect
           .soft(fit.keyUnderMark, `at ${width} px the strip's mark covers the item's key`)
           .toBe(false);
         expect
+          .soft(fit.keyHeadCut, `at ${width} px the strip cuts the key's first three characters`)
+          .toBe(false);
+        expect
+          .soft(fit.keyEllipsis, `at ${width} px the strip cuts the key without its ellipsis`)
+          .toBe(true);
+        expect
           .soft(fit.versionCut, `at ${width} px the strip's mark cuts the document's version`)
           .toBe(false);
-        // Only at 320 px may the name end in an ellipsis (the row's head says why).
-        if (width !== 320) {
+        // The document name must stay whole only at the widest viewport.
+        if (width === 390) {
           expect
             .soft(fit.nameCut, `at ${width} px the strip's mark cuts the document's name`)
             .toBe(false);
