@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -27,14 +28,19 @@ import {
 // `npm ci`; the real gh, jj, tmux and bun its daemon's PATH starts with are the ones mise names, and
 // where mise names none, as in a Legion issue pod, the first of each on PATH that is the program
 // itself (lib/rig.sh's real_bin_path); and its Oh My Pi panes run LEGION_OMP_PATH where it is set,
-// with nothing installed, and the build mise installs for the pin otherwise. Each row runs the
-// script's own functions, taken by name (start_postgres, start_nats, stop_rig_services,
-// resolve_claude_code and resolve_omp, with write_legion_config and start_dispatch, which write the
-// run's two DSNs), or lib/rig.sh's real_bin_path, under its `set -Eeuo pipefail` with lib/rig.sh
+// with nothing installed, and the build mise installs for the pin otherwise. In a Legion role's
+// process (LEGION_ROLE set) it drops the role's own environment before anything else runs
+// (drop_role_environment), and with LEGION_E2E_PROOF_HUMAN_SECRET set its own gh runs the real gh
+// under agent-secrets as the proof human, on its PATH alone (route_proof_human_gh), never on the
+// daemon's, the listener's or Dispatch's. Each row runs the script's own functions, taken by name
+// (start_postgres, start_nats, stop_rig_services, resolve_claude_code, resolve_omp,
+// drop_role_environment and route_proof_human_gh, with write_legion_config and start_dispatch, which
+// write the run's two DSNs, and start_daemon, start_listener and start_dispatch, which give their
+// service its PATH), or lib/rig.sh's real_bin_path, under its `set -Eeuo pipefail` with lib/rig.sh
 // sourced first, as the script sources it. The PATH holds the host's real programs and this file's
-// stand-ins for docker, legion-testpg, psql, go, npm, claude and mise, each of which records how it
-// was called; a row leaves a stand-in off PATH to take the script down the way a host without that
-// program takes it.
+// stand-ins for docker, legion-testpg, psql, go, npm, claude, mise and agent-secrets, each of which
+// records how it was called; a row leaves a stand-in off PATH to take the script down the way a host
+// without that program takes it.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const root = join(import.meta.dir, "..", "..", "..");
@@ -46,27 +52,38 @@ const functions = [
   "stop_rig_services",
   "resolve_claude_code",
   "resolve_omp",
+  "drop_role_environment",
+  "single_quoted",
+  "route_proof_human_gh",
   "write_legion_config",
+  "start_listener",
   "start_dispatch",
+  "start_daemon",
 ]
   .map(fn)
   .join("\n");
 // The globals those functions read and set, as the script assigns them before any of them runs:
-// repo among them, which a comment of legion.yaml names.
+// repo among them, which a comment of legion.yaml names, and role_issue, read from LEGION_ISSUE
+// before drop_role_environment runs; and lib/workflow.sh's proof_human_login, which the proof
+// human's broker reason names.
 const globals = [
-  "pg_container",
-  "nats_container",
-  "pg_url",
-  "testpg_dir",
-  "nats_pid",
-  "nats_version",
-  "rig_postgres",
-  "rig_nats",
-  "claude_code_pin",
-  "repo",
-]
-  .map(assignment)
-  .join("\n");
+  ...[
+    "pg_container",
+    "nats_container",
+    "pg_url",
+    "testpg_dir",
+    "nats_pid",
+    "nats_version",
+    "rig_postgres",
+    "rig_nats",
+    "claude_code_pin",
+    "repo",
+    "role_issue",
+    "rig_path",
+    "proof_human_bin",
+  ].map(assignment),
+  scriptAssignments(join(import.meta.dir, "workflow.sh"))("proof_human_login"),
+].join("\n");
 
 // What main's docker branch runs: the pgvector image, and the NATS image lib/nats-image.sh reads
 // from testnats.HubImage.
@@ -116,6 +133,8 @@ const tools = [
   "realpath",
   "mktemp",
   "uname",
+  "env",
+  "timeout",
 ];
 const found = new Map(tools.map((name) => [name, hostTool(name)] as const));
 const host = hostGate({ programs: tools });
@@ -129,13 +148,18 @@ const dir = temporaryDirectory("claude-backend-choices-test");
 // Each PATH directory a row puts together: the host's programs, the stand-ins every row has, and
 // docker, claude, a gh that is a wrapper script, as a Legion issue pod's /opt/legion/bin/gh is, and
 // a gh that is the program itself (a copy of sleep), each in a directory of its own so a row can
-// leave it out.
+// leave it out. The proof human's rows add agent-secrets, a gh that is the program itself and says
+// how it was called (nativeGhBin), and a gh that is the program itself in a directory whose path
+// holds a single quote.
 const hostBin = join(dir, "host");
 const standIns = join(dir, "stand-ins");
 const dockerBin = join(dir, "docker-bin");
 const claudeBin = join(dir, "claude-bin");
 const wrapperBin = join(dir, "wrapper-bin");
 const realBin = join(dir, "real-bin");
+const agentSecretsBin = join(dir, "agent-secrets-bin");
+const nativeGhBin = join(dir, "native-gh-bin");
+const quoteGhBin = join(dir, "quote'gh-bin");
 // Every long-lived stand-in process (legion-testpg's server, the nats-server go runs) runs this
 // copy of sleep, so a row's cleanup knows them by the kernel's record of what they run.
 const server = join(dir, "stand-in-server");
@@ -179,7 +203,18 @@ function standIn(path: string, body: string) {
 // this file builds none of it either.
 beforeAll(() => {
   if (host.missing) return;
-  for (const made of [hostBin, standIns, dockerBin, claudeBin, wrapperBin, realBin, pin]) {
+  for (const made of [
+    hostBin,
+    standIns,
+    dockerBin,
+    claudeBin,
+    wrapperBin,
+    realBin,
+    agentSecretsBin,
+    nativeGhBin,
+    quoteGhBin,
+    pin,
+  ]) {
     mkdirSync(made);
   }
   for (const [name, path] of found) {
@@ -286,6 +321,27 @@ exit 2`
 echo "omp/9.9.9"
 echo "a second line"`
   );
+  // agent-secrets records its arguments, one a line, puts a placeholder in the variable its first
+  // argument names, as the real client does for a proxy profile, and runs the command after `--`.
+  standIn(
+    join(agentSecretsBin, "agent-secrets"),
+    `printf '%s\\n' "$@" >>"$RECORDS/agent-secrets"
+name=$1
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+shift
+export "$name=placeholder:$name"
+exec "$@"`
+  );
+  // The gh that says how it was called is a copy of env, a program itself as first_native requires,
+  // so it runs its first argument, the stand-in api beside it, with the rest: api records those
+  // arguments, GH_TOKEN and GH_CONFIG_DIR as it got them, and answers as the viewer.
+  copyFileSync(tool("env"), join(nativeGhBin, "gh"));
+  standIn(
+    join(nativeGhBin, "api"),
+    `printf '%s\\t%s\\t%s\\n' "$*" "\${GH_TOKEN-<unset>}" "\${GH_CONFIG_DIR-<unset>}" >>"$RECORDS/gh"
+echo "the real gh's viewer"`
+  );
+  copyFileSync(tool("sleep"), join(quoteGhBin, "gh"));
 });
 
 interface Run {
@@ -394,6 +450,32 @@ printf 'stand-in\\n' >"$work/envoy-token"
 write_legion_config
 fact legion_dsn "$(sed -n 's/^postgres_dsn: //p' "$work/legion.yaml")"
 fact dispatch_dsn "$(start_held() { printf '%s' "$DATABASE_URL"; }; await_start() { :; }; start_dispatch)"`;
+
+// The PATH the run's three long-lived services are given: start_daemon's daemon, start_listener's
+// listener and start_dispatch's Dispatch, each started by a stand-in of lib/rig.sh's start_kept or
+// start_held that reads the command it is handed and starts nothing, as dsns' start_held does. A
+// service's PATH is the last PATH= its command sets, its env's, or with none the driver's own, which
+// it would inherit; each prints as the fact <service>_path.
+const services = `realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
+pg_url=postgres://stand-in@127.0.0.1:1 port_daemon=1 port_nats=2 port_listener=3 port_dispatch=4
+daemon_pid= listener_pid= dispatch_pid= app_key_unsets=() dispatch_identity_listener_env=() dispatch_identity_dispatch_env=()
+printf 'stand-in\\n' >"$work/envoy-token"
+printf 'stand-in\\n' >"$work/dispatch-token"
+keep_port() { :; }
+write_legion_config() { :; }
+await_start() { :; }
+given_path() {
+  local service=$1 arg path=$PATH
+  for arg; do
+    case $arg in PATH=*) path=\${arg#PATH=} ;; esac
+  done
+  fact "\${service}_path" "$path"
+}
+start_held() { given_path "$@"; }
+start_kept() { given_path "$@"; }
+start_daemon
+start_listener
+start_dispatch`;
 
 host.describe("the rig's Postgres and NATS", () => {
   test(
@@ -654,6 +736,278 @@ resolve_omp`;
         expect(r.code).toBe(0);
         expect(records(r, "mise")).toEqual([`where ${ompPin}`, `install ${ompPin}`]);
         expect(records(r, "omp")).toEqual([]);
+      }
+    },
+    slow
+  );
+});
+
+host.describe("a Legion role's own environment (drop_role_environment)", () => {
+  // A role's own variables, as a Legion issue pod hands them to every process it starts: its Oh My
+  // Pi session and profile, its Envoy and Dispatch, its GitHub routing and its Legion role. Every
+  // value is a stand-in.
+  const role: Record<string, string> = {
+    LEGION_ROLE: "implementer",
+    LEGION_ISSUE: "ACME-1",
+    LEGION_GH_PATH: "/opt/legion/bin/gh",
+    LEGION_STATE_DIR: "/legion/scratch/state",
+    LEGION_TEST_PG_DSN: "postgres://role@127.0.0.1:5432/role",
+    PI_PROFILE: "legion",
+    PI_CODING_AGENT_DIR: "/home/role/.omp/profiles/legion/agent",
+    PI_CONFIG_FILES: "/legion/role/overlay.yml",
+    PI_SESSION_ID: "stand-in-session",
+    OMP_PROFILE: "legion",
+    OMP_SESSION_STORAGE: "sql",
+    OMP_SESSION_SQL_DSN_FILE: "/legion/role/session-dsn",
+    OMPCODE: "1",
+    ENVOY_URL: "https://envoy.internal.example",
+    ENVOY_TOKEN_FILE: "/legion/role/envoy-token",
+    DISPATCH_URL: "https://dispatch.internal.example",
+    DISPATCH_TOKEN_FILE: "/legion/role/dispatch-token",
+    GH_CONFIG_DIR: "/legion/role/gh",
+    GH_TOKEN: "",
+    GH_HOST: "",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
+    GIT_CONFIG_VALUE_0: "!legion git-credential",
+  };
+  // What stays: the run's own inputs, the secrets broker's client, the home, the temporary, mise and
+  // cache directories, the proxy, and the GitHub and git names that route nothing.
+  const kept: Record<string, string> = {
+    LEGION_E2E_MODEL_ROUTE: "key-file",
+    LEGION_E2E_PROOF_HUMAN_SECRET: "PROOF_HUMAN_PROFILE",
+    LEGION_OMP_PATH: "/opt/omp/bin/omp",
+    AGENT_SECRETS_URL: "https://secrets.internal.example",
+    AGENT_SECRETS_KEY_DIR: "/legion/role/agent-secrets",
+    HOME: "/home/role",
+    TMPDIR: dir,
+    XDG_CACHE_HOME: "/legion/scratch/cache",
+    MISE_DATA_DIR: "/legion/scratch/mise",
+    HTTPS_PROXY: "http://proxy.internal.example:3128",
+    GOCACHE: "/legion/scratch/cache/go-build",
+    BUN_INSTALL_CACHE_DIR: "/legion/scratch/cache/bun",
+    GH_PROMPT_DISABLED: "1",
+    GIT_AUTHOR_NAME: "stand-in",
+  };
+  const scrub = `drop_role_environment
+fact dropped "\${role_environment_dropped[*]}"
+left=$(compgen -e)
+fact left "\${left//$'\\n'/ }"
+fact home "$HOME"
+fact tmpdir "$TMPDIR"
+fact path "$PATH"`;
+
+  test(
+    "with LEGION_ROLE set, as in a Legion issue pod: the role's own variables are gone, named, and the run's inputs, the broker's client, HOME, PATH and TMPDIR stay",
+    () => {
+      const r = run(scrub, [standIns, hostBin], { ...role, ...kept });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      expect((r.facts.get("dropped") ?? "").split(" ").sort()).toEqual(Object.keys(role).sort());
+      const left = (r.facts.get("left") ?? "").split(" ");
+      for (const name of Object.keys(role)) expect(left).not.toContain(name);
+      for (const name of [...Object.keys(kept), "PATH"]) expect(left).toContain(name);
+      expect(r.facts.get("home")).toBe(kept.HOME);
+      expect(r.facts.get("tmpdir")).toBe(dir);
+      expect(r.facts.get("path")).toBe([standIns, hostBin].join(":"));
+    },
+    slow
+  );
+
+  test(
+    "with LEGION_ROLE unset, as in an operator's own session on a devbox: nothing is dropped",
+    () => {
+      const unrolled = Object.fromEntries(
+        Object.entries(role).filter(([name]) => name !== "LEGION_ROLE")
+      );
+      const r = run(scrub, [standIns, hostBin], { ...unrolled, ...kept });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      expect(r.facts.get("dropped")).toBe("");
+      const left = (r.facts.get("left") ?? "").split(" ");
+      for (const name of [...Object.keys(unrolled), ...Object.keys(kept), "PATH"]) {
+        expect(left).toContain(name);
+      }
+    },
+    slow
+  );
+});
+
+host.describe("the driver's gh as the proof human (route_proof_human_gh)", () => {
+  // A broker proxy profile's name of the rows' own, never a deployment's.
+  const profileName = "PROOF_HUMAN_PROFILE";
+  // The driver's viewer query, as require_proof_human asks it, under timeout, and its arguments.
+  const viewer = `fact login "$(GH_REPO="$repo" timeout 10 gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login)"`;
+  const viewerArgs = [
+    "api",
+    "graphql",
+    "-f",
+    "query={viewer{login}}",
+    "--jq",
+    ".data.viewer.login",
+  ];
+  // A pod's PATH, the wrapper gh first, as /opt/legion/bin leads it, and the real gh after it.
+  const podPath = [wrapperBin, nativeGhBin, agentSecretsBin, standIns, hostBin];
+  const route = `fact path_before "$PATH"
+route_proof_human_gh
+fact proof_human_bin "$proof_human_bin"
+fact path "$PATH"
+fact rig_path "$rig_path"`;
+
+  test(
+    "with LEGION_E2E_PROOF_HUMAN_SECRET set, in a role's process: the driver's gh runs the real gh under agent-secrets with the profile's placeholder and a private config, and no service is given its directory",
+    () => {
+      const r = run(`drop_role_environment\n${route}\n${viewer}\n${services}`, podPath, {
+        LEGION_E2E_PROOF_HUMAN_SECRET: profileName,
+        LEGION_ROLE: "implementer",
+        LEGION_ISSUE: "ACME-1",
+      });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      const work = join(r.run, "work");
+      const bin = join(work, "proof-human", "bin");
+      const config = join(work, "proof-human", "gh-config");
+      const before = r.facts.get("path_before") ?? "";
+      expect(before).toBe(podPath.join(":"));
+      // The gh is a 0700 file in a 0700 directory under the work directory, first on the driver's
+      // PATH, with its 0700 config directory beside it.
+      expect(r.facts.get("proof_human_bin")).toBe(bin);
+      expect(r.facts.get("path")).toBe(`${bin}:${before}`);
+      expect(r.facts.get("rig_path")).toBe(before);
+      for (const made of [join(work, "proof-human"), bin, config, join(bin, "gh")]) {
+        expect(statSync(made).mode & 0o777).toBe(0o700);
+      }
+      // agent-secrets got the profile, narrowed to the smoke repository for two hours, with a reason
+      // naming the issue the role ran for (read before LEGION_ISSUE was dropped), the Claude Code
+      // test deployment, its proof human and the repository, and ran the driver's arguments.
+      const argv = records(r, "agent-secrets");
+      expect(argv.slice(0, 5)).toEqual([
+        profileName,
+        "--target",
+        "sjawhar/legion-smoke",
+        "--ttl",
+        "2h",
+      ]);
+      expect(argv[5]).toBe("--reason");
+      const reason = argv[6] ?? "";
+      expect(reason).toStartWith("ACME-1: ");
+      for (const named of [
+        "Claude Code test deployment",
+        "sjawhar-agent[bot]",
+        "sjawhar/legion-smoke",
+      ]) {
+        expect(reason).toContain(named);
+      }
+      expect(argv[7]).toBe("--");
+      expect(argv.slice(-viewerArgs.length)).toEqual(viewerArgs);
+      // The real gh, past the pod's wrapper, got them with GH_TOKEN the placeholder agent-secrets
+      // set and the private config, and its answer reached the driver.
+      expect(records(r, "gh-wrapper")).toEqual([]);
+      expect(records(r, "gh")).toEqual([
+        `${viewerArgs.slice(1).join(" ")}\tplaceholder:${profileName}\t${config}`,
+      ]);
+      expect(r.facts.get("login")).toBe("the real gh's viewer");
+      const said = r.out.split("\n").filter((line) => line.startsWith("note: "));
+      expect(said).toHaveLength(1);
+      for (const named of [
+        `broker proxy profile ${profileName}`,
+        "narrowed to sjawhar/legion-smoke",
+        `the real gh ${realpathSync(join(nativeGhBin, "gh"))}`,
+      ]) {
+        expect(said[0]).toContain(named);
+      }
+      // The daemon, the listener and Dispatch are given the PATH from before, the daemon's behind
+      // its real binaries, so none of them, and no pane of the daemon's, finds that gh.
+      expect(r.facts.get("daemon_path")).toBe(`${work}/realbin:${before}`);
+      expect(r.facts.get("listener_path")).toBe(before);
+      expect(r.facts.get("dispatch_path")).toBe(before);
+      for (const service of ["daemon", "listener", "dispatch"]) {
+        expect((r.facts.get(`${service}_path`) ?? "").split(":")).not.toContain(bin);
+      }
+    },
+    slow
+  );
+
+  test(
+    "with LEGION_E2E_PROOF_HUMAN_SECRET unset or empty, as on a devbox: no gh of the driver's own, its PATH as it was, and its gh the caller's",
+    () => {
+      const unsetOrEmpty: Record<string, string>[] = [{}, { LEGION_E2E_PROOF_HUMAN_SECRET: "" }];
+      for (const vars of unsetOrEmpty) {
+        const r = run(`${route}\n${viewer}\n${services}`, podPath, vars);
+        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+        expect(r.code).toBe(0);
+        const work = join(r.run, "work");
+        const before = r.facts.get("path_before") ?? "";
+        expect(r.facts.get("proof_human_bin")).toBe("");
+        expect(r.facts.get("path")).toBe(before);
+        expect(r.facts.get("rig_path")).toBe(before);
+        expect(existsSync(join(work, "proof-human"))).toBe(false);
+        expect(records(r, "gh-wrapper")).toEqual([viewerArgs.join(" ")]);
+        expect(records(r, "agent-secrets")).toEqual([]);
+        expect(records(r, "gh")).toEqual([]);
+        expect(r.out).not.toMatch(/^note: /m);
+        expect(r.facts.get("daemon_path")).toBe(`${work}/realbin:${before}`);
+        expect(r.facts.get("listener_path")).toBe(before);
+        expect(r.facts.get("dispatch_path")).toBe(before);
+      }
+    },
+    slow
+  );
+
+  test(
+    "a LEGION_E2E_PROOF_HUMAN_SECRET that is no profile name is refused, its value never printed, before anything is written",
+    () => {
+      const refused = [
+        "has-dash",
+        "two words",
+        "quote'd",
+        "dollar$sign",
+        "9LEADING",
+        `A${"_".repeat(64)}`,
+        "LINE\nBREAK",
+      ];
+      for (const name of refused) {
+        const r = run(route, podPath, { LEGION_E2E_PROOF_HUMAN_SECRET: name });
+        expect(r.code).toBe(1);
+        expect(r.err.split("\n").find((line) => line.startsWith("fail: "))).toContain(
+          "LEGION_E2E_PROOF_HUMAN_SECRET is no broker proxy profile name (its value is not printed)"
+        );
+        expect(`${r.out}${r.err}`).not.toContain(name);
+        expect(existsSync(join(r.run, "work", "proof-human"))).toBe(false);
+        expect(records(r, "agent-secrets")).toEqual([]);
+      }
+      // The longest name it takes is 64 characters.
+      const r = run(route, podPath, { LEGION_E2E_PROOF_HUMAN_SECRET: `A${"_".repeat(63)}` });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      expect(r.facts.get("proof_human_bin")).toBe(join(r.run, "work", "proof-human", "bin"));
+    },
+    slow
+  );
+
+  test(
+    "with LEGION_E2E_PROOF_HUMAN_SECRET set: refused with no agent-secrets on PATH, with no real gh on PATH, and with a real gh whose path holds a single quote",
+    () => {
+      const cases: [string[], string][] = [
+        [
+          [wrapperBin, nativeGhBin, standIns, hostBin],
+          "agent-secrets, the secrets broker's client the driver's gh runs under, is not on PATH",
+        ],
+        [
+          [wrapperBin, agentSecretsBin, standIns, hostBin],
+          `the driver's gh has no real gh to run: no gh on PATH is the program itself: ${join(wrapperBin, "gh")} is a script`,
+        ],
+        [
+          [wrapperBin, quoteGhBin, nativeGhBin, agentSecretsBin, standIns, hostBin],
+          `the real gh ${realpathSync(join(quoteGhBin, "gh"))} has a single quote in its path`,
+        ],
+      ];
+      for (const [path, why] of cases) {
+        const r = run(route, path, { LEGION_E2E_PROOF_HUMAN_SECRET: profileName });
+        expect(r.code).toBe(1);
+        expect(r.err.split("\n").find((line) => line.startsWith("fail: "))).toContain(why);
+        expect(existsSync(join(r.run, "work", "proof-human"))).toBe(false);
+        expect(records(r, "agent-secrets")).toEqual([]);
       }
     },
     slow

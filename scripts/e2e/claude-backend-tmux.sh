@@ -64,9 +64,53 @@
 # own Claude launch installs it, and runs that binary (resolve_claude_code). Where mise pins no gh,
 # jj, tmux or bun, as in such a pod, the daemon's PATH starts with the first of each on PATH that
 # is the program itself, past the pod's wrapper scripts (lib/rig.sh, real_bin_path). With
-# LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane runs that binary
-# and the run installs no build of .omp-pin (resolve_omp).
+# LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and both plugin
+# installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run installs no build
+# of .omp-pin (resolve_omp).
+# Run inside a Legion role's process, as in an issue pod (LEGION_ROLE is set), the script first drops
+# that role's own environment, which every process the run starts would inherit: its Oh My Pi
+# session and profile, among them the deployment's live session store and the role's own agent
+# directory; its GitHub routing, which hands out the role's own App tokens; its production Envoy and
+# Dispatch; and its Legion role, all but the run's own LEGION_E2E_* inputs and LEGION_OMP_PATH
+# (drop_role_environment). The notes name what it dropped. No operator's session is there to make
+# the proof human, so LEGION_E2E_PROOF_HUMAN_SECRET (optional, no default) names a broker proxy
+# profile of the proof human's App, which the driver's own gh alone runs through, narrowed to the
+# smoke repository; the daemon, its panes, the listener and Dispatch run on the PATH from before
+# (route_proof_human_gh).
 set -Eeuo pipefail
+
+# drop_role_environment takes a Legion role's own environment out of this shell before anything else
+# runs, when LEGION_ROLE says the script runs inside a role's process, as in an issue pod: every
+# process the run starts inherits this shell's environment, the daemon and its panes among them. It
+# drops the role's Oh My Pi session and profile (PI_*, OMP_*, OMPCODE), whose session store
+# (OMP_SESSION_SQL_DSN_FILE) holds every agent's conversation of the deployment and whose agent
+# directory (PI_CODING_AGENT_DIR) is the role's live one; its production Envoy and Dispatch (ENVOY_*,
+# DISPATCH_*); its GitHub routing (GH_CONFIG_DIR, GH_TOKEN, GH_HOST, GIT_CONFIG_*), whose credential
+# helper hands out the role's own App tokens; and its Legion role (LEGION_*), all but the run's own
+# inputs (LEGION_E2E_*, LEGION_OMP_PATH). Everything else stays: HOME, PATH, TMPDIR, the XDG and mise
+# directories, the secrets broker's client (AGENT_SECRETS_*), which the run's agent-secrets calls
+# need, proxies and CA files, and the Go and Bun caches. role_environment_dropped holds the names it
+# dropped, which prerequisites notes, never their values; the names are read from the exported
+# environment, so a variable a later release of the role adds goes too. With LEGION_ROLE unset, as
+# in an operator's own session on a devbox, it drops nothing: the devbox's proof human is that
+# session's gh (require_proof_human).
+drop_role_environment() {
+  local name
+  role_environment_dropped=()
+  [ -n "${LEGION_ROLE+set}" ] || return 0
+  for name in $(compgen -e); do
+    case $name in
+      LEGION_E2E_* | LEGION_OMP_PATH) ;;
+      PI_* | OMP_* | OMPCODE | ENVOY_* | DISPATCH_* | LEGION_*) role_environment_dropped+=("$name") ;;
+      GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*) role_environment_dropped+=("$name") ;;
+    esac
+  done
+  unset "${role_environment_dropped[@]}"
+}
+# The Legion issue a role runs the script for, read before drop_role_environment drops LEGION_ISSUE:
+# the reason the proof human's broker calls give names it (route_proof_human_gh).
+role_issue=${LEGION_ISSUE:-}
+drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ecc.$$.XXXXXXXX")
@@ -129,6 +173,11 @@ port_nats=
 dispatch_base=
 dispatch_actor=
 proof_human_user=smoke
+# route_proof_human_gh sets both: rig_path, this shell's PATH as it was before that function ran,
+# which the daemon, the listener and Dispatch are given; and proof_human_bin, the directory of the
+# driver's proof-human gh it put first on PATH, empty where it wrote none.
+rig_path=
+proof_human_bin=
 issue=
 pr_number=
 smoke_file=
@@ -365,9 +414,55 @@ resolve_omp() {
   mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
 }
 
+# ---- the proof human's gh ------------------------------------------------------------------------
+# single_quoted VALUE prints VALUE as one single-quoted word of a POSIX shell, each ' in it as '\''.
+single_quoted() { local q="'"; printf "'%s'" "${1//$q/$q\\$q$q}"; }
+
+# route_proof_human_gh makes the driver's own gh the proof human where the caller's is not, as in a
+# Legion issue pod: there gh acts as the pod's own role App, and no operator session routes it to
+# the proof human's App. LEGION_E2E_PROOF_HUMAN_SECRET names a broker proxy profile of that App,
+# for agent-secrets' `NAME --target owner/repo -- command` form: agent-secrets puts a placeholder,
+# never a token, in the variable named NAME and points its command's HTTPS_PROXY and CA variables at
+# the broker's proxy, which puts the App's token in place of the placeholder on calls for $repo
+# alone. The function writes a 0700 directory under $work holding an executable gh that runs the
+# real gh (first_native, past a pod's /opt/legion/bin/gh, a wrapper script that refuses GH_TOKEN)
+# under that form, with GH_TOKEN the placeholder and a 0700 GH_CONFIG_DIR of its own under $work,
+# and puts the directory first on this shell's PATH: every gh the driver and its libraries run,
+# under timeout too, is then the proof human, and require_proof_human, unchanged, holds it to that.
+# Every process under agent-secrets carries the proxy, and the daemon, its panes, the listener and
+# Dispatch keep credentials of their own, so none of them may find this gh: rig_path keeps the PATH
+# from before, which start_daemon, start_listener and start_dispatch give their service. Each value
+# the gh bakes in is single-quoted, and a profile name the check below refuses is never printed: a
+# value pasted into the wrong variable may be a secret. With the variable unset or empty the
+# driver's gh is the caller's, as on a devbox, where it is the operator's own session's.
+route_proof_human_gh() {
+  local name=${LEGION_E2E_PROOF_HUMAN_SECRET:-} dir=$work/proof-human agent_secrets real_gh reason run_gh
+  rig_path=$PATH
+  [ -n "$name" ] || return 0
+  # The profile's name is the variable agent-secrets sets and the gh below reads as "$NAME", so it
+  # is a shell variable's name: a leading digit would read a positional parameter instead.
+  [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]{0,63}$ ]] ||
+    fail "LEGION_E2E_PROOF_HUMAN_SECRET is no broker proxy profile name (its value is not printed): name one of letters, digits and underscores, at most 64, not beginning with a digit"
+  agent_secrets=$(command -v agent-secrets) ||
+    fail "LEGION_E2E_PROOF_HUMAN_SECRET is set, and agent-secrets, the secrets broker's client the driver's gh runs under, is not on PATH"
+  real_gh=$(first_native gh) || fail "LEGION_E2E_PROOF_HUMAN_SECRET is set, and the driver's gh has no real gh to run: $real_gh"
+  [[ $real_gh != *"'"* ]] || fail "the real gh $real_gh has a single quote in its path, which the driver's gh does not take"
+  reason="${role_issue:+$role_issue: }the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh) acts as its proof human $proof_human_login on $repo"
+  run_gh="GH_CONFIG_DIR=$(single_quoted "$dir/gh-config") GH_TOKEN=\"\$$name\" exec $(single_quoted "$real_gh") \"\$@\""
+  (umask 077 && mkdir -p "$dir/bin" "$dir/gh-config")
+  printf '#!/bin/sh\nexec %s %s --target %s --ttl 2h --reason %s -- sh -c %s sh "$@"\n' "$(single_quoted "$agent_secrets")" \
+    "$(single_quoted "$name")" "$(single_quoted "$repo")" "$(single_quoted "$reason")" "$(single_quoted "$run_gh")" >"$dir/bin/gh"
+  chmod 0700 "$dir" "$dir/bin" "$dir/gh-config" "$dir/bin/gh"
+  proof_human_bin=$dir/bin
+  PATH=$proof_human_bin:$PATH
+  note "the driver's gh acts through the broker proxy profile $name (LEGION_E2E_PROOF_HUMAN_SECRET), narrowed to $repo, and runs the real gh $real_gh: $proof_human_bin/gh, on the driver's PATH alone"
+}
+
 # ---- the scratch services ------------------------------------------------------------------------
 # Each serves on a port the kernel chose, held from that choice until it serves on it (lib/rig.sh's
-# start_held); the daemon's by a keeper, so legion.yaml can name it before the daemon starts.
+# start_held); the daemon's by a keeper, so legion.yaml can name it before the daemon starts. Each
+# runs on rig_path, set by its env, so no service, and no pane of the daemon's, finds the driver's
+# proof-human gh (route_proof_human_gh).
 start_listener() {
   local token
   token=$(cat "$work/envoy-token")
@@ -375,7 +470,7 @@ start_listener() {
     ENVOY_MACHINE_ID="legion-e2ecc-$$" NATS_URLS="nats://127.0.0.1:$port_nats" \
     start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
-    "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
+    PATH="$rig_path" "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
 }
@@ -396,7 +491,7 @@ start_dispatch() {
     start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
-    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" "${dispatch_identity_dispatch_env[@]}" \
+    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
     "$work/envoy-dispatch"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
     curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
@@ -449,11 +544,12 @@ start_daemon() {
   keep_port daemon_keeper port_daemon
   write_legion_config
   # HOME, OMP_PROFILE, PATH and the Claude Code launch are the daemon's alone, set by its env, not
-  # the held-port helper's that runs it.
+  # the held-port helper's that runs it. PATH is rig_path behind the real binaries, so it holds no
+  # proof-human gh (route_proof_human_gh).
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
-    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$realbin:$PATH" \
+    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$realbin:$rig_path" \
     LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$realbin/bun" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" \
     "$work/legion" start --config "$work/legion.yaml"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
@@ -746,6 +842,9 @@ background_pair_started() {
 unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending == null' >/dev/null; }
 
 begin prerequisites
+# What drop_role_environment took out of a Legion role's environment, by name alone.
+[ "${#role_environment_dropped[@]}" = 0 ] ||
+  note "a Legion role's environment (LEGION_ROLE was set): the run dropped ${#role_environment_dropped[@]} variables of the role's own Oh My Pi session and profile, Envoy, Dispatch, GitHub routing and Legion role: ${role_environment_dropped[*]}"
 require_app_inputs implement review
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
 case "$model_route" in
@@ -838,6 +937,7 @@ claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) 
 # tmux finds the operator's mise config untrusted.
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $(readlink "$realbin/bun")"
+route_proof_human_gh
 require_proof_human
 gh repo view "$repo" --json name >/dev/null || fail "the devbox's ordinary gh cannot read $repo"
 mkdir -p "$state" "$work/xdg" "$work/tmux"
@@ -883,8 +983,13 @@ dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "
 # The claude-envoy plugin the panes load, built from this checkout outside it: a pull request's tree
 # carries no fresh dist/ or legion/ (packages/claude-envoy/scripts/build.ts --out).
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
-envoy_manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy")
-manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion")
+# A Legion issue pod has no build of .omp-pin and runs its own Oh My Pi, LEGION_OMP_PATH, in every
+# pane (resolve_omp), so the plugins are installed with that binary too, run as the daemon runs it:
+# with the pin, install-plugin-profile.sh would download its build here to run twice.
+plugin_omp=()
+[ -z "${LEGION_OMP_PATH:-}" ] || plugin_omp=(--omp-path "$LEGION_OMP_PATH")
+envoy_manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}")
+manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}")
 pin=$(<"$root/.omp-pin")
 resolve_omp
 # The program every Oh My Pi pane runs: the daemon starts from this environment, so LEGION_OMP_PATH
