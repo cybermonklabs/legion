@@ -53,7 +53,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -200,7 +200,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -325,7 +325,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -392,7 +392,7 @@ jobs:
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
         run: |
-          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200
+          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements,pg_textsearch
       # The tests the race detector makes impossible that measure no time, which the race job of
@@ -469,7 +469,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -594,7 +594,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]

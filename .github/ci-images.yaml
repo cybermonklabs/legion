@@ -73,16 +73,21 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 
 images:
-  # PostgreSQL 18.6 with pgvector 0.8.7. Only the pgvector-textsearch Dockerfile uses this base.
+  # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2), an index
+  # for linux/amd64 and linux/arm64: the base of .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+  # (the row below), and nothing else names it.
   - upstream: docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 
-  # PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch 1.3.1 preloaded. CI's Postgres services,
-  # Envoy's testpg.Image, and the repository's development and load-test scripts use this image.
+  # That image with pg_textsearch 1.3.1 preloaded, an index for linux/amd64 and linux/arm64, since
+  # CI's jobs run on runners of both: the `services:` Postgres of CI's jobs, the server
+  # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing.md,
+  # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
+  # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-8cbdee8c
-    digest: sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592
+    tag: pgvector-textsearch-06fb7632
+    digest: sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2
 
   # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
   # docker in transaction mode in front of its test Postgres: its PoolImage constant
@@ -238,5 +243,5 @@ images:
   # it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-629bce38
-    digest: sha256:629bce38c207c6dfd138ffc344eac3bf8f32a76ae041c08e28e8c74a3c8c1030
+    tag: browser-46e94dc8
+    digest: sha256:46e94dc82a2dbe4d71bce8695cc1284b911839eb509613f50926b755ce83fa3e

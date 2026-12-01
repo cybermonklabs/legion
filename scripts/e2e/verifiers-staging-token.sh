@@ -138,7 +138,7 @@ docker rm -f -v "$pg_name" "$nats_name" >/dev/null 2>&1 || docker ps >/dev/null 
 trap cleanup EXIT
 docker run -d --name "$pg_name" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
   -e POSTGRES_USER=dispatch -e POSTGRES_PASSWORD=dispatch \
-  -e POSTGRES_DB=dispatch -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592 >/dev/null
+  -e POSTGRES_DB=dispatch -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2 >/dev/null
 docker run -d --name "$nats_name" --cpus 1 --memory 512m -p 127.0.0.1::4222 -p 127.0.0.1::8222 "$nats_image" -js -m 8222 >/dev/null
 # Over TCP, not the container's unix socket: the entrypoint's bootstrap phase answers on the
 # socket while nothing listens on 5432 yet, and a client that connects then is reset.

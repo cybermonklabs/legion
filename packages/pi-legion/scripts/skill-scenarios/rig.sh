@@ -1395,7 +1395,7 @@ services_up() {
     rm -f -- "$services_postgres"
     # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
     docker run -d --name "$tag-pg" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
-      -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:8cbdee8cfc2f3155c7585d69392660a6661097540d8b58c39b2c575804a15592 \
+      -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2 \
       -c max_connections="$needs" >/dev/null
     pg_port=$(docker port "$tag-pg" 5432/tcp | sed -n '1s/.*://p')
     [ -n "$pg_port" ] || fail "docker assigned Postgres no host port"
