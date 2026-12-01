@@ -225,7 +225,6 @@ Each item below names a script, then what it proves.
   A forged switch (refused by the send route, whose listener names Dispatch's principal, and then put on the bus), an Envoy message and an agent's bearer change nothing.
   An optional base URL per provider reaches the models through a model gateway.
   Another session, a resumed session and a new session each keep their own values.
-  A session on the released pi-envoy shows the restart notice.
   A switch is stored under the person who sent it
 
 - `envoy-session-states.sh`
@@ -3909,7 +3908,7 @@ Each item below names a check, then what it holds.
   Dispatch stores it as `bob`'s, the session answers it, and `alice`'s held-open page shows `bob` beside it in the thread
 
 The run starts no session on a `@sjawhar/pi-envoy` released before the settings frame.
-Since #2603 the listener refuses every Oh My Pi session on a pi-envoy below 14.1.0 (`consumerPluginMinimumVersion`, `packages/envoy/cmd/listener/session_delivery.go`), and every release it admits sends the settings frame, so no session can reach the state such a check would prove.
+The listener refuses every Oh My Pi session on a pi-envoy below 14.1.0 (`consumerPluginMinimumVersion`, `packages/envoy/cmd/listener/session_delivery.go`), and every release it admits sends the settings frame, so no session can reach the state such a check would prove.
 The page's notice for a session that sends no settings frame stays proven by `packages/dispatch/web/src/features/agent-view/conversation.test.ts` ("a replay with no settings frame asks for a restart on a newer pi-envoy") and `SessionSettings.test.tsx` ("a session that cannot switch here shows what it reports, no picker, and why").
 
 ## verifiers-staging-token.sh
@@ -4417,6 +4416,7 @@ Each item below names an input and its default, then what it means.
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`, where the three sessions are registered live and P and C advertise `steer`, a mention's default mode), and the server with NATS on, dev sign-in, an insecure cookie and an agent token minted for the run, in an environment holding nothing else.
+The server presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener.
 The driver, `dispatch-claimant-delivery.ts`, subscribes to `notifications.>` on that NATS, acts as the sessions P, C and Q with the agent token (each write naming its session as `actor`) and as one person through `GET /auth/_dev/signin`, finds each event's id in the issue's event log, waits up to 10 s for its envelope on the issue's own topic and 2 s more for its other destinations, and prints the agent topics that carried it.
 The mention cases listen 15 s rather than 2 s:
 while a mention's send is pending the outbox holds back the mentioned session's copy and re-checks the event on its 5 s tick.
@@ -4708,6 +4708,7 @@ Each item below names an input and its default, then what it means.
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
 The App key is what makes the delivery intake run at all, and every GitHub call it makes goes to the fake.
+The server presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener.
 The server also runs its delivery reconcile every two seconds, and its first pass as it starts (`DISPATCH_TEST_HOOKS=1`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s`, `DISPATCH_TEST_RECONCILE_AT_START=1`), in place of the five minutes a deployment runs it at:
 the attribution case waits for one pass to re-judge two stored rows.
 
@@ -8351,7 +8352,8 @@ Each item below names a function, then what it does.
 
 - `start_server NAME BINARY PORT [VAR=VALUE…]`
 
-  starts one build under `env -i` with the run's own environment and nothing else, taking any extra variable the proof needs — which is how only the search proof passes `DISPATCH_DEV_EMBEDDER=1`
+  starts one build under `env -i` with the run's own environment and nothing else, taking any extra variable the proof needs — which is how only the search proof passes `DISPATCH_DEV_EMBEDDER=1`.
+  Each build presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener
 
 - `call METHOD PATH [BODY]`, `json_field FIELD`, `cleanup RC`
 

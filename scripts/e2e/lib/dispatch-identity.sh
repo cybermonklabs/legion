@@ -8,15 +8,19 @@
 # which writes Dispatch's token into a file and rewrites it before it lapses, as a kubelet rewrites
 # a projected token.
 #
-# Sourced after lib/rig.sh, never run. dispatch_identity_start builds the issuer into $work/bin,
-# starts it as the service dispatch_identity_issuer, waits for its URL, and sets two arrays the
-# caller adds to its `env -i` command lines:
+# Sourced, never run, in one of two ways. A proof that sources it after lib/rig.sh calls
+# dispatch_identity_start, which builds the issuer into $work/bin, starts it as the service
+# dispatch_identity_issuer, waits for its URL, and sets two arrays the caller adds to its `env -i`
+# command lines:
 #   dispatch_identity_listener_env  ENVOY_OIDC_ISSUER, ENVOY_OIDC_AUDIENCE and ENVOY_DISPATCH_PRINCIPAL,
 #                                   for each listener Dispatch calls
 #   dispatch_identity_dispatch_env  ENVOY_ACCOUNT_TOKEN_FILE, for Dispatch
 # The listeners these proofs run take the shared token as well (ENVOY_API_TOKEN), so a verifier
 # beside it changes nothing for their sessions. The issuer's key lives in its memory alone, so a
 # listener verifies its tokens only while it runs; the rig stops it with every process of $work.
+# scripts/e2e/envoy-session-delivery.sh sources it with no lib/rig.sh, for its two values alone
+# (dispatch_identity_audience and dispatch_identity_principal): it calls no dispatch_identity_start
+# and starts the issuer itself, so sourcing it only assigns variables and defines that function.
 
 dispatch_identity_audience=envoy-listener-e2e
 dispatch_identity_principal=system:serviceaccount:e2e:dispatch

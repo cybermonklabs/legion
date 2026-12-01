@@ -13,8 +13,8 @@
 # check forged-switch-changes-nothing sends its forged frame with the listener token, requires the
 # 403 naming source, and puts the same frame on the session's agent subject with a bare bus client.
 #
-# The run starts no session on a pi-envoy released before the settings frame: since #2603 the
-# listener refuses every Oh My Pi session on a pi-envoy below 14.1.0 (consumerPluginMinimumVersion,
+# The run starts no session on a pi-envoy released before the settings frame: the listener
+# refuses every Oh My Pi session on a pi-envoy below 14.1.0 (consumerPluginMinimumVersion,
 # packages/envoy/cmd/listener/session_delivery.go), and every release it admits sends the settings
 # frame, so no session can reach the state such a check would prove. The page's notice for a
 # session that sends no settings frame stays proven by
