@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH with GH_CONFIG_DIR set to the gh directory of the owner the command names, under LEGION_GH_OWNERS_DIR)"
+const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH with GH_CONFIG_DIR set to the gh directory of the owner the command names, under LEGION_GH_OWNERS_DIR; run watch polls at intervals of at least 60 seconds)"
 
 // runGh is `legion gh`, the gh a pane or pod runs. It reads the repositories the command acts on,
 // and their owners, as gh resolves them (ghroute.TargetOf) and execs the real gh (LEGION_GH_PATH)
@@ -56,6 +56,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // same way but these: the guard's own visibility reads, which run with that token
 // (ghVisibilityRead), the shared check's visibility read (sharedCheckVisibilityRead), the exact
 // `gh api rate_limit` (ghRateLimitRead) and `gh auth git-credential`.
+//
+// The one call whose arguments gh gets otherwise is a `run watch` that would poll more often than
+// once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs).
 //
 // ghroute.TargetOf reads each command from gh's own help, which gh prints the same way until its
 // binary, its configuration, its extensions or the variables it prints under change: runGh keeps
@@ -129,13 +132,8 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // came before runGhChild's forwarding.
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	env := processEnvironment()
-	repo, commandPath, visibilitySource := "", "", ""
-	logCall := true
-	defer func() {
-		if logCall {
-			appendGhCallLog(env, repo, commandPath, visibilitySource, status)
-		}
-	}()
+	call := newGhCallRecord(env)
+	defer func() { call.end(status) }()
 	if env["LEGION_GH_PATH"] == "" && len(args) == 1 && helpRequested(args[0]) {
 		fmt.Fprintln(stderr, ghUsage)
 		return 0
@@ -147,8 +145,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		}
 	}
 	if len(args) >= 2 && args[0] == "auth" && args[1] == "git-credential" {
-		commandPath = "auth git-credential"
-		return runGitCredential(ctx, args[2:], stdout, stderr)
+		call.kind, call.command = ghKindCredential, "auth git-credential"
+		return runGitCredential(call.forkReads(ctx), args[2:], stdout, stderr)
 	}
 	// Everything this command starts from here until gh runs under beforeGh, which a SIGHUP
 	// cancels as well (hangupCancels): each runs in a process group of its own, which a closing
@@ -159,7 +157,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	if read, ok := sharedCheckVisibilityRead(args, env); ok {
 		// The shared check's own read, which this command answers by the guard's rule. Like the
 		// guard's own reads, it is not logged as a wrapped call.
-		logCall = false
+		call.kind = ghKindCheckRead
 		return answerVisibilityRead(beforeGh, read, stdout, stderr)
 	}
 	if real := env[leakguard.RunByRealGhVar]; real != "" {
@@ -210,7 +208,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	case isVisibilityRead:
 		// The guard's own request. Its enclosing user call records the source of that request, so
 		// logging it again would count one wrapped call twice.
-		logCall = false
+		call.kind = ghKindGuardRead
 		target.Command = []string{"api"}
 		// Its token is that of the repository PUBLIC_LEAK_CHECK_VISIBILITY_READ names, which
 		// ghVisibilityRead matched to the read's exact argv, routed by the one rule
@@ -261,10 +259,11 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
-	commandPath = strings.Join(target.Command, " ")
+	call.command = strings.Join(target.Command, " ")
 	if target.Owner != "" && target.Repo != "" {
-		repo = target.Owner + "/" + target.Repo
+		call.repository = target.Owner + "/" + target.Repo
 	}
+	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
 	// The guard, between the directory this command resolved and the gh it is about to run. The
 	// whole argv is what it reads, rather than the options a parser calls text: the shared check's
 	// own gh-guard reads full argv, and a private name is refusable wherever it stands. The call's
@@ -327,19 +326,20 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		// the guard again.
 	case ghReadCall, ghGuardedCall:
 		guard := leakguard.New(leakguard.Options{
-			OnVisibility: func(source leakguard.VisibilitySource) {
-				visibilitySource = string(source)
-			},
-			Curl: leakguardCurl,
+			OnVisibility: call.guardAnswered,
+			Curl:         leakguardCurl,
+			Env:          call.openGuardFile(),
 		})
 		answer, err := guard.GhCall(beforeGh, leakguard.GhRequest{
 			Args:          args,
 			Stdin:         os.Stdin,
-			Repo:          repo,
+			Repo:          call.repository,
 			Sent:          target.Sent,
 			WritesNothing: mode == ghReadCall,
 			ProvenCheck:   ghProvenCheckSHA256,
 		})
+		call.readGuardFile()
+		call.guardRan(answer.Read, err)
 		if status, ok := signalled(beforeGh); ok {
 			return status
 		}
@@ -348,12 +348,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			return 2
 		}
 		buffered, read = answer.Stdin, answer.Read
-		switch read {
-		case leakguard.GhReadCheckedOnly:
-			visibilitySource = ghCheckedOnlyVisibility
-		case leakguard.GhReadNoRules:
-			visibilitySource = ghNoRulesVisibility
-		}
 	}
 	dir := env["GH_CONFIG_DIR"]
 	// Every mode runs with the directory chosen once above: by ghroute.TargetOf, through the one
@@ -395,7 +389,17 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	if status, ok := signalled(beforeGh); ok {
 		return status
 	}
-	return runGhChild(ctx, gh, args, childEnv, buffered, stderr)
+	// The guard read the caller's own argv; gh gets it with at most an interval added, which sends
+	// GitHub nothing (ghRunWatchArgs).
+	if call.command == "run watch" {
+		var raised bool
+		if args, raised = ghRunWatchArgs(args); raised {
+			fmt.Fprintln(stderr, ghRunWatchNotice)
+		}
+	}
+	streams, uncounted := ghStreamsOf(target.Command, target.Verbose, os.Stdout, os.Stderr)
+	call.uncounted = uncounted
+	return runGhChild(ctx, gh, args, childEnv, buffered, stderr, call, streams)
 }
 
 // ghCallMode is what runGh does with a call before gh runs it, decided once per call
@@ -483,11 +487,17 @@ func appendGhCallLog(env map[string]string, repo, commandPath, visibility string
 }
 
 func ghCallLogValue(value string) string {
+	return strconv.Quote(ghCallLogCut(value))
+}
+
+// ghCallLogCut is value cut to the first 256 bytes, which a field of the call log, and of a call's
+// line on the container's log, holds at most.
+func ghCallLogCut(value string) string {
 	const max = 256
 	if len(value) > max {
 		value = value[:max]
 	}
-	return strconv.Quote(value)
+	return value
 }
 
 func trimGhCallLog(path string) {
@@ -601,7 +611,12 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 // signal it was, forwarded here or from the terminal, and gh ends on it and answers with its
 // own status, where the cancellation would kill gh outright, mid-clone, and answer with a
 // status nobody sent.
-func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer) int {
+//
+// The stream ghStreamsOf names is a pipe this process reads (ghStreamCopy), counting gh's
+// requests into call; gh gets GH_DEBUG only with the pipe that takes its lines out of its standard
+// error, so a pipe that cannot be made leaves gh writing the caller's own descriptors, uncounted
+// (ghUncountedNoPipe). The reporter of call's line starts with gh (ghCallRecord.startReporting).
+func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, call *ghCallRecord, streams ghStreams) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
 	child.Stdin = os.Stdin
@@ -646,12 +661,23 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 		return 1
 	}
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	var copied *ghStreamCopy
+	if streams != ghStreamsDirect {
+		var err error
+		if copied, err = newGhStreamCopy(call, streams, child); err != nil {
+			call.uncounted = ghUncountedNoPipe
+		}
+	}
+	call.startReporting()
 	if err := child.Start(); err != nil {
+		copied.abort()
 		ghroute.PrintRefusal(stderr, fmt.Errorf("run %s: %w", gh, err))
 		return 1
 	}
+	copied.started()
 	defer forwardTo(child.Process, signals)()
 	err := child.Wait()
+	copied.wait()
 	if err == nil {
 		return 0
 	}

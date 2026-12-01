@@ -13,9 +13,11 @@
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
-// of one search apart from other searches and gives a reader no way back to the text. The text in
+// of one search apart from other searches and gives a reader no way back to the text. A dashboard
+// page's line carries the build the page names (web_build): its request header, or the one query
+// parameter its live socket names it in, since a browser sets no header on a websocket. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
-// proxy forwarded and the user agent - is each clipped to fieldBytes.
+// proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes.
 package accesslog
 
 import (
@@ -33,6 +35,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -68,6 +71,11 @@ const Message = "dispatch: request"
 // (Refused), as an unmatched path's line names the router's own "unmatched".
 const RefusedRoute = "refused"
 
+// LiveSocketRoute is the route of the page's live socket (GET /ws/live), the one route whose line
+// reads the page's build off the query (pageBuild), since a browser sets no header on a websocket.
+// Package api mounts the socket under it.
+const LiveSocketRoute = "/ws/live"
+
 // fieldBytes bounds the caller-written text the line keeps (the request path and a named
 // session's id), as the previous-token log bounds the caller fields it writes
 // (auth.previousTokenCallerBytes).
@@ -90,8 +98,7 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards kind, id, credential, searchKey and searchShape: Note and NoteSearch may run on
-	// another goroutine than the handler's while the handler is still writing.
+	// mu guards caller and search fields, which can be recorded from another goroutine.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -99,12 +106,12 @@ type recorder struct {
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
 	credential string
-	// searchKey and searchShape are a search's keyed hash and the shape of the statement it chose
-	// (NoteSearch), empty on every other request.
-	searchKey   string
-	searchShape string
-	status      int
-	written     int64
+	// Search fields record the request hash, the primary statement and any fallback.
+	searchKey      string
+	searchShape    string
+	searchFallback string
+	status         int
+	written        int64
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -330,6 +337,28 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
+// SearchShape returns the primary statement's shape for a diagnostic log.
+func SearchShape(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.searchShape
+}
+
+// NoteSearchFallback records a second statement without replacing the primary shape.
+func NoteSearchFallback(ctx context.Context, fallback string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.searchFallback = fallback
+	rec.mu.Unlock()
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -362,10 +391,36 @@ func MarkClosedByClient(w http.ResponseWriter) bool {
 	}
 }
 
+// closedByClientMessage is the one debug line ClosedByClient writes for a request its client
+// closed.
+const closedByClientMessage = "dispatch: request closed by its client"
+
+// ClosedByClient reports whether err failed the request w answers because the request's own
+// client closed it before the answer (a page that navigated away, a closed tab, a search the bar
+// replaced): err is context.Canceled and the client ended the request (MarkClosedByClient). When
+// it did, the request's line says StatusClientClosed and one debug line stands in for the warning
+// or error line a failure writes. The caller still answers the request as it answers any other
+// failure, so a client that only half-closed its side and still reads gets the error rather than
+// an empty 200 that would read as success (net/http ends the request's context on that half-close
+// too). Any other failure that reaches a request its client also ended, as a dependency's answer
+// can land together with the close, is that failure and reports false; so does a cancel the client
+// did not cause - a handler's own context, the server's lifetime - which leaves the request's
+// context live, and a writer that hides the request's (api.keyedAnswer). The debug line carries no
+// part of err: its chain carries whatever the request wrapped it in, the caller's own identity
+// among it, and the request line already names the route and the caller (CodeQL
+// go/clear-text-logging).
+func ClosedByClient(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, context.Canceled) || !MarkClosedByClient(w) {
+		return false
+	}
+	slog.Debug(closedByClientMessage)
+	return true
+}
+
 func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
-	searchKey, searchShape := rec.searchKey, rec.searchShape
+	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -411,6 +466,12 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if searchShape != "" {
 		attrs = append(attrs, "search_shape", searchShape)
 	}
+	if searchFallback != "" {
+		attrs = append(attrs, "search_fallback", searchFallback)
+	}
+	if build := pageBuild(route, r); build != "" {
+		attrs = append(attrs, "web_build", clip(build))
+	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)
 	}
@@ -424,6 +485,17 @@ func peerAddress(r *http.Request) string {
 		return host
 	}
 	return clip(r.RemoteAddr)
+}
+
+// pageBuild is the build a dashboard page names on r, served under route: its request header, else,
+// on the live socket's route alone (LiveSocketRoute), the query parameter its upgrade names it in.
+// A request that names neither, an agent's or a CLI's among them, names none, and no other route's
+// query is parsed for it.
+func pageBuild(route string, r *http.Request) string {
+	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
+		return build
+	}
+	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 }
 
 // clip cuts caller-written text to fieldBytes, dropping a rune the cut splits.

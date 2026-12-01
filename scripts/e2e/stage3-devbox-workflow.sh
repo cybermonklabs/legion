@@ -893,9 +893,11 @@ primary_issue() {
 
   begin primary-implementer-pull-request-and-handoff
   send_agent "$root_issue" implementer "Stage 3 proof implementation operation: make the smallest one-file change described by this issue in your $repo workspace, commit it on legion/$root_issue, open its pull request, record the required implementation proof and handoff, then call the legion tool's handoff_complete. Do not merge."
+  # A fork's pull request on a branch of the issue's name is not the issue's (isCrossRepository).
   until_true 900 "implementer pull request on legion/$root_issue" sh -c \
-    "gh -R '$repo' pr list --head 'legion/$root_issue' --state open --json number | jq -e 'length == 1' >/dev/null"
-  pr_number=$(gh -R "$repo" pr list --head "legion/$root_issue" --state open --json number --jq '.[0].number')
+    "gh -R '$repo' pr list --head 'legion/$root_issue' --state open --json number,isCrossRepository | jq -e 'map(select(.isCrossRepository == false)) | length == 1' >/dev/null"
+  pr_number=$(gh -R "$repo" pr list --head "legion/$root_issue" --state open --json number,isCrossRepository \
+    --jq 'map(select(.isCrossRepository == false)) | .[0].number')
   # The planner's handoff is a record on the Dispatch issue, so the pull request's commits are the
   # implementer's alone, authored and committed by the implement App's bot (role_app); no commit is
   # a handoff, and none changes only .legion/.
@@ -1406,7 +1408,7 @@ restart_scenarios() {
   # a request waits unanswered, and the timeout is what fails.
   send_agent "$restart_issue" implementer "Stage 3 outbox proof: make the smallest one-file smoke change for this issue, commit it and open pull request legion/$restart_issue in $repo, and write the implementation handoff. Before you call the legion tool's handoff_complete, wait for the proof to stop the Dispatch server: run curl -fsS --max-time 5 \"\$DISPATCH_URL/api/v1\" every 5 seconds until it fails (for up to 15 minutes), and only once it has failed call the legion tool's handoff_complete. Do not post anything to Dispatch."
   until_true 900 "restart-tree pull request to open" sh -c \
-    "gh -R '$repo' pr list --head 'legion/$restart_issue' --state open --json number | jq -e 'length == 1' >/dev/null"
+    "gh -R '$repo' pr list --head 'legion/$restart_issue' --state open --json number,isCrossRepository | jq -e 'map(select(.isCrossRepository == false)) | length == 1' >/dev/null"
   stop_dispatch
   until_true 600 "the stopped Dispatch server to leave testing status pending" sh -c \
     "'$work/legion' state --json --port '$port_daemon' | jq -e --arg issue '$restart_issue' '.issues[\$issue].phase == \"testing\" and any(.pendingStatusWrites[]; .issue == \$issue)'"

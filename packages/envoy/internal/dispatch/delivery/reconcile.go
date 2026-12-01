@@ -573,25 +573,16 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 	return nil
 }
 
-// reconcilePullRequestHeads re-reads the pull request heads ListStalePullRequestHeads hands it,
-// at most PullRequestHeadBatch of them a pass, the longest unread first: the open rows Dispatch
-// last checked over PullRequestHeadStaleAfter ago, every merged row no read has reached since a
-// write left it unread, whatever its issue (UpsertPullRequestHead says which writes do), and
-// every merged row a rule older than this build's judged, once per rule version
-// (AttributionRuleVersion). A row this pass moves from one issue to another records that move on
-// both issues, through the broker handed to the refresh (UpsertPullRequestHead). GitHub's
-// `pull_request` events carry every head move, so this is
-// the backstop for an event that never arrived — a delivery Dispatch was down for, a
-// repository whose webhook was installed late — and the one way a merge that happened while
-// Dispatch was not listening reaches the head row at all. The
-// merged arm is the backstop for an envelope that arrived but said too little, and for a rule
-// that has changed since: an envelope naming no head repository attributes nobody, only
-// GitHub's own answer, which always names `head.repo`, can attribute that row, and a merged row
-// is the one row no other writer ever revisits before a result at its head stands at no basis
-// for good. A rate limit stops the batch and fails the pass, as every other GitHub step's does;
-// any other per-row failure is logged and leaves the row for the next pass.
+// reconcilePullRequestHeads reads the pull request heads ListStalePullRequestHeads hands it, at
+// most PullRequestHeadBatch of them a pass: the rows a write left unread (UpsertPullRequestHead
+// lists those writes) and the rows a rule older than this build's judged, once per rule version
+// (AttributionRuleVersion). ListStalePullRequestHeads states what reaches a row without this pass
+// and the pass's limits. A row this pass moves from one issue to another records that move on both
+// issues, through the broker handed to the refresh (UpsertPullRequestHead). A rate limit stops the
+// batch and fails the pass, as every other GitHub step's does; any other per-row failure is logged
+// and leaves the row for the next pass.
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
-	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now)
+	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
 	if err != nil {
 		return err
 	}

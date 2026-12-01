@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -213,10 +214,17 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // openSupervision hands the daemon's pause service to its machines: the open pause's id, or
 // false while the project runs. It is set before the boot restores the first machine, as the
 // pacing is. nil is a project that is never paused.
+//
+// reviewerPods is the Sandbox runtime's reading of the contract the issue's live pod records,
+// built over the rig's runtime: with it the supervision holds the reviewer floor rule the daemon
+// ships (newReviewerPods over sandboxContracts) and every machine holds a reviewer's task by it
+// (supervise.Deps.DeliveryWaits), as openSupervision wires them, set before the boot restores the
+// first machine, since a machine takes its deps then. nil holds no reviewer, as before this rule.
 type podUpdateRigOptions struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
+	reviewerPods   func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -337,6 +345,11 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
 		Worker: store.ForConcurrentWorker,
+	}
+	if opts.reviewerPods != nil {
+		s.reviewerPods = newReviewerPods(rt, sandboxContracts(), log)
+		s.reviewerPods.pods = opts.reviewerPods(rt)
+		sup.deps.DeliveryWaits = s.reviewerPods.waits
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.Claims(ctx)
@@ -512,18 +525,35 @@ func (r *podUpdateRig) awaitRound(role claim.Role, round string) supervise.Claim
 	})
 }
 
-// awaitAsked sweeps until role's claim records round and the mark of an ask of it that reached a
-// session (supervise.Claim.UpdateTaskedAt), running the role-message lane after each sweep: the
-// sweep enqueues the ask and the lane's row publishes it and marks the claim (runLane). A role
-// whose topic has no holder is never marked; awaitAskQueued waits for its row instead.
+// awaitAsked is awaitAskedOf on role's claim.
 func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim {
 	r.t.Helper()
-	marked := func(c supervise.Claim) bool { return c.UpdateRound == round && c.UpdateTaskedAt != nil }
+	token, ok := r.tokens[role]
+	if !ok {
+		r.t.Fatalf("the rig has no %s", role)
+	}
+	return r.awaitAskedOf(token, round)
+}
+
+// awaitAskedOf sweeps until the claim of token records round and the mark of an ask of it that
+// reached a session (supervise.Claim.UpdateTaskedAt), running the role-message lane after each
+// sweep: the sweep enqueues the ask, and the lane's row publishes it and marks the claim (runLane,
+// supervise's Machine.PublishUpdateAsk), which nothing else does. A sweep can queue the ask after
+// the lane last ran, as it does for a claim whose machine records its round late, so a wait that
+// swept alone would wait for good for a mark only the lane writes. The token may name a claim
+// of an issue the rig's roles do not name (secondIssue). A role whose topic has no holder is
+// never marked; awaitAskQueued waits for its row instead.
+func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
+	r.t.Helper()
+	marked := func() bool {
+		c := r.machineClaim(token)
+		return c.UpdateRound == round && c.UpdateTaskedAt != nil
+	}
 	// landing is the first poll, which leaves a decision the last sweep posted the time to land
 	// (awaitSwept).
 	landing := true
-	testwait.Eventually(r.t, fmt.Sprintf("%s: the ask of the update round %s to reach its session", role, round), func() bool {
-		if marked(r.claimOf(role)) {
+	testwait.Eventually(r.t, fmt.Sprintf("%s: the ask of the update round %s to reach its session", token, round), func() bool {
+		if marked() {
 			return true
 		}
 		if landing {
@@ -532,9 +562,9 @@ func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim
 		}
 		r.tick()
 		r.runLane()
-		return marked(r.claimOf(role))
+		return marked()
 	})
-	return r.claimOf(role)
+	return r.machineClaim(token)
 }
 
 // awaitAskQueued sweeps until the outbox holds an update-ask row of round for role, and returns
@@ -577,10 +607,11 @@ func (r *podUpdateRig) roleTopic(role claim.Role) string {
 
 // runLane runs every update-ask row the outbox holds through the rig's lane, oldest first, as
 // the role-message lane runs them, and deletes each row it finishes, as the outbox does
-// (FinishOutbox). Each run starts with every machine settled, as the lane's rows meet them
-// between sweeps; a row that still meets a machine's lock held (a post of the sweep's landing)
-// answers a wait and is run again, as the lane runs a waiting row again. Every row here is
-// delivered or finds no holder, which both finish the row, so any other error fails the test.
+// (FinishOutbox). Each run starts with every machine of the rig's roles settled (settleAll), as
+// the lane's rows meet them between sweeps; a row that still meets a machine's lock held (a post of
+// the sweep's landing, or a decision of a claim secondIssue seeded) answers a wait and is run
+// again, as the lane runs a waiting row again. Every row here is delivered or finds no holder,
+// which both finish the row, so any other error fails the test.
 func (r *podUpdateRig) runLane() {
 	r.t.Helper()
 	for _, row := range r.rows(record.OutboxKindUpdateAsk) {

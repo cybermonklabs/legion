@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -46,7 +47,7 @@ esac
 func secretsStub(t *testing.T) (environ []string, stubDir string) {
 	t.Helper()
 	stubDir = t.TempDir()
-	if err := os.WriteFile(filepath.Join(stubDir, "secrets"), []byte(stubSecrets), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(stubDir, "secrets"), []byte(stubSecrets), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return []string{
@@ -413,7 +414,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 		}, "{entry}: the secrets command is not on PATH, so the secretsd key it names cannot be read", "", false},
 		{"a secrets command that cannot start", func(t *testing.T, env string, environ []string, _ string) ProviderKey {
 			bin := t.TempDir()
-			if err := os.WriteFile(filepath.Join(bin, "secrets"), []byte("#!/no/such/interpreter\n"), 0o755); err != nil {
+			if err := testexec.WriteFile(filepath.Join(bin, "secrets"), []byte("#!/no/such/interpreter\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			environ[0] = "PATH=" + bin

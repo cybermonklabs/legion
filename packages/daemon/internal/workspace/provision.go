@@ -430,6 +430,55 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 	}, nil
 }
 
+// ReviewRoot is the directory under stateDir that holds every reviewer's clone, each at
+// <owner>/<name>/<issue> below it (ReviewLocation): under tmux the daemon's state directory, and
+// in a pod the issue's volume, where every role but the reviewer has it covered
+// (internal/launcher's role-init).
+func ReviewRoot(stateDir string) string { return filepath.Join(stateDir, "reviews") }
+
+// ReviewLocation is the reviewer's own clone of issue's repository (ProvisionReviewClone),
+// <state>/reviews/<owner>/<name>/<issue>: beside the shared clone and the issue's workspace, and
+// under neither, so no other role's work reaches it. It refuses what Location refuses.
+func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string) (string, error) {
+	located, err := Location(stateDir, repository, issue)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(ReviewRoot(stateDir), repository.Owner(), repository.Name(), filepath.Base(located.Dir)), nil
+}
+
+// IssueWorkspace is the issue's own workspace (Location) when dir is a reviewer's clone
+// (ReviewLocation) of that issue, read out of dir's path alone as locationOf reads a workspace's,
+// and dir itself otherwise: the reviewer's LEGION_WORKSPACE is its clone, and what works the
+// issue's workspace whichever role's variable it reads — a pod launcher's git lock sweep, and its
+// read of whether the workspace was made again since a session was written — works the workspace
+// this answers.
+func IssueWorkspace(dir string) string {
+	stateDir := stateDirOf(dir)
+	owner, name := filepath.Base(filepath.Dir(filepath.Dir(dir))), filepath.Base(filepath.Dir(dir))
+	repository, err := ghrepo.Parse("workspace repository", owner+"/"+name)
+	if err != nil {
+		return dir
+	}
+	if review, err := ReviewLocation(stateDir, repository, filepath.Base(dir)); err != nil || review != dir {
+		return dir
+	}
+	located, err := Location(stateDir, repository, filepath.Base(dir))
+	if err != nil {
+		return dir
+	}
+	return located.Dir
+}
+
+// stateDirOf is the state directory of a path layoutDepth below it: a workspace, a shared clone
+// or a reviewer's clone.
+func stateDirOf(dir string) string {
+	for range layoutDepth {
+		dir = filepath.Dir(dir)
+	}
+	return dir
+}
+
 // locationOf is the workspace Location puts at dir, read out of dir's path alone: the owner and
 // the name are the two directories above dir's own, the issue is dir's own base name, and the
 // state directory is layoutDepth above it. A dir Location does not put exactly there — one too
@@ -441,10 +490,7 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 // of a directory a process stands in. A caller's own refusals — the derivation's absolute path
 // among them — stay with that caller.
 func locationOf(dir string) (Workspace, error) {
-	stateDir := dir
-	for range layoutDepth {
-		stateDir = filepath.Dir(stateDir)
-	}
+	stateDir := stateDirOf(dir)
 	owner, name := filepath.Base(filepath.Dir(filepath.Dir(dir))), filepath.Base(filepath.Dir(dir))
 	repository, err := ghrepo.Parse("workspace repository", owner+"/"+name)
 	if err != nil {

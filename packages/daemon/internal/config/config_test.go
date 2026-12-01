@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1220,15 +1222,18 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	}
 	// A token's run is found in the text, never in the command's words: one the command wrote
 	// inside a longer word (`app/<run>`, `--name=<run>`) and the program printed alone, one in mixed
-	// case that the command never wrote whole, and a key of fewer than 10 characters pasted in the
-	// command's place, which holds no run of 10 for the rule above to find, are each in neither the
-	// refusal nor the live line, in any case. A URL the program prints keeps its password out of
-	// both too, whether its user holds a run, is a word of the command, or neither: the URL rule
+	// case that the command never wrote whole, a run of 16 letters that holds no digit, which only
+	// the rule's run of 16 finds, and a key of fewer than 10 characters pasted in the command's
+	// place, which holds no run of 10 for the rule above to find, are each in neither the refusal
+	// nor the live line, in any case. A URL the program prints keeps its password out of both too,
+	// whether its user holds a run, is a word of the command, or neither: the URL rule
 	// reads the text first, before the scrub writes `[a token's run]` or Withheld writes `[a word
 	// of the command]`, either of whose spaces would end the URL ahead of the password, and the live
 	// line, which no later rule reads, takes it as the refusal does. The command builds each URL
 	// from short pieces, so no word of the command holds it whole.
 	hex, alphanumeric, password := "dead"+"beef", "Kq7Zm2"+"Xw9R", "hunter"+"-two"
+	// The run of 16 letters is joined at run time, as the command prints it, so no line holds it.
+	letters := "Qwerty" + "Asdfgh" + "Zxcv"
 	// The URL's scheme is written in two pieces, so no line here holds a URL with its userinfo whole.
 	scheme := "https:" + "//"
 	for _, tc := range []struct{ name, command, stderr, want, run, password string }{
@@ -1238,6 +1243,8 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 			stderr: "no secret " + hex, want: "no secret [a token's run]", run: hex},
 		{name: "a run in mixed case the command never wrote whole", command: `echo "token $(printf %s Kq7Zm2 Xw9R) refused" >&2; exit 3`,
 			stderr: "token " + alphanumeric + " refused", want: "token [a token's run] refused", run: alphanumeric},
+		{name: "a run of 16 letters with no digit the command never wrote whole", command: `echo "token $(printf %s Qwerty Asdfgh Zxcv) refused" >&2; exit 3`,
+			stderr: "token " + letters + " refused", want: "token [a token's run] refused", run: letters},
 		{name: "a short key pasted in the command's place", command: hex,
 			stderr: "sh: 1: " + hex + ": not found", want: "sh: 1: [a token's run]: not found", run: hex},
 		{name: "a URL whose user holds a run, its password after it", command: `printf 'fetch ` + scheme + `%s%s:%s%s@vault.%s%s/v1 refused\n' dead beef hunt er-two exam ple.com >&2; exit 3`,
@@ -1448,7 +1455,7 @@ case "$3" in
 esac
 `, calls, status, strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(privateKey)), "="))
 	secretsPath := filepath.Join(dir, "secrets")
-	if err := os.WriteFile(secretsPath, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(secretsPath, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake secrets: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1474,7 +1481,7 @@ esac
 func TestResolveGitHubAppsRefusesAgentTierPrivateKey(t *testing.T) {
 	dir := t.TempDir()
 	script := "#!/bin/sh\nprintf '%s' '{\"key\":\"AGENT_APP_KEY\",\"tier\":\"agent\"}'\n"
-	if err := os.WriteFile(filepath.Join(dir, "secrets"), []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "secrets"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake secrets: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1507,7 +1514,7 @@ func TestAPrivateKeySecretRefusalNamesNoKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			if tc.script != "" {
-				if err := os.WriteFile(filepath.Join(dir, "secrets"), []byte(tc.script), 0o755); err != nil {
+				if err := testexec.WriteFile(filepath.Join(dir, "secrets"), []byte(tc.script), 0o755); err != nil {
 					t.Fatalf("write fake secrets: %v", err)
 				}
 			}
@@ -2415,6 +2422,21 @@ func TestLoadRefuses(t *testing.T) {
 				t.Errorf("Load error = %q, want %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+// A hook may not name the architect among its roles, beside a role it may name. The refusal is a
+// hookRoleRefusal: the key that names the role, the first hook's `roles`, and the role it names,
+// the architect, read as values rather than as the words of its sentence.
+func TestLoadRefusesAHookNamingTheArchitect(t *testing.T) {
+	t.Parallel()
+	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, roles: [tester, architect], prompt: Words.}")), noEnv)
+	var refused *hookRoleRefusal
+	if !errors.As(err, &refused) {
+		t.Fatalf("Load error = %v, want a hookRoleRefusal", err)
+	}
+	if refused.field != "hooks[0].roles" || refused.role != claim.RoleArchitect {
+		t.Errorf("Load refused field %q and role %q, want hooks[0].roles and %s", refused.field, refused.role, claim.RoleArchitect)
 	}
 }
 
