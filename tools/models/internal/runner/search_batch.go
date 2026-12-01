@@ -13,13 +13,18 @@ type searchBatch struct {
 	rows    []report.Row
 	kind    string
 	elapsed *time.Duration
-	settled string // A check another stage decided, so this stage records no row for it.
+	settled string        // A check another stage decided, so this stage records no row for it.
+	held    time.Duration // A combined hold run's own checker time, without the transpile it ran.
 }
 
 func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Property, follows bool) searchBatch {
 	out, seed := q.run(ctx, tree, check{flags: groupedFlags([]string{"--invariants"}, props), tlc: holdCheck(props)}, "hold", "")
 	verdicts := verdict.QuintHolds(out, props, q.tlc(), q.bounds.Samples)
 	batch := searchBatch{kind: "hold", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
+	if out.Elapsed != nil {
+		// The hold bound covers the TLC run alone, not the transpile its time includes.
+		batch.held = *out.Elapsed - meterOf(ctx).transpiled()
+	}
 	var unresolved verdict.Exploration
 	if len(verdicts) < len(props) {
 		unresolved = verdict.QuintExplored(out, q.tlc(), q.bounds.Samples)
@@ -113,6 +118,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	tasks = append(tasks, waiting...)
 	rows := make(map[string]report.Row, len(props))
 	settled := make(map[string]bool)
+	var held time.Duration
 	collect := func(_ int, batch searchBatch, used report.Usage) {
 		q.time(q.model.ID, q.stage, batch.kind+" "+q.limits, batch.elapsed, used)
 		for _, row := range batch.rows {
@@ -121,6 +127,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		if batch.settled != "" {
 			settled[batch.settled] = true
 		}
+		held += batch.held
 	}
 	workers := max(1, q.workers)
 	unfinished := func(batch searchBatch) bool { return batch.settled == "" && unfinishedRows(batch.rows) }
@@ -132,7 +139,11 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 			unresolved = append(unresolved, p)
 		}
 	}
-	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), func(ctx context.Context, i int) searchBatch { return one(ctx, unresolved[i]) }, unfinished, collect)
+	rerun := func(ctx context.Context, i int) searchBatch { return one(ctx, unresolved[i]) }
+	if q.tlc() && len(unresolved) != 0 {
+		rerun = q.holdReruns(unresolved, held, one)
+	}
+	runCheckPool(ctx, q.options.Jobs, workers, len(unresolved), rerun, unfinished, collect)
 	for _, p := range props {
 		row, ok := rows[p.Name]
 		if !ok {
@@ -147,4 +158,26 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		q.record(row)
 	}
 	return rows
+}
+
+// holdReruns runs alone each hold that a combined TLC violation left undecided. The reruns share
+// evenly what the combined run left of the hold bound, so the hold runs together stay within the
+// one hold bound that the deep budget and the Job deadline count, and no rerun's bound depends on
+// how long another took.
+func (q *search) holdReruns(holds []manifest.Property, held time.Duration, one func(context.Context, manifest.Property) searchBatch) func(context.Context, int) searchBatch {
+	share := max(0, (parseBound(q.timeout("hold", ""))-held)/time.Duration(len(holds))).Truncate(time.Millisecond)
+	return func(ctx context.Context, i int) searchBatch {
+		p := holds[i]
+		p.Timeout = share.String() // The rerun's own bound, in place of the hold bound.
+		var batch searchBatch
+		if share > 0 {
+			batch = one(ctx, p)
+		} else {
+			batch = searchBatch{kind: "hold", rows: []report.Row{q.row(p.Name, "hold", p.Timeout, noResult("no time was left of the hold bound"))}}
+		}
+		if v := &batch.rows[0].Verdict; v.Status == verdict.NoResult {
+			v.Detail = "after a combined hold violation, " + v.Detail
+		}
+		return batch
+	}
 }

@@ -73,7 +73,8 @@ A kind without an override uses `timeout`.
 A `violate` property, a temporal property, a `witness` and a fault can each name a `timeout` of their own, which that one run uses in place of its kind's bound.
 A non-temporal `hold` property cannot, because the hold properties share one run.
 The `hold` bound applies to one run for all non-temporal `hold` invariants, not to each invariant separately.
-TLC uses the same `hold` bound when it reruns each invariant after a combined violation.
+After a combined violation, TLC reruns alone each invariant it left undecided, and the reruns share evenly what the combined TLC run left of the same `hold` bound, so the hold runs end within that one bound whatever they find and no rerun's bound depends on another's.
+A rerun with no time left, or one that reaches its share, returns `NORESULT` saying that it followed a combined violation.
 A run that reaches its bound returns `NORESULT`.
 The `transpile` bound is the bound of the entry's one transpile to TLA+, not of the check that happens to run it, so the order the checks reach it in decides no verdict; each check's own bound then covers its TLC run alone.
 The transpile's time counts once, in the row of the check that ran it.
@@ -83,7 +84,7 @@ The validator checks the 350-minute `deep` budget separately for each model.
 For a Lean model, the budget counts the fuzz duration once per Go fuzz target.
 For a Quint model, it adds the bound of every TLC run needed when the invariants hold and simulation finds every requested trace.
 Each run counts at its own `timeout` where it names one, and at its kind's bound otherwise.
-This counts the combined hold run, if needed, and one run for each temporal property, fault on a temporal property, and fault on a witness.
+This counts the combined hold run, if needed, with the reruns that share its bound, and one run for each temporal property, fault on a temporal property, and fault on a witness.
 If simulation is absent or a property's effective main file or module differs, the count also includes every non-temporal `violate` property, witness, and fault on a non-temporal `hold` property.
 The count excludes properties not selected at `deep`, their faults, and properties and faults checked by Go.
 When at least one selected non-temporal hold can run in `exhaustive`, the count adds each family's `timeout` once, because one shard runs per family.
@@ -196,7 +197,7 @@ A witness passes if at least one trace reaches it.
 A property bound to `simulate` fails when a completed sample misses its requested violation or witness.
 For an unstaged property, a completed sample with no deciding trace records `DEFERRED` when TLC follows, and `NOTRUN` otherwise.
 TLC skips an expected violation, witness or fault that simulation decided only when both stages use the same effective main file and module for that property and the check does not explicitly name a stage.
-TLC checks non-temporal `hold` invariants together and checks each alone after a combined violation.
+TLC checks non-temporal `hold` invariants together and checks each alone after a combined violation, within what the combined run left of the `hold` bound.
 When `exhaustive` follows, a `hold` simulation can report `PASS` for the sample, but only TLC can pass the property.
 If an interrupt or the model's limit stops TLC, a sample that still needs a TLC result does not produce a property `pass` event.
 TLC checks each temporal property, remaining expected violation and remaining witness separately.

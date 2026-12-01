@@ -107,7 +107,9 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 			runs = append(runs, tlcRun{"temporal", p.timeout})
 			reads(p)
 		case p.kind == "hold":
-			if !holds { // Every non-temporal hold shares one run, so it keeps its kind's bound.
+			// Every non-temporal hold shares one run at its kind's bound, and the reruns after a
+			// combined violation share what that run left of it (runner/search_batch.go).
+			if !holds {
 				holds = true
 				runs = append(runs, tlcRun{kind: "hold"})
 				reads(p)
