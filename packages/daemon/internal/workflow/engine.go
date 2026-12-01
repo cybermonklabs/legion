@@ -3140,10 +3140,11 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return e.holdForChildren(ctx, tx, issue, w, trigger, row.To, handoff, pr, reason, open)
 	}
 	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
-	// pass or by a move back out of merging, and while any of the three holds on its acceptance
-	// holds it — an issue beneath it still in the workflow, a root that rests on its approval still
-	// in the workflow, an open Dispatch child of it — Legion holds it before its retro instead
-	// (retroHeld, holdBeforeRetro).
+	// pass or by a move back out of merging, or into merging by that pass on the line of the retro
+	// beside the merge (Walk.afterSteps), and while any of the three holds on its acceptance holds
+	// it — an issue beneath it still in the workflow, a root that rests on its approval still in the
+	// workflow, an open Dispatch child of it — Legion holds it before its retro, and its merge on
+	// that line, instead (retroHeld, holdBeforeRetro).
 	held, err := e.retroHeld(ctx, tx, issue, w, row.To)
 	if err != nil {
 		return err
@@ -3210,6 +3211,15 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return task(issue, at, handoff, pr, reason)
 	}, from, movedBack); err != nil {
 		return err
+	}
+	// On the line of the retro beside the merge the move into merging is the pass of the task's
+	// last step, and it gives the implementer the retro of the run as a task of no phase beside the
+	// merger it started, or beside a merge GitHub has already made, before that merge's close
+	// (giveRetroBesideMerge).
+	if w.RetroBesideMerge && row.To == phase.Merging {
+		if err := e.giveRetroBesideMerge(ctx, tx, issue, w, pr); err != nil {
+			return err
+		}
 	}
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
 		return err
@@ -3287,10 +3297,22 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *
 		return "", err
 	}
 	// The move out of admitted is where the run starts, for the issue and each issue above it
-	// (markRunStarted).
+	// (markRunStarted). The start writes the run's row of run_retros, and with it the line the run
+	// walks (record.RunRetro.RetroBesideMerge), while w was read before that row stood, when a run
+	// with no row reads as today's line (readWalk): so w takes the line the row now records, which
+	// the start that follows the move tells its worker (stepsLine).
 	if from == phase.Admitted && issue.CarriesRun() {
 		if err := e.markRunStarted(ctx, tx, *issue); err != nil {
 			return "", err
+		}
+		if w.Stored {
+			run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return "", err
+			}
+			if run != nil && run.RetroBesideMerge != w.RetroBesideMerge {
+				w.walkLine(run.RetroBesideMerge)
+			}
 		}
 	}
 	e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", issue.Status)
@@ -3332,7 +3354,10 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 // trigger). The hold asks nothing of the merge forward: the retro is where the merge comes next
 // (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
 // implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
-// again, and the move into merging asks the merger.
+// again, and the move into merging asks the merger. On the line of the retro beside the merge, to
+// is merging, which the pass of the last step moves into: the task moves to its merge's place, the
+// hold is from merging, and the parent is held before its merge and its retro, which its release
+// starts together (StartHeldRetro).
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold) error {
 	from, err := e.arrive(ctx, tx, &issue, &w, trigger, to, PhaseStatus(phase.Held), &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)

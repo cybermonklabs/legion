@@ -120,6 +120,7 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 		reviewRequestsChanges(t, pool, engine, root.Key)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
@@ -169,6 +170,7 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
 		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
@@ -242,6 +244,7 @@ func TestEachPhaseRowNamesItsStep(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		assertRowsName(t, pool, engine, root.Key, "after the implementer's start", map[claim.Role]string{claim.RoleImplementer: "a/1"})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 		assertRowsName(t, pool, engine, root.Key, "after the reviewer's start",

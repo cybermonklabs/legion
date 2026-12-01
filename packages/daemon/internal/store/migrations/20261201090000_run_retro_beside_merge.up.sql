@@ -1,0 +1,35 @@
+-- 20261201090000_run_retro_beside_merge.up.sql — the line each run walks, kept on the run's record.
+--
+-- run_retros.retro_beside_merge is record.RunRetro.RetroBesideMerge: true where the run walks the
+-- retro beside the merge, on which the pass of its task's last step moves the issue into merging
+-- and gives the implementer the retro as a task of no phase beside the merger, and false where the
+-- run walks the line of the release before, on which that pass moves the issue into retro and the
+-- retro's completion moves it into merging. The steps a run stores (plan_steps) do not say which of
+-- the two it walks, so the walk reads this column with the run's plan (record.Postgres.Plan).
+--
+-- The column is added with the default false, which writes false on every row the table holds:
+-- each is a run that started before this release, and it walks the line it started on to its end.
+-- The default then becomes true, so each row written after this migration by a run's start
+-- (record.Postgres.MarkRunStarted, at an issue's first phase and for each issue above it) walks
+-- the retro beside the merge. The release's other insert of a row, the start of a retro step of a
+-- run that has none (record.Postgres.MarkRetroStarted), writes false itself: such a run stands in
+-- the retro of the release before. A run with no row has not started, and walks the line of the
+-- release before until its start writes its row.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The release before
+-- names each column of run_retros it reads and writes (record's runRetroColumns and its inserts),
+-- so it fails on no row, but each row it inserted under the default true would read, after the
+-- roll-forward, as a run of the retro beside the merge that walked the other line. The drop takes
+-- the column, and the delete of this migration's row makes the version the store reports, its
+-- highest recorded row (store.SchemaVersionTx), that release's own again; store.apply then runs
+-- this file again at the roll-forward, which adds the column false on every row.
+--
+-- begin;
+-- alter table run_retros drop column if exists retro_beside_merge;
+-- delete from schema_version where version = 20261201090000;
+-- commit;
+alter table run_retros add column retro_beside_merge boolean not null default false;
+alter table run_retros alter column retro_beside_merge set default true;

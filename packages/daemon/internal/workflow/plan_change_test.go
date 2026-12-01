@@ -697,14 +697,14 @@ func walkStandingOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 }
 
 // The walk of the version an owner gave holds to its end, and holds the same across a boot. The
-// issue walks the line of version 1, implementing, reviewing, retro, merging and done, and its
-// run's plan holds version 1 alone at each move. With the daemon booted in the middle of the walk,
-// the engine built again on the same store, the walk is the same. The control: version 2 given
-// while the task waits, before its first step, is taken, and the walk starts planning. The twin:
-// an issue that started its work before Legion took plans walks today's line, and its walk writes
-// no plan rows. That a version Dispatch holds and nobody gave reaches no walk is the route's to
-// prove, since the route alone reads Dispatch's versions: api's TestAVersionNobodyGaveChangesNothing,
-// beside TestRegisterPlanTakesAPlanAndRefusesWithReasons.
+// issue walks the line of version 1, implementing, reviewing, merging, with the retro beside it,
+// and done, and its run's plan holds version 1 alone at each move. With the daemon booted in the
+// middle of the walk, the engine built again on the same store, the walk is the same. The control:
+// version 2 given while the task waits, before its first step, is taken, and the walk starts
+// planning. The twin: an issue that started its work before Legion took plans walks today's line,
+// and its walk writes no plan rows. That a version Dispatch holds and nobody gave reaches no walk
+// is the route's to prove, since the route alone reads Dispatch's versions: api's
+// TestAVersionNobodyGaveChangesNothing, beside TestRegisterPlanTakesAPlanAndRefusesWithReasons.
 func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 	t.Parallel()
 	const merged = "merge-42"
@@ -712,7 +712,6 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 	want := []walkStanding{
 		{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"1 owner"}, versionOne},
 		{phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning, []string{"1 owner"}, versionOne},
-		{phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning, []string{"1 owner"}, versionOne},
 		{phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning, []string{"1 owner"}, versionOne},
 		{phase.Done, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone, []string{"1 owner"}, versionOne},
 	}
@@ -729,7 +728,6 @@ func TestTheWalkOfAGivenVersionHoldsAcrossABoot(t *testing.T) {
 			func() { move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{}) },
 			func() { move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{}) },
 			func() { move(t, pool, engine, key, TriggerReviewApproved, "", record.PhaseRow{}) },
-			func() { move(t, pool, engine, key, TriggerRetroCompleted, "", record.PhaseRow{}) },
 			func() {
 				if result := applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: merged}); result.Refusal != nil {
 					t.Fatalf("the merge was refused: %+v", result.Refusal)

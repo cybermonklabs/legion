@@ -1,8 +1,11 @@
 package record
 
 import (
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // A run's row tells three things apart that the close and every fence behind it read
@@ -57,5 +60,60 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 				t.Errorf("Open() = %t, want %t", got, tc.isOpen)
 			}
 		})
+	}
+}
+
+// The task of a retro of no phase is taken where its issue is out of the workflow, the retro after
+// its close, and where its issue stands in merging at the retro's own run, the retro beside the
+// merge. Anywhere else it is dropped: the merger sent the work back and the issue stands in
+// implementing, it is held from merging, or a todo took it into a later run.
+func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
+	issue := func(at phase.Phase, status string, generation uint64) Issue {
+		issue := Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}
+		if at == phase.Held {
+			issue.Hold = &Hold{From: phase.Merging}
+		}
+		return issue
+	}
+	for _, tc := range []struct {
+		name  string
+		issue Issue
+		holds bool
+	}{
+		{"closed, the retro after its close", issue(phase.Done, DoneStatus, 2), true},
+		{"in merging at the retro's run, the retro beside the merge", issue(phase.Merging, "retro", 2), true},
+		{"in merging at a later run", issue(phase.Merging, "retro", 3), false},
+		{"held from merging", issue(phase.Held, "retro", 2), false},
+		{"sent back to implementing", issue(phase.Implementing, "in_progress", 2), false},
+		{"in the retro phase of the release before", issue(phase.Retro, "retro", 2), false},
+	} {
+		if got := RetroTaskHolds(tc.issue, 2); got != tc.holds {
+			t.Errorf("%s: RetroTaskHolds = %t, want %t", tc.name, got, tc.holds)
+		}
+	}
+}
+
+// The two lines of one task's steps differ only after the steps: the line of the release before
+// ends with the retro and the merge, and the line of the retro beside the merge with the merge
+// alone. LineSteps reads the same steps off both, so a place on either derives the same phase.
+func TestBothLinesOfATaskHoldTheSameSteps(t *testing.T) {
+	steps := []PlanStep{{Position: 1, Role: "implementer"}, {Position: 2, Role: "tester"}}
+	today, beside := Line(steps), LineBesideMerge(steps)
+	if want := []phase.Phase{phase.Implementing, phase.Testing, phase.Retro, phase.Merging}; !slices.Equal(today, want) {
+		t.Fatalf("Line = %v, want %v", today, want)
+	}
+	if want := []phase.Phase{phase.Implementing, phase.Testing, phase.Merging}; !slices.Equal(beside, want) {
+		t.Fatalf("LineBesideMerge = %v, want %v", beside, want)
+	}
+	for _, line := range [][]phase.Phase{today, beside} {
+		if got, want := LineSteps(line), []phase.Phase{phase.Implementing, phase.Testing}; !slices.Equal(got, want) {
+			t.Errorf("LineSteps(%v) = %v, want %v", line, got, want)
+		}
+		if got := PhaseAt(line, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning); got != phase.Testing {
+			t.Errorf("PhaseAt(%v) at step 2 = %s, want testing", line, got)
+		}
+		if got := PhaseAt(line, TaskPlace{Kind: PlaceRetro}, TaskRunning); got != phase.Retro {
+			t.Errorf("PhaseAt(%v) at the retro = %s, want retro", line, got)
+		}
 	}
 }

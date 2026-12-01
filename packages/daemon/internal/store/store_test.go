@@ -1105,7 +1105,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // (20261124033010) and the parent of a plan task (20261124022547) add a column to
 // 20261117034837's issue_plans and plan_tasks: applied as main's, before that table exists, each
 // fails on the missing table. So do the launch totals' 20261125171320 and the owner's told
-// columns' 20261128211638, which alter step_starts (20261117004117). This branch's
+// columns' 20261128211638, which alter step_starts (20261117004117), and the mark of the line each
+// run walks, 20261201090000, which alters run_retros (20261126164240). This branch's
 // 20261129041016 is now the last migration that writes outbox_kind_check: it stands above
 // 20261126164240, which stands above main's 20261126163320, which stands above 20261126110259,
 // and those, 20261122154643, 20261119203047 and 20261119003157 write it too, while main's
@@ -1133,7 +1134,7 @@ var thisRelease = map[int]bool{
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
 	20261128211638: true,
-	20261129041016: true,
+	20261129041016: true, 20261201090000: true,
 }
 
 const idleRelease = 20261101222956

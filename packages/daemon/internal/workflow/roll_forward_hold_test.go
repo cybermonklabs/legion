@@ -185,6 +185,7 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 			move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+			walksTodaysLine(t, pool, root.Key, root.Generation)
 			move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 			approveReview(t, pool, engine)
 			if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {

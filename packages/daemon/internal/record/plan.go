@@ -209,10 +209,14 @@ type PlanStep struct {
 
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
 // its id, and the steps of each task by its id, ordered by place. Steps is never nil.
+// RetroBesideMerge is the line the generation's run walks, as its row of run_retros records it
+// (RunRetro.RetroBesideMerge), and false for a run with no such row, which walks the line of the
+// release before.
 type StoredPlan struct {
-	Version PlanVersion
-	Tasks   []PlanTask
-	Steps   map[string][]PlanStep
+	Version          PlanVersion
+	Tasks            []PlanTask
+	Steps            map[string][]PlanStep
+	RetroBesideMerge bool
 }
 
 // Task is the plan's one task, the task its run is on whatever that task's state: this release's
@@ -264,21 +268,35 @@ func (t *PlanTask) Block() plan.Task {
 	}
 }
 
-// Line is the line of phases a task on steps walks (plan.Line over BuiltinDeployment): the phase
-// of each step's role in the steps' order, then the retro and the merge. A step whose role runs as
-// no phase stands in it as "".
+// Line is the line of phases a task on steps walks in a run that started before the retro beside
+// the merge (plan.Line over BuiltinDeployment): the phase of each step's role in the steps' order,
+// then the retro and the merge. A step whose role runs as no phase stands in it as "".
 func Line(steps []PlanStep) []phase.Phase {
 	return plan.Line(NamedSteps(steps), BuiltinDeployment)
 }
 
-// LineSteps is the part of line (Line) each step runs: all of it but the retro and the merge,
-// which end every line; nil for a line too short to hold them. It is the one reading of that
-// shape, for PhaseAt and the workflow's walk (Walk.steps).
+// LineBesideMerge is the line of phases a task on steps walks in a run of the retro beside the
+// merge (StoredPlan.RetroBesideMerge): the phase of each step's role in the steps' order, then the
+// merge. The retro is no phase of it: it runs beside the merge as a task of no phase, and its step
+// record still stands at the task's retro place.
+func LineBesideMerge(steps []PlanStep) []phase.Phase {
+	line := Line(steps)
+	return append(line[:len(line)-2], phase.Merging)
+}
+
+// LineSteps is the part of line (Line, LineBesideMerge) each step runs: all of it but the merge,
+// which ends every line, and the retro just before it, which ends the steps of a line of the
+// release before. So both lines of one task's steps answer the same steps. It is the one reading
+// of that shape, for PhaseAt and the workflow's walk (Walk.steps).
 func LineSteps(line []phase.Phase) []phase.Phase {
-	if len(line) < 2 {
-		return nil
+	end := len(line)
+	if end > 0 && line[end-1] == phase.Merging {
+		end--
 	}
-	return line[:len(line)-2]
+	if end > 0 && line[end-1] == phase.Retro {
+		end--
+	}
+	return line[:end]
 }
 
 // PhaseAt is the one mapping of where a task stands to a phase: the phase an issue whose one task
@@ -420,18 +438,23 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 	return tag.RowsAffected() > 0, nil
 }
 
-// Plan is the plan of issue at generation, or nil where that generation has no plan rows.
+// Plan is the plan of issue at generation, or nil where that generation has no plan rows. The line
+// the run walks (StoredPlan.RetroBesideMerge) is read in the read of the version, from the run's
+// row of run_retros.
 func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error) {
 	describe := fmt.Sprintf("read the plan of %s at generation %d", issue, generation)
-	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+` from issue_plans
-		where issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)))
+	var besideMerge bool
+	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+`,
+		coalesce((select run_retros.retro_beside_merge from run_retros
+			where run_retros.issue = issue_plans.issue and run_retros.generation = issue_plans.generation), false)
+		from issue_plans where issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)), &besideMerge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	plan := &StoredPlan{Version: version, Steps: map[string][]PlanStep{}}
+	plan := &StoredPlan{Version: version, Steps: map[string][]PlanStep{}, RetroBesideMerge: besideMerge}
 	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
 		where plan_tasks.issue = $1 and plan_tasks.generation = $2 order by plan_tasks.task`, issue, int64(generation))
 	if err != nil {
@@ -837,13 +860,14 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 	return nil
 }
 
-// scanPlanVersion reads one issue_plans row of planVersionColumns.
-func scanPlanVersion(row scanner) (PlanVersion, error) {
+// scanPlanVersion reads one issue_plans row of planVersionColumns, then into extra each column the
+// query selects after them.
+func scanPlanVersion(row scanner, extra ...any) (PlanVersion, error) {
 	var version PlanVersion
 	var generation int64
 	var givenBy string
 	var earlier []string
-	if err := row.Scan(&version.Issue, &generation, &version.Version, &version.Source, &version.ArtifactID, &givenBy, &version.GivenAt, &earlier); err != nil {
+	if err := row.Scan(append([]any{&version.Issue, &generation, &version.Version, &version.Source, &version.ArtifactID, &givenBy, &version.GivenAt, &earlier}, extra...)...); err != nil {
 		return PlanVersion{}, err
 	}
 	version.Generation, version.GivenBy, version.GivenAt = uint64(generation), claim.Token(givenBy), version.GivenAt.UTC()

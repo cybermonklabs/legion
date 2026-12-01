@@ -1312,9 +1312,11 @@ const (
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
 // this head is the one it merges once the checks the repository requires pass, with no new review.
-// The merger's task is built at retro's completion, the one move into merging, and at the retry of
-// a held merging (retryPhase); each reads the pull request in its own transaction, so pr says what
-// the record holds.
+// The merger's task is built at the one move into merging, retro's completion, or the pass of the
+// task's last step on the line of the retro beside the merge, at that line's release of a parent
+// held before its merge and its retro (StartHeldRetro), and at the retry of a held merging
+// (retryPhase); each reads the pull request in its own transaction, so pr says what the record
+// holds.
 //
 // The retro of an issue whose pull request merged before its retro sends its findings as the
 // retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base

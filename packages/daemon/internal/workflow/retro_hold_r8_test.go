@@ -28,11 +28,13 @@ const retroHeldStarts = "Legion starts the retro by itself once nothing holds it
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
 // reviewingWithoutAcceptance walks key, a root at admitted with its open pull request, through the
-// plan `implementer reviewer` to its reviewing at step 2.
+// plan `implementer reviewer` to its reviewing at step 2, on today's line (walksTodaysLine), whose
+// last step's pass holds a parent before its retro: the hold these tests read.
 func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
 	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+	walksTodaysLine(t, pool, key, 1)
 	move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
 	assertWalksAt(t, pool, engine, key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 }

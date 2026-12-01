@@ -79,39 +79,54 @@ func (r *retroRig) member(t *testing.T, key, parent string, at phase.Phase, pr i
 }
 
 // runTo starts key's first phase as the admission does (StartFirstPhase) and moves it on to at
-// (walkTo).
+// (walkTo), on the line of the run's start: the retro beside the merge.
 func (r *retroRig) runTo(t *testing.T, key string, at phase.Phase) {
 	t.Helper()
 	firstStep(t, r.pool, r.engine, key)
 	r.walkTo(t, key, at)
 }
 
+// runTodaysLineTo is runTo for a run that walks today's line (walksTodaysLine), whose sign-off
+// moves it into retro and whose retro's completion moves it into merging.
+func (r *retroRig) runTodaysLineTo(t *testing.T, key string, at phase.Phase) {
+	t.Helper()
+	firstStep(t, r.pool, r.engine, key)
+	walksTodaysLine(t, r.pool, key, issueRecord(t, r.pool, key).Generation)
+	r.walkTo(t, key, at)
+}
+
 // walkTo moves key on through the default steps from where it stands until it stands in at:
-// implementing, testing, reviewing, accepting, retro or merging. The move into retro is the
-// owner's sign-off, which starts the retro's step row and queues the implementer's start of the
-// retro.
+// implementing, testing, reviewing, accepting, retro or merging. Each move is the trigger of the
+// phase it stands in, into the next phase of its run's line (Walk.Line). The owner's sign-off moves
+// a run of today's line into retro, which starts the retro's step row and queues the implementer's
+// start of the retro, and a run of the retro beside the merge into merging, which starts the
+// merger and opens the retro beside it.
 func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 	t.Helper()
-	for _, step := range []struct {
-		to      phase.Phase
-		trigger TriggerKind
-	}{
-		{phase.Implementing, TriggerPlannerCompleted},
-		{phase.Testing, TriggerImplementationReady},
-		{phase.Reviewing, TriggerTesterPassed},
-		{phase.Accepting, TriggerReviewApproved},
-		{phase.Retro, TriggerSignOff},
-		{phase.Merging, TriggerRetroCompleted},
-	} {
-		if issueAt(t, r.pool, key) == at {
+	triggers := map[phase.Phase]TriggerKind{
+		phase.Planning:     TriggerPlannerCompleted,
+		phase.Implementing: TriggerImplementationReady,
+		phase.Testing:      TriggerTesterPassed,
+		phase.Reviewing:    TriggerReviewApproved,
+		phase.Accepting:    TriggerSignOff,
+		phase.Retro:        TriggerRetroCompleted,
+	}
+	for {
+		from := issueAt(t, r.pool, key)
+		if from == at {
 			return
 		}
-		move(t, r.pool, r.engine, key, step.trigger, "", record.PhaseRow{})
-		if got := issueAt(t, r.pool, key); got != step.to {
-			t.Fatalf("the %s of %s left it in %s, want %s", step.trigger, key, got, step.to)
+		line := readOnlyWalk(t, r.pool, r.engine, key).Line
+		trigger, moves := triggers[from]
+		next := slices.Index(line, from) + 1
+		if !moves || next == 0 || next >= len(line) {
+			t.Fatalf("%s stands in %s, and no move of its line %v takes it on towards %s", key, from, line, at)
+		}
+		move(t, r.pool, r.engine, key, trigger, "", record.PhaseRow{})
+		if got := issueAt(t, r.pool, key); got != line[next] {
+			t.Fatalf("the %s of %s left it in %s, want %s", trigger, key, got, line[next])
 		}
 	}
-	issueStandsIn(t, r.pool, key, at)
 }
 
 // moved is a Dispatch event of key moving it to status, as the record's own copy of the issue
@@ -561,7 +576,7 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 	r := newRetroRig(t)
 	r.root(t, phase.Implementing)
 	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-	r.runTo(t, "LEGION-209", phase.Retro)
+	r.runTodaysLineTo(t, "LEGION-209", phase.Retro)
 	deliverRetro(t, r.pool, "LEGION-209", 3)
 	if newsQueued {
 		seedOutboxRow(t, r.pool, "LEGION-209", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
@@ -806,7 +821,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-			r.runTo(t, "LEGION-209", phase.Merging)
+			r.runTodaysLineTo(t, "LEGION-209", phase.Merging)
 			mark := r.mark(t)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
@@ -818,7 +833,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-			r.runTo(t, "LEGION-209", phase.Merging)
+			r.runTodaysLineTo(t, "LEGION-209", phase.Merging)
 			r.member(t, "LEGION-210", "LEGION-209", phase.Implementing, 0)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Merging)
@@ -833,7 +848,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-			r.runTo(t, "LEGION-209", phase.Merging)
+			r.runTodaysLineTo(t, "LEGION-209", phase.Merging)
 			move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, phase.Implementing, record.PhaseRow{})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Implementing)
 			mark := r.mark(t)
@@ -883,7 +898,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-			r.runTo(t, "LEGION-209", phase.Retro)
+			r.runTodaysLineTo(t, "LEGION-209", phase.Retro)
 			r.person(t, "LEGION-209", "backlog")
 			r.person(t, "LEGION-209", "todo")
 			if child := issueRecord(t, r.pool, "LEGION-209"); child.Phase != phase.Admitted || child.Generation != 4 {
@@ -930,7 +945,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-			r.runTo(t, "LEGION-209", phase.Retro)
+			r.runTodaysLineTo(t, "LEGION-209", phase.Retro)
 			if queued := phaseStartsOf(superviseRowsOf(t, r.pool, "LEGION-209", "start"), phase.Retro); len(queued) != 1 {
 				t.Fatalf("queued starts of the retro = %+v, want the one the move into retro queued", queued)
 			}
@@ -950,7 +965,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-			r.runTo(t, "LEGION-209", phase.Merging)
+			r.runTodaysLineTo(t, "LEGION-209", phase.Merging)
 			r.person(t, "LEGION-208", "done")
 			lingering(t, r.pool, "LEGION-208")
 			mark := r.mark(t)
@@ -964,7 +979,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-			r.runTo(t, "LEGION-209", phase.Merging)
+			r.runTodaysLineTo(t, "LEGION-209", phase.Merging)
 			mark := r.mark(t)
 			r.person(t, "LEGION-209", "done")
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
@@ -975,7 +990,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-			r.runTo(t, "LEGION-209", phase.Retro)
+			r.runTodaysLineTo(t, "LEGION-209", phase.Retro)
 			move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, phase.Implementing, record.PhaseRow{})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Implementing)
 			if _, ends, _ := retroStepsSince(t, r.pool, "LEGION-209", 0); len(ends) != 1 || resultOf(ends[0]) != string(ResultFailed) {
@@ -1304,7 +1319,7 @@ func TestARootClosedInItsRetroKeepsItsTurn(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
-	r.runTo(t, "LEGION-208", phase.Retro)
+	r.runTodaysLineTo(t, "LEGION-208", phase.Retro)
 	deliverRetro(t, r.pool, "LEGION-208", 1)
 	started := retroStartedAt(t, r.pool, "LEGION-208")
 	r.at(2 * time.Hour)
@@ -2213,7 +2228,7 @@ func TestARetroThatStartsMarksItsRun(t *testing.T) {
 	r := newRetroRig(t)
 	r.root(t, phase.Implementing)
 	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-	r.runTo(t, "LEGION-209", phase.Accepting)
+	r.runTodaysLineTo(t, "LEGION-209", phase.Accepting)
 	r.at(time.Hour)
 	move(t, r.pool, r.engine, "LEGION-209", TriggerSignOff, "", record.PhaseRow{})
 	first := retroStartedAt(t, r.pool, "LEGION-209")

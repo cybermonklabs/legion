@@ -100,6 +100,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		}
 		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 		return pool, engine, logged
@@ -258,6 +259,7 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	walksTodaysLine(t, pool, root.Key, root.Generation)
 	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 	approveReview(t, pool, engine)
 	move(t, pool, engine, root.Key, TriggerRetroCompleted, "", record.PhaseRow{})
@@ -315,6 +317,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
@@ -367,6 +370,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
@@ -394,6 +398,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "acceptance:owner")
 		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
 		approveReview(t, pool, engine)
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 3})

@@ -1610,14 +1610,14 @@ func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {
 }
 
 // MergeComesNext says whether the merge is the next step for issue, whose task walks line (one
-// phase for each step, then retro and merging): the issue stands in its retro or its merge, or in
-// accepting where no step of the task follows the acceptance, or is held from one of them. In
-// the default steps these are accepting, retro and merging. In merging the merger
-// merges the base forward itself, and before it the conflict waits for merging
-// (ConflictNeedsMerge, cybermonklabs/legion#4979). Where a step of the task follows the
-// acceptance, that step runs at the head before the merge, as a tester or a reviewer does after
-// the implementer. A line that holds no acceptance has no acceptance a step follows, so it answers
-// false in accepting.
+// phase for each step, then retro and merging, or merging alone on the line of the retro beside
+// the merge): the issue stands in its retro or its merge, or in accepting where no step of the
+// task follows the acceptance, or is held from one of them. In the default steps these are
+// accepting, retro and merging. In merging the merger merges the base forward itself, and before
+// it the conflict waits for merging (ConflictNeedsMerge, cybermonklabs/legion#4979). Where a step
+// of the task follows the acceptance, that step runs at the head before the merge, as a tester or
+// a reviewer does after the implementer. A line that holds no acceptance has no acceptance a step
+// follows, so it answers false in accepting.
 func MergeComesNext(issue record.Issue, line []phase.Phase) bool {
 	switch record.StandsAt(issue) {
 	case phase.Retro, phase.Merging:
@@ -1625,7 +1625,7 @@ func MergeComesNext(issue record.Issue, line []phase.Phase) bool {
 	case phase.Accepting:
 		for at, p := range line {
 			if p == phase.Accepting {
-				return at+1 < len(line) && line[at+1] == phase.Retro
+				return at+1 < len(line) && (line[at+1] == phase.Retro || line[at+1] == phase.Merging)
 			}
 		}
 	}

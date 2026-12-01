@@ -1700,14 +1700,18 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 }
 
 // retroAfterCloseHolds answers supervise's Deps.RetroAfterCloseHolds from the record, in one
-// read-only transaction: whether the retro Legion runs after the close of key, on the run the
-// claim's held task names, is still open (record.RunRetro.Open). A todo that takes the issue into a
-// new run ends it as stopped (workflow's EndOpenRetro, from a child's re-entry or a root's
-// re-admission) and stops no claim of the issue, so the task still waiting on the retro's agent is
-// dropped here rather than sent into that new run; a retro its report or its bound ended has
-// nothing left to ask either. A run of which the record holds no retro is none open, as the
-// outbox's fence of the retro's start reads it (retroHolds). An issue the record does not hold
-// holds the task, as phaseHolds holds a task of an issue it does not record.
+// read-only transaction: whether the retro Legion runs as a task of no phase, after the close of
+// key or beside its merge, on the run the claim's held task names, is still open
+// (record.RunRetro.Open), and the issue still takes its task (record.RetroTaskHolds): it is out of
+// the workflow, or stands in merging at that run. A todo that takes the issue into a new run ends
+// the retro as stopped (workflow's EndOpenRetro, from a child's re-entry or a root's re-admission)
+// and stops no claim of the issue, so the task still waiting on the retro's agent is dropped here
+// rather than sent into that new run; a retro its report or its bound ended has nothing left to
+// ask either; and a retro beside the merge whose issue the merger sent back stays open while its
+// task waits for the next pass into merging, which gives it again. A run of which the record holds
+// no retro is none open, as the outbox's fence of the retro's start reads it (retroHolds). An
+// issue the record does not hold holds the task, as phaseHolds holds a task of an issue it does
+// not record.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
 	open := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1716,7 +1720,7 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 			return err
 		}
 		retro, err := w.records.RunRetro(ctx, tx, key, uint64(run))
-		open = retro != nil && retro.Open()
+		open = retro != nil && retro.Open() && record.RetroTaskHolds(*issue, uint64(run))
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether the retro after the close of run %d of %s is open: %w", run, key, err)
