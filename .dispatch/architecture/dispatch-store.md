@@ -101,7 +101,7 @@ A table with content of a project has row security enabled, not forced, and one 
 `dispatch_app` reads and writes a row only where the viewer passes the class's rule: the fast path of an open viewer while no project is private, else a function that runs as its owner (`security definer`) and applies the project rule, `dispatch_sees_project`, through the row's parent.
 The readers of the settings (`dispatch_viewer_sees()` and the others) fail closed, so a bare connection of the request pool reads no row of a table with a policy.
 `store.AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it.
-`store.QueueAsOwner` does the same for statements on a write phase's batch: the reference rows and the mention and pointer tuples a write derives from its own text, whose far end its writer may not see.
+`store.QueueAsOwner` does the same for statements on a write phase's batch: the reference rows and the mention and pointer tuples a write derives from its own text, and the person node and the `answered_by` and `decided_by` tuples of an answer it settles, whose far end its writer may not see.
 `internal/pgmigrate`'s census admits `enable row level security`, `create policy` and `alter view … set (security_invoker = …)` as catalog-only statements, and a bounded write into a table with row security that the migrating login owns and does not force.
 `internal/dispatch/asof`'s shadows read each table's present rows under row security, and each row's events at a cut through functions that run as their owner, keyed by that row.
 `cmd/dispatch/README.md` ("Database migrations") and `internal/dispatch/store/README.md` give the rules.
