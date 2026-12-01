@@ -1209,7 +1209,12 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// jsClusteredStreamRequest, "This is an equal assignment"), so the start goes on; only
 		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse, which
 		// this branch reads as such and follows with the read below.
-		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
+		// Each send uses the bus's own timeout (resentWriteWait).
+		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) {
+			wait, cancel := resentWriteWait(ctx)
+			defer cancel()
+			return js.AddStream(&created, wait)
+		})
 		if err == nil {
 			if created.Replicas > 1 {
 				err = awaitStreamLeader(ctx, logger, js, afterCreate, Stream)
@@ -1500,7 +1505,13 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, nil
 		}
 		result.sent = update
-		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
+		// Each send uses the bus's own timeout (resentWriteWait). After no answer, the
+		// read below checks the stream again before another update, including a raise.
+		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) {
+			wait, cancel := resentWriteWait(ctx)
+			defer cancel()
+			return js.UpdateStream(&update, wait)
+		})
 		switch {
 		case !answered:
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))

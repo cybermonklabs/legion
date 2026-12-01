@@ -4,6 +4,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -25,11 +26,16 @@ import (
 // another send's refusal of its subject while the call still waited on an earlier request
 // (TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn).
 //
+// The account request, create and equal-configuration update each use resentWriteWait.
+// The create step can be sent again after a try with no answer. The account request reads
+// only, the server answers an equal create as the same assignment, and the same update twice
+// changes nothing the second time.
+//
 // It answers the errors CreateKeyValue answers, and no handle: nats.go builds the handle from the
 // stream's info with a function it does not export, so EnsureKeyValue looks the bucket up once the
 // stream is there (awaitBucketApplied). The checks nats.go makes before it sends anything are made
 // first, in its order, and answer its errors; the server's version is read where nats.go reads it.
-func createBucketStream(conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) error {
+func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) error {
 	if !natsServerMinVersion(conn.ConnectedServerVersion(), 2, 6, 2) {
 		return errKeyValueServerTooOld
 	}
@@ -39,21 +45,28 @@ func createBucketStream(conn *nats.Conn, js nats.JetStreamContext, config *nats.
 	if !natsBucketName.MatchString(config.Bucket) {
 		return nats.ErrInvalidBucketName
 	}
-	if _, err := js.AccountInfo(); err != nil {
+	wait, cancel := resentWriteWait(ctx)
+	_, err := js.AccountInfo(wait)
+	cancel()
+	if err != nil {
 		return err
 	}
 	stream, err := bucketStreamConfig(config, conn.ConnectedServerVersion())
 	if err != nil {
 		return err
 	}
-	_, err = js.AddStream(stream)
+	wait, cancel = resentWriteWait(ctx)
+	_, err = js.AddStream(stream, wait)
+	cancel()
 	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 		// nats.go drops the read's own error: a stream it cannot read stays "already in use".
 		if info, _ := js.StreamInfo(stream.Name); info != nil {
 			info.Config.Discard = stream.Discard
 			info.Config.AllowDirect = stream.AllowDirect
 			if reflect.DeepEqual(&info.Config, stream) {
-				_, err = js.UpdateStream(stream)
+				wait, cancel := resentWriteWait(ctx)
+				_, err = js.UpdateStream(stream, wait)
+				cancel()
 			}
 		}
 	}

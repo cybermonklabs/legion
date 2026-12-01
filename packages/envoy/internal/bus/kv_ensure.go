@@ -284,7 +284,7 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 // is no request of js, so no method of namedRequests names it. The state is read within ctx, the
 // step's context (readWithin).
 func createBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) error {
-	err := createBucketStream(conn, js, config)
+	err := createBucketStream(ctx, conn, js, config)
 	if errors.Is(err, errKeyValueServerTooOld) {
 		return namedOn(ctx, conn, err)
 	}

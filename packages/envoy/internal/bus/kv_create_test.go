@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -93,7 +94,7 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 			t.Cleanup(func() { _ = js.DeleteStream(stream) })
 
 			_, natsFirst := js.CreateKeyValue(row.config(bucket))
-			ours := createBucketStream(conn, js, row.config(bucket))
+			ours := createBucketStream(answeredSends(t), conn, js, row.config(bucket))
 			_, natsSecond := js.CreateKeyValue(row.config(bucket))
 
 			if err := conn.Publish(marker, nil); err != nil {
@@ -137,10 +138,18 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 		}
 		config := &nats.KeyValueConfig{Bucket: "envoy_create_unconnected"}
 		_, natsErr := unconnected.CreateKeyValue(config)
-		if ours := createBucketStream(client.Conn, unconnected, config); natsErr == nil || !sameErrorText(ours, natsErr) {
+		if ours := createBucketStream(answeredSends(t), client.Conn, unconnected, config); natsErr == nil || !sameErrorText(ours, natsErr) {
 			t.Fatalf("a create on a connection that has not connected answered nats.go %v, createBucketStream %v, want the same refusal", natsErr, ours)
 		}
 	})
+}
+
+// answeredSends is the context the row calls createBucketStream under. Each send of the create
+// step waits the bus's RequestTimeout on the start's clock (resentWriteWait); here that clock is a
+// fake nothing moves, so each send ends only with its answer or at the test's give-up
+// (testwait.Context): the row calls the step once and needs every send answered.
+func answeredSends(t *testing.T) context.Context {
+	return withWaitClock(testwait.Context(t), clocktest.Held())
 }
 
 // The stream configuration of a bucket takes DiscardNew only from a server that reports 2.7.2 or

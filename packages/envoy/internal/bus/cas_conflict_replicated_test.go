@@ -38,18 +38,14 @@ func leaderBucket(t *testing.T, cluster *testnats.Cluster, bucket string) (nats.
 	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5}); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	setupJS, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream to disable direct gets: %v", err)
-	}
 	stream := "KV_" + bucket
-	info, err := setupJS.StreamInfo(stream)
+	info, err := js.StreamInfo(stream)
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
 	}
 	config := info.Config
 	config.AllowDirect = false
-	if _, err := setupJS.UpdateStream(&config); err != nil {
+	if _, err := js.UpdateStream(&config); err != nil {
 		t.Fatalf("take direct gets off the bucket's stream: %v", err)
 	}
 	leader := leadingMember(t, cluster, js, stream)
@@ -204,15 +200,14 @@ func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 // ErrCursorMoved, so a kept role drain that lost its cursor to another listener's write on a
 // replicated stream read the loss as a failed write.
 func checkCursorWriteLosesIsCursorMoved(t *testing.T, cluster *testnats.Cluster) {
-	// The start resends its stream create on the bus's request wait.
-	// Hold the acknowledgement clock so publishBound cannot end either cursor write.
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))
+	// Keep the publish acknowledgement timer from ending either cursor write before the leader answers.
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
 	if leader := leadingMember(t, cluster, client.JS(), Stream); leader != 0 {
-		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))
+		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))...)
 		if err != nil {
 			t.Fatalf("start on leader %s: %v", cluster.Name(leader), err)
 		}
