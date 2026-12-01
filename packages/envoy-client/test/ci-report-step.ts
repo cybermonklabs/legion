@@ -4,7 +4,7 @@ import type { CIResultsStack, JobRun } from "./ci-results-stack";
 
 // The last step of a CI job as the live tests of packages/envoy's ci-report run it: a checkout of
 // a commit that holds spec files, and ci-report run in it as the action
-// .github/actions/dispatch-results runs it (C3), under the stack's real `agent-secrets
+// .github/actions/dispatch-results runs it, under the stack's real `agent-secrets
 // result-grant`. ci-report.live.test.ts and ci-report-long-output.live.test.ts share it.
 // Test-only: nothing outside this package's tests imports it.
 

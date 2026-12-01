@@ -148,7 +148,7 @@ jobs:
       - name: Broker credential tests on a hub behind the auth service
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-credential.test.ts ../../.github/scripts/bun_test_run.py nats-credential bun test src/__tests__/nats-credential.test.ts -t "a session's connection to a hub behind the auth service"
         working-directory: packages/envoy-client
-      # The fixture CI job (v-recorder): packages/envoy's ci-report, the last step of a job, run
+      # The fixture CI job: packages/envoy's ci-report, the last step of a job, run
       # over real go test reports in a checkout of the job's commit, writes one result for each
       # check whose test ran through the real CLI, broker and Dispatch of the stack above, per test,
       # per leg and per attempt, and nothing for a check whose test did not run. One row hands the

@@ -6,7 +6,7 @@ import type { CIResultsStack, JobRun, StoredResult } from "./ci-results-stack";
 
 // The gated step of ci-report.live.test.ts: the job's last step with test/gated-cli.ts in front
 // of each call of the real CLI, so that a row can change the world between the step's first write
-// and its second. Row (b) of that suite ends the run's result grant there, and its control leaves
+// and its second. The expired-grant test ends the run's grant there. Its control leaves
 // the grant live. Test-only: nothing outside this package's tests imports it.
 
 /** The gate in front of each call of the step's CLI (gated-cli.ts, beside this file): the first
@@ -20,7 +20,7 @@ const REFUSAL_LINE = "broker: answer refused";
 const TUNNEL_REFUSED_407 =
   "AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection (407 Proxy Authentication Required); nothing was sent to Dispatch";
 
-/** What one gated step did and left, as rows (b) and its control compare it. */
+/** The writes, refusals and stored rows that the two grant tests compare. */
 export interface Gated {
   /** The commit the step reported at. */
   readonly sha: string;

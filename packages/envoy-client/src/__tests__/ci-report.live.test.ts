@@ -28,9 +28,9 @@ import { gatedStepOf } from "../../test/gated-step";
 import { routeAnswer } from "../../test/route-answers";
 import { probeStatesOf } from "../../test/spec-check-scenario";
 
-// The fixture CI job of v-recorder: the last step of a job, packages/envoy's ci-report, run as
+// The fixture CI job: the last step of a job, packages/envoy's ci-report, run as
 // the job's own process in a checkout of the job's commit, over the job's go test report, as the
-// action .github/actions/dispatch-results runs it (C3): under the real `agent-secrets
+// action .github/actions/dispatch-results runs it: under the real `agent-secrets
 // result-grant`, which trades the job's GitHub token at the real secrets broker for the proxy
 // placeholder of the run's result grant. ci-report calls this checkout's real `dispatch` CLI once
 // for each check whose test ran; the CLI holds that placeholder and no Dispatch credential, and
@@ -60,7 +60,7 @@ const FIXTURES = join(import.meta.dir, "..", "..", "test", "fixtures", "ci-repor
 const SPEC = join(FIXTURES, "spec");
 /** The spec files of a commit that holds PROBE and not SECOND. */
 const SPEC_WITHOUT_SECOND = join(FIXTURES, "spec-without-the-second-check");
-/** The files of the two gated rows (gatedStep), row (b) and its control: the four checks of
+/** The files for the expired-grant test and its control: the four checks of
  *  go-checks in FOUR, of the tests TestProbe, TestSecondProbe, TestThirdProbe and TestFourthProbe,
  *  which go-test-four-pass.jsonl, what `go test -json -count=1 -trimpath` wrote for them, holds
  *  passing. */
@@ -330,7 +330,7 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
     }, 120_000);
 
-    // R12: the step reads the check nodes of the files at its commit. A step before it that
+    // The step reads the check nodes of the files at its commit. A step before it that
     // changes a spec file and commits nothing, here one that gives the second check to another
     // job, changes no check: the step reads the commit's files through git.
     test("a spec file that an earlier step changed and did not commit: the step reports the checks of the commit", async () => {
@@ -412,19 +412,18 @@ describe.skipIf(!dispatchStackEnabled)(
         code: 0,
         lines: [`${PROBE} fail exit 0`, `${SECOND} pass exit 0`],
       });
-      // envoy-go's own last step: no check names envoy-go, so it writes nothing.
+      // The workflow declares lint, but no check in this checkout names it.
       const own = await lastStep(
         checkout,
-        jobOf(checkout, 502, { job: "envoy-go" }),
+        jobOf(checkout, 502, { job: "lint" }),
         "go-test-all-pass.jsonl",
-        { job: "envoy-go" }
+        { job: "lint" }
       );
       expect({ code: own.code, lines: own.lines }).toEqual({ code: 0, lines: [] });
-      // envoy-go's step set to report go-checks' checks: Dispatch reads the job from envoy-go's
-      // check run and refuses each write.
+      // The lint job cannot write results for a check that names go-checks.
       const posing = await lastStep(
         checkout,
-        jobOf(checkout, 503, { job: "envoy-go" }),
+        jobOf(checkout, 503, { job: "lint" }),
         "go-test-all-pass.jsonl"
       );
       expect({
@@ -513,7 +512,7 @@ describe.skipIf(!dispatchStackEnabled)(
       running,
     });
 
-    // v-recorder: "A check with no result that counts does not read true" (The Spec's R7 and R9).
+    // A check with no result that counts does not read true.
     // Dispatch stores the rows and derives no state of a check of the spec files; the graph logic
     // does. So this row reads the state from that logic over the rows that Dispatch stored
     // (probeStates), and never from this file. At A and D the step wrote a pass that counts, and
@@ -591,7 +590,7 @@ describe.skipIf(!dispatchStackEnabled)(
       });
     }, 240_000);
 
-    // v-recorder: a build that records a result for another commit than the one that the job
+    // A build that records a result for another commit than the one that the job
     // tested fails. The job's token and GITHUB_SHA name the commit that the job tested; the
     // checkout then moves to a commit of its own, and the step reads that commit with git, so
     // Dispatch refuses each write, and no row is stored at either commit.
@@ -824,11 +823,9 @@ describe.skipIf(!dispatchStackEnabled)(
       stepAnswer,
     });
 
-    // Task 2.3, row (b): a write after the run's result grant ended. The step's first write is
-    // stored; the row then ends the grant in the brokers' database, as its 15 minutes ending
-    // would, and lets the step go on. The broker that takes each later CONNECT refuses it 407
-    // GRANT_NOT_LIVE, nothing goes on to Dispatch, and ci-report prints the refusal on each of
-    // those checks' lines, naming the grant's end, and exits 1.
+    // The step stores its first write. The test then ends the grant in the broker's database
+    // before releasing the other writes. The proxy refuses those writes, so Dispatch stores
+    // no more results. The reporter names the refusal on each affected line and exits 1.
     test(
       "a write after the run's result grant ended is refused at the proxy, and the step prints that refusal on its check's line",
       async () => {
@@ -875,9 +872,7 @@ describe.skipIf(!dispatchStackEnabled)(
       GATED_ROW_GUARD_MS
     );
 
-    // Row (b)'s control: the same gated step, and no grant ended. Each write is stored, no broker
-    // refuses a CONNECT, and the step exits 0: what row (b) reads of the refusals and of the
-    // stored rows comes from the grant's end, and not from the gate or the release.
+    // The control leaves the grant live. Each write is stored and the step exits 0.
     test(
       "the same gated step with its grant live writes each of its four results",
       async () => {

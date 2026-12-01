@@ -20,7 +20,7 @@ import { buildGoBinaries } from "../../test/envoy-stack";
 // its start marker, 3000 "k" and its end marker and fails, and its stored text is the control,
 // which starts at its start whatever the reader keeps of a long output.
 // test/fixtures/ci-report-long-output/make-report.sh makes it again from the package of
-// test/fixtures/ci-report-long-output/cases. ci-report runs as the action runs it (C3), under the
+// test/fixtures/ci-report-long-output/cases. ci-report runs as the action runs it, under the
 // real `agent-secrets result-grant`, so the CLI writes through the broker's airlock proxy with the
 // run's placeholder alone; the checks are those of
 // test/fixtures/ci-report-long-output/spec/output.yaml.
