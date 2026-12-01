@@ -294,7 +294,7 @@ that runs on the signal's context, or once it is ready, and stamps any boot it r
   it. For a launch that keeps failing, see "The daemon-launched controller keeps failing" below.
 - **`legion controller start` is refused: `this daemon launches the project's controller itself
   (controller: daemon), so legion controller start has none to start`.** The daemon runs its own
-  controller as a pod; reach it through Dispatch instead.
+  controller, as a pod in the cluster or a pane under tmux; reach it through Dispatch instead.
 - **The daemon-launched controller keeps failing.** `legion claims list` shows its claim,
   `legion-<project>-controller`, and the daemon logs why each launch failed and when it retries a
   failed one. `kubectl -n <namespace> describe pod legion-<project>-controller` and its logs show the
@@ -1256,8 +1256,8 @@ The state names the same claims on every read, after a restart or not, each with
 legion state --config legion.yaml --json | jq '.strandedClaims'
 ```
 
-Act only on the claims this list names, and leave out any you suspended on purpose. A claim's token
-is `legion-<project>-<issue, lowercased>-<role>`, as `legion claims list` shows.
+Act only on the claims this list names, and leave out any you suspended on purpose. A claim of an
+issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion claims list` shows.
 
 - **`resume`** (a suspended architect): resume it. Once it is ready the daemon sends it a catch-up
   of what changed while it was away:
@@ -1401,6 +1401,28 @@ The architect reads what the session says it is waiting on and decides.
 The report counts for the process the claim runs now and for no other.
 A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: it is prompted at the silence bound like any other, and it earns no `worker-background-stalled` notice.
 That is why the daemon clears a worker's report when it launches the worker again, and why a worker on the Claude Code backend is repaired at all: that session reports at the end of a turn alone, and a worker nothing prompts has no turn to end.
+
+## An acceptance waits and its architect says nothing
+
+The issue stands in `accepting`, and its architect writes nothing on it.
+The acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
+The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
+
+One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
+So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:
+
+- after each catch-up the architect gets, where the last `owner-step` of the run did not reach the session the architect runs in: the catch-up after a launch, the launch after the operator's retry and the daemon's own restart of a failed architect among them, and the catch-up of a hand-over of a person's decision kept for the tree;
+- at the periodic pass, where the architect is up and silent past `worker_silence_minutes` since the latest of its last step, the start of the run and the end of the run's last `owner-step` (the moment its row left the queue, told or not);
+- when the backstop of the architect's released pod fires: the release of the pod while the acceptance waits arms that backstop, as it arms a phase worker's, and the fire tells the step and wakes the architect where it is silent by the same rule;
+- at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed. The daemon runs that repair at every boot, where it releases pods and where it does not (tmux, or `idle_minutes: 0`), and tries it again until it lands; a later boot finds nothing more to repair. Where the daemon releases pods, the first wake tick after the boot also arms the backstop of an owner that a release before released with none.
+
+So a notice that reached no turn, or that the listener refused, opens a silence of its own, and the next pass after that silence tells the step once more.
+An architect whose last report says it waits until a later moment — a `WAITING` answer that armed its reminder — is told nothing before that moment; a backstop that fires earlier is armed again for it.
+Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
+
+An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
+To stop it, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above moves the child to `backlog` instead.
+A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; the controller stops it by moving the root to `backlog`.
 
 ## Which role made a commit
 
@@ -1875,7 +1897,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 These arrive as messages on the Dispatch issue:
 
 - **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted.`** The
-  implementer's counted rounds reached three
+  task's counted rounds reached three (on the implementer's phases row where the issue has no plan
+  rows)
   ([what counts a round](/legion/legion/concepts/#review-signalling)): only a review that requests
   changes raises the count, and one made while the daemon's request to merge the base forward onto
   the current head is open and not withdrawn is a conflict round, which the cap leaves out and the
@@ -2073,8 +2096,9 @@ forward replaced, the head an earlier merge forward replaced included, or that n
 a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothing; the daemon
 keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
 completion is made again at the new head. A completion of a phase the issue has already left is
-recorded as before. A merge forward after the reviewer's approval asks no new review. A red check
-sends nothing back from anywhere.
+recorded or refused as a completion behind its phase entry is
+([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
+approval asks no new review. A red check sends nothing back from anywhere.
 
 The pull request's state as the daemon sees it:
 
@@ -2553,12 +2577,31 @@ notice comes once per handoff commit, from whichever read finds it first.
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
-    know. `overflowed`, `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning
-    when every recorded check run has finished. The listener reads the record from the bucket's
+    know, or a GitHub Actions suite completed with `conclusion=action_required` on which GitHub
+    lists no pull request, a workflow run waiting for a person to approve it (a fork's pull
+    request from a first-time contributor), which holds the head until the approved runs are
+    read; the same suite listing its pull request, as a bot's review wait on a head in the pull
+    request's own repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
+    and `claimed` name the other holds. It is a warning when every recorded check run has
+    finished. The listener reads the record from the bucket's
     stream leader for this line; when that read fails, the line is a warning with
     `record_unread`, the read's error, and names the head and its holds without `running`,
     `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
+  - Where that record waits on a check run that has not finished or a suite that holds it, and a
+    webhook wrote it (the record's `webhook` mark), the listener also asks Dispatch to read the
+    head from GitHub, and writes `checks asked Dispatch to read a held head from GitHub` with
+    `asks` and `next_ask_in`; `pending` is true where the request it wrote before is still
+    waiting. It asks again after 20 minutes, then a wait that doubles up to 6 hours, while the
+    record keeps the same snapshot. Dispatch writes `ci verify read a held head from GitHub` for
+    each request it answers; a run GitHub finished then reaches the record and the head settles.
+  - A record without the `webhook` mark asks nothing: a fork's head, whose webhooks name no pull
+    request, held on a workflow run waiting for approval or not, and a head whose record was
+    written before the mark, until a webhook of the head marks it. Dispatch's CI reconcile reads
+    such a head itself, 10 minutes after its first read and then on a wait that doubles up to 6
+    hours, while its pull request is open at that commit, and writes `ci reconcile reads a head
+    again later: its record carries nothing on by itself` with `retry_in` at each read; approved
+    or rerun CI reaches the record at its next read.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the
@@ -2712,9 +2755,12 @@ notice comes once per handoff commit, from whichever read finds it first.
   `repositories.withoutWebhookApp` in `--json`). Dispatch's GitHub App, the Envoy App whose
   webhook carries GitHub's events, is not known to be installed on a repository a live record
   names. With `Dispatch's GitHub App is not installed on <repo>: …`, GitHub sends Legion none of
-  that repository's events and nothing redelivers them: the repository is worked, and nothing
-  brings its pull requests' changes in, so its issues stand still. An operator installs Dispatch's
-  GitHub App on the repository ([The GitHub Apps](/legion/legion/running-legion/#the-github-apps));
+  that repository's events and nothing redelivers them. The repository is worked. The daemon's
+  read of an issue's pull request, at the daemon's start and after every handoff
+  ([GitHub events wait](#github-events-wait)), still brings in an opened pull request, a new head,
+  the head's mergeability and merge state, and a deciding review. Nothing brings in a merge or a CI
+  settlement, so an issue that waits on one of those does not move. An operator installs
+  Dispatch's GitHub App on the repository ([The GitHub Apps](/legion/legion/running-legion/#the-github-apps));
   the daemon asks Dispatch again on its own, 30 s doubling to 10 min, and the line goes at the
   first answer that the App is installed.
   `the webhook App check failed: GITHUB_APP_UNCONFIGURED: …` is a Dispatch that holds no App key
