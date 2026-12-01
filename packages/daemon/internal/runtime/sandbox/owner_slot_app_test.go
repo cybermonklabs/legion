@@ -80,7 +80,7 @@ func TestTheOwnersSlotHoldsTheAppOfItsStep(t *testing.T) {
 func TestARefreshKeepsTheOwnersOwnAppOnALauncherThatCannotCheck(t *testing.T) {
 	t.Parallel()
 	var acting atomic.Value
-	g := newRig(t, nil, actingOwner(&acting))
+	g := newRig(t, nil, actingOwner(&acting), withoutCredentialCheck())
 	g.spawn(rootSpec(t))
 	issue := SandboxName(rootToken)
 	pod := string(g.pod(issue).UID)
@@ -88,7 +88,6 @@ func TestARefreshKeepsTheOwnersOwnAppOnALauncherThatCannotCheck(t *testing.T) {
 	implement, review := staticCredentialToken(claim.RoleImplementer), staticCredentialToken(claim.RoleArchitect)
 	acting.Store(claim.RoleImplementer)
 
-	g.r.launchers.accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: pod, LauncherID: "before-the-check"})
 	g.r.refreshGitHubCredentials(g.ctx)
 	if got := slotToken(t, g, issue, claim.RoleArchitect); got != review {
 		t.Fatalf("the architect slot holds %q after a tick over a launcher that cannot check, want the owner's own App's %q", got, review)

@@ -654,6 +654,12 @@ type rig struct {
 	// release before, which starts a child at once. Unset, each says it waits, as a launcher of
 	// this release does.
 	noCredentialWait bool
+	// noCredentialCheck has every fake launcher's hello say nothing of answering a credential check
+	// (shimwire.LauncherHello.CredentialCheck, withoutCredentialCheck): a launcher of an image before
+	// the check, which the runtime writes no act's App to (slotActsAs). Unset, each says it checks,
+	// as a launcher of this release does, unless it says nothing of the credential wait either, and
+	// it answers each check that the slot's gh files hold the token, as a kubelet that synced does.
+	noCredentialCheck bool
 	// holdStart, when set, is what every fake launcher waits on, or the rig's end, before it
 	// answers a start it has recorded: a start the launcher is still waiting on, as a real
 	// launcher waits for its slot's gh files to hold the start's credential. Guarded by commandsMu.
@@ -775,6 +781,12 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 // withoutCredentialWait has every fake launcher's hello say nothing of waiting for a start's
 // credential, as a launcher of the release before says nothing.
 func withoutCredentialWait() rigOption { return func(g *rig, _ *Options) { g.noCredentialWait = true } }
+
+// withoutCredentialCheck has every fake launcher's hello say nothing of answering a credential
+// check, as a launcher of an image before the check says nothing.
+func withoutCredentialCheck() rigOption {
+	return func(g *rig, _ *Options) { g.noCredentialCheck = true }
+}
 
 // withWorkspaceRead has every fake launcher's hello say it reads the issue workspace, and answer
 // each workspace-work request with answer, as a launcher of this release answers the daemon's read
@@ -1688,8 +1700,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		CredentialWait: !g.noCredentialWait,
-		ReadsWorkspace: g.readsWorkspace,
+		CredentialWait:  !g.noCredentialWait,
+		CredentialCheck: !g.noCredentialWait && !g.noCredentialCheck,
+		ReadsWorkspace:  g.readsWorkspace,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -1769,6 +1782,8 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				answer := g.workspaceAnswer
 				answer.ID = command.ID
 				_ = writer.WriteFrame(answer)
+			case shimwire.LauncherCredentialCheck:
+				_ = writer.WriteFrame(shimwire.LauncherCredentialCheckResult{ID: command.ID, OK: true})
 			}
 		}
 	}()
