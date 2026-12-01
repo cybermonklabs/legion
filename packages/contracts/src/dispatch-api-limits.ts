@@ -360,6 +360,21 @@ export const DISPATCH_LOGIN_HEADER = "Dispatch-Login";
 export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 
 /**
+ * The request header a reader of the text routes (`GET /api/v1/artifacts/{id}/text` and its issue
+ * and project slug forms) sends, as `Dispatch-Asks: 1`, to say that it reads their `asks` member.
+ * Dispatch then serves markdown with none of an ask block's eight server-owned attributes, which
+ * the reader can upload back unchanged. A request without it, as every reader of a release before
+ * the header sends, is served the form kept for one release: each ask block keeps its state, its
+ * answerer, its time and a copy's provenance on its opening line, and holds no answer's words.
+ * Both forms answer the same token. The reads that send it are packages/envoy-client's
+ * `DispatchClient.docRead` of a live text and `docReadWithBlocks`, which `dispatch doc-read`,
+ * `dispatch request-approval` and the document targets read through, and the page's reads of the
+ * text routes. `dispatch api` sends a GET of those routes as its caller writes it, a path and no
+ * header, so it is served the kept form.
+ */
+export const DISPATCH_ASKS_HEADER = "Dispatch-Asks";
+
+/**
  * The code of the `403` for a write by an access token the secrets broker issued that names a
  * session and a service but no person under the project scope `person`: a machine's token, and
  * the machine holding it has signed nobody in, so Dispatch has nobody to record the write under.
@@ -431,6 +446,13 @@ export const SPEC_CHECK_OBSERVED_START = 500;
  *  `contracts.SpecCheckObservedEnd`. */
 export const SPEC_CHECK_OBSERVED_END =
   SPEC_CHECK_OBSERVED_MAX - SPEC_CHECK_OBSERVED_START - [...SPEC_CHECK_OBSERVED_CUT_NOTE].length;
+
+/**
+ * The one bound of a CI job's `dispatch result --project`, from the call's start: the command
+ * ends every call it makes within it, answered or not (`ResultBound` in packages/envoy-client's
+ * dispatch-commands/job-result.ts). Generated into Go as `contracts.SpecCheckResultBound`.
+ */
+export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 
 /** The codes of a repeat Dispatch gives no copy of its first answer for: `409 KEY_COMMITTED`, a
  *  write that landed, or a replayed 2xx reading `ANSWER_NOT_KEPT`. A client treats a write's as
@@ -632,12 +654,11 @@ export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
 ];
 
-/** `SearchResponse.degraded`'s one value today: meaning search could not run for this request (no
- * embedder configured, the query's own embedding timed out, or the model service answered an
- * error) and search fell back to keyword-only ranking. Generated into Go as
- * `contracts.SearchDegradedEmbedderUnavailable` so the string Dispatch writes and the string
- * `search-answer.ts` compares against cannot drift apart. */
+/** `SearchResponse.degraded` when search could not obtain a query embedding. */
 export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
+
+/** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */
+export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated
@@ -823,6 +844,29 @@ export const LIVE_SOCKET_MAX_AGE_MS = 3_600_000;
 /** The most subscriptions one live socket holds at once; a subscribe past it is refused with a
  *  `TOO_MANY_SUBSCRIPTIONS` error frame. */
 export const LIVE_SOCKET_MAX_SUBSCRIPTIONS = 64;
+/** The close code Dispatch ends a live socket with at once when the socket's page is of a retired
+ *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
+ *  which first started more than an hour ago, and no process of any other build has served within
+ *  the hour, so the hour counts from when the fleet last served two builds, however a rollout,
+ *  rollback or undone rollout ended. Dispatch accepts the upgrade first, so the page reads the
+ *  code; the page stops reconnecting and offers Reload, or reloads at once while it is hidden and
+ *  holds nothing the reader could lose. Generated into Go as
+ *  `contracts.LiveSocketBuildRetiredClose`. */
+export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
+/** The path of a dashboard build's entry chunk, the one script its `index.html` loads under
+ *  `/assets/index-*`: what `dashboard_builds.entry` records, what `GET /api/v1/dashboard/builds`
+ *  names a build by, and the value a page names its build by. Generated into Go as
+ *  `contracts.DashboardEntryChunkPattern`. */
+export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
+/** The request header a dashboard page puts on every request it makes: its build, the entry chunk
+ *  its page names (`DASHBOARD_ENTRY_CHUNK_PATTERN`), or Vite's build id where the page names none.
+ *  Dispatch writes it on the request's log line as `web_build` and grants nothing by it. Generated
+ *  into Go as `contracts.DispatchWebBuildHeader`. */
+export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
+/** The query parameter a page's `GET /ws/live` names its build in, the value
+ *  `DISPATCH_WEB_BUILD_HEADER` carries, since a browser sets no header on a websocket. Generated
+ *  into Go as `contracts.LiveSocketWebBuildParam`. */
+export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
 
 /**
  * The subject Dispatch announces its server fleet's build on, directly on the bus rather than
