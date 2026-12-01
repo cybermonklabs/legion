@@ -39,12 +39,24 @@ import (
 // database, NATS and environment fixtures.
 const answerProcessTest = "-test.run=^TestAnswerRunnerProcess$"
 
+// answerProcessVariable marks this test binary's run as the answer runner's or relay's helper
+// child. TestMain reads it to skip the guard and the fixtures (fixtureenv's guard reads a
+// helper-child marker only as an environment variable), and the helper removes it from its own
+// environment before it serves, so a relayed command inherits nothing the fixture added.
+const answerProcessVariable = "LEGION_TEST_ANSWER_PROCESS"
+
 // TestAnswerRunnerProcess runs Serve or Relay in a dedicated process. The runner can reap orphans
 // without interfering with other tests, and the relay can exit while its stdin is still open.
 func TestAnswerRunnerProcess(t *testing.T) {
 	// Not parallel: in helper mode it exits the whole process.
-	if len(os.Args) < 4 || os.Args[1] != answerProcessTest || os.Args[2] != "--" {
+	if os.Getenv(answerProcessVariable) == "" {
 		return
+	}
+	if len(os.Args) < 4 || os.Args[1] != answerProcessTest || os.Args[2] != "--" {
+		t.Fatalf("%s is set, but the helper arguments are %q", answerProcessVariable, os.Args[1:])
+	}
+	if err := os.Unsetenv(answerProcessVariable); err != nil {
+		t.Fatal(err)
 	}
 	mode, args := os.Args[3], os.Args[4:]
 	if len(args) < 2 || args[0] != "--socket" {
@@ -82,7 +94,7 @@ func TestAnswerRunnerProcess(t *testing.T) {
 func runnerFixture(t *testing.T, socket string) int {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), os.Args[0], answerProcessTest, "--", "answer-runner", "--socket", socket)
-	cmd.Env = []string{"RUNNER_ONLY=sidecar", "GORACE=atexit_sleep_ms=0"}
+	cmd.Env = []string{answerProcessVariable + "=1", "RUNNER_ONLY=sidecar", "GORACE=atexit_sleep_ms=0"}
 	var logs testlog.Buffer
 	cmd.Stderr = &logs
 	if err := cmd.Start(); err != nil {
@@ -108,7 +120,9 @@ func runnerFixture(t *testing.T, socket string) int {
 func relayFixture(t *testing.T, socket string, program ...string) *exec.Cmd {
 	t.Helper()
 	args := append([]string{answerProcessTest, "--", "answer-relay", "--socket", socket, "--"}, program...)
-	return exec.CommandContext(testwait.Context(t), os.Args[0], args...)
+	cmd := exec.CommandContext(testwait.Context(t), os.Args[0], args...)
+	cmd.Env = append(os.Environ(), answerProcessVariable+"=1")
+	return cmd
 }
 
 // TestTheRelayCarriesStdinStdoutAndTheExitStatus checks that frames preserve all streams, the
@@ -124,7 +138,7 @@ func TestTheRelayCarriesStdinStdoutAndTheExitStatus(t *testing.T) {
 		printf '%s\n%s\n' "$PWD" "$1" >&2
 		/bin/cat
 		exit 29`, "omp", "--arg with spaces")
-	cmd.Dir, cmd.Env, cmd.Stdin = dir, []string{"ANSWER_VALUE=value with spaces"}, strings.NewReader(input)
+	cmd.Dir, cmd.Env, cmd.Stdin = dir, []string{answerProcessVariable + "=1", "ANSWER_VALUE=value with spaces"}, strings.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); !procgroup.Ended(err).ExitedWith(29) {
@@ -243,7 +257,7 @@ func holdAnswerSocket(t *testing.T, socket string) *net.UnixListener {
 // relayExecutable forwards the starter's arguments to the real Relay helper process.
 func relayExecutable(t *testing.T) string {
 	t.Helper()
-	return writeAnswerExecutable(t, t.TempDir(), "legion", fmt.Sprintf("export GORACE=atexit_sleep_ms=0\nexec %s %s -- \"$@\"\n", shellprefix.Literal(os.Args[0]), shellprefix.Literal(answerProcessTest)))
+	return writeAnswerExecutable(t, t.TempDir(), "legion", fmt.Sprintf("export GORACE=atexit_sleep_ms=0 %s=1\nexec %s %s -- \"$@\"\n", answerProcessVariable, shellprefix.Literal(os.Args[0]), shellprefix.Literal(answerProcessTest)))
 }
 
 // writeAnswerExecutable writes a test child under dir, keeping process seams as real exec calls.
