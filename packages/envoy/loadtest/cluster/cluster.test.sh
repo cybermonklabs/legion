@@ -1264,7 +1264,7 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS
-# The session that runs up labels every pod of the copy (hh): none, but where a case sets one, so
+# The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
@@ -1438,7 +1438,7 @@ logged_steps() {
 }
 
 up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 16 --production-repo example/deploy)
-# Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (hh),
+# Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (ii),
 # and another one, which no pod of that run may carry.
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-0000-7000-8000-000000000000
 
@@ -1869,6 +1869,7 @@ printf '# prebuilt elsewhere\n' >>"$prebuilt/loadgen"
 chmod -x "$prebuilt/loadgen"
 printf '#!/usr/bin/env bash\necho "prebuilt checker: $*"\n' >"$prebuilt/envoy-dispatch"
 go build -o "$prebuilt/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+printf '# prebuilt elsewhere\n' >>"$prebuilt/fixturebuckets"
 reset_fake
 export LOADTEST_CLUSTER_LOADGEN=$prebuilt/loadgen LOADTEST_CLUSTER_CHECKER=$prebuilt/envoy-dispatch
 export LOADTEST_CLUSTER_FIXTUREBUCKETS=$prebuilt/fixturebuckets
@@ -3050,7 +3051,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
 )
 pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does"
 
-# ---- (hh) the session label on the copy's pods ------------------------------------------------------
+# ---- (ii) the session label on the copy's pods ------------------------------------------------------
 
 # up under a session: OMP_SESSION_ID is set but empty (a host whose session has no id yet), so the
 # session is DISPATCH_SESSION_ID's, the next one, and not PI_SESSION_ID's, the last.

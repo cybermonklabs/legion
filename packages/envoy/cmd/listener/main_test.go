@@ -1383,12 +1383,7 @@ func TestRoleSetHandler_SetsRole(t *testing.T) {
 
 func setupAdminTestRegistry(t *testing.T, interests map[string][]string) *store.Registry {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
@@ -1461,12 +1456,7 @@ func TestAdminInterestsHandler_GetBySession(t *testing.T) {
 // a NATS failure answered 404 would have it tell the session something nobody knows.
 func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
@@ -1572,12 +1562,7 @@ type interestRowLastSeen struct {
 // options after it, so a row that names a clock of its own (session.WithSessionClock) runs on that.
 func setupInterestLastSeenTest(t *testing.T, interests []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	rowsWritten := time.Now().Add(-3 * time.Minute)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return rowsWritten }))
 	if err != nil {
@@ -1719,12 +1704,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 // out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
@@ -1863,12 +1843,7 @@ func TestSessionsHandler_JoinsRegistries(t *testing.T) {
 
 func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("failed to connect bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := setupPublishTestClient(t)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)

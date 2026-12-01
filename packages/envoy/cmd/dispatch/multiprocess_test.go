@@ -368,8 +368,8 @@ const (
 
 // sessionRig is the test's own NATS connection, a fixture's (bustest.Connect), the role-claim and
 // session buckets it creates and registers sessions in, and the HTTP client it writes comments
-// through. Each KV write carries the wait's context (testwait.Context), so a write a loaded
-// machine answers late is waited for.
+// through. Each comment write uses writes, the wait's context (testwait.Context), so a comment
+// write a loaded machine answers late is waited for.
 type sessionRig struct {
 	natsURL  string
 	conn     *natsgo.Conn

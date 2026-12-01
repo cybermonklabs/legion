@@ -318,6 +318,20 @@ func callListener(t *testing.T, port int, method, path, body string) (int, strin
 	return do(t, listenerRequest(t, context.Background(), port, method, path, body))
 }
 
+// listenerRequest builds a request to the listener as the test's shared-token caller.
+func listenerRequest(t *testing.T, ctx context.Context, port int, method, path, body string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	return request
+}
+
 // countRecords counts the JSON records in the listener's output whose msg is name and that match
 // accepts.
 func countRecords(p *listenerProcess, name string, match func(map[string]any) bool) int {
