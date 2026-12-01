@@ -1,8 +1,8 @@
 package testcleanup
 
-//ci:reads packages/envoy/internal/dispatch/api/** TestTheDocumentTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/api and parses every Go file under it
-//ci:reads packages/envoy/internal/dispatch/docs/** TestTheDocumentTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/docs and parses every Go file under it
-//ci:reads packages/envoy/internal/dispatch/store/storetest/** TestTheDocumentTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/store/storetest and parses every Go file under it
+//ci:reads packages/envoy/internal/dispatch/api/** TestTheGuardedTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/api and parses every Go file under it
+//ci:reads packages/envoy/internal/dispatch/docs/** TestTheGuardedTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/docs and parses every Go file under it
+//ci:reads packages/envoy/internal/dispatch/store/storetest/** TestTheGuardedTestsRegisterEveryCleanupThroughAdd cleanupCalls walks ../../internal/dispatch/store/storetest and parses every Go file under it
 
 import (
 	"bytes"
@@ -40,7 +40,7 @@ var guarded = []string{
 // *testing.T, a *testing.B, a testing.TB, a field holding one, or a type wrapping one). A comment
 // that says t.Cleanup in English is prose rather than an offence, and a type that defines a Cleanup
 // method of its own is no offence either.
-func TestTheDocumentTestsRegisterEveryCleanupThroughAdd(t *testing.T) {
+func TestTheGuardedTestsRegisterEveryCleanupThroughAdd(t *testing.T) {
 	t.Parallel()
 	var offences []string
 	for _, dir := range guarded {

@@ -1044,16 +1044,18 @@ func stopGoingRunIn(ctx context.Context, tx pgx.Tx, run, reason string, offers [
 // transaction that holds the run's row for share and checks, under it, that the request's lease
 // token is the run's and the run works: a stale owner's step is refused and nothing of it is
 // written. The whole answer of a read that a tool step keeps for a block, its body's member whole,
-// is saved in the step's column whole as the bytes the agent sent, a json value, so a block's draw
-// counts the whole answer's size as the agent sent it, and is left out of its body, which holds
-// what the model was told: a claim's history and a web read's address check read the body alone,
-// and only a block's draw reads the column (goingRunResults). A body that is no JSON object, or
-// holds no whole, is saved as it came, with whole null. The text of a reply frame that answers is
-// appended with each bare issue key a tool result of the run holds written as its link, and so the
-// words the model gave a link to an item stand beside the item's chip (goingKeepLinkWords), each
-// item and the run's tool results read in the same transaction. A second try of a step already
-// saved saves nothing again, and answers the events' sequence as they stand. A new step of a
-// suspect run ends its suspicion (settleSuspect).
+// is saved in the step's text column whole as the bytes the agent sent, so a block's draw counts
+// the whole answer's size as the agent sent it and reads those bytes, and is left out of its body,
+// which holds what the model was told: a claim's history and a web read's address check read the
+// body alone, and only a block's draw reads the column (goingRunResults). The body without whole
+// is encoded again from its other members, and Postgres stores the same jsonb as it would of the
+// body the agent sent less that member, since jsonb keeps no key order or spacing. A body that is
+// no JSON object, or holds no whole, is saved as it came, with whole null. The text of a reply
+// frame that answers is appended with each bare issue key a tool result of the run holds written
+// as its link, and so the words the model gave a link to an item stand beside the item's chip
+// (goingKeepLinkWords), each item and the run's tool results read in the same transaction. A
+// second try of a step already saved saves nothing again, and answers the events' sequence as
+// they stand. A new step of a suspect run ends its suspicion (settleSuspect).
 func (a *AgentListener) step(ctx context.Context, request agentwire.StepRequest) (agentwire.StepAnswer, *agentwire.Error) {
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return agentwire.StepAnswer{}, refusal
@@ -1064,12 +1066,19 @@ func (a *AgentListener) step(ctx context.Context, request agentwire.StepRequest)
 	if refusal := goingFramesRefused(request.Frames, "a step"); refusal != nil {
 		return agentwire.StepAnswer{}, refusal
 	}
-	// whole is the body's member whole as the agent sent it, or nil, which saves null, where the
-	// body is no JSON object or holds no whole.
-	var whole json.RawMessage
+	// body is the step's body without its member whole, and whole that member as the agent sent
+	// it, or nil, which saves null, where the body is no JSON object or holds no whole.
+	body, whole := []byte(request.Body), []byte(nil)
 	var members map[string]json.RawMessage
 	if json.Unmarshal(request.Body, &members) == nil {
-		whole = members["whole"]
+		if kept, held := members["whole"]; held {
+			delete(members, "whole")
+			stripped, err := json.Marshal(members)
+			if err != nil {
+				return agentwire.StepAnswer{}, goingAgentFailed(agentwire.CallStep, err)
+			}
+			body, whole = stripped, kept
+		}
 	}
 	tx, err := a.s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -1082,14 +1091,10 @@ func (a *AgentListener) step(ctx context.Context, request agentwire.StepRequest)
 		return agentwire.StepAnswer{}, goingStaleLease(request.Run)
 	}
 	tag, err := tx.Exec(ctx, `
-		with sent as materialized (select $4::jsonb as body)
 		insert into going_run_steps (run_id, step, kind, body, note, whole)
-		select $1::uuid, $2::integer, $3::text,
-		  case when jsonb_typeof(sent.body) = 'object' then sent.body - 'whole' else sent.body end,
-		  $5::text, $6::json
-		from sent
+		values ($1::uuid, $2, $3, $4::jsonb, $5, $6::text)
 		on conflict (run_id, step) do nothing
-	`, request.Run, request.Step, request.Kind, string(request.Body), request.Note, whole)
+	`, request.Run, request.Step, request.Kind, body, request.Note, whole)
 	if err != nil {
 		return agentwire.StepAnswer{}, goingAgentFailed(agentwire.CallStep, err)
 	}

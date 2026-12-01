@@ -96,28 +96,27 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 }
 
 // goingRunResults is the saved tool result of each of steps of run, as the agent saved it
-// (agent.ReadSavedResult): the whole answer of its call where the step keeps it, and otherwise
-// what the model was told of it. A step keeps that whole answer in its column whole, which no
-// other read names, and its body without it, so the read puts it back in the body as the agent
-// sent it, its member whole, read as JSON. The column is json, which keeps the bytes the agent
-// sent, so the whole answers of steps hold at most agentwire.CallBodyLimit bytes in all, counted
-// as the agent sent them: the statement adds up the lengths of their text before it gives one
-// back, and past the limit it gives back each body without its whole answer, and the read refuses
-// the block BLOCK_REFUSED, naming a narrower read of each tool whose step keeps one, which answers
-// fewer rows (agent.NarrowerRead). So a block holds at most that many bytes of whole answers, and
-// the calls the server answers at once hold at most that many each. A result the server cut is
-// not whole, and names the narrower read of its tool, which answers fewer rows; nor is one whose
-// step keeps only the first bytes the model was given. A step that holds no call's answer is a
-// result saying why, and a step the run did not save is none. A read that fails is refused as the
-// server's own failure.
+// (agent.ReadWholeResult): the whole answer of its call where the step keeps it, and otherwise
+// what the model was told of it. A step keeps that whole answer in its text column whole, which no
+// other read names, as the bytes the agent sent, and its body without it, so the read gives the
+// column beside the body and the result's body is those bytes. The whole answers of steps hold at
+// most agentwire.CallBodyLimit bytes in all, counted as the agent sent them: the statement adds up
+// their lengths, which Postgres reads from each value's header without reading the value, before
+// it gives one back, and past the limit it gives back none of them, and the read refuses the block
+// BLOCK_REFUSED, naming a narrower read of each tool whose step keeps one, which answers fewer rows
+// (agent.NarrowerRead). So a block holds at most that many bytes of whole answers, and the calls
+// the server answers at once hold at most that many each. A result the server cut is not whole,
+// and names the narrower read of its tool, which answers fewer rows; nor is one whose step keeps
+// only the first bytes the model was given. A step that holds no call's answer is a result saying
+// why, and a step the run did not save is none. A read that fails is refused as the server's own
+// failure.
 func (s *server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, *agentwire.Error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with named as (
-			select step, body, whole, coalesce(sum(octet_length(whole::text)) over (), 0) as wholes
+			select step, body, whole, coalesce(sum(octet_length(whole)) over (), 0) as wholes
 			from going_run_steps where run_id = $1::uuid and kind = $2 and step = any($3::int[])
 		)
-		select step, whole is not null, wholes,
-		  case when whole is null or wholes > $4 then body else body || jsonb_build_object('whole', whole) end
+		select step, whole is not null, wholes, body, case when wholes <= $4 then whole end
 		from named order by step
 	`, run, agentwire.StepTool, steps, agentwire.CallBodyLimit)
 	if err != nil {
@@ -130,11 +129,11 @@ func (s *server) goingRunResults(ctx context.Context, run string, steps []int) (
 	results, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (going.Result, error) {
 		var step int
 		var keeps bool
-		var body []byte
-		if err := row.Scan(&step, &keeps, &wholes, &body); err != nil {
+		var body, whole []byte
+		if err := row.Scan(&step, &keeps, &wholes, &body, &whole); err != nil {
 			return going.Result{}, err
 		}
-		saved, err := agent.ReadSavedResult(body)
+		saved, err := agent.ReadWholeResult(body, whole)
 		if err != nil {
 			return going.Result{Step: step, Call: 1, Unread: err.Error()}, nil
 		}

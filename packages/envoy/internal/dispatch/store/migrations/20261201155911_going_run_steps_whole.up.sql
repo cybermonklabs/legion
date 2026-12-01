@@ -4,12 +4,12 @@
 -- of its own.
 --
 --   going_run_steps.whole  the whole answer the server gave a read whose model was given only its
---                          first bytes: the member whole of the step's body as the agent sent it,
---                          which the server saves here and leaves out of body. A json value, which
---                          keeps the text it was given byte for byte, so its text's length is the
---                          size of the whole answer the agent sent, which a block's draw counts.
---                          Null on a step that keeps none, and on every row stored before this
---                          migration.
+--                          first bytes: the member whole of the step's body, as the bytes the agent
+--                          sent, which the server saves here and leaves out of body. Text, so its
+--                          length is the size of the whole answer the agent sent, which a block's
+--                          draw counts from the value's header without reading the value, and the
+--                          draw reads the bytes the agent sent. Null on a step that keeps none, and
+--                          on every row stored before this migration.
 --
 -- body holds what the model was told of the step. A claim reads the bodies of the steps of its
 -- run's last model turns, and a web read's address check the bodies of every tool step of its run.
@@ -22,4 +22,4 @@
 -- adds this column, so the release before this migration reads and writes none of its rows; and
 -- a build that knows the table but not this column reads and writes it as before, since none of
 -- its statements names the column. Rolling back past this migration is an image rollback alone.
-alter table going_run_steps add column whole json;
+alter table going_run_steps add column whole text;

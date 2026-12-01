@@ -141,7 +141,7 @@ func TestAReadPastTheModelsBoundIsSavedWholeForItsBlock(t *testing.T) {
 			if len(body.Whole) == 0 {
 				t.Errorf("the step was saved as %.300s, want it with the whole answer", saved.Body)
 			}
-			result, err := ReadSavedResult(saved.Body)
+			result, err := ReadWholeResult(saved.Body, body.Whole)
 			if err != nil {
 				t.Fatal(err)
 			}

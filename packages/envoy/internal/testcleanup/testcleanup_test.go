@@ -18,7 +18,7 @@ func TestAFinishedTestKeepsNothingItsCleanupCaptured(t *testing.T) {
 	}{
 		// The control: if testing ever drops a cleanup it has run, this row fails and this
 		// package is no longer needed.
-		{"t.Cleanup", func(tb testing.TB, f func()) { tb.Cleanup(f) }, true},
+		{"t.Cleanup", Keep, true},
 		{"Add", Add, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

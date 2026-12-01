@@ -3,19 +3,22 @@ body: |-
   A command-bar run's `draw_block` draws from the whole answer of a read whose answer passed the
   32 KiB the model is given, up to the server's 1 MiB bound for one read. The saved tool step of
   such a read, one that succeeded, that the server did not cut and whose body is JSON, keeps the
-  whole answer as the agent sent it, byte for byte, in a `json` column of its own,
+  whole answer as the bytes the agent sent in a `text` column of its own,
   `going_run_steps.whole` (migration `20261201155911_going_run_steps_whole`), apart from its
-  body, which holds what the model was told. No model call is given it: the agent keeps the step
-  in its history without it, and the server's claim, which counts the history's bound and sends
-  the history, and a web read's address check read the body alone, so a run's history holds what
-  the model read and neither reads a whole answer. A step whose request would pass the step's
-  size limit with it is saved without it. A step saved before this release, which holds no
-  `whole`, is refused as before. A block over a read the server cut at 1 MiB is still refused,
-  and the refusal names a narrower read of the same tool, which answers fewer rows: the tool
-  filtered by the arguments of its spec that filter, or in pages with those that page, such as
-  `dispatch_issues` filtered by priority. One block reads at most 1 MiB of whole answers in all,
-  over every step it names, counted as the agent sent them: past that the server reads none of
-  them and refuses the block, naming that narrower read of each step's tool, so the 16 calls the
-  server runs at once hold at most 16 MiB of whole answers. So a block over one read the server
-  did not cut is never refused for its size. A web read's address must still be one the model
-  was told: an address only the kept whole answer holds is refused.
+  body, which holds what the model was told, and a block is drawn from those bytes. No model call
+  is given it: the agent keeps the step in its history without it, and the server's claim, which
+  counts the history's bound and sends the history, and a web read's address check read the body
+  alone, so a run's history holds what the model read and neither reads a whole answer. A step
+  whose request would pass the step's size limit with it is saved without it. A block over a step
+  saved without it is refused as not whole. A block over a read the server cut at 1 MiB is still
+  refused, and the refusal names a narrower read of the same tool, which answers fewer rows: the
+  tool filtered by the arguments of its spec that filter, or in pages with those that page, such
+  as `dispatch_issues` filtered by priority. One block reads at most 1 MiB of whole answers in
+  all, over every step it names, counted as the agent sent them: past that the server reads none
+  of them and refuses the block, naming that narrower read of each step's tool, so the 16 calls
+  the server runs at once hold at most 16 MiB of whole answers. The server's 1 MiB cut counts the
+  bytes of the read's answer, and the agent writes the step with `json.Marshal`, which writes
+  each raw `<`, `>`, `&`, U+2028 and U+2029 inside a string as six bytes, so the whole answer of
+  one read the server did not cut can pass 1 MiB as sent, and a block over that read alone is
+  then refused. A web read's address must still be one the model was told: an address only the
+  kept whole answer holds is refused.

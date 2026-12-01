@@ -100,7 +100,7 @@ func (w *worker) unknownTool() string {
 // toolBody is the body of a saved tool step: the call, what the model was told of its result,
 // and whether that is a refusal; for a row of the run's plan that the agent ran (runRows), the
 // row; and for a read whose answer the model was given only the first bytes of, the whole answer
-// the server gave (keepWhole), which a block is drawn from (ReadSavedResult). No model call is
+// the server gave (keepWhole), which a block is drawn from (ReadWholeResult). No model call is
 // given the whole answer, and the history's bound does not count it: the step is sent to the
 // server with it, the server saves it apart from the rest of the body, in a column of its own,
 // and the run's history keeps the step without it (saveTool), as the server's claim answers it.

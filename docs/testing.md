@@ -833,7 +833,7 @@ step when the binary passes 8 GB (`.github/workflows/ci-job-envoy-go-race-docs.y
 whose cleanup must keep what it captured, to show what `t.Cleanup` would keep, registers that
 cleanup with `testcleanup.Keep(t, f)`, as `TestATestServerIsFreedAtItsTestsEnd`
 (`internal/dispatch/api/server_test.go`) does. The guard
-`TestTheDocumentTestsRegisterEveryCleanupThroughAdd` (`internal/testcleanup/guard_test.go`) reads
+`TestTheGuardedTestsRegisterEveryCleanupThroughAdd` (`internal/testcleanup/guard_test.go`) reads
 every Go file under `internal/dispatch/api`, `internal/dispatch/docs` and
 `internal/dispatch/store/storetest` and fails on each selector named `Cleanup` it finds there.
 

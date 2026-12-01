@@ -2473,7 +2473,7 @@ export const dispatchRouteToolSpecs = [
         .describe("How many events a page holds, 1 to 1000; 1000 by default.")
         .optional(),
     }),
-    narrows: { limit: "page" },
+    narrows: { after: "page", limit: "page" },
     strict: true,
     routes: get("/api/v1/events/log", { query: ["after", "limit"] }),
   },

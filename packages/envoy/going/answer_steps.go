@@ -88,7 +88,7 @@ type answerSteps struct {
 	// (modelCall).
 	out bool
 	// askAgain says check refused the last reply, so the next model call carries its sentence,
-	// and askedAgain that check did so in this run.
+	// and askedAgain that check did so in this run, which Run reads too (askedAgainInRun).
 	askAgain, askedAgain bool
 }
 
@@ -185,6 +185,14 @@ func (s *answerSteps) refused() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.askAgain, s.askedAgain, s.out = true, true, true
+}
+
+// askedAgainInRun reports, under mu, whether check refused a reply of this run, so the model was
+// asked again (refused).
+func (s *answerSteps) askedAgainInRun() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.askedAgain
 }
 
 // attemptEnded ends, at ended, as agentloop returns, each model call of the attempt whose step

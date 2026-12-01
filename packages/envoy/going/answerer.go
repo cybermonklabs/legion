@@ -551,43 +551,32 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		case prose:
 		case runErr == nil && result.Fault == "":
 			// agentloop accepted the value as an object of finalSchema, every one of which
-			// reads as a Final.
+			// reads as a Final. Where the check accepted no reply, agentloop returned this one
+			// without the check, and the server's own rules may refuse it with no ask left.
 			var final Final
 			_ = json.Unmarshal(result.Value, &final)
-			if !run.accepted && run.replace(filter, run.lastRules(final)) != nil {
-				// agentloop returned the reply without the check, and the server's own rules
-				// refuse it with no ask left: what streamed of it is void, and the answer is
-				// the server's sentence beside no block, fed from its first byte.
-				final = Final{Answer: uncheckedAnswer, Block: FinalBlock{Kind: BlockNone}}
-			} else {
+			var refusal error
+			if !run.accepted {
+				refusal = run.lastRules(final)
+			}
+			if refusal == nil {
 				// The reader is given the answer whole: whatever of it the snapshots had not
-				// fed the filter, the whole of an answer withheld kept among it, is fed below,
-				// from its first byte where it goes back on words a model call before the
-				// reply's left (answerEnded, beginAgain): the reply is the attempt's last
+				// fed the filter, the whole of an answer withheld kept among it, is fed by
+				// give, from its first byte where it goes back on words a model call before
+				// the reply's left (answerEnded, beginAgain): the reply is the attempt's last
 				// call's.
 				run.answerEnded(len(result.Steps) - 1)
 				run.beginAgain(filter, final.Answer, true)
 			}
-			// The error is emit's, which run.send kept.
-			if err := run.grow(filter, final.Answer); err != nil {
+			if outcome, err = a.give(run, filter, final, refusal); err != nil {
 				return err
 			}
-			a.formatAccepted.Store(true)
-			outcome = Outcome{StructuredOutput: StructuredOutputAccepted, Final: &final}
 		case again:
 			// The service refused the reply to the run's ask again, or that reply did not fit,
-			// and no check read it: what streamed of it is void, and the answer is the server's
-			// sentence beside no block, fed from its first byte, as above. The run ends as
-			// answered.
-			if run.answered() {
-				run.restart(filter)
-			}
-			final := Final{Answer: uncheckedAnswer, Block: FinalBlock{Kind: BlockNone}}
-			if err := run.grow(filter, final.Answer); err != nil {
+			// and no check read it.
+			if outcome, err = a.give(run, filter, Final{}, errUnreadReply); err != nil {
 				return err
 			}
-			a.formatAccepted.Store(true)
-			outcome = Outcome{StructuredOutput: StructuredOutputAccepted, Final: &final}
 			result = agentloop.Result{}
 		case result.Fault == agentloop.FaultMalformed:
 			// The reply did not fit, but its answer had already reached the reader, so the
@@ -643,6 +632,27 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	return run.end(outcome, filter.Close)
 }
 
+// errUnreadReply is the refusal of the reply to the run's ask again that the service refused with
+// a 400, or that did not fit the schema, which no check read (refusedAgain): Run gives none of it.
+var errUnreadReply = errors.New("the reply to the run's ask again was refused or did not fit, and no check read it")
+
+// give ends the structured attempt with final, the reply the attempt returned, which the reader is
+// given whole, or, where refusal refuses that reply, with the server's own sentence
+// (uncheckedAnswer) beside no block in its place: what streamed of the reply is void
+// (answerRun.replace), and the sentence is fed from its first byte. Either way the run ends as
+// answered with a structured reply accepted, which it answers as its outcome. The error is emit's,
+// which run.send kept.
+func (a *Answerer) give(run *answerRun, filter *answerFilter, final Final, refusal error) (Outcome, error) {
+	if run.replace(filter, refusal) != nil {
+		final = Final{Answer: uncheckedAnswer, Block: FinalBlock{Kind: BlockNone}}
+	}
+	if err := run.grow(filter, final.Answer); err != nil {
+		return Outcome{}, err
+	}
+	a.formatAccepted.Store(true)
+	return Outcome{StructuredOutput: StructuredOutputAccepted, Final: &final}, nil
+}
+
 // refused reports whether a structured attempt's ending is the service refusing the structured
 // request, which the run answers by asking again for prose: a 400, or a reply that does not fit
 // the schema, which says less about the service than a 400 does and so is answered for this run
@@ -657,11 +667,10 @@ func (a *Answerer) refused(run *answerRun, result agentloop.Result, runErr error
 		return false
 	}
 	switch {
-	case (result.Fault == agentloop.FaultProviderError || result.Fault == agentloop.FaultContentFilter) && result.Status == http.StatusBadRequest:
+	case badRequest(result):
 		// A 400 comes before any of the reply, so no answer has streamed. The flag is set
 		// whether or not the prose call can be made, since it is the service that refused.
-		if structuredOutputRefusal(result.Detail) {
-			a.formatRefused.Store(true)
+		if a.formatRefusedBy(result.Detail) {
 			slog.Warn("going: the model service refused the structured answer, so this process answers in prose from now on",
 				"detail", result.Detail)
 		} else {
@@ -679,22 +688,20 @@ func (a *Answerer) refused(run *answerRun, result agentloop.Result, runErr error
 }
 
 // refusedAgain reports whether the structured attempt ended, after the check refused a reply and
-// the run asked the model again (askedAgain), with what refused answers by asking for prose: a
-// 400, or a reply that does not fit the schema, whether or not some of that reply's answer had
-// reached the reader. No check reads the reply to that ask, and a prose attempt runs with no check
-// and no rule of a last reply (lastRules), so a number no read returned could reach the reader:
-// Run gives the server's own sentence in its place (uncheckedAnswer) and asks for no prose. A 400
-// whose detail names the structured output (structuredOutputRefusal) also sets the process's
+// the run asked the model again (answerSteps.askedAgain), with what refused answers by asking for
+// prose: a 400, or a reply that does not fit the schema, whether or not some of that reply's answer
+// had reached the reader. No check reads the reply to that ask, and a prose attempt runs with no
+// check and no rule of a last reply (lastRules), so a number no read returned could reach the
+// reader: Run gives the server's own sentence in its place (uncheckedAnswer) and asks for no prose.
+// A 400 whose detail names the structured output (structuredOutputRefusal) also sets the process's
 // flag, as refused does, so no later run asks for a structured reply.
 func (a *Answerer) refusedAgain(run *answerRun, result agentloop.Result, runErr error) bool {
-	if !run.askedAgain || runErr != nil || run.readErr != nil {
+	if !run.steps.askedAgainInRun() || runErr != nil || run.readErr != nil {
 		return false
 	}
 	switch {
-	case (result.Fault == agentloop.FaultProviderError || result.Fault == agentloop.FaultContentFilter) && result.Status == http.StatusBadRequest:
-		if structuredOutputRefusal(result.Detail) {
-			a.formatRefused.Store(true)
-		}
+	case badRequest(result):
+		a.formatRefusedBy(result.Detail)
 		slog.Warn("going: the model service refused the run's ask again with a 400, so the run gives its own sentence in place of an answer no check read",
 			"detail", result.Detail)
 		return true
@@ -717,6 +724,23 @@ var structuredOutputMarks = []string{"response_format", "json_schema", "response
 func structuredOutputRefusal(detail string) bool {
 	detail = strings.ToLower(detail)
 	return slices.ContainsFunc(structuredOutputMarks, func(mark string) bool { return strings.Contains(detail, mark) })
+}
+
+// badRequest reports whether an attempt ended with the service refusing its request with a 400,
+// as a provider error or as its content filter's refusal.
+func badRequest(result agentloop.Result) bool {
+	return (result.Fault == agentloop.FaultProviderError || result.Fault == agentloop.FaultContentFilter) && result.Status == http.StatusBadRequest
+}
+
+// formatRefusedBy sets the process's flag that makes every later run ask for prose alone
+// (formatRefused) where detail, a 400's, refuses the structured output itself
+// (structuredOutputRefusal), and reports whether it does.
+func (a *Answerer) formatRefusedBy(detail string) bool {
+	if !structuredOutputRefusal(detail) {
+		return false
+	}
+	a.formatRefused.Store(true)
+	return true
 }
 
 // faultCode is the error code a run's ending carries, or empty for a run that answered or spent
@@ -850,16 +874,15 @@ type answerRun struct {
 	// askAgain is the most times the structured attempt asks again (Answerer.askAgain). accepted
 	// says the check read a reply of that attempt and accepted it, which is then the attempt's
 	// last, so Run does not hold it to the server's own rules of a last reply the check did not
-	// read (lastRules). askedAgain says the check refused a reply of that attempt, so the model
-	// was asked again, and Run asks for no prose after it (refusedAgain). noAnswerInvited says the
-	// sentence the check last asked again with invites the answer of no answer (invitation): the
-	// last rule's own (noAnswerAfterKindRows), or one of a rule of firstRules that asks the model
-	// to say so where what it names holds none, so lastRules does not hold the reply to that rule.
-	// agentloop calls Check on the goroutine that runs the attempt, which alone reads and writes
-	// accepted, askedAgain and noAnswerInvited.
+	// read (lastRules). Where the check refuses a reply of that attempt, so the model is asked
+	// again, the run's steps keep that it did (answerSteps.askedAgain), and Run asks for no prose
+	// after it (refusedAgain). noAnswerInvited says the sentence the check last asked again with
+	// invites the answer of no answer (invitation): the last rule's own (noAnswerAfterKindRows),
+	// or one of a rule of firstRules that asks the model to say so where what it names holds none,
+	// so lastRules does not hold the reply to that rule. agentloop calls Check on the goroutine
+	// that runs the attempt, which alone reads and writes accepted and noAnswerInvited.
 	askAgain        int
 	accepted        bool
-	askedAgain      bool
 	noAnswerInvited bool
 	// named is the kinds of block the words name (KindsNamed), asked each whole number the words
 	// write on their own (answerNumbers), and aboutLinks whether they ask about the blocks between
@@ -963,7 +986,6 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 			refusal := r.replace(filter, r.check(value, int(settled.Load()) == calls-1))
 			r.accepted = refusal == nil
 			if refusal != nil {
-				r.askedAgain = true
 				r.steps.refused()
 			}
 			return refusal
@@ -1273,8 +1295,7 @@ func (r *answerRun) check(value json.RawMessage, last bool) error {
 	if !ofNoAnswer {
 		rows = r.noAnswerAfterKindRows(final.Answer)
 	}
-	// The last rule's sentence, noAnswerBesideKindRows, invites the answer of no answer.
-	r.noAnswerInvited = rows != nil || invitesNoAnswer(first)
+	r.noAnswerInvited = invitesNoAnswer(rows) || invitesNoAnswer(first)
 	switch {
 	case rows == nil:
 		return first

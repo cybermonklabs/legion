@@ -1042,11 +1042,11 @@ func cutShortened(rest string) (string, bool) {
 
 // SavedResult is what a saved tool step of a run holds of its call's answer: the tool it called
 // and the arguments it called it with (call_tool's own tool and arguments), the call's number
-// within its step, its status and its body, and whether that body is whole. Body is the whole
-// answer the server gave where the step keeps it beside what the model was told (toolBody.Whole),
-// and otherwise the body as resultText told the model it. Shortened says the model was given only
-// the body's first bytes and the step keeps no more of it, and Cut that the server cut the answer
-// at agentwire.CallBodyLimit. Counted is whether the step holds the line of the list's
+// within its step, its status and its body, and whether that body is whole. Body is the body as
+// resultText told the model it, or the whole answer the server gave where the step keeps it beside
+// what the model was told (ReadWholeResult). Shortened says the model was given only the body's
+// first bytes and Body holds no more of it, and Cut that the server cut the answer at
+// agentwire.CallBodyLimit. Counted is whether the step holds the line of the list's
 // total resultText wrote before the body (resultCount), and Listed and Total are that line's
 // numbers: how many items the list holds, and how many there are in all, which is Listed for a
 // list that states no total.
@@ -1063,10 +1063,9 @@ type SavedResult struct {
 	Total     int
 }
 
-// ReadSavedResult reads the call's answer a saved tool step's body holds: the whole answer where
-// the step keeps it (toolBody.Whole), and otherwise what the model was told of it. It answers an
-// error where the step holds no answer - a refusal, or a tool's own words, such as find_tools' -
-// which says what it holds.
+// ReadSavedResult reads the call's answer a saved tool step's body holds, as the model was told
+// it. It answers an error where the step holds no answer - a refusal, or a tool's own words, such
+// as find_tools' - which says what it holds.
 func ReadSavedResult(body json.RawMessage) (SavedResult, error) {
 	var step toolBody
 	if err := json.Unmarshal(body, &step); err != nil {
@@ -1075,9 +1074,6 @@ func ReadSavedResult(body json.RawMessage) (SavedResult, error) {
 	saved, answered := parseResult(step.Result)
 	if !answered {
 		return SavedResult{}, fmt.Errorf("it holds no call's answer, but %q", note(step.Result))
-	}
-	if saved.Shortened && len(step.Whole) > 0 {
-		saved.Body, saved.Shortened = step.Whole, false
 	}
 	saved.Tool, saved.Arguments = step.Call.Tool, step.Call.Arguments
 	switch step.Call.Tool {
@@ -1095,6 +1091,18 @@ func ReadSavedResult(body json.RawMessage) (SavedResult, error) {
 		saved.Tool = dispatchRead
 	}
 	return saved, nil
+}
+
+// ReadWholeResult reads the call's answer of a saved tool step, which a block is drawn from: body
+// is the step's body, and whole the whole answer the step keeps beside it (toolBody.Whole), or nil
+// where it keeps none. It is ReadSavedResult's reading of body, with whole as its Body where the
+// model was given only the answer's first bytes and the step keeps the whole answer.
+func ReadWholeResult(body, whole json.RawMessage) (SavedResult, error) {
+	saved, err := ReadSavedResult(body)
+	if err == nil && saved.Shortened && len(whole) > 0 {
+		saved.Body, saved.Shortened = whole, false
+	}
+	return saved, err
 }
 
 // narrowerReadless is the narrower read NarrowerRead names for a tool whose spec takes no
