@@ -4,6 +4,7 @@ import {
   focusVisibleRing,
   selectedCardBg,
   textMutedOnCanvas,
+  textMutedOnSelectedCard,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../theme/classes";
@@ -104,10 +105,12 @@ function Choice({
         </span>
       )}
       {label}
+      {/* The count keeps one shade on the row's resting surface and on its chosen fill
+          (`classes.ts`'s stronger muted shade, which clears AA on both). */}
       {count === undefined ? null : (
         <>
           {" "}
-          <span className={`ml-auto shrink-0 text-xs font-medium ${textMutedOnCanvas}`}>
+          <span className={`ml-auto shrink-0 text-xs font-medium ${textMutedOnSelectedCard}`}>
             {count}
           </span>
         </>

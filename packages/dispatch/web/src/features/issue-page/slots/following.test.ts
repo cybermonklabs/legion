@@ -110,6 +110,8 @@ test("a link to new words starts a new following", async () => {
     await waitFor(() => expect(screen.getByTestId("following")).toHaveTextContent("?q=other"));
     const linked = following();
     expect(linked, "the link to other words is the following the box was typed in").not.toBe(typed);
+    // The press on the link, outside the Filter menu, closed it; the box stands in the menu.
+    await user.click(screen.getByRole("button", { name: "Filter" }));
     const box = screen.getByRole("searchbox", { name: "Filter" });
     expect(box).toHaveValue("other");
 

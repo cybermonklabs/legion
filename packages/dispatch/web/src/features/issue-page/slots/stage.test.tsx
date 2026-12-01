@@ -1,6 +1,7 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, type Mock, spyOn, test } from "bun:test";
 import { act, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { NavigateFunction } from "react-router-dom";
 
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
@@ -12,7 +13,7 @@ import { CONTROL_LABELS } from "../page-words";
 import { useOpeningFocus } from "../tree-focus";
 import { FailedReadLine } from "./failed-read-line";
 import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, ViewStage } from "./stage";
-import { drawAtBrowserEntry, drawnSlot } from "./stage-fixtures";
+import { drawAtBrowserEntry, drawnSlot, drawStage } from "./stage-fixtures";
 
 /**
  * Where the focus lands when the page opens at a view's address, which the tester found landing
@@ -297,6 +298,89 @@ test("the stage takes the first thing a view says for each following of an addre
     );
     stage.unmount();
   } finally {
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+/** Every read the stage's views and the outline make, answered never, so a case reads which
+ *  slot the stage draws and where the page stands, not what the slots draw. */
+function readsNeverAnswer(): { mockRestore(): void }[] {
+  return (
+    [
+      "getArtifactBlocks",
+      "getIssueCoverage",
+      "getIssueDecisions",
+      "getIssueReferences",
+      "getIssueResults",
+      "getReferenceTargets",
+      "listComments",
+      "listIssueAsks",
+      "listIssueMessages",
+      "whoAmI",
+    ] as const
+  ).map((read) => spyOn(api, read).mockReturnValue(Promise.withResolvers<never>().promise));
+}
+
+/** The page's `window.scrollTo`, watched, and `scrolledTo`, which scrolls the page to a place
+ *  as the reader scrolls it and forgets that scroll. happy-dom keeps the place a scroll sets. */
+function watchScrolls(): {
+  readonly scrollTo: Mock<typeof window.scrollTo>;
+  scrolledTo(top: number): void;
+} {
+  const scrollTo = spyOn(window, "scrollTo");
+  return {
+    scrollTo,
+    scrolledTo: (top) => {
+      act(() => window.scrollTo({ top }));
+      scrollTo.mockClear();
+    },
+  };
+}
+
+/** The scroll that puts the page at its top as a view opens (`useOpensAtTop`). */
+const AT_TOP = { behavior: "instant", top: 0 } as const;
+
+// A view opens at the top of the page (part N's R1: "a press that turns a view on scrolls the page
+// 0 px"): the window keeps its place as the stage swaps one view for another, so the stage puts
+// the page at 0 px, with no smooth scroll, as it draws the view turned on. An address that names a
+// node lands on that node and does not move the page, nor does a change of the address that keeps
+// the view on, here words typed. Each address is pushed, as a press pushes it.
+test("a view turned on after another puts the scrolled page at its top, and an address that names a node or keeps the view leaves it", () => {
+  const reads = readsNeverAnswer();
+  const { scrollTo, scrolledTo } = watchScrolls();
+  const held: { navigate?: NavigateFunction } = {};
+  const decisions = presetPath(KEY, "decisions");
+  try {
+    const stage = drawStage("", { held, preset: "decisions" });
+    expect(drawnSlot(stage), "the Decisions view is not drawn").toBe("the view");
+
+    scrolledTo(900);
+    act(() => held.navigate?.(presetPath(KEY, "plan")));
+    expect(drawnSlot(stage), "the Plan view is not drawn").toBe("the view");
+    expect(
+      scrollTo,
+      "the Plan view turned on after Decisions left the page where it stood"
+    ).toHaveBeenCalledWith(AT_TOP);
+    expect(window.scrollY, "the Plan view opened below the page's top").toBe(0);
+
+    // Decisions again, at an address that names a block, on which it lands.
+    scrolledTo(900);
+    act(() => held.navigate?.(`${decisions}#b-decision-1`));
+    expect(drawnSlot(stage), "the Decisions view is not drawn at a block's address").toBe(
+      "the view"
+    );
+    expect(scrollTo, "an address that names a node put the page at its top").not.toHaveBeenCalled();
+    expect(window.scrollY, "an address that names a node moved the page").toBe(900);
+
+    // Words typed keep the Decisions view on.
+    act(() => held.navigate?.(`${decisions}?q=words`));
+    expect(drawnSlot(stage), "the Decisions view is not drawn with words").toBe("the view");
+    expect(scrollTo, "words typed put the page at its top").not.toHaveBeenCalled();
+    expect(window.scrollY, "words typed moved the page").toBe(900);
+    stage.unmount();
+  } finally {
+    scrollTo.mockRestore();
+    window.scrollTo({ top: 0 });
     for (const read of reads) read.mockRestore();
   }
 });
