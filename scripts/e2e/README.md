@@ -4235,13 +4235,15 @@ gh workflow run e2e.yaml --ref <branch> -f script=answer-runner-kind.sh
 bash scripts/e2e/answer-runner-kind.sh
 ANSWER_RUNNER_KIND_CONTROL=1 bash scripts/e2e/answer-runner-kind.sh
 ANSWER_RUNNER_KIND_CONTROL=2 bash scripts/e2e/answer-runner-kind.sh
+ANSWER_RUNNER_KIND_CONTROL=3 bash scripts/e2e/answer-runner-kind.sh
 ```
 
-Run on amd64 Linux with Docker, Go, kubectl, git, curl, jq and sha256sum.
+Run on amd64 Linux with Docker, Go, kubectl, git, curl, jq, sha256sum and `timeout`.
 The branch's worker image must exist at its `sha-<12 hex of HEAD>` tag before the proof runs.
 The script reads that tag's digest and installs the pinned kind binary, unless `LEGION_E2E_KIND` names one.
 
 The daemon runs inside the worker image with the production `run` function in a tagged Go test binary.
+A ClusterIP Service on port 13370 selects the daemon pod and does not set `publishNotReadyAddresses`.
 The daemon driver substitutes GitHub's API and App tokens.
 The rig builds Envoy and Dispatch from the checkout and uses PostgreSQL with pgvector.
 The daemon starts four Oh My Pi panes under tmux, runs one turn per pane, and suspends each claim.
@@ -4256,31 +4258,37 @@ For the watch leg, a test-only extension grows the marked answer's Oh My Pi proc
 | `watch-stops-one-answer` | The runner stops the marked Oh My Pi group without restarting, the daemon stays ready, and only that answer fails. |
 | `oom-preconditions` | Four model requests are in flight, the daemon is ready, and neither container has restarted. |
 | `daemon-readiness-through-oom` | Once per second the script reads pod `Ready`, daemon readiness and both restart counts while the runner restarts after a kernel OOM kill. |
+| `service-recovery-after-oom` | The daemon endpoint is ready and the Service answers `GET /healthz` with HTTP 200 within 30 seconds of the first sample where the replacement runner's container status reads `ready: true`. |
 | `faults-and-controller` | Envoy relays one daemon fault reply per interrupted question, and `legion state --json` lists all four questions in `questionsForController`. |
 | `answer-after-restart` | The replacement runner answers a new question without a second model call or reply for any interrupted answer. |
 | `disk-peaks` | The script prints the highest sampled disk use across the answer legs for the engine and the runner's writable layer. |
 | `negative-control` | The control's final verdict names `daemon-readiness-through-oom` and reports that the daemon lost readiness or restarted after memory allocation began. |
 | `negative-control-watch-off` | The watch leg fails at the runner restart check with `OOMKilled` after the marked answer starts to grow. |
+| `negative-control-runner-unready` | The replacement runner starts but never becomes ready, and the Service check fails after 30 seconds with the endpoint still unready and no HTTP 200, while the daemon container stays ready. |
 
 In the watch leg, the three held peers answer after release, and the daemon passes only the marked question to the controller as `omp_failed`.
 In the kernel OOM leg, the daemon must stay ready and must not restart.
+The script reads the daemon pod's endpoint in the Service's EndpointSlices and sends `GET /healthz` to the ClusterIP from a separate pod that runs the worker image's `curl`.
+It records both readings beside the runner's readiness in `service-readiness.log` and prints the sampled time when either the endpoint was not ready or the request did not answer 200.
 The script reports the approximate time the pod's `Ready` condition reads `False` without requiring a particular value or duration.
 
-A default run uses three fresh clusters in sequence, all with the same worker image.
-The isolation arm must pass, and both controls must fail at their expected checks.
+A default run uses four fresh clusters in sequence, all with the same worker image.
+The isolation arm must pass, and all three controls must fail at their expected checks.
 Control `1` removes `runner_socket` and the sidecar.
 It puts Oh My Pi and the same kernel OOM load in the daemon's 4Gi container.
 Control `2` keeps the sidecar and runs only the watch leg with `--memory-watch=false`.
-Neither control passes when run alone.
+Control `3` skips the four-answer success and memory-watch legs and gives the runner a readiness probe that always fails.
+It checks that the client can reach the daemon directly, triggers the same runner OOM, and observes the Service for 30 seconds from the first sample where the replacement runner has started.
+All three controls fail by design when run alone.
 
 Disk readings prefer kubelet `stats/summary`: `usedBytes` for the `answer-runner` volume and `rootfs.usedBytes` for the runner.
 If a kubelet reading is missing, `du` measures the engine directory or the runner's overlay upper directory, which holds only writable files.
 The script labels each peak by its source.
 The no-sidecar control has neither runner disk path.
 
-`ANSWER_RUNNER_EVIDENCE_DIR` holds the transcript, pod status, logs, replies, readiness samples, and `disk-samples.tsv` for the sidecar arms.
+`ANSWER_RUNNER_EVIDENCE_DIR` holds the transcript, manifests, pod status, logs, replies and readiness samples, plus `disk-samples.tsv` in the isolation and watch-off arms.
 If unset, the script creates and prints a new evidence directory under `${TMPDIR:-/tmp}`.
-The default run keeps the control evidence under `negative-control/` and `negative-control-watch-off/`.
+The default run keeps the control evidence under `negative-control/`, `negative-control-watch-off/` and `negative-control-runner-unready/`.
 The script deletes the last cluster and its service containers on exit.
 
 ## controller-sweep-kind.sh

@@ -9,20 +9,22 @@
 #   bash scripts/e2e/answer-runner-kind.sh
 #   ANSWER_RUNNER_KIND_CONTROL=1 bash scripts/e2e/answer-runner-kind.sh
 #   ANSWER_RUNNER_KIND_CONTROL=2 bash scripts/e2e/answer-runner-kind.sh
+#   ANSWER_RUNNER_KIND_CONTROL=3 bash scripts/e2e/answer-runner-kind.sh
 #
-# A default run proves isolation, then runs two controls in fresh clusters with the same image.
+# A default run proves isolation, then runs three controls in fresh clusters with the same image.
 # Control 1 runs Oh My Pi in the daemon with a 4Gi limit and no sidecar: memory pressure must
-# fail the daemon readiness or restart check. Control 2 keeps the sidecar but disables its watch:
-# the same slow growth must restart the sidecar. Each control can run alone and fail by design.
-# Requires amd64 Linux, Docker, Go, kubectl, curl, git, jq and sha256sum. Uses the checkout's
+# fail the daemon readiness or restart check. Control 2 disables the sidecar's watch: the same
+# slow growth must restart the sidecar. Control 3 keeps the sidecar unready: the Service must
+# not route to the healthy daemon. Each control can run alone and fail by design.
+# Requires amd64 Linux, Docker, Go, kubectl, curl, git, jq, sha256sum and timeout. Uses the checkout's
 # worker image (worker-image.yaml publishes sha-<12 hex of HEAD>). The parent sets
 # ANSWER_RUNNER_KIND_EXPECT_IMAGE so the controls check that digest. Do not set it yourself.
 # The script keeps ANSWER_RUNNER_EVIDENCE_DIR, or a fresh directory under TMPDIR. No external
 # credentials or model endpoint are needed.
 #
-# The hosted timeout is 135 minutes: 40 for the original isolation arm, 5 for its watch leg,
-# 33 for the no-sidecar arm, up to 33 for the watch-off arm (same setup, only its watch leg),
-# and 24 for repeated image pulls, builds and teardown. These are budgets, not measured times.
+# The hosted timeout is 170 minutes: 40 for isolation, 5 for its watch leg, 33 for the no-sidecar
+# arm, 33 for the watch-off arm, 34 for the unready-runner arm (same setup, OOM and Service only),
+# and 25 for repeated image pulls, builds and teardown. These are budgets, not measured times.
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -48,9 +50,13 @@ cluster=${cluster,,}
 pg=$cluster-pg
 rig=$cluster-rig
 pod=answer-daemon
+daemon_port=13370
+daemon_service=$pod
+service_client=answer-service-client
 control=${ANSWER_RUNNER_KIND_CONTROL:-0}
 asker=answer-kind-asker
 config=/etc/answer-kind/legion.yaml
+state_dir=/tmp/answer-daemon
 operator_file=/tmp/answer-operator-token
 socket=/run/legion-answers/runner.sock
 answer_volume=${socket%/*}
@@ -61,6 +67,12 @@ disk_samples="$evidence/disk-samples.tsv"
 pod_ready_previous=
 pod_unready_seconds=0
 pod_ready_sample_at=0
+service_available=
+service_unavailable_us=0
+service_sample_at=0
+service_wait=30
+service_check='service-recovery-after-oom'
+unready_failure='runner never became ready; Service did not recover'
 oom_check=daemon-readiness-through-oom
 restart_failure='daemon restartCount changed from'
 readiness_failure='daemon readiness became false during the overrun'
@@ -84,6 +96,7 @@ release_resources() (
   [ -z "$hog_pid" ] || kill "$hog_pid" 2>/dev/null
   if [ -n "$kind_kubeconfig" ]; then
     k get pod "$pod" -o yaml >"$evidence/pod-final.yaml" 2>/dev/null
+    k get endpointslices -l "kubernetes.io/service-name=$daemon_service" -o yaml >"$evidence/endpointslices-final.yaml" 2>/dev/null
     for name in daemon runner; do
       k logs "$pod" -c "$name" >"$evidence/$name.log" 2>/dev/null
       k logs "$pod" -c "$name" --previous >"$evidence/$name-previous.log" 2>/dev/null
@@ -100,6 +113,7 @@ cleanup() {
   local rc=$?
   stop_disk_sampling || :
   report_pod_ready
+  report_service_ready
   if [ "$resources_released" = 0 ]; then release_resources "$(run_status "$rc")" || :; fi
   note "evidence: $evidence"
   run_verdict "$rc" "answer runner kind e2e: PASS in $((SECONDS - started))s" \
@@ -194,10 +208,18 @@ report_pod_ready() {
   pod_ready_previous=
 }
 
+report_service_ready() {
+  [ -n "$service_available" ] || return 0
+  local ms=$((service_unavailable_us / 1000))
+  printf '   Service left the daemon out for %d.%03ds in the sampled OOM window (endpoint not ready or GET /healthz not 200)\n' \
+    "$((ms / 1000))" "$((ms % 1000))"
+  service_available=
+}
+
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail 'the proof needs the amd64 kind node and worker image'
-[[ $control == [012] ]] || fail 'ANSWER_RUNNER_KIND_CONTROL must be 0, 1 or 2'
-for tool in docker go kubectl curl git jq sha256sum; do
+[[ $control == [0123] ]] || fail 'ANSWER_RUNNER_KIND_CONTROL must be 0, 1, 2 or 3'
+for tool in docker go kubectl curl git jq sha256sum timeout; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 docker info --format 'Docker cgroup v{{.CgroupVersion}}, {{.MemTotal}} bytes host memory'
@@ -323,8 +345,8 @@ fi
 cat >"$evidence/legion.yaml" <<EOF
 project: A27
 bind: 0.0.0.0
-port: 13370
-state_dir: /tmp/answer-daemon
+port: $daemon_port
+state_dir: $state_dir
 operator_token_file: $operator_file
 postgres_dsn: $pg_base/legion?sslmode=disable
 envoy_url: http://$rig_ip:8080
@@ -381,6 +403,39 @@ k create configmap answer-settings --from-file="$evidence/legion.yaml" --from-fi
 k create secret generic daemon-tokens --from-file="$work/credentials/operator-token" \
   --from-file="$work/credentials/envoy-token" --from-file="$work/credentials/dispatch-token"
 k create secret generic answer-files --from-file="$work/credentials/sessions-dsn" --from-file="$work/credentials/model-key"
+cat >"$evidence/service.yaml" <<EOF
+apiVersion: v1
+kind: Service
+metadata:
+  name: $daemon_service
+spec:
+  type: ClusterIP
+  selector: {legion.dev/project: a27}
+  ports:
+  - {port: $daemon_port, targetPort: $daemon_port}
+EOF
+k create -f "$evidence/service.yaml"
+if [[ $control == [03] ]]; then
+  service_ip=$(k get service "$daemon_service" -o jsonpath='{.spec.clusterIP}')
+  # Use curl from the already loaded worker image in a separate pod, not a hairpin from the
+  # backend pod or a port-forward that would bypass the Service's ClusterIP.
+  k create -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $service_client
+spec:
+  automountServiceAccountToken: false
+  containers:
+  - name: client
+    image: $image
+    imagePullPolicy: Never
+    command: [sleep, infinity]
+    resources:
+      limits: {cpu: 100m, memory: 64Mi}
+EOF
+  k wait --for=condition=Ready "pod/$service_client" --timeout=90s
+fi
 {
 cat <<EOF
 apiVersion: v1
@@ -400,6 +455,16 @@ cat <<EOF
     image: $image
     imagePullPolicy: Never
     command: [legion, answer-runner, --socket, $socket$watch_arg]
+EOF
+if [ "$control" = 3 ]; then
+cat <<EOF
+    readinessProbe:
+      exec: {command: [/bin/false]}
+      periodSeconds: 1
+      failureThreshold: 1
+EOF
+fi
+cat <<EOF
     resources:
       requests: {memory: 4Gi}
       limits: {memory: 4Gi}
@@ -435,7 +500,7 @@ if [ "$control" != 1 ]; then
 fi
 cat <<EOF
     readinessProbe:
-      httpGet: {path: /healthz, port: 13370}
+      httpGet: {path: /healthz, port: $daemon_port}
       periodSeconds: 1
       timeoutSeconds: 1
       failureThreshold: 1
@@ -470,7 +535,12 @@ if [ "$control" != 1 ]; then
 fi
 } >"$evidence/pod.yaml"
 k create -f "$evidence/pod.yaml"
-k wait --for=condition=Ready "pod/$pod" --timeout=180s
+if [ "$control" = 3 ]; then
+  # A native sidecar starts the next container without waiting for its readiness probe.
+  k wait --for=jsonpath='{.status.containerStatuses[?(@.name=="daemon")].ready}'=true "pod/$pod" --timeout=180s
+else
+  k wait --for=condition=Ready "pod/$pod" --timeout=180s
+fi
 k logs "$pod" -c daemon | jq -Rse 'split("\n") | any(.[] | fromjson?; .msg == "answers: Oh My Pi")' >/dev/null ||
   fail 'daemon is healthy but its boot log does not show an attached answer loop'
 
@@ -492,18 +562,29 @@ pass
 
 begin stopped-sessions
 # Like answer-loop.sh, use the operator routes on Dispatch issues without the legion label.
-# Workflow launches and answers both need a repository. The GitHub fixture supplies its
-# metadata. Seed each colocated Git/jj workspace at the path tmux expects, with no remote.
+# The GitHub fixture supplies repository metadata. Seed one local, colocated Git/jj clone
+# without a remote, then give each issue a checked-out workspace of that same clone.
 exec_in daemon sh -ec 'printf "Reply in one line. Do not call any tools.\n" >/tmp/answer-prompt'
+clone=$state_dir/repos/github.com/acme/widgets
+# shellcheck disable=SC2016 # expand inside the daemon container
+exec_in daemon sh -ec '
+  mkdir -p "$1"
+  cd "$1"
+  git init -q --initial-branch=main
+  git -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm seed
+  JJ_USER=Fixture JJ_EMAIL=fixture@example.invalid jj git init --colocate .
+' sh "$clone"
 prepare_workspace() {
+  local name=${1,,}
   # shellcheck disable=SC2016 # expand inside the daemon container
   exec_in daemon sh -ec '
-    mkdir -p "$1"
+    export JJ_USER=Fixture JJ_EMAIL=fixture@example.invalid
+    mkdir -p "${2%/*}"
     cd "$1"
-    git init -q --initial-branch=main
-    git -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm seed
-    JJ_USER=Fixture JJ_EMAIL=fixture@example.invalid jj git init --colocate .
-  ' sh "/tmp/answer-daemon/workspaces/acme/widgets/${1,,}"
+    jj workspace add "$2" --name "$3" --revision main --sparse-patterns empty -R "$1"
+    cd "$2"
+    jj sparse reset -R "$2"
+  ' sh "$clone" "$state_dir/workspaces/acme/widgets/$name" "$name"
 }
 claims() { legion claims "$@" --operator-token-file "$operator_file"; }
 claim_rows() { claims list --json; }
@@ -606,8 +687,49 @@ sample_daemon() {
   [ "$restarts" = "$daemon_before" ] || fail "$restart_failure $daemon_before to $restarts"
   [ "$ready" = true ] || fail "$readiness_failure"
 }
+health_status() {
+  local code
+  code=$(timeout 2s kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" -n legion exec "$service_client" -c client -- \
+    curl -q --noproxy '*' -sS --max-time 0.6 -o /dev/null -w '%{http_code}' "http://$1:$daemon_port/healthz" \
+    2>>"$evidence/service-probe-errors.log") || :
+  # curl prints 000 if it got no HTTP response. No code at all is a failed probe, not evidence
+  # that the Service is down (for example, kubectl could not exec into the client).
+  [[ $code =~ ^[0-9]{3}$ ]] || return 1
+  printf '%s\n' "$code"
+}
+sample_service() {
+  local current=$1 uid slices runner_status now
+  uid=$(jq -er '.metadata.uid | strings | select(length > 0)' <<<"$current") || fail 'could not read the daemon pod UID'
+  runner_status=$(jq -er '
+    .status.initContainerStatuses[] | select(.name == "runner" and (.ready | type == "boolean"))
+    | [(.started == true and .state.running != null), .ready, .restartCount] | @tsv
+  ' <<<"$current") || fail 'could not read the runner container status'
+  read -r runner_started runner_ready runner_restarts <<<"$runner_status"
+  slices=$(k --request-timeout=2s get endpointslices -l "kubernetes.io/service-name=$daemon_service" -o json) ||
+    fail 'could not read the daemon Service EndpointSlices'
+  endpoint_ready=$(jq -er --arg uid "$uid" '
+    any(.items[].endpoints[]?; .targetRef.uid == $uid and .conditions.ready == true) | tostring
+  ' <<<"$slices") || fail 'could not read the daemon endpoint readiness'
+  service_http=$(health_status "$service_ip") || fail 'no HTTP status from the Service probe; see service-probe-errors.log'
+  now=${EPOCHREALTIME/./}
+  if [ "$service_available" = false ]; then
+    service_unavailable_us=$((service_unavailable_us + now - service_sample_at))
+  fi
+  service_available=false
+  if [[ $endpoint_ready == true && $service_http == 200 ]]; then
+    service_available=true
+  fi
+  service_sample_at=$now
+  printf '%s runner.ready=%s runner.started=%s runner.restartCount=%s endpoint.ready=%s GET /healthz HTTP %s\n' \
+    "$(date -u +%FT%T.%3NZ)" "$runner_ready" "$runner_started" "$runner_restarts" "$endpoint_ready" "$service_http" |
+    tee -a "$evidence/service-readiness.log"
+  if [[ $control == 3 && ( $runner_ready != false || $endpoint_ready != false || $service_http == 200 ) ]]; then
+    fail 'expected the runner and endpoint to stay unready and the Service GET /healthz not to answer 200'
+  fi
+}
 sample_oom() {
   local ready now=$SECONDS
+  pod_sample_at=${EPOCHREALTIME/./}
   ready=$(jq -er '
     [.status.conditions[]? | select(.type == "Ready") | .status]
     | select(length == 1) | .[0] | select(. == "True" or . == "False" or . == "Unknown")
@@ -617,6 +739,15 @@ sample_oom() {
   fi
   pod_ready_previous=$ready pod_ready_sample_at=$now
   sample_daemon "$1" "$ready"
+  if [[ $control == [03] ]]; then sample_service "$1"; fi
+}
+sample_next_oom() {
+  # Read on a one-second cadence; time spent on the probes counts toward the interval.
+  sleep 1 &
+  local tick=$!
+  snapshot=$(pod_status) || fail 'could not sample pod status during the overrun'
+  sample_oom "$snapshot"
+  wait "$tick"
 }
 inspect_controller() {
   local batch=$1 count=$2 file=$3 i id
@@ -629,15 +760,15 @@ inspect_controller() {
   done
 }
 
-if [ "$control" != 1 ]; then
+if [[ $control == [02] ]]; then
   snapshot=$(pod_status)
   pod_uid=$(jq -er '.metadata.uid | strings | select(length > 0)' <<<"$snapshot")
   start_disk_sampling "$pod_uid"
-else
+elif [ "$control" = 1 ]; then
   note 'no engine volume or runner writable layer in the no-sidecar control'
 fi
 
-if [ "$control" != 2 ]; then
+if [[ $control == [01] ]]; then
 begin four-concurrent-answers
 ask_batch four 4
 await 90 'four concurrent model requests' four_in_flight four
@@ -710,7 +841,7 @@ await_with_watch_sample() {
   done
 }
 
-if [ "$control" != 1 ]; then
+if [[ $control == [02] ]]; then
   begin "$watch_check"
   [[ $runner_memory == memory.max\ * ]] || fail 'the runner memory watch needs cgroup v2'
   check_oom_group
@@ -750,8 +881,18 @@ ask_batch oom 4
 await 90 'four model requests held for the memory overrun' four_in_flight oom
 register_asker
 check_oom_group
+if [ "$control" = 3 ]; then
+  # Prove this same client can reach the healthy daemon before expecting no response via the VIP.
+  daemon_ip=$(k get pod "$pod" -o jsonpath='{.status.podIP}')
+  direct_http=$(health_status "$daemon_ip") || fail 'no HTTP status from the direct pod probe; see service-probe-errors.log'
+  [ "$direct_http" = 200 ] || fail "client got HTTP $direct_http directly from the daemon pod, not 200"
+  note 'client got HTTP 200 directly from the daemon pod'
+fi
 read_restart_baselines
 sample_oom "$snapshot"
+if [[ $control == 0 && $service_available != true ]]; then
+  fail "Service was not routing before the overrun: endpoint.ready=$endpoint_ready, GET /healthz HTTP $service_http"
+fi
 pass
 
 begin "$oom_check"
@@ -774,16 +915,13 @@ print("touched 5 GiB without an OOM kill")
 hog_pid=$!
 deadline=$((SECONDS + 75))
 while :; do
-  sleep 1
-  snapshot=$(pod_status)
-  sample_oom "$snapshot"
-  if (( $(restart_count "$target" <<<"$snapshot") > target_before )) &&
-    jq -e --arg name "$target" '.status.initContainerStatuses[]? | select(.name == $name) | .ready and .started' <<<"$snapshot" >/dev/null; then
+  sample_next_oom
+  if [[ $control == [03] ]] && (( runner_restarts > target_before )) &&
+     [[ $runner_started == true && ( $runner_ready == true || $control == 3 ) ]]; then
     break
   fi
   (( SECONDS < deadline )) || fail "$target did not restart while the daemon stayed ready"
 done
-report_pod_ready
 rc=0
 wait "$hog_pid" || rc=$?
 hog_pid=
@@ -791,6 +929,39 @@ hog_pid=
 reason=$(oom_reason <<<"$snapshot")
 [ "$reason" = OOMKilled ] || fail "$target restarted for $reason, not OOMKilled"
 note "$target restartCount $(restart_count "$target" <<<"$snapshot") (was $target_before); last exit $reason; pressure exec status $rc"
+pass
+
+begin "$service_check"
+# In the normal arm the loop ended at the first pod status sample where the replacement was
+# ready. In control 3 readiness never turns true: observe a separate 30s window after it starts.
+recovery_from=$pod_sample_at
+if [ "$control" = 0 ]; then
+  note "runner first read ready after its restart; waiting up to ${service_wait}s from that sample for the Service"
+else
+  note "replacement runner started but is unready; observing the Service for ${service_wait}s"
+  replacement_restarts=$runner_restarts
+fi
+while :; do
+  elapsed=$((service_sample_at - recovery_from))
+  if [[ $control == 3 && ( $runner_started != true || $runner_restarts != "$replacement_restarts" ) ]]; then
+    fail 'replacement runner stopped while the Service was under observation'
+  fi
+  if [[ $runner_ready == true && $service_available == true ]] && (( elapsed <= service_wait * 1000000 )); then
+    break
+  fi
+  if (( elapsed >= service_wait * 1000000 )); then
+    observed="endpoint.ready=$endpoint_ready, GET /healthz HTTP $service_http"
+    if [ "$control" = 3 ]; then
+      fail "$unready_failure after ${service_wait}s with the replacement running: $observed"
+    fi
+    fail "Service did not have a ready endpoint and GET /healthz HTTP 200 within ${service_wait}s of runner readiness (waited $((elapsed / 1000000))s; last sample: $observed)"
+  fi
+  sample_next_oom
+done
+(( service_unavailable_us > 0 )) || fail 'no sample showed the Service leaving the daemon out during the overrun'
+note "Service endpoint ready and GET /healthz HTTP 200 after $((elapsed / 1000000))s from runner readiness"
+report_pod_ready
+report_service_ready
 pass
 
 begin faults-and-controller
@@ -862,6 +1033,14 @@ if [ "$control" = 0 ]; then
     fail "expected the watch leg to fail on a runner OOM restart; observed ${control_verdict:-no verdict}"
   grep -Exq '[1-9][0-9]*' "$control_evidence/watch-growth-pgid.txt" ||
     fail 'the runner restarted before the marked answer began to grow'
+  pass
+
+  begin negative-control-runner-unready
+  control_evidence="$evidence/negative-control-runner-unready"
+  run_control 3
+  expected="$verdict_failure_prefix $service_check: $unready_failure after ${service_wait}s with the replacement running: endpoint.ready=false, GET /healthz HTTP "
+  [[ $control_verdict =~ ^"$expected"([0-9]{3})$ && ${BASH_REMATCH[1]} != 200 ]] ||
+    fail "expected the Service to stay unavailable with the replacement runner unready; observed ${control_verdict:-no verdict}"
   pass
 fi
 run_end
