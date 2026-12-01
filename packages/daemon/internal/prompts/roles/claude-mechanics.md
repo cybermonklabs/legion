@@ -1,4 +1,4 @@
-## Running on Claude Code
+### Running on Claude Code
 
 This role runs on Claude Code, not on Oh My Pi. The other parts of this prompt use Oh My Pi's tool names. Use these tools in their place:
 
@@ -9,7 +9,7 @@ This role runs on Claude Code, not on Oh My Pi. The other parts of this prompt u
 - Load a skill with the `Skill` tool, by the full name that `Skill` lists, `<plugin>:<name>`. For a skill that the other parts name as `skill://<name>` or by its name, the plugin is `legion` for a Legion skill, `superpowers` or `compound-engineering` for a skill of that package, and `claude-envoy` for an Envoy skill. When a skill names another by its full name, such as `superpowers:writing-plans`, use that name as it is.
 - Run a skill's scripts as the skill says. A script that a skill runs by its path is executable.
 - A subagent is the `Agent` tool. A named agent is `Agent` with `subagent_type: "legion:<agent>"`. A fresh subagent with no name is `subagent_type: "general-purpose"`.
-- Run the named agent for each check. Claude Code uses its own model settings, not the Oh My Pi `model` option.
+- Run the named agent for each check. For a review with `model: "@review"` and no named agent, use `subagent_type: "legion:oracle"`. Claude Code uses the named agent's configured model.
 - An `Agent` call can return before its subagent ends. Its result then comes in a later message. Do not use a subagent's work before its result comes.
 - A background command or subagent that ends after your turn starts a new turn. So start in the background only work whose result you will use.
 - Do not use `EnterWorktree`.

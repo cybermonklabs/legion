@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
@@ -882,21 +883,20 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	}
 }
 
-// snapshotParts are the role prompt parts a start wrote under dir, by file name. A directory that
-// is not there, or holds no part, fails the test rather than answering an empty set: a start
-// snapshots its parts before it composes, so a snapshot with nothing in it is a start that wrote
-// none, and a composition checked against it would pass on no text at all.
+// snapshotParts records the files the controller start wrote under dir.
 func snapshotParts(t *testing.T, dir string) map[string]bool {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read the controller prompt snapshot directory: %v", err)
-	}
 	wrote := map[string]bool{}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			wrote[entry.Name()] = true
+	if err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
+		if !entry.IsDir() {
+			wrote[path] = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the controller prompt snapshot directory: %v", err)
 	}
 	if len(wrote) == 0 {
 		t.Fatalf("%s holds no role prompt part: a start writes its snapshot before it composes", dir)
@@ -914,7 +914,7 @@ func joinedParts(t *testing.T, parts []string, wrote map[string]bool) string {
 	}
 	var text []byte
 	for _, part := range parts {
-		if !wrote[filepath.Base(part)] {
+		if !wrote[part] {
 			t.Fatalf("the composition names %s, which the start wrote to no snapshot of its own", part)
 		}
 		body, err := os.ReadFile(part)

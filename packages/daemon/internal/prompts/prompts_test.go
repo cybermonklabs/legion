@@ -60,43 +60,6 @@ func everyComposition() []composition {
 	}
 }
 
-// Each composition joins its parts in the order the inventory gives, as paths into the snapshot
-// New wrote, and the snapshot holds each embedded part byte for byte, since a launch reads the
-// parts from it by path. The prompt's order is the contract every launch concatenates
-// (runtime.ComposePrompt). This reads paths and compares the snapshot with the embedded bytes,
-// never the words of a part.
-func TestEachCompositionJoinsItsPartsInOrder(t *testing.T) {
-	stateDir := t.TempDir()
-	composer, err := New(stateDir)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	for _, c := range everyComposition() {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := c.compose(composer)
-			if err != nil {
-				t.Fatalf("compose: %v", err)
-			}
-			want := make([]string, len(c.parts))
-			for i, part := range c.parts {
-				want[i] = filepath.Join(stateDir, "prompts", "roles", part)
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("paths = %q, want %q", got, want)
-			}
-			for _, part := range c.parts {
-				snapshot, err := os.ReadFile(filepath.Join(stateDir, "prompts", "roles", part))
-				if err != nil {
-					t.Fatalf("read the snapshot's %s: %v", part, err)
-				}
-				if string(snapshot) != rolePart(t, part) {
-					t.Errorf("the snapshot's %s is not the embedded part", part)
-				}
-			}
-		})
-	}
-}
-
 // The inventory covers every role Compose takes, with an architect at a root and at a child, and
 // the sub-owner of every role subOwnerRoles names. A role added to compositions or to
 // subOwnerRoles with no row here fails by its name.

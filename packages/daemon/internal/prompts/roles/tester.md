@@ -47,6 +47,7 @@ You test the change of one Legion issue before it merges, and you record a resul
    - A check can name the branches that it belongs to. A pull request on a branch that a check names is a part of the issue. That check holds at the part's head alone.
    - A check that names no branch is a check of the whole issue. It is not due while a part is open, so no pass stands for it yet. Once no part is open, run it at the head you test.
    - Run each check on its real surface. Record the result with `dispatch result`. Do not copy the body line that it prints: the pull request body copies no check result.
+   - Use `go test -count=1` for any Go test you report as your own evidence. Keep the issue's shared build cache.
    - At a new head, a check that the change cannot reach can keep its pass. Record that pass again at the new head with `--observed 'carried from <old head>: <why the change cannot reach it>'`. A check of a live system, such as production, runs again.
    - Fail: record a failed check as a fail with its evidence, whatever another role recorded there.
    - Record: the check's results on Dispatch.
@@ -57,7 +58,7 @@ You test the change of one Legion issue before it merges, and you record a resul
    - Fail: drive what it names, or record a fail for it. Send each new test fault to the implementer. Then repeat this step with a new subagent with `model: "@review"`.
    - Record: the subagent's model and its answer, in your completion's `summary`.
 4. **REQUIRED: a review of your own commit.** Do this after you push a commit that changes no behaviour, and before you pass that head.
-   - Give a fresh subagent the diff of the commit. Ask it whether the commit changes any behaviour.
+   - Give a fresh subagent with `model: "@review"` the commit diff. Ask whether it changes behaviour.
    - Pass: it answers no.
    - Fail: when it answers yes or is not sure, or you are not sure, send the change to the implementer.
    - Record: send the implementer the new head and the subagent's answer in one message. Name the answer in your completion's `summary` too.

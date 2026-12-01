@@ -48,9 +48,10 @@ type Parts struct {
 	RolePromptPaths []string
 }
 
-// Composer keeps the state-local copy of the role prompt parts.
+// Composer keeps the state-local prompt snapshots.
 type Composer struct {
-	dir string
+	dir       string
+	assembled map[rolePromptKey]string
 }
 
 // eachPart calls visit with every role prompt part, by its file name, in lexical order.
@@ -85,17 +86,22 @@ func RoleReferences() promptrefs.Names {
 	return names
 }
 
-// New snapshots the embedded role prompt parts to <state_dir>/prompts/roles.
-// It leaves snapshots from previous releases alone so an older process can still
-// read its prompt during a rolling restart or rollback.
+// New snapshots the embedded prompt parts and assembles each role's job sections at boot.
+// Launches read the assembled file. Backends can append their own tool instructions.
 func New(stateDir string) (*Composer, error) {
 	dir := filepath.Join(stateDir, "prompts", partsDir)
+	c := &Composer{dir: dir}
+	source := make(map[string][]byte)
 	if err := eachPart(func(name string, body []byte) error {
+		source[name] = body
 		return syncPrompt(filepath.Join(dir, name), body)
 	}); err != nil {
 		return nil, err
 	}
-	return &Composer{dir: dir}, nil
+	if err := c.assemblePrompts(source); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 func syncPrompt(path string, body []byte) error {
@@ -115,22 +121,21 @@ func syncPrompt(path string, body []byte) error {
 	return nil
 }
 
-// ControllerPromptPaths returns the controller's own part, the common part, and its launch mode.
+// ControllerPromptPaths returns the assembled file for the selected controller launch.
 // The daemon supervises a headless pod or tmux pane. An operator starts an interactive
 // controller in their terminal with `legion controller start`.
 func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	launch := "controller-interactive.md"
+	variant := terminalController
 	if headless {
-		launch = "controller-headless.md"
+		variant = headlessController
 	}
-	return c.paths(controllerPart, commonPart, launch).RolePromptPaths, nil
+	return c.prompt(claim.RoleController, variant).RolePromptPaths, nil
 }
 
-// Part is the snapshot path of the role prompt part name: what a backend's launch is told after
-// its role's parts (runtime.BackendInfo.PromptPart).
+// Part returns a snapshot path for an extra backend instruction file.
 func (c *Composer) Part(name string) string {
 	return filepath.Join(c.dir, name)
 }
@@ -153,8 +158,7 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleMerger:      ownPart(claim.RoleMerger),
 }
 
-// issueParts are the parts every role that works in an issue ends with: the part of every role in
-// an issue's pod, then every role's part.
+// issueParts adds pod guidance and shared guidance to an issue role's sections.
 var issueParts = []string{podPart, commonPart}
 
 // ownPart is the composition of a phase worker: its own part, `<role>.md`.
@@ -167,18 +171,20 @@ func ComposedRoles() []claim.Role {
 	return slices.Sorted(maps.Keys(compositions))
 }
 
-// Compose returns the role prompt parts of role, in order: the role's own (compositions), the part
-// of every role in an issue, then every role's part. The runtime appends addressing and deployment
-// instructions after these paths.
+// Compose returns the assembled prompt for the role. The runtime appends addressing and
+// deployment instructions.
 func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
-	composed, ok := compositions[role]
-	if !ok {
+	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return c.paths(slices.Concat(composed(isRoot), issueParts)...), nil
+	variant := workerRole
+	if role == claim.RoleArchitect && isRoot {
+		variant = rootArchitect
+	}
+	return c.prompt(role, variant), nil
 }
 
 // subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of
@@ -186,12 +192,9 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 // added to compositions is no sub-owner's role until it is added here too.
 var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 
-// ComposeSubOwner returns the prompt parts of the sub-owner of a task whose `owner` names role:
-// the role's own part unless the role is the architect, the architects' part and the sub-owner's
-// own, then the part of every role in an issue and every role's part. A sub-owner of an architect's
-// task joins neither architect's own part: it writes the parts of a task, not a spec or a child.
-// The role is one of subOwnerRoles, and any other role answers an error that names it and lists
-// subOwnerRoles.
+// ComposeSubOwner returns the assembled prompt for a sub-owner of the named task role.
+// It includes the task role and architect material as context. It includes neither of
+// the architect's issue variants. An unsupported role returns the allowed roles.
 func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: nil composer")
@@ -204,18 +207,17 @@ func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
 			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 	}
+	return c.prompt(role, subOwnerRole), nil
+}
+
+func subOwnerParts(role claim.Role) []string {
 	var parts []string
 	if role != claim.RoleArchitect {
 		parts = ownPart(role)(false)
 	}
-	return c.paths(slices.Concat(parts, []string{architectPart, subOwnerPart}, issueParts)...), nil
+	return slices.Concat(parts, []string{architectPart, subOwnerPart}, issueParts)
 }
 
-// paths is the snapshot path of each of names, in order.
-func (c *Composer) paths(names ...string) Parts {
-	paths := make([]string, len(names))
-	for i, name := range names {
-		paths[i] = c.Part(name)
-	}
-	return Parts{RolePromptPaths: paths}
+func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
+	return Parts{RolePromptPaths: []string{c.assembled[rolePromptKey{role, variant}]}}
 }

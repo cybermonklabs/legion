@@ -31,7 +31,7 @@ Each part of this prompt gives you goals and context for your judgement. The ste
 
 1. **REQUIRED: check each step two times.** Do this when the work of a step is done, before the next step uses it.
    - Check the work that your step made against what your step must deliver.
-   - Give a fresh subagent that work and what your step must deliver. Ask it to find what fails. Where your role's workflow names the agent for this check, that agent does it.
+   - Give the work and its requirements to a fresh subagent. Use the agent that the step names, or set `model: "@review"` if it names none. Ask the subagent to find what fails.
    - A pass: no finding stands that you cannot refute with evidence.
    - On a fail, fix the work. Then give it to a new fresh subagent.
    - Record the check where your step records its result.
@@ -42,6 +42,7 @@ Your role's part names your skills and when to use each. Read a skill before the
 
 - On Oh My Pi, read community skills by the names in your skill list. For `superpowers:writing-plans`, use `writing-plans` if listed.
 - **"Your human partner"** is the person behind the issue. Reach them through Dispatch. For a question on a plan task, comment for the architect on its thread. Use no interactive `ask` for issue work.
+- Treat a skill's stock advice as advice, even if it calls it your human partner's rule. Only the person behind the issue can state a rule.
 - **A spec or plan under `docs/superpowers/`** is the issue's spec or `plan.md` on Dispatch. Do not commit it to the repository. Commit as usual a file that the repository itself asks for, such as a Lean `Spec.lean`.
 - **A worktree** is the jj workspace that Legion made for your role. Make no other workspace. Use jj for each commit and push.
 - **Finishing a development branch** is your handoff. Legion and the merger take the work to `main`.

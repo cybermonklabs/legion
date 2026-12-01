@@ -73,7 +73,7 @@ You review the pull requests of one Legion issue against its agreed spec. In eac
    - Pass: it returns a report for this round's range. Your review names each of its findings as smaller, or says why it does not stand.
    - Fail and record: as in step 3.
 6. **REQUIRED: a fresh subagent reads each fix of your own before you push it.** When no finding holds your approval, you can fix what changes no behaviour: wording, comments, names, formatting or documents. Commit the fix in your workspace. Where you are not sure that it changes no behaviour, give it to the implementer as a finding.
-   - Give a fresh subagent: your commit, its parent head, and the question whether the commit changes behaviour or is wrong.
+   - Give a fresh subagent with `model: "@review"` your commit and its parent head. Ask whether the commit changes behaviour or is wrong.
    - Pass: the subagent answers that the commit changes no behaviour and is correct. Push it to the branch of the pull request. Name the new head to the implementer on its role topic.
    - Fail: do not push the commit. Give the change to the implementer as a finding.
    - Record: your review body names the commit and the subagent's answer.

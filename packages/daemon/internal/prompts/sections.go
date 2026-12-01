@@ -1,0 +1,141 @@
+package prompts
+
+import (
+	"bytes"
+	"path/filepath"
+	"strconv"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
+
+type roleVariant uint8
+
+const (
+	workerRole roleVariant = iota
+	rootArchitect
+	subOwnerRole
+	terminalController
+	headlessController
+)
+
+type rolePromptKey struct {
+	role    claim.Role
+	variant roleVariant
+}
+
+var roleSections = [...]string{"Your job", "What we care about", "Constraints", "Required workflow", "Skills"}
+
+func (c *Composer) assemblePrompts(source map[string][]byte) error {
+	c.assembled = make(map[rolePromptKey]string, len(compositions)+len(subOwnerRoles)+3)
+	put := func(role claim.Role, variant roleVariant, parts []string) error {
+		file := filepath.Join(c.dir, "composed", string(role)+"-"+strconv.Itoa(int(variant))+".md")
+		if err := syncPrompt(file, renderRoleSections(parts, source, variant == subOwnerRole)); err != nil {
+			return err
+		}
+		c.assembled[rolePromptKey{role, variant}] = file
+		return nil
+	}
+	for _, role := range ComposedRoles() {
+		parts := compositions[role]
+		if err := put(role, workerRole, append(parts(false), issueParts...)); err != nil {
+			return err
+		}
+		if role == claim.RoleArchitect {
+			if err := put(role, rootArchitect, append(parts(true), issueParts...)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, role := range subOwnerRoles {
+		if err := put(role, subOwnerRole, subOwnerParts(role)); err != nil {
+			return err
+		}
+	}
+	if err := put(claim.RoleController, terminalController, []string{controllerPart, commonPart, "controller-interactive.md"}); err != nil {
+		return err
+	}
+	return put(claim.RoleController, headlessController, []string{controllerPart, commonPart, "controller-headless.md"})
+}
+
+// Each embedded role fragment has a title and contributes to one or more job sections.
+// Keep the subsection headings and text within a section. Fold only the named sections.
+func renderRoleSections(parts []string, source map[string][]byte, subOwner bool) []byte {
+	type segment struct {
+		label []byte
+		text  []byte
+	}
+	var segments [len(roleSections)][]segment
+	title, _, _ := bytes.Cut(source[parts[0]], []byte("\n"))
+	if subOwner {
+		title, _, _ = bytes.Cut(source[subOwnerPart], []byte("\n"))
+	}
+	size := len(title) + 1
+	for _, part := range parts {
+		partTitle, body, _ := bytes.Cut(source[part], []byte("\n"))
+		size += len(body)
+		shared := part == commonPart || part == podPart
+		var label []byte
+		if !shared && (subOwner || !bytes.Equal(partTitle, title)) {
+			label = bytes.TrimLeft(partTitle, "# ")
+		}
+		add := func(section int, body []byte) {
+			if chunk := bytes.Trim(body, "\n"); len(chunk) != 0 {
+				segments[section] = append(segments[section], segment{label, chunk})
+				if len(label) != 0 {
+					size += len(label) + 6
+				}
+			}
+		}
+		section := 0
+		if shared {
+			section = 2
+		}
+		start := body
+		for len(body) != 0 {
+			line, rest, _ := bytes.Cut(body, []byte("\n"))
+			if next := headingSection(line, shared); next >= 0 {
+				add(section, start[:len(start)-len(body)])
+				section, start = next, rest
+			}
+			body = rest
+		}
+		add(section, start)
+	}
+	var out bytes.Buffer
+	out.Grow(size)
+	out.Write(title)
+	out.WriteByte('\n')
+	for i, heading := range roleSections {
+		out.WriteString("\n## ")
+		out.WriteString(heading)
+		out.WriteByte('\n')
+		for _, chunk := range segments[i] {
+			out.WriteByte('\n')
+			if len(chunk.label) != 0 {
+				out.WriteString("### ")
+				out.Write(chunk.label)
+				out.WriteString("\n\n")
+			}
+			out.Write(chunk.text)
+			out.WriteByte('\n')
+		}
+	}
+	return out.Bytes()
+}
+
+func headingSection(line []byte, shared bool) int {
+	prefix := []byte("## ")
+	if shared {
+		prefix = []byte("### ")
+	}
+	heading, ok := bytes.CutPrefix(line, prefix)
+	if !ok {
+		return -1
+	}
+	for i, text := range roleSections {
+		if string(heading) == text {
+			return i
+		}
+	}
+	return -1
+}

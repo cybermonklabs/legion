@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-    Legion composes each worker prompt from a short role description, its required workflow, and
-    shared guidance. The role prompt explains when to use its selected skills and takes precedence
-    when their instructions conflict with Legion's workflow. A role on Claude Code loads its own
+    Legion assembles the role's job, goals, constraints, required workflow, and skills into one
+    prompt at daemon boot. The prompt explains when to use each selected skill. Follow the role
+    prompt when a skill's instructions conflict with Legion's workflow. A role on Claude Code loads its own
     Legion plugin and one plugin for each community package under that package's own name, and the
     boot and image probes require each of them.
 time: 2026-11-30T02:29:01Z
