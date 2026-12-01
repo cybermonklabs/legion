@@ -82,18 +82,19 @@ function mockDefinition(): { readonly calls: DefineInput[] } {
   restores.push(
     spyOn(api, "defineWords").mockImplementation(async (input) => {
       calls.push(input);
+      const words = input.words ?? [];
       return {
         agent: { state: "none" },
         artifact_id: null,
         ask_id: null,
         calls: null,
         created_at: "2026-10-08T00:00:00Z",
-        definitions: [{ links: null, meaning: "Defined.", words: input.words[0] ?? "" }],
+        definitions: [{ links: null, meaning: "Defined.", words: words[0] ?? "" }],
         id: "def-1",
         inputs: null,
         person: "alice",
         version: null,
-        words: [...input.words],
+        words: [...words],
       } satisfies Definition;
     })
   );

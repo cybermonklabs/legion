@@ -509,6 +509,7 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 // before it puts the wait back, since each run's goroutine reads it; so it runs alone, never in
 // parallel with another test of the package.
 func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
+	// Not parallel: it sets the package's sideQuestionWait, which every run of the package reads.
 	kept := sideQuestionWait
 	// Registered before the server, so it runs after the server's cleanup has waited out every run.
 	t.Cleanup(func() { sideQuestionWait = kept })
