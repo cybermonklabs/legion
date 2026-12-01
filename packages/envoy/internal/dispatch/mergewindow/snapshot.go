@@ -46,7 +46,7 @@ type SnapshotInput struct {
 // when its head row names an issue Dispatch holds, or when a read decided it names none, and no
 // read an issue link asked for is owed; an issue link no read has decided, a read a link change
 // still owes, or an issue Dispatch does not hold, is the unread fact "the Dispatch issue of #<n>",
-// never no issue and never the issue of the overtaken read (R8). A repository with no complete read
+// never no issue and never the issue of the overtaken read. A repository with no complete read
 // within GitHubReadBound of now is unread as a whole.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{

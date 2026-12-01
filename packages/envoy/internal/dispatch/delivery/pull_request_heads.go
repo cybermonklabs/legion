@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -304,15 +305,14 @@ func markHeadNotStored(err error) error {
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
-	if !seedsBranch && !records && head.attributionCheck == nil && !head.windowAttributionPending {
-		_, err := upsertHeadRow(ctx, pool, head)
-		return err
-	}
-	tx, err := pool.Begin(ctx)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, lockHeadLinkRead, head.Repo, head.Number); err != nil {
+		return markHeadNotStored(err)
+	}
 	var left *string
 	if records || head.attributionCheck != nil {
 		var stored bool
@@ -347,8 +347,20 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if err != nil {
 		return err
 	}
+	var moved []model.Event
+	if records && applied && !sameText(left, head.IssueKey) {
+		if moved, err = appendAttributionChange(ctx, tx, broker, head, left); err != nil {
+			return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
+		}
+	}
+	// Like an issue PATCH, take any owner locks before writing the owed row.
+	if applied {
+		if _, err := tx.Exec(ctx, unparkLinkedRead, head.Repo, head.Number); err != nil {
+			return markHeadNotStored(err)
+		}
+	}
 	if head.windowAttributionPending && applied {
-		if _, err := tx.Exec(ctx, incompleteWindowAttribution, head.Repo, head.Number, windowLinkRetryAfter, MergeWindowChannel); err != nil {
+		if _, err := tx.Exec(ctx, incompleteWindowAttribution, head.Repo, head.Number, windowLinkRetryAfter, mergewindow.MergeWindowChannel); err != nil {
 			return markHeadNotStored(err)
 		}
 	}
@@ -358,12 +370,6 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 				return markHeadNotStored(unread)
 			}
 			return markHeadNotStored(owed)
-		}
-	}
-	var moved []model.Event
-	if records && applied && !sameText(left, head.IssueKey) {
-		if moved, err = appendAttributionChange(ctx, tx, broker, head, left); err != nil {
-			return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
 	if seedsBranch {
@@ -626,30 +632,28 @@ var upsertHeadRules, upsertHeadGuard = headLaidRules("$13::boolean", "excluded.m
 	headComparisons{headColumn: "head_sha", stateColumn: "state", merged: "'merged'"})
 
 const insertHeadForAttribution = `
-	with written as (
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
-			event_at, checked_at, attribution_rule)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (repo, number) do nothing
-		returning repo, number, state
-	)` + unparkLinkedRead
+	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
+		event_at, checked_at, attribution_rule)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (repo, number) do nothing`
 
-// Both head writes lock the owed row even if it is not parked yet. A park that already
-// locked it can finish first, and this locking read then sees the new due_at and makes
-// it due. A park that locks it second rechecks the committed head before parking.
-const unparkLinkedRead = `,
-	locked as materialized (
-		select l.repo, l.number, l.due_at
-		from written h join pull_request_link_reads l on l.repo = lower(h.repo) and l.number = h.number
-		where h.state in ('open', 'merged')
-		for no key update of l
-	), made_due as (
+// The head write and the park use the same transaction advisory lock even when no head or
+// owed row exists. Hash the lowercased repository and number in a namespace reserved for this
+// lock, as lockDeployRepository does for deployments. Read in a statement after taking it.
+const headLinkReadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
+const lockHeadLinkRead = `select pg_advisory_xact_lock(` + headLinkReadLockKey + `) from (values ($2::bigint)) pr(number)`
+
+// A head in either state lets the window settle an owed read.
+const linkReadHeadState = `h.state in ('open', 'merged')`
+
+const unparkLinkedRead = `
+	with made_due as (
 		update pull_request_link_reads l set due_at = clock_timestamp()
-		from locked k
-		where l.repo = k.repo and l.number = k.number and k.due_at = 'infinity'
+		where l.repo = lower($1) and l.number = $2 and l.due_at = 'infinity'
+			and exists (select from pull_request_heads h
+				where h.repo = $1 and h.number = $2 and ` + linkReadHeadState + `)
 		returning l.repo
 	)
-	select exists (select from written),
-		(select count(pg_notify('` + MergeWindowRefreshChannel + `', repo)) from made_due)`
+	select pg_notify('` + MergeWindowRefreshChannel + `', repo) from made_due`
 
 // upsertHeadQuery is upsertHeadRow's statement: its parameters are the head's columns in the
 // order of the insert, then $13 the attribution's completeness, $14 AttributionRuleVersion, $15
@@ -674,10 +678,10 @@ var upsertHeadQuery = `
 		title = excluded.title,
 		url = excluded.url
 	where ` + upsertHeadGuard + `
-	returning repo, number, state)` + unparkLinkedRead
+	returning 1)
+	select exists (select from written)`
 
-// upsertHeadRow writes the head and makes any parked link read due in one statement, on the
-// pool when that is the whole write or in the transaction with the branch answer or events.
+// upsertHeadRow writes the head. The caller makes a parked link read due separately.
 //
 // It answers whether the write applied: false where the event-time guard (headWriteApplies), or
 // the refusal of a write that says a merged row is not merged (headWriteKeepsMerge), left the row
@@ -691,20 +695,17 @@ var upsertHeadQuery = `
 // none says nothing about the merge, which never changes once made. An open row stores neither:
 // GitHub answers a merge_commit_sha for an open pull request too, its test merge (mergeCommitOf),
 // which is no merge.
-func upsertHeadRow(ctx context.Context, db interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, head PullRequestHead) (bool, error) {
+func upsertHeadRow(ctx context.Context, db Querier, head PullRequestHead) (bool, error) {
 	mergeCommit, mergedAt := "", (*time.Time)(nil)
 	if head.State == "merged" {
 		mergeCommit, mergedAt = head.MergeCommitSHA, head.MergedAt
 	}
 	var applied bool
-	var notified int64
 	err := db.QueryRow(ctx, upsertHeadQuery,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, AttributionRuleVersion, mergeCommit, mergedAt, head.FromEvent,
-	).Scan(&applied, &notified)
+	).Scan(&applied)
 	if err != nil {
 		return false, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
@@ -1662,7 +1663,7 @@ func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull, can
 			returning repo
 		)
 		select pg_notify($7, '') from owed`,
-		repoFull, number, now, AttributionRuleVersion, canonical, windowLinkRetryAfter, MergeWindowChannel)
+		repoFull, number, now, AttributionRuleVersion, canonical, windowLinkRetryAfter, mergewindow.MergeWindowChannel)
 	if err != nil {
 		return fmt.Errorf("stamp the unread head of %s#%d: %w", repoFull, number, err)
 	}
@@ -1753,7 +1754,7 @@ func (a *Attributor) QueueLinkedReads(b *store.WriteBatch, urls []string) {
 		return
 	}
 	b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
-		repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, MergeWindowChannel)
+		repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 }
 
 // linkedReadsOwed records link changes for configured pull requests unless they
@@ -1770,7 +1771,7 @@ const linkedReadsOwed = `
 		left join lateral (
 			select h.state from pull_request_heads h
 			where lower(h.repo) = lower(linked.repo) and h.number = linked.number
-				and h.state in ('open', 'merged')
+				and ` + linkReadHeadState + `
 			order by (h.state = 'open') desc limit 1
 		) h on true
 		where lower(linked.repo) in (select lower(w) from unnest($3::text[]) w)
@@ -1803,7 +1804,7 @@ func (a *Attributor) oweWindowReads(ctx context.Context, db refs.Execer, repo st
 	if (stopOnError && unread != nil) || len(a.mergeWindow) == 0 {
 		return unread, nil
 	}
-	_, owed = db.Exec(ctx, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, MergeWindowChannel)
+	_, owed = db.Exec(ctx, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	return unread, owed
 }
 
@@ -1827,11 +1828,7 @@ func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Poo
 		return nil
 	}
 	unread, owed := a.oweWindowReads(ctx, pool, read.head.Repo, read.head.Number, false)
-	err = errors.Join(err, unread)
-	if len(a.mergeWindow) == 0 {
-		return err
-	}
-	return errors.Join(err, owed)
+	return errors.Join(errors.Join(err, unread), owed)
 }
 
 // silentLog is a logger that writes nothing, for a judgement whose lines another call has

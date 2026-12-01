@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -425,9 +424,6 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	for _, value := range strings.Split(raw, ",") {
 		entry := strings.TrimSpace(value)
 		value = strings.ToLower(entry)
-		if _, _, err := refs.SplitGitHubRepo(value); err != nil {
-			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: %w", err)
-		}
 		if err := conflicts.CheckRepo(value); err != nil {
 			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: repository %q: %w", entry, err)
 		}

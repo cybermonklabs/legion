@@ -1232,7 +1232,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 				select from pull_request_heads
 				where lower(repo) = lower($1) and number = $2 and state = 'open'
 				and head_sha = $3 and head_ref = $4 and base_ref = $5)`,
-			repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, MergeWindowChannel, MergeWindowRefreshChannel)
+			repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, mergewindow.MergeWindowChannel, MergeWindowRefreshChannel)
 	}
 	return err
 }
@@ -1246,38 +1246,46 @@ type windowLinkRead struct {
 	headRepo   string
 }
 
-const lockParkableLinkReads = `
+const parkableLinkReads = `
 	select l.number from pull_request_link_reads l
 	where l.repo = lower($1) and l.due_at < 'infinity'
 		and not exists (select from pull_request_heads h
-			where lower(h.repo) = l.repo and h.number = l.number and h.state in ('open', 'merged'))
-	order by l.number for no key update of l`
+			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
-// parkLinkReads locks the owed rows before rechecking the heads in a fresh READ COMMITTED
-// snapshot. Both head writers lock the same owed row, even if it was not parked. If a head
-// writer took the lock first, the recheck sees its committed head (including a first insert);
-// if the park took it first, the writer waits and then makes the parked row due again.
-// The park never locks a head, so it cannot block the writer while holding the owed row.
+const lockParkableLinkReads = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct ` + headLinkReadLockKey + ` as key
+		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
+
+// The park takes the same transaction advisory lock as the head writer, in lock-key order
+// for all candidates before locking any owed row. A fresh snapshot then sees any head writes
+// that committed first. If the park commits first, the head writer can see the parked entry.
+// The park does not lock head rows or owners. Where it locks owed rows, it uses the same number
+// order as an issue PATCH.
 func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	rows, err := tx.Query(ctx, lockParkableLinkReads, repo.full)
+	rows, err := tx.Query(ctx, parkableLinkReads, repo.full)
 	if err != nil {
 		return err
 	}
-	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
 		return err
 	}
 	if len(numbers) > 0 {
+		if _, err := tx.Exec(ctx, lockParkableLinkReads, repo.full, numbers); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
+			with locked as materialized (`+parkableLinkReads+`
+				and l.number = any($2::bigint[])
+				order by l.number for no key update of l)
 			update pull_request_link_reads l set due_at = 'infinity'
-			where l.repo = lower($1) and l.number = any($2::int[])
-				and not exists (select from pull_request_heads h
-					where lower(h.repo) = l.repo and h.number = l.number and h.state in ('open', 'merged'))`,
+			from locked where l.repo = lower($1) and l.number = locked.number`,
 			repo.full, numbers); err != nil {
 			return err
 		}
@@ -1336,7 +1344,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 		from pull_request_link_reads l
 		join lateral (
 			select h.repo, h.state from pull_request_heads h
-			where lower(h.repo) = l.repo and h.number = l.number and h.state in ('open', 'merged')
+			where lower(h.repo) = l.repo and h.number = l.number and `+linkReadHeadState+`
 			order by (h.state = 'open') desc limit 1
 		) h on true
 		where l.repo = lower($1) and l.due_at < 'infinity'
@@ -1389,13 +1397,13 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 		where exists (
 			select from pull_request_link_reads l where l.repo = lower($1) and l.due_at <= $2
 				and exists (select from pull_request_heads h where lower(h.repo) = l.repo
-					and h.number = l.number and h.state in ('open', 'merged')))`,
+					and h.number = l.number and `+linkReadHeadState+`))`,
 		repo.full, started, MergeWindowRefreshChannel)
 	return err
 }
 
 // answerLinkRead ends the read an issue link owed, where answered, and wakes the window's
-// evaluator (MergeWindowChannel) in the same statement, whether or not the read changed the row's
+// evaluator (mergewindow.MergeWindowChannel) in the same statement, whether or not the read changed the row's
 // issue: the evaluator took the row's rank as not read while the read was owed. A read not
 // answered puts the read windowLinkRetryAfter ahead, keeping its generation, and wakes nothing,
 // since the rank stays not read. Either only where the row still holds the generation the read
@@ -1412,7 +1420,7 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 				delete from pull_request_link_reads where repo = $1 and number = $2 and generation = $3 returning repo
 			)
 			select pg_notify($4, '') from ended`,
-			read.repo, read.number, read.generation, MergeWindowChannel)
+			read.repo, read.number, read.generation, mergewindow.MergeWindowChannel)
 	} else {
 		_, err = r.pool.Exec(writeCtx, `
 			update pull_request_link_reads set due_at = clock_timestamp() + $4::interval

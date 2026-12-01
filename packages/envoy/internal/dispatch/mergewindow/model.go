@@ -8,6 +8,8 @@ package mergewindow
 const CheckRunName = "merge-window"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
+// An issue write that owes a link read and the end of that read also notify it, since they
+// change whether the evaluator takes the pull request's rank as read.
 const MergeWindowChannel = "dispatch_merge_window"
 
 // The facts a pull request's Unread can name: each one whose last read failed, until a read or

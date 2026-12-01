@@ -9,9 +9,8 @@
 --                 without merging, in a repository the window runs for. An overtaken attribution uses
 --                 linkedReadsOwed too; incompleteWindowAttribution and stampRefusedWindowHead
 --                 write generations for incomplete or refused head reads.
---                 Only the window's read deletes the row (delivery.WindowReconcile.readLinkedHeads),
---                 and only where it still holds the generation that read selected, so an older read
---                 never ends a newer change's read.
+--                 The window's read deletes the row only where it still holds the generation the
+--                 read selected, so an older read never ends a newer change's read.
 --   due_at        when a refresh may read the head: the change's time or a minute after a
 --                 refused read. A complete pass can take a finite entry before it is due. It
 --                 parks entries with no open or merged head at infinity, outside both

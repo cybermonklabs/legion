@@ -834,7 +834,7 @@ func windowFree(n int) string {
 // A read the window owes for a link that a later link change overtook stores the issue its
 // attribution reached, which is no longer the issue of the links, and leaves the read owed
 // (TestALinkThatOvertakesTheWindowsReadIsReadAgain). Until a read answers the links as they stand,
-// the window takes Q's rank as not read (R8): no head gets a new success from the stored issue,
+// the window takes Q's rank as not read: no head gets a new success from the stored issue,
 // whether it ranks Q lower or higher than Q's links do, and each head Q's rank decides is Not
 // judged. Once the next read applies the links, the verdicts are those of the links again.
 //
@@ -917,7 +917,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 }
 
 // A queued pull request keeps its verdict while a link's read of it is owed: queued work lands
-// (R4), whatever its rank. A conflicting pull request it would hold is Not judged until the read,
+// whatever its rank. A conflicting pull request it would hold is Not judged until the read,
 // since the rank that would hold it is not read.
 //
 // Negative control: a window that takes the stored issue as read while the link's read is owed
@@ -962,7 +962,7 @@ func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) 
 	fake.rest[20] = linkTestPull(20, "LINK-1: the work")
 	fake.restRefused = true
 	fake.mu.Unlock()
-	evaluator := listenConn(t, ctx, r.pool, MergeWindowChannel)
+	evaluator := listenConn(t, ctx, r.pool, mergewindow.MergeWindowChannel)
 	wakes := func(wait time.Duration) int {
 		count := 0
 		for n := nextNotification(t, ctx, evaluator, wait); n != nil; n = nextNotification(t, ctx, evaluator, 500*time.Millisecond) {
@@ -1156,7 +1156,7 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 	seedReadHead(t, ctx, pool, "acme/widgets", 20, "open", "")
 	seedReadHead(t, ctx, pool, "acme/gadgets", 22, "open", "")
 	refresh := listenConn(t, ctx, pool, MergeWindowRefreshChannel)
-	evaluator := listenConn(t, ctx, pool, MergeWindowChannel)
+	evaluator := listenConn(t, ctx, pool, mergewindow.MergeWindowChannel)
 	for _, row := range []struct {
 		name       string
 		attributor *Attributor

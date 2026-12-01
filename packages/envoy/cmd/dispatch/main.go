@@ -1157,7 +1157,7 @@ func main() {
 		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
 		// The evaluator wakes on writes of window facts and on events, which carry priority,
 		// board rank or issue link changes.
-		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(delivery.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
+		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
@@ -1393,7 +1393,7 @@ func main() {
 			WithHeads(attributor, broker)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
-		// (delivery.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
+		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
 		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
 		// The window's evaluator posts the merge-window check run to each head whose verdict
 		// changed, through the App, asking the conflict worker for the answers it lacks.

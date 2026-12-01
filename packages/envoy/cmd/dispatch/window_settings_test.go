@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
 )
 
 // DISPATCH_MERGE_WINDOW_REPOS as the boot reads it: empty turns the window off; each name is
@@ -75,4 +77,20 @@ func TestMergeWindowWorkerURLSetting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMergeWindowRepositoryRule(t *testing.T) {
+	t.Parallel()
+	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
+		got, err := mergeWindowRepos(settingValues{
+			"DISPATCH_MERGE_WINDOW_REPOS": {value: repo},
+		}, false)
+		if want == "" {
+			if err == nil || !strings.Contains(err.Error(), `repository "`+repo+`"`) {
+				t.Fatalf("refusal for %q = %v, want error naming the entry", repo, err)
+			}
+		} else if err != nil || !slices.Equal(got, []string{want}) {
+			t.Fatalf("repositories for %q = %q, %v; want [%q]", repo, got, err, want)
+		}
+	})
 }

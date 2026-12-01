@@ -1,12 +1,9 @@
 package delivery
 
 import (
-	"context"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,13 +47,7 @@ func TestAParkedLinkReadRunsAfterTheFirstHeadWrite(t *testing.T) {
 	seedLinkIssues(t, t.Context(), r.pool, 2)
 	repo := parkTestLink(t, r)
 
-	// Exercise the insert before the attribution recheck on its own: the later upsert
-	// would independently make the link due and hide a regression in this statement.
-	tx := beginParkingTestTx(t, r.pool)
-	insertFirstParkingTestHead(t, tx)
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	seedReadHead(t, t.Context(), r.pool, parkedLinkRepo, 20, "open", "LINK-1")
 	requireParkedLinkRead(t, r, fake, repo)
 }
 
@@ -101,32 +92,40 @@ func TestAParkedLinkReadCostsNeitherSelectionAPlace(t *testing.T) {
 
 func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 	t.Parallel()
-	for _, writerFirst := range []bool{true, false} {
-		name := "park locks first"
-		if writerFirst {
-			name = "head writer locks first"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, order := range []string{"head writer locks first", "link commits during first head write", "park locks first"} {
+		t.Run(order, func(t *testing.T) {
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 			ctx, pool, repo := t.Context(), r.pool, parkingTestRepo(t)
 			seedLinkIssues(t, ctx, pool, 2)
-			linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
-			if writerFirst {
-				tx := beginParkingTestTx(t, pool)
-				insertFirstParkingTestHead(t, tx)
-				backend := windowFirstBackend{table: "pull_request_link_reads", pids: make(chan uint32, 1)}
+			if order != "link commits during first head write" {
+				linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
+			}
+			if order != "park locks first" {
+				// Hold the head write after its unpark statement has taken its snapshot,
+				// but before COMMIT. In the late-link case the unpark saw no owed row.
+				pause := &pauseAfterQuery{sql: unparkLinkedRead, paused: make(chan struct{}), release: make(chan struct{})}
+				release := sync.OnceFunc(func() { close(pause.release) })
+				defer release()
+				writer := storetest.Traced(t, pool, pause, nil)
+				written := make(chan error, 1)
+				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
+				testwait.Receive(t, "the first head write to reach its unpark statement", pause.paused)
+				if order == "link commits during first head write" {
+					linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
+				}
+				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
 				r.pool = storetest.Traced(t, pool, backend, nil)
-				done := make(chan error, 1)
-				go func() { done <- r.parkLinkReads(ctx, repo) }()
-				pid := testwait.Receive(t, "the park's backend", backend.pids)
-				if err, early := storetest.WaitForQueuedBehind(t, tx, pid, done); early {
-					t.Fatalf("park answered before waiting for the first head write: %v", err)
-				}
-				if err := tx.Commit(ctx); err != nil {
+				parked := make(chan error, 1)
+				go func() { parked <- r.parkLinkReads(ctx, repo) }()
+				early := awaitParkingRace(t, pool, backend.pids, parked)
+				release()
+				if err := testwait.Receive(t, "the first head write", written); err != nil {
 					t.Fatal(err)
 				}
-				if err := testwait.Receive(t, "the park following the first head write", done); err != nil {
-					t.Fatal(err)
+				if !early {
+					if err := testwait.Receive(t, "the park following the first head write", parked); err != nil {
+						t.Fatal(err)
+					}
 				}
 			} else {
 				pause := &pauseAfterQuery{sql: lockParkableLinkReads, paused: make(chan struct{}), release: make(chan struct{})}
@@ -135,28 +134,14 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				defer release()
 				parked := make(chan error, 1)
 				go func() { parked <- r.parkLinkReads(ctx, repo) }()
-				testwait.Receive(t, "the park's owed row lock", pause.paused)
-				backend := windowFirstBackend{table: "pull_request_link_reads", pids: make(chan uint32, 1)}
+				testwait.Receive(t, "the park's advisory lock", pause.paused)
+				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
 				writer := storetest.Traced(t, pool, backend, nil)
 				written := make(chan error, 1)
-				go func() {
-					written <- UpsertPullRequestHead(ctx, writer, nil, PullRequestHead{
-						Repo: parkedLinkRepo, Number: 20, HeadSHA: "head-20", HeadRef: "branch-20", BaseRef: "main", State: "open",
-					})
-				}()
-				pid := testwait.Receive(t, "the first head writer's backend", backend.pids)
-				testwait.Until(t, "the head writer to wait on the park's row lock", func() (bool, bool) {
-					select {
-					case err := <-written:
-						t.Fatalf("the head writer answered before waiting for the park: %v", err)
-					default:
-					}
-					var waiting bool
-					if err := pool.QueryRow(ctx, `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waiting); err != nil {
-						t.Fatal(err)
-					}
-					return waiting, waiting
-				})
+				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
+				if awaitParkingRace(t, pool, backend.pids, written) {
+					t.Fatal("the first head write finished before the park released its lock")
+				}
 				release()
 				if err := testwait.Receive(t, "the park", parked); err != nil {
 					t.Fatal(err)
@@ -166,9 +151,40 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				}
 			}
 			r.pool = pool
+			var due bool
+			if err := pool.QueryRow(ctx, `select due_at <= clock_timestamp()
+				from pull_request_link_reads where repo = $1 and number = 20`,
+				parkedLinkRepo).Scan(&due); err != nil || !due {
+				t.Fatalf("the first open head left #20's owed link read due=%t, error=%v; want due, not parked", due, err)
+			}
 			requireParkedLinkRead(t, r, fake, repo)
 		})
 	}
+}
+
+// awaitParkingRace reports whether the backend finished rather than waiting for the other
+// transaction. The result in the database then shows whether either order lost the write.
+func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <-chan error) bool {
+	t.Helper()
+	pid := testwait.Receive(t, "the racing backend", pids)
+	early := false
+	testwait.Until(t, "the racing backend to wait or finish", func() (bool, bool) {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			early = true
+			return true, true
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(t.Context(), `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	return early
 }
 
 func parkingTestRepo(t *testing.T) windowRepo {
@@ -212,20 +228,8 @@ func requireParkedLinkRead(t *testing.T, r *WindowReconcile, fake *windowTestGit
 	}
 }
 
-func beginParkingTestTx(t *testing.T, pool *store.Pool) pgx.Tx {
-	t.Helper()
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	return tx
-}
-
-func insertFirstParkingTestHead(t *testing.T, tx pgx.Tx) {
-	t.Helper()
-	if _, err := tx.Exec(t.Context(), insertHeadForAttribution, parkedLinkRepo, 20, "head-20", "branch-20", "main", "open",
-		nil, nil, AttributionRuleVersion); err != nil {
-		t.Fatal(err)
+func firstParkingTestHead() PullRequestHead {
+	return PullRequestHead{
+		Repo: parkedLinkRepo, Number: 20, HeadSHA: "head-20", HeadRef: "branch-20", BaseRef: "main", State: "open",
 	}
 }

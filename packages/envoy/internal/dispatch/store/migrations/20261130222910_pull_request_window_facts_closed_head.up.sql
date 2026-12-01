@@ -5,9 +5,8 @@
 -- unread reviews of directly, and GitHub can answer it closed or merged while its head row in
 -- pull_request_heads is still open, its close event lost. The read through the App that would
 -- close that row can be refused, find nothing or answer it open. The window's read then drops the
--- pull request's reviews, so no later pass reads it, and ReadWindow kept stepping onto the open row
--- as a layer of every pull request stacked on its branch, which passed on a layer GitHub said was
--- closed. closed_head is the window's own record of that answer:
+-- pull request's reviews, so no later pass reads it. closed_head is the window's own record of
+-- that answer:
 --   closed_head      the head GitHub answered the pull request closed or merged at, written by the
 --                    reconcile's read in the write that writes head_sha, under the same fence
 --                    against events (delivery.WindowReconcile, writePull); null while no read has

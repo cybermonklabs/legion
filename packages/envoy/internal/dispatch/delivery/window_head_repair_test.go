@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -188,14 +189,14 @@ func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
 		<-release
 	})
 	fake.mu.Unlock()
-	conn := listenConn(t, ctx, r.pool, MergeWindowChannel)
+	conn := listenConn(t, ctx, r.pool, mergewindow.MergeWindowChannel)
 	done := make(chan error, 1)
 	go func() { done <- r.Refresh(ctx) }()
 	testwait.Receive(t, "GitHub REST repair after the partial window write", entered)
 	if got := windowFactsOf(t, r, 40); got.Head.HeadSHA != "head-40" {
 		t.Fatalf("the window at its first wake reads head %s, want the old head-40", got.Head.HeadSHA)
 	}
-	if _, err := r.pool.Exec(ctx, `select pg_notify($1, 'before the repair')`, MergeWindowChannel); err != nil {
+	if _, err := r.pool.Exec(ctx, `select pg_notify($1, 'before the repair')`, mergewindow.MergeWindowChannel); err != nil {
 		t.Fatal(err)
 	}
 	for {

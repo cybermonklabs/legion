@@ -14,7 +14,7 @@ const (
 	Below
 )
 
-// CompareRank orders a against b by the spec's delivery rank (R1): a pull request with an issue
+// CompareRank orders a against b by delivery rank: a pull request with an issue
 // is above one with none, and two with none are equal; a lower priority number is above a higher
 // one, and an issue with no priority is below P3; at equal priority, two issues of one project
 // compare their board ranks as bytes, the smaller above, and two issues of different projects are

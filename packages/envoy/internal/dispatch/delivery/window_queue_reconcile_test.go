@@ -406,7 +406,7 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 }
 
 // A queue read whose answer leaves every row as it was writes no row, so it wakes no evaluator:
-// the window's tables notify MergeWindowChannel only for a statement that changed a row, and each
+// the window's tables notify the evaluator only for a statement that changed a row, and each
 // notification makes the evaluator read the window again. #7 is queued and #8 is not; the first
 // read, which queues #7, is heard, and a second read of the same queue is heard by no listener.
 // Negative control: a read that rewrote #7's unchanged row would be heard the second time.
@@ -426,7 +426,7 @@ func TestAnUnchangedQueueReadWakesNoEvaluator(t *testing.T) {
 		name  string
 		heard bool
 	}{{"the first read, which queues #7", true}, {"a second read of the same queue", false}} {
-		conn := listenConn(t, t.Context(), r.pool, MergeWindowChannel)
+		conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
 		if _, err := r.readQueue(t.Context(), repo, &windowPassCost{}); err != nil {
 			t.Fatalf("%s: %v", read.name, err)
 		}

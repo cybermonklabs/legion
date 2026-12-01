@@ -160,17 +160,19 @@ func NewHandler(gitDir, origin string, parallel int) http.Handler {
 // An owner starts with a letter or digit and can include an underscore for a managed user.
 // Neither part starts with '.' or '-', so a clone cannot meet the worker's own directories
 // and neither part reads as a Git option.
-var ownerRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
-var nameRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+var ownerRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$`)
+var nameRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
 // A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
 var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// CheckRepo checks an owner/name as the conflict worker reads it.
+// CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.
+// The name must fit before stripping .git for validation. Callers keep the suffix as supplied.
 func CheckRepo(repo string) error {
 	owner, name, ok := strings.Cut(repo, "/")
-	if !ok || !ownerRule.MatchString(owner) || !nameRule.MatchString(name) {
-		return errors.New("repo is not <owner>/<name> in GitHub's characters, with neither part starting with '.' or '-'")
+	if !ok || !ownerRule.MatchString(owner) || !nameRule.MatchString(name) ||
+		!nameRule.MatchString(strings.TrimSuffix(strings.ToLower(name), ".git")) {
+		return errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
 	}
 	return nil
 }

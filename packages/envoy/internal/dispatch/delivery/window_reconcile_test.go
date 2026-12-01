@@ -361,7 +361,7 @@ func TestWindowReconcileRecordsALostApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(t.Context(), "listen "+MergeWindowChannel); err != nil {
+	if _, err := conn.Exec(t.Context(), "listen "+mergewindow.MergeWindowChannel); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Pass(t.Context()); err != nil {
@@ -372,8 +372,8 @@ func TestWindowReconcileRecordsALostApproval(t *testing.T) {
 		t.Fatalf("#7's reviews after the pass = %+v, want alice's approval at head-7", p.Reviews)
 	}
 	notification, err := conn.Conn().WaitForNotification(testwait.Context(t))
-	if err != nil || notification.Channel != MergeWindowChannel {
-		t.Fatalf("notification = %v, %v; want one on %s", notification, err, MergeWindowChannel)
+	if err != nil || notification.Channel != mergewindow.MergeWindowChannel {
+		t.Fatalf("notification = %v, %v; want one on %s", notification, err, mergewindow.MergeWindowChannel)
 	}
 	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
 	if err != nil || read.Repository == nil || !slices.Equal(read.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) || read.Repository.BaseSHA != "base" {

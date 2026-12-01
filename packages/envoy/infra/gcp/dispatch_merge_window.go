@@ -8,7 +8,6 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -44,12 +43,7 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 		return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos requires mergeWindowImage to run the merge window's conflict worker")
 	}
 	for i, repo := range repos {
-		owner, name, ok := githubname.SplitEntry(repo)
-		// Keep the same name bounds and .git check as Dispatch's GitHub paths.
-		// CheckRepo adds the conflict worker's refusal of a leading dot or hyphen.
-		if !ok || !githubname.ValidLogin(owner) || !githubname.ValidRepositoryName(name) ||
-			!githubname.ValidRepositoryName(strings.TrimSuffix(strings.ToLower(name), ".git")) ||
-			conflicts.CheckRepo(repo) != nil {
+		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
 			return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos[%d] %q must be a GitHub owner/name without commas or whitespace", i, repo)
 		}
 	}

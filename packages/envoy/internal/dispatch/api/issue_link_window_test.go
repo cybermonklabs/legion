@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -35,12 +37,12 @@ import (
 // the repository, which reads S, and S alone, once, with an installation token. While that read
 // is held, S's row keeps its P1 issue, which the results and the timeline read, and the window,
 // which the read is owed to, takes S's rank as not read: it posts no new success on the issue the
-// row held before the link, and each head S's rank decides is Not judged (R8). Once the read
+// row held before the link, and each head S's rank decides is Not judged. Once the read
 // answers, S's row names the P3 issue and the evaluator posts S held by T and T free. The
 // repository's last complete read stays the one the loop made at its start, so no periodic pass
 // made the read.
 //
-// Negative control: a link that only leaves the row unread, as the build before this one's does,
+// Negative control: a link that only leaves the row unread
 // wakes nothing and is read by nothing until the delivery reconcile's next pass, which this test
 // does not run: no read of #401 begins, the row still names the P1 issue, unread, and the wait
 // fails naming both. A window that takes the row's issue as read while its link's read is owed
@@ -167,9 +169,15 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		windowCreate(s, "failure", "Not judged: the Dispatch issue of #401"), windowCreate(tt, "failure", "Not judged: the Dispatch issue of #401"))
 
 	release()
-	testwait.Until(t, "#401's row naming "+low+" from the read", func() (string, bool) {
+	testwait.Until(t, "#401's row naming "+low+" and its owed read ending", func() (string, bool) {
 		got := head()
-		return got, got == low+", read"
+		var owed bool
+		if err := h.Store.Pool.QueryRow(ctx, `select exists (
+			select from pull_request_link_reads where repo = $1 and number = 401
+		)`, mergewindowtest.Repo).Scan(&owed); err != nil {
+			t.Fatalf("read #401's owed link read: %v", err)
+		}
+		return fmt.Sprintf("%s; link read owed: %t", got, owed), got == low+", read" && !owed
 	})
 	h.Pass()
 	w.require(t, "the read that applies the link", windowCreate(s, "failure", "Held by #402"), windowCreate(tt, "success", windowFree(402)))
@@ -180,6 +188,64 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	}
 	if at := readAt(); !at.Equal(boot) {
 		t.Fatalf("the repository's last complete read moved from %s to %s: a periodic pass, not the link, read #401", boot, at)
+	}
+}
+
+// PATCH owns the destination issue, and the moving head holds its head row while it waits for
+// that owner. PATCH still needs the parked debt row. If the head takes the debt first, both wait.
+func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	const repo = mergewindowtest.Repo
+	ctx := t.Context()
+	held, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	handler, database, _ := newTestServer(t, testServerOptions{
+		mergeWindowRepos: []string{repo},
+		afterIssueLoad: func(context.Context, string) {
+			close(held)
+			<-release
+		},
+	})
+	from := createTestIssue(t, handler, "FROM", "Old attribution")
+	to := createTestIssue(t, handler, "MOVE", "New attribution")
+	pool := database.Pool
+	broker := events.NewBroker()
+	head := delivery.PullRequestHead{
+		Repo: repo, Number: 401, HeadSHA: "head-401", HeadRef: "work", BaseRef: "main", State: "open",
+		IssueKey: &from, AttributionComplete: true,
+	}
+	if err := delivery.UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into pull_request_link_reads (repo, number, generation, due_at)
+		values ($1, 401, nextval('pull_request_link_read_generations'), 'infinity')`, repo); err != nil {
+		t.Fatal(err)
+	}
+
+	patched := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		patched <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+to, map[string]any{
+			"external_links": []map[string]string{{"url": "https://github.com/" + repo + "/pull/401"}},
+		}, "alice")
+	}()
+	testwait.Receive(t, "PATCH to take the destination issue's owner lock", held)
+	moved := make(chan error, 1)
+	head.IssueKey = &to
+	go func() { moved <- delivery.UpsertPullRequestHead(ctx, pool, broker, head) }()
+	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the attribution move", moved); early {
+		t.Fatalf("head write answered before waiting on PATCH: %v", err)
+	}
+	resume()
+	if err := testwait.Receive(t, "the head write", moved); err != nil {
+		t.Errorf("move head attribution: %v", err)
+	}
+	if response := testwait.Receive(t, "the issue PATCH", patched); response.Code != http.StatusOK {
+		t.Fatalf("PATCH status=%d body=%s", response.Code, response.Body.String())
+	}
+	var issue string
+	if err := pool.QueryRow(ctx, `select issue_key from pull_request_heads where repo = $1 and number = 401`, repo).Scan(&issue); err != nil || issue != to {
+		t.Fatalf("head credits %q, error %v; want %q", issue, err, to)
 	}
 }
 

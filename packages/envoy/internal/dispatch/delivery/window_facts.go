@@ -3,7 +3,7 @@ package delivery
 // The merge window's facts: what the window reads beside pull_request_heads, recorded from
 // GitHub's events here and from the reconcile's reads (window_reconcile.go). Five tables hold
 // them, and each carries the statement triggers merge_window_notify, which notify
-// MergeWindowChannel for each statement that changes a row. A head's checks are reduced apart,
+// mergewindow.MergeWindowChannel for each statement that changes a row. A head's checks are reduced apart,
 // by head (window_checks.go).
 
 import (
@@ -24,13 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MergeWindowChannel is the channel every statement that changes a row of the window's tables
-// notifies (the merge_window_notify triggers), which the window's evaluator listens on. An issue
-// write that owes the window a read of a pull request (Attributor.QueueLinkedReads) and the read's
-// end (WindowReconcile.answerLinkRead) notify it too, since they change whether the window takes a
-// pull request's rank as read (WindowPullRequest.LinkReadOwed).
-const MergeWindowChannel = mergewindow.MergeWindowChannel
-
 // MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
 // requests queue membership. A submitted approval, or a read an event fenced off (writePull or
 // markUnread) while an unconfirmed approval is pending, requests a writers-only review read. An
@@ -38,7 +31,7 @@ const MergeWindowChannel = mergewindow.MergeWindowChannel
 // (Attributor.QueueLinkedReads) requests that read, at its commit, and a read of those that took as
 // many as it may while more were due asks for the next (WindowReconcile.readLinkedHeads). The
 // payload names the repository.
-// MergeWindowChannel instead wakes the evaluator when stored facts change.
+// mergewindow.MergeWindowChannel instead wakes the evaluator when stored facts change.
 const MergeWindowRefreshChannel = "dispatch_merge_window_refresh"
 
 // PullRequestReview is one reviewer's latest opinion of a pull request (pull_request_reviews):

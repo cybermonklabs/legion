@@ -37,16 +37,16 @@ type VerdictKind int
 const (
 	// Free: no ready pull request of higher delivery rank conflicts with it.
 	Free VerdictKind = iota
-	// Queued: it is in the merge queue, and queued work lands (R4).
+	// Queued: it is in the merge queue, and queued work lands.
 	Queued
 	// ConflictsWithBase: its change conflicts with the default branch, so GitHub holds it until
 	// the branch is merged in, and the window cannot judge it until then.
 	ConflictsWithBase
 	// MergeGroup: a merge group's commit, whose queued pull requests land.
 	MergeGroup
-	// Held: its merge would add a conflict to a ready pull request of higher rank (R3).
+	// Held: its merge would add a conflict to a ready pull request of higher rank.
 	Held
-	// NotJudged: a fact the verdict needs was not read (R8).
+	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
 )
 
@@ -69,7 +69,7 @@ type PullRequestVerdict struct {
 }
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
-// requests that share a head share it (R6).
+// requests that share a head share it.
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	PullRequests                     []PullRequestVerdict
@@ -90,7 +90,7 @@ type window struct {
 	chain [][]int
 	// reach is every layer each pull request's chain walked onto, a broken chain's included.
 	reach []map[int]bool
-	// sources is each pull request's effective rank (R7): the places whose ranks it counts at,
+	// sources is each pull request's effective rank: the places whose ranks it counts at,
 	// itself first, then each ready upper layer that lends it its rank (lend), in number order.
 	sources [][]int
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
@@ -280,7 +280,7 @@ func (w *window) sameStack(i, j int) bool {
 
 // joinsStack is whether q is in the stack of another pull request at i's head. i's merge lands
 // that pull request's change, which q's stack lands as one of its layers, so q holds nothing of i
-// through the head they share (R7), as it holds nothing of that layer. It reads only facts read
+// through the head they share, as it holds nothing of that layer. It reads only facts read
 // now (stackMates), so a stack or a chain that was not read gives no new success.
 func (w *window) joinsStack(i, q int) bool {
 	return slices.ContainsFunc(w.atHead[w.prs[i].Head], func(m int) bool { return m != i && w.stackMates(m, q) })
@@ -334,7 +334,7 @@ func (w *window) questions(i int) []question {
 }
 
 // runRanks is the effective ranks layer x of i's run is judged at: those of the run's ready
-// layers, or x's own when none is ready (R7).
+// layers, or x's own when none is ready.
 func (w *window) runRanks(i, x int) []int {
 	if len(w.runSources[i]) == 0 {
 		return w.sources[x]
@@ -489,9 +489,9 @@ func score(k VerdictKind) int {
 
 // Evaluate is the window's verdict of each head of s: one for each head a subject is at, and one
 // for each merge group, with a in place of the conflict worker. Each pull request counts at its
-// effective rank: its own, and that of each ready upper layer of its stack that lands it (R7). A
+// effective rank: its own, and that of each ready upper layer of its stack that lands it. A
 // head several subjects share is judged once, at the effective rank of its highest-ranked ready
-// subject (R6): every subject at it but a queued one shows the verdict of that top subject, and
+// subject: every subject at it but a queued one shows the verdict of that top subject, and
 // with tied tops the head is held only when every top is. With no ready subject at it, each keeps
 // its own verdict, and the head fails when one is Held or Not judged.
 // If a subject is already queued, the shared check stays successful for that stay.
