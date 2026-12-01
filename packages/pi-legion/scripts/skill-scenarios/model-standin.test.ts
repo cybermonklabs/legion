@@ -70,6 +70,7 @@ async function standin(mode: string, script?: object) {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: "standin-model", stream: true, messages }),
+      signal: AbortSignal.timeout(60_000),
     });
     return { status: response.status, blocks: blocksOf(await response.text()) };
   };

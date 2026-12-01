@@ -1,9 +1,8 @@
 /**
- * The one reader of production Dispatch that label-comments.ts and fetch-spec-sources.ts use. It
- * finds Dispatch as the calling session does, through @legion/envoy-client: the envoy.json that
- * `envoyConfigPath("command")` chooses, or DISPATCH_URL with DISPATCH_TOKEN or DISPATCH_TOKEN_FILE.
- * It sends GET requests only. HTTP and the wait between two tries are injected, so a test passes
- * fakes.
+ * A shared reader of Dispatch. `resolveDispatch` finds Dispatch as the calling session does,
+ * through @legion/envoy-client: the envoy.json that `envoyConfigPath("command")` chooses, or
+ * DISPATCH_URL with DISPATCH_TOKEN or DISPATCH_TOKEN_FILE. It sends GET requests only. HTTP and
+ * the wait between tries are injected for tests.
  *
  * It does not use DispatchClient (@legion/envoy-client/dispatch-http): that client gives all its
  * requests one 60-second deadline from its construction, has no unpaged issue list and no issue
@@ -103,11 +102,21 @@ export class ProductionDispatch {
   readonly #fetch: Fetch;
   readonly #sleep: Sleep;
 
-  constructor(credentials: DispatchCredentials, fetchImpl: Fetch, sleep: Sleep) {
+  constructor(
+    credentials: DispatchCredentials,
+    fetchImpl: Fetch,
+    sleep: Sleep,
+    private readonly timeoutMs = REQUEST_TIMEOUT_MS
+  ) {
     this.#base = credentials.url.replace(/\/+$/, "");
     this.#credential = credentials.credential;
     this.#fetch = fetchImpl;
     this.#sleep = sleep;
+  }
+
+  /** Read an encoded path with its query, relative to the configured server. */
+  get<T>(route: string): Promise<T> {
+    return this.#get(route);
   }
 
   /** `GET /api/v1/issues` with no query: every issue of every project, closed issues too, in one
@@ -166,8 +175,9 @@ export class ProductionDispatch {
   /** One GET, tried again after an outage (`outage`: a 5xx, a 408 or a 429) or a failed
    * connection, the body's arrival included: a connection that fails after the headers is a failed
    * connection too. Its errors name the path and the query, never the server or the token. */
-  async #get<T>(segments: readonly string[], query?: Record<string, string>): Promise<T> {
-    const shown = describe(segments, query);
+  async #get<T>(route: string | readonly string[], query?: Record<string, string>): Promise<T> {
+    const shown = typeof route === "string" ? route : describe(route, query);
+    if (!shown.startsWith("/")) throw new Error("Dispatch GET requires a path starting with /");
     const url = new URL(`${this.#base}${shown}`);
     let last = "";
     for (let attempt = 1; attempt <= READ_TRIES; attempt++) {
@@ -175,11 +185,11 @@ export class ProductionDispatch {
       let response: Response;
       let text: string;
       try {
-        // One deadline for the credential and the read, 60 s, the credential waiting on all of
-        // it but the read's 1 s reserve (`credentialDeadline`): a broker credential waiting on a
-        // pod's missing registration stops there, and one that hands over its live token leaves
-        // the read that reserve.
-        const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+        // One deadline for the credential and the read (60 s unless the constructor gives
+        // another), the credential waiting on all of it but the read's 1 s reserve
+        // (`credentialDeadline`): a broker credential waiting on a pod's missing registration
+        // stops there, and one that hands over its live token leaves the read that reserve.
+        const deadline = AbortSignal.timeout(this.timeoutMs);
         response = await this.#fetch(url.toString(), {
           method: "GET",
           headers: {
@@ -188,7 +198,7 @@ export class ProductionDispatch {
               "GET",
               url.toString(),
               undefined,
-              credentialDeadline(deadline, REQUEST_TIMEOUT_MS)
+              credentialDeadline(deadline, this.timeoutMs)
             )),
           },
           signal: deadline,

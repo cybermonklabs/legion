@@ -1878,6 +1878,7 @@ describe("collect and resolve with local readers", () => {
     options: {
       record?: StepRecord;
       timeline?: (before: string | undefined) => unknown;
+      stall?: readonly string[];
       tq?: string;
       runAt?: string;
       now?: string;
@@ -1890,11 +1891,21 @@ describe("collect and resolve with local readers", () => {
     let record = options.record ?? step();
     const cursors: (string | undefined)[] = [];
     const unexpected: string[] = [];
+    const stalled = new Set<string>();
+    const release = Promise.withResolvers<void>();
+    let stallGuard: NodeJS.Timeout | undefined;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(request) {
         const { pathname } = new URL(request.url);
+        if (options.stall?.includes(pathname)) {
+          stalled.add(pathname);
+          // Give a reader without a deadline a late answer so the test fails on the record
+          // it wrote, rather than hanging until Bun kills the test.
+          stallGuard ??= setTimeout(release.resolve, 750);
+          await release.promise;
+        }
         switch (pathname) {
           case "/api/v1/issues":
             return Response.json([{ key: record.issue }]);
@@ -1925,6 +1936,10 @@ describe("collect and resolve with local readers", () => {
             return Response.json({ checks: [] });
           case "/api/v1/handoffs/handoff-1":
             return Response.json({ body: JSON.stringify({ head: HEAD }) });
+          case "/repos/acme/example/pulls/41/commits":
+            return Response.json([
+              { sha: HEAD, commit: { committer: { date: record.started_at } } },
+            ]);
           case "/graphql": {
             if (options.timeline === undefined) break;
             const { query, variables } = (await request.json()) as {
@@ -1953,19 +1968,22 @@ describe("collect and resolve with local readers", () => {
       }
       async function run(runAt: string) {
         setSystemTime(new Date(runAt));
-        await collect({
-          dispatchUrl: server.url.origin,
-          token: fixtureSecret("dispatch"),
-          githubApiUrl: server.url.origin,
-          githubToken: fixtureSecret("github"),
-          projects: ["ACME"],
-          ...(options.now === undefined ? {} : { now: new Date(options.now) }),
-          from: "2026-11-09",
-          to: "2026-11-22",
-          transcripts: { kind: options.tq === undefined ? "none" : "tq" },
-          reasons: "all",
-          out,
-        });
+        await collect(
+          {
+            dispatchUrl: server.url.origin,
+            token: fixtureSecret("dispatch"),
+            githubApiUrl: server.url.origin,
+            githubToken: fixtureSecret("github"),
+            projects: ["ACME"],
+            ...(options.now === undefined ? {} : { now: new Date(options.now) }),
+            from: "2026-11-09",
+            to: "2026-11-22",
+            transcripts: { kind: options.tq === undefined ? "none" : "tq" },
+            reasons: "all",
+            out,
+          },
+          options.stall === undefined ? undefined : { timeoutMs: 40, sleep: async () => {} }
+        );
       }
       await run(options.runAt ?? "2026-11-24T00:00:00Z");
       if (options.nextRun !== undefined) {
@@ -1975,11 +1993,14 @@ describe("collect and resolve with local readers", () => {
         await run(next.runAt);
       }
     } finally {
+      clearTimeout(stallGuard);
+      release.resolve();
       setSystemTime();
       restore();
       await server.stop(true);
     }
     expect(unexpected).toEqual([]);
+    expect([...stalled]).toEqual([...(options.stall ?? [])]);
     return cursors;
   }
 
@@ -1997,6 +2018,18 @@ describe("collect and resolve with local readers", () => {
     })),
     pageInfo: { hasPreviousPage: true, startCursor: "older" },
   };
+
+  test("silent Dispatch and GitHub reads expire and the return records them as unread", async () => {
+    const out = scratch();
+    await collectFromStandIns(out, {
+      record: merge,
+      timeline: () => emptyPage,
+      stall: ["/api/v1/handoffs/handoff-1", "/repos/acme/example/pulls/41/commits", "/graphql"],
+    });
+    const ret = collectedReturn(out);
+    expect(ret.head).toBeNull();
+    expect(ret.sources).toMatchObject({ results: "unread", timeline: "unread" });
+  });
 
   test("a failed transcript search makes collect then resolve unknown despite a passing step", async () => {
     const out = scratch();

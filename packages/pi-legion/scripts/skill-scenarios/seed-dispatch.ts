@@ -1,6 +1,7 @@
 // What the seeders share of a run's scratch Dispatch: the person, spec approval and handoffs.
 // e2e/api.ts reads its port (DISPATCH_E2E_PORT) when it loads.
 import type { Handoff, HandoffSummary } from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
 import {
   answerAsk,
   baseUrl,
@@ -10,6 +11,7 @@ import {
   withOpenedAsk,
 } from "../../../dispatch/e2e/api";
 import type { ForwardScenario } from "./forward-world";
+import { ProductionDispatch } from "./production-dispatch";
 
 /** The person who files the run's issue, posts the source's input and answers every ask. */
 export const PERSON = "alice";
@@ -51,14 +53,14 @@ export async function approveSpec(
   return requested.version;
 }
 
-/** `GET route` as the agent bearer, its JSON answer; a refusal names the route and Dispatch's answer. */
-async function agentGet<T>(route: string): Promise<T> {
-  const response = await fetch(new URL(route, baseUrl), {
-    headers: { Authorization: `Bearer ${e2eAgentToken}` },
-  });
-  if (!response.ok)
-    throw new Error(`GET ${route} failed: ${response.status} ${await response.text()}`);
-  return (await response.json()) as T;
+/** Read a route on the run's scratch Dispatch as the agent. */
+export function agentGet<T>(route: string): Promise<T> {
+  const dispatch = new ProductionDispatch(
+    { url: baseUrl, credential: bearerCredential(e2eAgentToken) },
+    fetch,
+    Bun.sleep
+  );
+  return dispatch.get(route);
 }
 
 /** Every handoff record of `issue`, newest first as `GET /api/v1/issues/{key}/handoffs` lists

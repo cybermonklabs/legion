@@ -11,6 +11,8 @@ import { spawnSync } from "node:child_process";
 // bearer, which is what the hosted control gives its own stand-in. Without it, the
 // reads run `gh api`: a session of this fleet may not read a person's own `gh auth token`, and
 // `gh` routes each call to the role App of the repository its path names.
+// Each GitHub read and each Dispatch attempt has a 60-second deadline. Dispatch retries
+// outages and lost connections with backoff. A timed-out read counts as unanswered.
 //
 // A return is a failed `retro` or `merge` step record, or a `request_backward_move` call from
 // one of those roles that no failed step record holds (`addStoreOnly`).
@@ -44,9 +46,12 @@ import type {
   MessageRead,
   StepRecord,
 } from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { mapLimit, ProductionDispatch, type Sleep } from "../skill-scenarios/production-dispatch";
 
 const DAY_MS = 86_400_000;
 const STORE_RESULT_BYTES = 40_000;
+const GITHUB_TIMEOUT_MS = 60_000;
 
 type Phase = "retro" | "merge";
 type ReadState = "read" | "unread";
@@ -1036,32 +1041,6 @@ interface DispatchReader {
   get<T>(route: string): Promise<T>;
 }
 
-/** Dispatch, read with the reader's own bearer. Nothing here calls a route that writes. */
-class Dispatch {
-  constructor(
-    private readonly url: string,
-    private readonly token: string
-  ) {}
-
-  async get<T>(route: string): Promise<T> {
-    let last = "";
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const answer = await fetch(`${this.url}${route}`, {
-          headers: { Authorization: `Bearer ${this.token}` },
-        });
-        if (answer.ok) return (await answer.json()) as T;
-        last = `${answer.status} ${(await answer.text()).slice(0, 200)}`;
-        if (answer.status < 500 && answer.status !== 429) break;
-      } catch (error) {
-        last = messageOf(error);
-      }
-      await Bun.sleep(500 * (attempt + 1));
-    }
-    throw new ReadFailed(`GET ${route}: ${last}`);
-  }
-}
-
 /**
  * GitHub, read one of two ways. With a token (the hosted control, whose GitHub is a stand-in of
  * the run's own) the reads are HTTP requests to `--github-api-url` carrying that bearer. With no
@@ -1079,7 +1058,8 @@ class GitHub {
 
   constructor(
     private readonly api: string,
-    private readonly token: string
+    private readonly token: string,
+    private readonly timeoutMs = GITHUB_TIMEOUT_MS
   ) {}
 
   /** Whether the reads run `gh api`: the run named no token. */
@@ -1100,7 +1080,7 @@ class GitHub {
    */
   budget(calls: number): void {
     if (!this.viaGh() || calls <= 500) return;
-    const limit = ghApi(["api", "rate_limit"]) as {
+    const limit = ghApi(["api", "rate_limit"], this.timeoutMs) as {
       resources?: { core?: { remaining?: number; limit?: number } };
     };
     const remaining = limit.resources?.core?.remaining ?? 0;
@@ -1129,29 +1109,23 @@ class GitHub {
     const key = `graphql ${query} ${JSON.stringify(variables)}`;
     const already = this.answers.get(key);
     if (already !== undefined) return already;
+    this.calls++;
     let data: unknown;
     if (this.viaGh()) {
       const args = ["api", "graphql", "-f", `query=${query}`];
       for (const [name, value] of Object.entries(variables)) {
         args.push(typeof value === "number" ? "-F" : "-f", `${name}=${String(value)}`);
       }
-      this.calls++;
-      const body = ghApi(args) as { data?: unknown; errors?: unknown };
+      const body = ghApi(args, this.timeoutMs) as { data?: unknown; errors?: unknown };
       if (body.errors !== undefined)
         throw new ReadFailed(`gh api graphql: ${JSON.stringify(body.errors).slice(0, 200)}`);
       data = body.data;
     } else {
-      this.calls++;
-      const answer = await fetch(`${this.api.replace(/\/+$/, "")}/graphql`, {
+      const body = await this.http<{ data?: unknown; errors?: unknown }>("/graphql", {
         method: "POST",
         headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ query, variables }),
       });
-      if (!answer.ok)
-        throw new ReadFailed(
-          `POST /graphql: ${answer.status} ${(await answer.text()).slice(0, 200)}`
-        );
-      const body = (await answer.json()) as { data?: unknown; errors?: unknown };
       if (body.errors !== undefined)
         throw new ReadFailed(`POST /graphql: ${JSON.stringify(body.errors).slice(0, 200)}`);
       data = body.data;
@@ -1164,37 +1138,60 @@ class GitHub {
     const key = `rest ${route}`;
     const already = this.answers.get(key);
     if (already !== undefined) return already as T;
-    let answer: unknown;
-    if (this.viaGh()) {
-      this.calls++;
-      answer = ghApi(["api", route.replace(/^\/+/, "")]);
-    } else {
-      this.calls++;
-      const read = await fetch(`${this.api.replace(/\/+$/, "")}${route}`, {
-        headers: { Authorization: `Bearer ${this.token}`, Accept: "application/vnd.github+json" },
-      });
-      if (!read.ok)
-        throw new ReadFailed(`GET ${route}: ${read.status} ${(await read.text()).slice(0, 200)}`);
-      answer = await read.json();
-    }
+    this.calls++;
+    const answer = this.viaGh()
+      ? ghApi(["api", route.replace(/^\/+/, "")], this.timeoutMs)
+      : await this.http<T>(route, {
+          headers: { Authorization: `Bearer ${this.token}`, Accept: "application/vnd.github+json" },
+        });
     this.answers.set(key, answer);
     return answer as T;
+  }
+
+  private async http<T>(route: string, request: RequestInit): Promise<T> {
+    const operation = `${request.method ?? "GET"} ${route}`;
+    const signal = AbortSignal.timeout(this.timeoutMs);
+    try {
+      const response = await fetch(`${this.api.replace(/\/+$/, "")}${route}`, {
+        ...request,
+        signal,
+      });
+      if (!response.ok)
+        throw new ReadFailed(
+          `${operation}: ${response.status} ${(await response.text()).slice(0, 200)}`
+        );
+      return (await response.json()) as T;
+    } catch (error) {
+      if (signal.aborted)
+        throw new ReadFailed(`${operation}: timed out after ${this.timeoutMs} ms`);
+      if (error instanceof ReadFailed) throw error;
+      throw new ReadFailed(`${operation}: ${messageOf(error)}`);
+    }
   }
 }
 
 /** One `gh api` call, answered as JSON. A refusal is a read that did not answer. */
-function ghApi(args: string[]): unknown {
-  const run = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (run.error !== undefined && run.error !== null)
-    throw new ReadFailed(`gh ${args[0]}: ${run.error.message}`);
+function ghApi(args: string[], timeout: number): unknown {
+  const operation = `gh ${args.slice(0, 2).join(" ")}`;
+  const run = spawnSync("gh", args, {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout,
+    killSignal: "SIGKILL",
+  });
+  if (run.error != null) {
+    if ("code" in run.error && run.error.code === "ETIMEDOUT")
+      throw new ReadFailed(`${operation}: timed out after ${timeout} ms`);
+    throw new ReadFailed(`${operation}: ${run.error.message}`);
+  }
   if (run.status !== 0)
     throw new ReadFailed(
-      `gh ${args.slice(0, 2).join(" ")} exited ${run.status}: ${(run.stderr ?? "").trim().slice(0, 300)}`
+      `${operation} exited ${run.status}: ${(run.stderr ?? "").trim().slice(0, 300)}`
     );
   try {
     return JSON.parse(run.stdout ?? "");
   } catch (error) {
-    throw new ReadFailed(`gh ${args.slice(0, 2).join(" ")} answered no JSON: ${messageOf(error)}`);
+    throw new ReadFailed(`${operation} answered no JSON: ${messageOf(error)}`);
   }
 }
 
@@ -1402,25 +1399,6 @@ interface Batch {
   unknown: Unknown[];
 }
 
-/** Runs `run` over `items`, at most `limit` at a time, keeping the answers in order. */
-async function mapLimit<T, R>(
-  items: T[],
-  limit: number,
-  run: (item: T) => Promise<R>
-): Promise<R[]> {
-  const answers: R[] = new Array(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    for (;;) {
-      const place = next++;
-      if (place >= items.length) return;
-      answers[place] = await run(items[place] as T);
-    }
-  });
-  await Promise.all(workers);
-  return answers;
-}
-
 /** Each day of the window, as the unknown list names them. */
 function daysOf(from: string, to: string): string[] {
   const days: string[] = [];
@@ -1453,10 +1431,27 @@ interface CollectArgs {
   now?: Date;
 }
 
-export async function collect(args: CollectArgs): Promise<void> {
+export async function collect(
+  args: CollectArgs,
+  { timeoutMs, sleep = Bun.sleep }: { timeoutMs?: number; sleep?: Sleep } = {}
+): Promise<void> {
   const started = new Date();
   const clock = args.now ?? started;
-  const dispatch = new Dispatch(args.dispatchUrl, args.token);
+  const production = new ProductionDispatch(
+    { url: args.dispatchUrl, credential: bearerCredential(args.token) },
+    fetch,
+    sleep,
+    timeoutMs
+  );
+  const dispatch: DispatchReader = {
+    async get<T>(route: string): Promise<T> {
+      try {
+        return await production.get<T>(route);
+      } catch (error) {
+        throw new ReadFailed(messageOf(error));
+      }
+    },
+  };
   const heldReads = new Map<string, Promise<unknown>>();
   const returnDispatch: DispatchReader = {
     get<T>(route: string): Promise<T> {
@@ -1471,7 +1466,7 @@ export async function collect(args: CollectArgs): Promise<void> {
       return read as Promise<T>;
     },
   };
-  const github = new GitHub(args.githubApiUrl, args.githubToken);
+  const github = new GitHub(args.githubApiUrl, args.githubToken, timeoutMs);
   mkdirSync(args.out, { recursive: true });
   const unknown: Unknown[] = [];
   const lastStepsPassed: { project: string; count: number }[] = [];
@@ -1622,7 +1617,7 @@ function messageOf(error: unknown): string {
 
 /** Every issue of a project that changed since the window's first day. */
 async function listIssues(
-  dispatch: Dispatch,
+  dispatch: DispatchReader,
   project: string,
   from: string
 ): Promise<{ key: string }[]> {

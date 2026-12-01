@@ -5232,6 +5232,7 @@ describe("a kept notice", () => {
             source_session: "rig-notice-control",
             keep: true,
           }),
+          signal: AbortSignal.timeout(60_000),
         });
         publish = { status: answered.status, body: (await answered.text()).slice(0, 300) };
       } else await Bun.sleep(250);
