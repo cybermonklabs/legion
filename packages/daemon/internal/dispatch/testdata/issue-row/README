@@ -1,0 +1,36 @@
+Dispatch's answers to the reads HTTPClient.IssueRow makes of one issue, each body as Dispatch
+served it, byte for byte. TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt
+(internal/dispatch's client_test.go) serves them to the client.
+
+Captured on 2026-12-01 at 06:27Z from a deployed Dispatch whose healthz named commit 36267ca7,
+a build from before the `exclude` key of GET /api/v2/issues/{key}, with a Legion pod's Dispatch
+bearer, for an issue key the deployment does not hold:
+
+  printf 'Authorization: Bearer %s' "$(tr -d '\n' < "$DISPATCH_TOKEN_FILE")" |
+    curl -sS -H @- -H 'Accept: application/json' "$DISPATCH_URL<path>"
+
+  query-key-unknown.json  400  GET /api/v2/issues/ACME-1?exclude=artifacts
+  issue-not-found.json    404  GET /api/v2/issues/ACME-1
+  no-route-v2.json        404  GET /api/v2/issues/ACME-1/row, the /api/v2 router's answer for a
+                               path it does not serve
+  no-route-v1.json        404  GET /api/v1/issues/ACME-1/row, the /api/v1 router's answer for a
+                               path it does not serve, which is the answer a Dispatch with no
+                               /api/v2 gives every /api/v2 path
+  not-found-v1.json       404  GET /api/v1/issues/ACME-1, the /api/v1 detail's answer for an
+                               issue that does not exist
+
+Captured on 2026-12-01 at 06:49Z from a Dispatch built from the change that adds the `exclude`
+key (packages/envoy, `go build ./cmd/dispatch`), run on a database of its own with
+DISPATCH_IDENTITY=header:X-Dispatch-User and DISPATCH_IDENTITY_HEADER_TRUSTED=1. The writes,
+each through /api/v1 as X-Dispatch-User: alice: project ACME; ACME-1 with the label `backend`,
+the repository acme/widgets and a spec; ACME-2 with priority 2; ACME-3; ACME-1's parent set to
+ACME-2 and its blocked_by to [ACME-3]; verification.md, decisions.md and two versions of
+notes.md uploaded to ACME-1; ACME-1 claimed. So every field the client decodes is set, but
+`priority`, which ACME-1 takes from ACME-2. The reads, each with
+curl -sS -H 'X-Dispatch-User: alice' -H 'Accept: application/json':
+
+  row.json        200  GET /api/v2/issues/ACME-1?exclude=artifacts
+  detail-v2.json  200  GET /api/v2/issues/ACME-1
+  detail-v1.json  200  GET /api/v1/issues/ACME-1
+
+The three answer the same value for each field the client decodes (issueResponse in wire.go).

@@ -610,7 +610,7 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return dispatch.Issue{}, false
 	}
-	current, err := s.dispatch.GetIssue(r.Context(), issue)
+	current, err := s.dispatch.IssueRow(r.Context(), issue)
 	if err != nil {
 		s.refuseFailedRead(w, r, &readFailure{what: issue, err: err})
 		return dispatch.Issue{}, false
@@ -1046,7 +1046,7 @@ func (s *server) cachedIssueReader(operation string) issueReader {
 		if issue, read := seen[key]; read {
 			return issue, true
 		}
-		issue, err := s.dispatch.GetIssue(r.Context(), key)
+		issue, err := s.dispatch.IssueRow(r.Context(), key)
 		switch {
 		case dispatch.Missing(err):
 			s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", fmt.Sprintf("%s is not a Dispatch issue", key))
@@ -1801,7 +1801,7 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 // never fails 502. Only this refusal reads Dispatch, so a rerun the record takes costs no read.
 func (s *server) childRunning(ctx context.Context, child record.Issue) string {
 	if s.dispatch != nil {
-		shown, err := s.dispatch.GetIssue(ctx, child.Key)
+		shown, err := s.dispatch.IssueRow(ctx, child.Key)
 		if err == nil && record.OutOfWorkflow(shown.Status) {
 			return fmt.Sprintf("Dispatch shows %s for %s, but the daemon has not taken that move yet. The record still shows %s in phase %s. "+
 				"Call rerun_child again when read_record shows %s at phase done. "+
