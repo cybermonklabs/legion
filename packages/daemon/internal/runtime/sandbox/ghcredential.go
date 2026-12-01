@@ -892,7 +892,8 @@ func (r *Runtime) slotAppRole(ctx context.Context, held map[slotKey]slotHolder, 
 // the claim of token holding role there: runtime.SlotRole, the role of the act the runtime's ActsAs
 // gives token where it gives one, and role otherwise; but role itself where the launcher of the
 // slot connected from that pod said in its hello that it answers no credential check
-// (launchers.helloOf), a launcher of an image before the check. The daemon tells the owner no act
+// (launchers.credentialChecker, the read SlotHoldsCredential judges the same launcher by), a
+// launcher of an image before the check. The daemon tells the owner no act
 // of another role's App until a launcher of its slot says the slot's gh files hold that App
 // (SlotHoldsCredential), which such a launcher never says, so the act waits for the pod's update
 // round (the daemon's ownerCheckDrift) and is never told in that pod: written for the act's App
@@ -903,7 +904,7 @@ func (r *Runtime) slotAppRole(ctx context.Context, held map[slotKey]slotHolder, 
 // ActsAs can change: the refresh's and the outbox's (judgeSlot, slotAppRole) and a launch's
 // (writeLaunchCredential).
 func (r *Runtime) slotActsAs(ctx context.Context, podUID string, token claim.Token, role claim.Role) (claim.Role, error) {
-	if hello, connected := r.launchers.helloOf(token); connected && podUID != "" && hello.podUID == podUID && !hello.credentialCheck {
+	if session, checks := r.launchers.credentialChecker(token, podUID); podUID != "" && session != nil && !checks {
 		return role, nil
 	}
 	return runtime.SlotRole(ctx, r.actsAs, token, role)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,23 +19,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// checklessRuntime is the fake runtime whose issue pod pod-1 has launchers that answer no
-// credential check (runtime.SlotCredentialChecks), as a pod built before the check has.
-type checklessRuntime struct{ *fake.Runtime }
+// checklessRuntime is the fake runtime whose issue pod pod-1 has launchers that answer a
+// credential check where checks holds true, and otherwise answer none (runtime.SlotCredentialChecks),
+// as a pod built before the check has.
+type checklessRuntime struct {
+	*fake.Runtime
+	checks *atomic.Bool
+}
 
-func (checklessRuntime) SlotChecksCredential(string, claim.Agent) (string, bool, error) {
-	return "pod-1", false, nil
+func (c checklessRuntime) SlotChecksCredential(string, claim.Agent) (string, bool, error) {
+	return "pod-1", c.checks != nil && c.checks.Load(), nil
+}
+
+// ownerCheckSweep is the supervision of the sweep over the runtime of r's outbox, on the wall
+// clock, and the group of LEGION-1's pod pod-1: the owner's claim, which records its process in
+// that pod.
+func ownerCheckSweep(r *ownerHoldRig) (*supervision, []supervise.Claim) {
+	sup := r.runner.supervisor
+	s := &supervision{cfg: config.Config{Project: "LEGION"}, plan: plan{project: "legion", clock: supervise.RealClock{}}, log: quietLogger(),
+		runtime: sup.deps.Runtime, supervisor: sup}
+	group := []supervise.Claim{{Token: r.owner, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
+		State: supervise.StateWorking, Locator: podUpdateLocator(r.owner, "LEGION-1", "pod-1")}}
+	return s, group
 }
 
 // ownerCheckReading is the sweep's reading of LEGION-1's pod pod-1 (groupDrift), over the owner's
-// claim, which records its process in that pod, and the moment the oldest wait on the pod began
-// (waitBegan).
+// claim, and the moment the oldest wait on the pod began (waitBegan).
 func ownerCheckReading(t *testing.T, r *ownerHoldRig) podDrift {
 	t.Helper()
-	sup := r.runner.supervisor
-	s := &supervision{cfg: config.Config{Project: "LEGION"}, plan: plan{project: "legion"}, log: quietLogger(), runtime: sup.deps.Runtime, supervisor: sup}
-	group := []supervise.Claim{{Token: r.owner, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
-		State: supervise.StateWorking, Locator: podUpdateLocator(r.owner, "LEGION-1", "pod-1")}}
+	s, group := ownerCheckSweep(r)
 	return s.groupDrift(context.Background(), "LEGION-1", group, nil)
 }
 
@@ -42,12 +55,9 @@ func ownerCheckReading(t *testing.T, r *ownerHoldRig) podDrift {
 // by the issue for an update round found open there (bootIssuePodDrift), over the owner's claim.
 func ownerCheckBootReading(t *testing.T, r *ownerHoldRig) runtime.DriftReasons {
 	t.Helper()
-	sup := r.runner.supervisor
-	s := &supervision{cfg: config.Config{Project: "LEGION"}, plan: plan{project: "legion"}, log: quietLogger(), runtime: sup.deps.Runtime, supervisor: sup}
-	group := []supervise.Claim{{Token: r.owner, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
-		State: supervise.StateWorking, Locator: podUpdateLocator(r.owner, "LEGION-1", "pod-1")}}
+	s, group := ownerCheckSweep(r)
 	r.rt.ScriptIssuePod("LEGION-1", "pod-1")
-	reader, ok := sup.deps.Runtime.(runtime.IssuePodDriftReader)
+	reader, ok := s.runtime.(runtime.IssuePodDriftReader)
 	if !ok {
 		t.Fatal("the runtime reads no pod's drift by its issue")
 	}
@@ -65,21 +75,26 @@ func ownerCheckBootReading(t *testing.T, r *ownerHoldRig) runtime.DriftReasons {
 // of the owner's `implementer:owner` step has waited on that launcher, the sweep's reading of the
 // pod carries one reason of runtime.DriftCredentialCheck naming the owner's slot and the pod, which
 // opens a round and breaks nothing, and the waits on the pod are dated from that ask (waitBegan).
-// While it waits, the slot is not written for the implement App at all, so the owner's gh keeps its
-// own App. The first reading by the issue of a round found open at the daemon's boot carries the
-// same reason once the owner-step asked again since the boot (bootIssuePodDrift). Once a launcher
-// that answers the check stands, as the launchers of the pod that replaces it do, the owner-step is
-// published and the reading carries no reason.
+// The outbox asks the runtime to write the slot and whether it holds the implement App; which App
+// the write gives a slot whose launcher cannot check is the runtime's to judge, and the sandbox
+// runtime keeps the owner's own App there (sandbox's
+// TestARefreshKeepsTheOwnersOwnAppOnALauncherThatCannotCheck). The first reading by the issue of a
+// round found open at the daemon's boot carries the same reason once the owner-step asked again
+// since the boot (bootIssuePodDrift). Once the pod's launcher answers the check, as the launchers of
+// the pod that replaces it do, the owner-step is published, its wait ends, and the reading carries
+// no reason.
 //
-// The controls: before any act waits, the reading has no reason; and an owner-step of the owner's
-// own App, the acceptance's, waits for nothing on that launcher, so its reading has none either.
+// The controls: before any act waits, the reading has no reason; an owner-step of the owner's own
+// App, the acceptance's, waits for nothing on that launcher, so its reading has none either; and a
+// published owner-step that leaves its wait standing fails the check that the wait ended.
 func TestAnOwnersActOnALauncherThatCannotCheckOpensThePodsRound(t *testing.T) {
 	t.Parallel()
 	t.Run("a step of another App", func(t *testing.T) {
 		t.Parallel()
 		r := newOwnerHoldRig(t, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, "implementer:owner", "reviewer")
 		r.started(t, "step", 1, false)
-		r.runner.supervisor.deps.Runtime = checklessRuntime{r.rt}
+		checks := &atomic.Bool{}
+		r.runner.supervisor.deps.Runtime = checklessRuntime{Runtime: r.rt, checks: checks}
 		r.rt.ScriptSlotHolds(runtime.ErrAwaitsPodUpdate)
 		if drift := ownerCheckReading(t, r); drift.reading != podRead || len(drift.reasons) != 0 {
 			t.Fatalf("the sweep reads the pod before any act waits as %+v, want no reason", drift)
@@ -90,8 +105,8 @@ func TestAnOwnersActOnALauncherThatCannotCheckOpensThePodsRound(t *testing.T) {
 		if err := r.runner.execute(context.Background(), row); !errors.Is(err, errNoticeWaits) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 			t.Fatalf("the implementer's owner-step on a launcher that cannot check = %v, want it held for the slot", err)
 		}
-		if calls := slotCalls(r.rt, r.owner); len(calls) != 0 {
-			t.Fatalf("the owner-step on a launcher that cannot check asked the slot %v, want no write of the implement App and no check", calls)
+		if got, want := slotCalls(r.rt, r.owner), []string{"WriteSlotCredential", "SlotHoldsCredential implementer"}; !slices.Equal(got, want) {
+			t.Fatalf("the owner-step on a launcher that cannot check asked the slot %v, want %v: the write, whose App the runtime judges, and the check", got, want)
 		}
 		drift := ownerCheckReading(t, r)
 		want := runtime.DriftReasons{{Kind: runtime.DriftCredentialCheck, Text: credentialCheckReason(claim.Agent(claim.RoleArchitect), "pod-1")}}
@@ -105,7 +120,7 @@ func TestAnOwnersActOnALauncherThatCannotCheckOpensThePodsRound(t *testing.T) {
 			t.Fatalf("the waits on the pod began at the zero time, want the owner-step's ask")
 		}
 
-		r.runner.supervisor.deps.Runtime = r.rt
+		checks.Store(true)
 		r.rt.ScriptSlotHolds(nil)
 		row.LeaseToken = leaseOutboxRow(t, r.pool, row.ID)
 		if err := r.runner.execute(context.Background(), row); err != nil {
@@ -113,6 +128,9 @@ func TestAnOwnersActOnALauncherThatCannotCheckOpensThePodsRound(t *testing.T) {
 		}
 		if got := r.published(); len(got) != 1 {
 			t.Fatalf("the owner-step once the check answers published %v, want one", got)
+		}
+		if waits := r.runner.supervisor.slotChecks.of("LEGION-1", time.Now()); len(waits) != 0 {
+			t.Fatalf("the owner's waits once the check answers = %+v, want none: the published owner-step ends its wait", waits)
 		}
 		if drift := ownerCheckReading(t, r); len(drift.reasons) != 0 {
 			t.Fatalf("the sweep reads the pod once the check answers as %+v, want no reason", drift)
@@ -123,7 +141,7 @@ func TestAnOwnersActOnALauncherThatCannotCheckOpensThePodsRound(t *testing.T) {
 		t.Parallel()
 		r := newOwnerHoldRig(t, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "implementer", "acceptance:owner")
 		r.started(t, "step", 2, false)
-		r.runner.supervisor.deps.Runtime = checklessRuntime{r.rt}
+		r.runner.supervisor.deps.Runtime = checklessRuntime{Runtime: r.rt}
 		r.rt.ScriptSlotHolds(runtime.ErrAwaitsPodUpdate)
 		if err := r.told(t, record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleAcceptance, Phase: phase.Accepting, Reason: "Step 2 of 2: acceptance:owner.",
 			OwnerStep: &record.NoticeStep{Task: "a", Kind: "step", Place: 2, Starts: 1}}); err != nil {
@@ -149,10 +167,10 @@ func TestADeclineThatHoldsBackTheRoundTellsTheOwnersActThatWaitsOnTheCheck(t *te
 	t.Parallel()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	owner := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
-	sup.slotChecks.asked(owner, true, time.Now())
+	sup.slotChecks.asked(owner, time.Now())
 	var told []record.ControllerNotice
-	s := &supervision{cfg: config.Config{Project: "LEGION"}, log: quietLogger(), runtime: checklessRuntime{rt}, supervisor: sup,
-		plan: plan{project: "legion", enqueue: func(_ context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+	s := &supervision{cfg: config.Config{Project: "LEGION"}, log: quietLogger(), runtime: checklessRuntime{Runtime: rt}, supervisor: sup,
+		plan: plan{project: "legion", clock: supervise.RealClock{}, enqueue: func(_ context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
 			for _, payload := range payloads {
 				if notice, ok := payload.(record.ControllerNotice); ok && issue == "LEGION-1" {
 					told = append(told, notice)

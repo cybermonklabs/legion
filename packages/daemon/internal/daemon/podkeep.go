@@ -164,7 +164,7 @@ type podWaiter struct {
 // before it. plans is the sweep's one reading of the issue's plan (podDrift.plans), which judges
 // each wait.
 func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, plans podPlanRoles, declined pods.IdleDecline) {
-	waiters := append(awaitingWaiters(s.runtime, issue, pod, group, plans), ownerCheckWaiters(s.runtime, s.supervisor, issue, pod, s.clockNow())...)
+	waiters := append(awaitingWaiters(s.runtime, issue, pod, group, plans), ownerCheckWaiters(s.runtime, s.supervisor, issue, pod, s.plan.clock.Now())...)
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, waiters,
 		func(starts, acts []claim.Role, made string) string {
 			return podWaitDeclinedWords(issue, pod, starts, acts, made, declined, true)

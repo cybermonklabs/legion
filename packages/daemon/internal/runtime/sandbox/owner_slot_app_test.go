@@ -3,11 +3,13 @@ package sandbox
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -68,15 +70,17 @@ func TestTheOwnersSlotHoldsTheAppOfItsStep(t *testing.T) {
 	}
 }
 
-// While its owner does a step of another App, a refresh tick writes the architect's slot for the
-// owner's own App where the launcher of that slot connected from the pod said in its hello that it
-// answers no credential check, a launcher of an image before the check: the daemon tells the owner
-// no such act until a launcher of its slot says the slot holds that App, which this one never says,
+// While its owner does a step of another App, a refresh tick and the outbox's write of the slot
+// (WriteSlotCredential) each write the architect's slot for the owner's own App where the launcher
+// of that slot connected from the pod said in its hello that it answers no credential check, a
+// launcher of an image before the check, and the check of the step's App answers that the slot
+// waits for the pod's update round (runtime.ErrAwaitsPodUpdate): the daemon tells the owner no
+// such act until a launcher of its slot says the slot holds that App, which this one never says,
 // so the slot keeps the owner's own App for the whole wait. Once a launcher that answers the check
 // connects from the pod, the next tick writes the step's App.
 //
-// The control: a tick that judges the slot by ActsAs alone writes the implement App's token over
-// the launcher that cannot check.
+// The control: a write that judges the slot by ActsAs alone (slotActsAs) writes the implement
+// App's token over the launcher that cannot check, at the tick and at the outbox's write.
 func TestARefreshKeepsTheOwnersOwnAppOnALauncherThatCannotCheck(t *testing.T) {
 	t.Parallel()
 	var acting atomic.Value
@@ -91,6 +95,15 @@ func TestARefreshKeepsTheOwnersOwnAppOnALauncherThatCannotCheck(t *testing.T) {
 	g.r.refreshGitHubCredentials(g.ctx)
 	if got := slotToken(t, g, issue, claim.RoleArchitect); got != review {
 		t.Fatalf("the architect slot holds %q after a tick over a launcher that cannot check, want the owner's own App's %q", got, review)
+	}
+	if err := g.r.WriteSlotCredential(g.ctx, rootToken); err != nil {
+		t.Fatalf("WriteSlotCredential(the architect) over a launcher that cannot check = %v", err)
+	}
+	if got := slotToken(t, g, issue, claim.RoleArchitect); got != review {
+		t.Fatalf("the architect slot holds %q after the outbox's write over a launcher that cannot check, want the owner's own App's %q", got, review)
+	}
+	if err := g.r.SlotHoldsCredential(g.ctx, rootToken, claim.RoleImplementer); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+		t.Fatalf("SlotHoldsCredential(the implementer) over a launcher that cannot check = %v, want an error that is runtime.ErrAwaitsPodUpdate", err)
 	}
 
 	g.r.launchers.accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: pod, LauncherID: "checks", CredentialWait: true, CredentialCheck: true})

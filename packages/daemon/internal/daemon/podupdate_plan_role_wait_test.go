@@ -69,7 +69,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 				values ($1, $2, $3, 1, now() + interval '1 day', $4)`, string(row.Kind), row.Issue, row.Payload, waits); err != nil {
 				t.Fatalf("store the waiting start row of prober: %v", err)
 			}
-			s := &supervision{cfg: config.Config{Project: issue.Project}, plan: plan{project: "legion"}, log: quietLogger(),
+			s := &supervision{cfg: config.Config{Project: issue.Project}, plan: plan{project: "legion", clock: supervise.RealClock{}}, log: quietLogger(),
 				runtime: sup.deps.Runtime, supervisor: sup, planRole: planRoleOf(st)}
 			waiting, err := s.startsWaitingForPod(ctx, issue.Key)
 			if err != nil {
@@ -181,7 +181,7 @@ func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
 	if got := awaitingWaiters(rt, podUpdateIssue, podUpdatePod, group, plans); !slices.Equal(got, want) {
 		t.Errorf("awaitingWaiters = %+v, want the checker's own claim alone, %+v", got, want)
 	}
-	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}}
+	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}, plan: plan{clock: supervise.RealClock{}}}
 	wantReasons := runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: waitingStartReason(checkerRole, podUpdatePod, string(checkerRole))}}
 	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); !slices.Equal(got, wantReasons) {
 		t.Errorf("waitingStartDrift = %+v, want the reason of the start in the checker's own slot alone, %+v", got, wantReasons)

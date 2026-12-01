@@ -2801,7 +2801,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 	}
 	plans := readPodPlanRoles(ctx, s.planRole, issue, pod, nil, waiting)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
-	reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod, s.clockNow())...)
+	reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod, s.plan.clock.Now())...)
 	built := roundRepository(group, round)
 	recorded, read := s.recordedLeft(ctx, issue, built)
 	if !read && !reasons.OpensRound() {
@@ -4236,7 +4236,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 				"issue", issue, "error", err)
 		}
 		reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
-		reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod, s.clockNow())...)
+		reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod, s.plan.clock.Now())...)
 		reasons = reasons.Union(awaitingRoleDrift(s.runtime, issue, pod, group, plans)...)
 	}
 	repository, err := podRepository(ctx, s.runtime, slices.Values(group))

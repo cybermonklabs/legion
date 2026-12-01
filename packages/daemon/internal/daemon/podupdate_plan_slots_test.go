@@ -64,7 +64,7 @@ func TestTheSweepReadsAnIssuesPlanSlotsOnceForItsPod(t *testing.T) {
 				rt.ScriptPodDrift(c.Token, image)
 			}
 			var logs strings.Builder
-			s := &supervision{runtime: rt, log: slog.New(slog.NewTextHandler(&logs, nil))}
+			s := &supervision{runtime: rt, log: slog.New(slog.NewTextHandler(&logs, nil)), plan: plan{clock: supervise.RealClock{}}}
 
 			drift := s.groupDrift(context.Background(), issue, group, nil)
 			if drift.reading != podRead {

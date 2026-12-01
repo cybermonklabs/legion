@@ -38,16 +38,12 @@ type slotCheckWait struct {
 // that waits on it asks again within the bound whatever its attempts.
 const slotCheckWaitFresh = 2 * record.RetryBackoffMost
 
-// asked records an ask of owner's slot at at: waits is whether it met a launcher that cannot answer
-// a credential check for an act of another App than the owner's own. Such an ask renews the wait,
-// which keeps the moment it began; any other ends it.
-func (w *slotCheckWaits) asked(owner claim.Token, waits bool, at time.Time) {
+// asked records an ask of owner's slot at at that met a launcher that cannot answer a credential
+// check for an act of another App than the owner's own: it renews the wait, which keeps the moment
+// it began.
+func (w *slotCheckWaits) asked(owner claim.Token, at time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !waits {
-		delete(w.waits, owner)
-		return
-	}
 	if w.waits == nil {
 		w.waits = map[claim.Token]slotCheckWait{}
 	}
@@ -57,6 +53,14 @@ func (w *slotCheckWaits) asked(owner claim.Token, waits bool, at time.Time) {
 	}
 	held.asked = at
 	w.waits[owner] = held
+}
+
+// answered ends owner's wait: an ask of its slot met a launcher that answers the check, or was for
+// an act of the owner's own App, which waits for no check.
+func (w *slotCheckWaits) answered(owner claim.Token) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.waits, owner)
 }
 
 // of is each owner of issue whose wait stands at now (slotCheckWaitFresh), with the moment it
@@ -77,24 +81,6 @@ func (w *slotCheckWaits) of(issue string, now time.Time) []ownerCheckWait {
 	}
 	slices.SortFunc(waits, func(a, b ownerCheckWait) int { return strings.Compare(string(a.owner), string(b.owner)) })
 	return waits
-}
-
-// clockNow is the moment of the plan's clock, which the walk dates and judges its waits by, and the
-// wall clock where the plan names none, as the daemon's own plan does (supervise.RealClock).
-func (s *supervision) clockNow() time.Time {
-	if s.plan.clock == nil {
-		return time.Now()
-	}
-	return s.plan.clock.Now()
-}
-
-// at is the moment of the outbox's own clock (now), which the waits it records and reads are dated
-// by, and the wall clock where a test that builds the outbox by hand leaves it unset.
-func (r *outbox) at() time.Time {
-	if r.now == nil {
-		return time.Now()
-	}
-	return r.now()
 }
 
 // ownerCheckWait is one owner's wait that stands, as slotCheckWaits.of answers it.

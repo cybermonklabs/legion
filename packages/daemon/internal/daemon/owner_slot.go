@@ -99,11 +99,13 @@ func (r *outbox) ownerSlotFor(ctx context.Context, row record.OutboxRow, owner c
 // wait, and records the wait (supervisor.slotChecks): no launcher of that pod will ever answer, and
 // the row holds the pod from its idle release, so the update-round walk opens the pod's round for
 // the wait (ownerCheckDrift, runtime.DriftCredentialCheck), and the act is told once the pod that
-// replaces it answers the check. Where the runtime already says the connected launcher of the slot
-// cannot check (slotCannotCheck), the act's App is not written at all: the row records the wait and
-// holds, and the runtime's credential refresh keeps the owner's own App there too, so for the whole
-// wait the owner's gh acts as its own App, and the owner is not told the act. Every other answer of
-// the check ends the wait it records.
+// replaces it answers the check. The runtime's write of the slot judges the App itself: where the
+// launcher of the slot connected from the pod said in its hello that it answers no check, the write
+// and the runtime's credential refresh keep the owner's own App there (the sandbox runtime's
+// slotActsAs). Right after a daemon restart, before that launcher sends its hello, no launcher of
+// the slot is connected, so the write gives the slot the act's App, until the launcher's hello and
+// the next refresh tick write the owner's own App back. Every other answer of the check ends the
+// wait it records.
 func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner claim.Token, role claim.Role, waits error, what string) error {
 	slots, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
 	if !ok {
@@ -114,10 +116,6 @@ func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner c
 		return err
 	}
 	if !own {
-		if r.slotCannotCheck(row.Issue, owner) {
-			r.supervisor.slotChecks.asked(owner, true, r.at())
-			return fmt.Errorf("%w: %s's %s %d waits for its slot to hold the App of %s: %w", waits, owner, what, row.ID, role, runtime.ErrAwaitsPodUpdate)
-		}
 		if err := slots.WriteSlotCredential(ctx, owner); errors.Is(err, wait.ErrWaiting) {
 			return fmt.Errorf("%w: %s's %s %d waits to write its slot for the App of %s: %w", waits, owner, what, row.ID, role, err)
 		} else if err != nil {
@@ -126,7 +124,11 @@ func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner c
 	}
 	err = slots.SlotHoldsCredential(ctx, owner, role)
 	checkless := errors.Is(err, runtime.ErrAwaitsPodUpdate)
-	r.supervisor.slotChecks.asked(owner, checkless && !own, r.at())
+	if checkless && !own {
+		r.supervisor.slotChecks.asked(owner, r.now())
+	} else {
+		r.supervisor.slotChecks.answered(owner)
+	}
 	switch {
 	case err == nil || own && checkless:
 		return nil
@@ -134,19 +136,6 @@ func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner c
 		return fmt.Errorf("%w: %s's %s %d waits for its slot to hold the App of %s: %w", waits, owner, what, row.ID, role, err)
 	}
 	return fmt.Errorf("ask whether %s's slot holds the App of %s: %w", owner, role, err)
-}
-
-// slotCannotCheck says whether the runtime says the connected launcher of owner's slot of issue
-// answers no credential check (runtime.SlotCredentialChecks): the one read ownerCheckWaitsOn makes
-// too. A runtime with no such launchers, a slot with no launcher connected and a read that fails
-// say no, so the write and the check go on and the check decides.
-func (r *outbox) slotCannotCheck(issue string, owner claim.Token) bool {
-	checks, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentialChecks)
-	if !ok {
-		return false
-	}
-	_, checking, err := checks.SlotChecksCredential(issue, waitSlot(owner, claim.RoleArchitect))
-	return err == nil && !checking
 }
 
 // retroSteps is the plan rows of the one task of the run that owes issue's owner its retro

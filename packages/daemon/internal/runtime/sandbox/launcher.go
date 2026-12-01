@@ -302,9 +302,11 @@ type launcherHello struct {
 // helloOf is what the hello of the launcher of token, a slot's token, said of the slot's gh files,
 // and false where no launcher of the slot is connected, as for every slot right after a daemon
 // restart, though a pod the release before built may still stand, and where its connection
-// closed. It is the one read of those flags: each reader judges the launcher by its own flag
-// (Runtime.SlotWaitsForCredential, Runtime.SlotChecksCredential, slotActsAs), and a launcher that
-// connects later is judged by its own hello at the next read.
+// closed. The drift's readers of a slot's launcher read it (slotLauncher, for
+// Runtime.SlotWaitsForCredential and Runtime.SlotChecksCredential), whatever pod it connected
+// from; a write of the slot and its check read the launcher connected from one pod
+// (credentialChecker); and a launch reads the flags of the session it waits for (relaunch's
+// launchers.await). A launcher that connects later is judged by its own hello at the next read.
 func (d *launchers) helloOf(token claim.Token) (launcherHello, bool) {
 	d.mu.Lock()
 	session := d.sessions[token]
