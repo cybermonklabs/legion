@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -205,8 +206,17 @@ func approvalShown(approval dispatch.Approval) string {
 // answers the basis the registration records. It answers no basis, and true, when a person's
 // approval of the root's own document that Dispatch reports standing for the version the call
 // names (dispatch.Approval.Stands, R5 of dispatch://INFRA-6065) opens the step as today: that
-// registration records none (R1). Each refusal writes its own code, records nothing, and names what
-// Dispatch shows.
+// registration records none (R1). A person's approval is one Dispatch records as a person's
+// (dispatch.Approval.ByPerson, R2 of dispatch://INFRA-6845). Each refusal writes its own code,
+// records nothing, and names what Dispatch shows.
+//
+// Each of its own four reads logs an approval it shows that is no person's, once, right after the
+// read and before any branch decides on it (intake.NotAPersonsApprovalLine), with a `read` field
+// that names the read: the newest review of the root's own document (`reviews`), whatever the
+// approval read before it showed, since the two reads share no review id (D-23); a nearer
+// ancestor's approval (`nearer`); the ancestor's approval (`ancestor`); and each review the loop
+// over the ancestor's reviews under an open request visits (`ancestor_reviews`). The root's own
+// approval (own) is documentOfIssue's read, which logged it.
 //
 // The reads come in a fixed order: the root's own document's reviews; the basis document; the
 // root's child_of chain up to the basis's issue, then the step's document of each ancestor below
@@ -234,12 +244,15 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		return refuse("ROOT_VERSION_NOT_LATEST", "Dispatch shows %s's %s (%s) at version %d, and the call names version %d; a registration on a basis names the latest version of the issue's own document",
 			root.Key, step.Document(), document, own.LatestVersion, req.Version)
 	}
-	if own.Stands() && own.By.Person() {
+	if own.Stands() && own.ByPerson() {
 		return nil, true
 	}
 	reviews, err := s.dispatch.Reviews(ctx, document)
 	if err != nil {
 		return failed(&readFailure{what: "the reviews of " + document, err: err})
+	}
+	if len(reviews) > 0 {
+		s.logNotAPersons("reviews", root.Key, document, reviews[0])
 	}
 	if len(reviews) > 0 && reviews[0].State == "changes_requested" {
 		return refuse("ROOT_CHANGES_REQUESTED", "the newest review of %s's %s (%s) is a changes request on version %d by %s, whatever its approval shows now; a root follows that request, so request a person's approval of the issue's own document rather than registering on a basis",
@@ -255,6 +268,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	case err != nil:
 		return failed(&readFailure{what: basisID, err: err})
 	}
+	s.logRefusedApproval("ancestor", basisID, shown)
 	var chain []dispatch.Issue
 	var ancestor *dispatch.Issue
 	if shown.IssueKey != "" && shown.IssueKey != root.Key {
@@ -293,6 +307,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		if err != nil {
 			return failed(&readFailure{what: id, err: err})
 		}
+		s.logRefusedApproval("nearer", id, approval)
 		if reviewed(approval) {
 			return refuse("BASIS_NOT_NEAREST", "%s stands between %s and %s on the child_of chain, and Dispatch shows on its %s (%s) %s; the basis is the nearest ancestor whose %s has a review or an open approval request, so register on %s's document or request a person's approval of the issue's own",
 				nearer.Key, root.Key, ancestor.Key, step.Document(), id, approvalShown(approval), step.Document(), nearer.Key)
@@ -344,9 +359,9 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 			return refuse("BASIS_VERSION_MISMATCH", "Dispatch shows %s's %s (%s) approved at %s, and the call names version %d; name version %d",
 				ancestor.Key, step.Document(), basisID, approvedAt, req.BasisVersion, shown.LatestVersion)
 		}
-		if !shown.By.Person() {
+		if !shown.ByPerson() {
 			return refuse("BASIS_NOT_BY_PERSON", "the approval of %s's %s (%s) at %s was given by %s, not by a person; a basis is a person's approval, so request a person's approval of the issue's own document",
-				ancestor.Key, step.Document(), basisID, givenAt, actorNamed(shown.By))
+				ancestor.Key, step.Document(), basisID, givenAt, makerNamed(shown.By, shown.Kind))
 		}
 		basis.Approval, basis.Approver = record.EventMark{Seq: shown.Seq, At: shown.At}, shown.By.Name()
 	case shown.State == "awaiting":
@@ -363,6 +378,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 			return failed(&readFailure{what: "the reviews of " + basisID, err: err})
 		}
 		for _, review := range basisReviews {
+			s.logNotAPersons("ancestor_reviews", ancestor.Key, basisID, review)
 			if review.Version == shown.LatestVersion {
 				return refuse("BASIS_REQUEST_NOT_OPEN", "version %d of %s's %s (%s) already holds a review (%s by %s), so the request open on it no longer waits for the person's answer to that version",
 					shown.LatestVersion, ancestor.Key, step.Document(), basisID, review.State, actorNamed(review.Actor))
@@ -408,6 +424,32 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	}
 	basis.Serves = serves
 	return basis, true
+}
+
+// logRefusedApproval logs approval, the read named read of artifact's approval, where it shows an
+// approval Dispatch does not record as a person's (intake.RefusedApproval).
+func (s *server) logRefusedApproval(read, artifact string, approval dispatch.Approval) {
+	if intake.RefusedApproval(approval) {
+		s.log.Info(intake.NotAPersonsApprovalLine, append(intake.ApprovalAttrs(artifact, approval), "read", read)...)
+	}
+}
+
+// logNotAPersons logs review, one of the reviews of artifact on issue that the read named read
+// visited, where it is an approval Dispatch does not record as a person's (Review.ByPerson).
+func (s *server) logNotAPersons(read, issue, artifact string, review dispatch.Review) {
+	if review.State == "approved" && !review.ByPerson() {
+		s.log.Info(intake.NotAPersonsApprovalLine, append(append([]any{"issue", issue, "artifact", artifact}, intake.ReviewAttrs(review)...), "read", read)...)
+	}
+}
+
+// makerNamed is who made a review as a refusal names them: the actor (actorNamed), and, where the
+// actor is a person and the review's kind is the cause it is no person's (a plan review), that
+// kind as well.
+func makerNamed(by dispatch.Actor, kind *string) string {
+	if dispatch.ByPerson(by, nil) && !dispatch.ByPerson(by, kind) {
+		return fmt.Sprintf("%s in a review of kind %s", actorNamed(by), cmp.Or(*kind, "none"))
+	}
+	return actorNamed(by)
 }
 
 // viewFact is the ancestor the root's documents read as a view on, the view fact a registration of

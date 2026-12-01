@@ -236,7 +236,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}
 	// A person's approval of the root's spec opens its gate (admit's openGate).
 	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}})
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
 
 	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
 	if got := recordedPhase(t, w, root); got != phase.Admitted {

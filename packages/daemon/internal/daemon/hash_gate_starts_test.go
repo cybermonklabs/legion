@@ -36,16 +36,18 @@ const (
 )
 
 // startsStanding is Dispatch's approval of the root's spec standing for its latest version with a
-// Dispatch that sends the hash gate's fields: the approval of version 3, current for version 4.
+// Dispatch that sends the hash gate's fields: a person's approval of version 3, current for
+// version 4.
 func startsStanding() dispatch.Approval {
 	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 4, DigestOwed: new(false),
-		CurrentSHA256: new(fixtureDigest)}
+		CurrentSHA256: new(fixtureDigest), By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
 // startsNotStanding is that approval once a version 5 is written whose digest Dispatch still owes:
 // Dispatch shows the approval, but it does not stand for the latest version (Stands).
 func startsNotStanding() dispatch.Approval {
-	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 5, DigestOwed: new(true)}
+	return dispatch.Approval{IssueKey: startsRoot, State: "approved", Version: new(3), LatestVersion: 5, DigestOwed: new(true),
+		By: dispatch.Actor{Kind: "user", ID: "alice"}}
 }
 
 // standingDispatch is a Dispatch that shows every document's approval standing for its latest
@@ -60,7 +62,7 @@ type standingDispatch struct {
 }
 
 func (standingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
-	return dispatch.Approval{State: "approved", DigestOwed: new(false)}, nil
+	return dispatch.Approval{State: "approved", DigestOwed: new(false), By: dispatch.Actor{Kind: "user", ID: "alice"}}, nil
 }
 
 func (d standingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {

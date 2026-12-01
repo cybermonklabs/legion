@@ -218,13 +218,16 @@ func (e scratchEvent) version() int {
 func (e scratchEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) }
 
 // scratchReview is one review of a document as Dispatch's review routes serve it, with Dispatch's
-// time of it (created_at), which the approval read's at and the review's event share.
+// time of it (created_at), which the approval read's at and the review's event share, and the
+// version of the person's approval it is Dispatch's carry of (carries_version), nil for a review
+// that is no carry.
 type scratchReview struct {
-	Version   int          `json:"version"`
-	State     string       `json:"state"`
-	Actor     scratchActor `json:"actor"`
-	Reason    *string      `json:"reason"`
-	CreatedAt time.Time    `json:"created_at"`
+	Version        int          `json:"version"`
+	State          string       `json:"state"`
+	Actor          scratchActor `json:"actor"`
+	Reason         *string      `json:"reason"`
+	CreatedAt      time.Time    `json:"created_at"`
+	CarriesVersion *int         `json:"carries_version"`
 }
 
 // personHandoverRig is one proof's rig: the scratch Dispatch, the daemon's configuration and
@@ -1000,8 +1003,9 @@ func (r *personHandoverRig) answerBlock(askID, selected string) {
 }
 
 // carriedReview waits for Dispatch to record its carry of the person's approval of version from on
-// artifactID — the newest review, approved in the person's name at a later version with the
-// carry's reason (intake.CarriedApprovalReasonPrefix) — and answers it.
+// artifactID — the newest review, approved in the person's name at a later version, whose
+// carries_version names from — and answers it. A carry is told by carries_version alone, never by
+// the words of its reason.
 func (r *personHandoverRig) carriedReview(artifactID string, from int) scratchReview {
 	r.t.Helper()
 	var newest scratchReview
@@ -1011,11 +1015,11 @@ func (r *personHandoverRig) carriedReview(artifactID string, from int) scratchRe
 			return false
 		}
 		newest = reviews[0]
-		return newest.Version > from && newest.Reason != nil && strings.HasPrefix(*newest.Reason, intake.CarriedApprovalReasonPrefix)
+		return newest.Version > from && newest.CarriesVersion != nil
 	})
-	wantPrefix := fmt.Sprintf("%s %d:", intake.CarriedApprovalReasonPrefix, from)
-	if newest.State != "approved" || newest.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || !strings.HasPrefix(*newest.Reason, wantPrefix) {
-		r.t.Fatalf("the carried review of %s = %+v (reason %q); want approved in the person's name with a reason opening %q", artifactID, newest, *newest.Reason, wantPrefix)
+	if newest.State != "approved" || newest.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || *newest.CarriesVersion != from {
+		r.t.Fatalf("the carried review of %s = %+v (carries_version %d); want approved in the person's name, carrying version %d", artifactID, newest,
+			*newest.CarriesVersion, from)
 	}
 	return newest
 }
@@ -1496,8 +1500,8 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	carry := r.carriedReview(carried.PrimaryArtifactID, approved.Version)
 	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == carry.Version }))
 	r.notQueued(carried.Key, "backlog", 1)
-	t.Logf("the person's answer to the decision block of %s carried their approval of version %d to version %d (%q), and the daemon queued nothing for it",
-		carried.Key, approved.Version, carry.Version, *carry.Reason)
+	t.Logf("the person's answer to the decision block of %s carried their approval of version %d to version %d (carries_version %d), and the daemon queued nothing for it",
+		carried.Key, approved.Version, carry.Version, *carry.CarriesVersion)
 
 	// 8. The recorded parked root with a gate from its earlier run, approved at a new version.
 	revised := r.revise(recorded.PrimaryArtifactID, "behind a flag", "behind a flag, in two waves")

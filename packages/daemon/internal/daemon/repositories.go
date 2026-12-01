@@ -2724,11 +2724,13 @@ func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, 
 // ConsumerSpec.PrepareArtifact), and is the event to apply. The workflow performs no I/O, and
 // decides from Dispatch's view of the issue the review is on whether a person's approval of a
 // parked labelled root's primary document queues that root (intake.DispatchArtifact.Issue), so for
-// an approval a person made that is not Dispatch's carry of an earlier one (CarriedApproval) the
-// view is read from Dispatch, one read per such event, a read that fails leaving the event to be
-// retried. Every other review or version event — a session's or Dispatch's own review, a changes
-// request, a carried approval, a version — asks Dispatch nothing and is applied as decoded, with no
-// view, which queues nothing.
+// a person's own approval that is no carry of an earlier one (intake.DispatchArtifact.PersonApproval:
+// Dispatch records it as a person's and its carries_version is unset) the view is read from
+// Dispatch, one read per such event, a read that fails leaving the event to be retried. Every other
+// review or version event — an approval Dispatch does not record as a person's, a changes request,
+// Dispatch's carry of an approval, a version — asks Dispatch nothing and is applied as decoded,
+// with no view, which queues nothing. An approval that is no person's is logged once, by the
+// workflow that applies it, so the preparation writes no line of it.
 //
 // The view is the issue's row in the listing of its project's parked labelled issues
 // (dispatch.Client.ParkedLabelled), the issues among which such an approval can queue a root, and

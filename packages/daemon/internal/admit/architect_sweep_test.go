@@ -613,7 +613,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 	// wait began on. Then alice approves the version she reviewed.
 	runStart(t, pool, root)
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
-		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12)})
+		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12), Actor: alice})
 	applySweep(t, pool, admission, "resume-lost-after-the-approval")
 
 	starts := architectStartsOf(t, pool, root)

@@ -707,6 +707,13 @@ func (c *HTTPClient) Reviews(ctx context.Context, artifactID string) ([]Review, 
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &response); err != nil {
 		return nil, err
 	}
+	return decodeReviews(artifactID, response)
+}
+
+// decodeReviews is the review list of artifactID as Dispatch answered it, each review's `kind` and
+// `carries_version` as Dispatch's record holds them; a review whose `carries_version` is no
+// version fails the read, naming the document.
+func decodeReviews(artifactID string, response []reviewResponse) ([]Review, error) {
 	reviews := make([]Review, len(response))
 	for i, review := range response {
 		carries, known, err := DecodeCarriesVersion(review.CarriesVersion)
@@ -823,30 +830,43 @@ func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, fro
 }
 
 // ApprovedVersionBefore reads GET /api/v1/artifacts/{id}/reviews, every review of the document,
-// newest first, and answers the highest version below version that one of them approved, 0 when
+// newest first, and answers the highest version below version that a person approved, 0 when
 // none did: the version a holder whose told version the record does not know is taken to have
-// worked from. It takes the highest such version wherever it stands in the list, so the answer
-// rests on no order of the list: a changes request names no approved version, and a review of a
-// version at or above the one asked about is not before it. It answers no review passed over (a
-// nil list). A 404 ARTIFACT_NOT_FOUND is ErrDocumentNotFound wrapped around Dispatch's own
+// worked from. A review is a person's by the one rule of who approved (Review.ByPerson), so a
+// carry of a person's approval counts and an approval by a session, an App or a plan review does
+// not. It takes the highest such version wherever it stands in the list, so the answer rests on
+// no order of the list: a changes request names no approved version, and a review of a version at
+// or above the one asked about is not before it. It answers as well every approved review below
+// version that is no person's, whatever its version and wherever it stands in the list, Dispatch
+// ordering the list by when each review was made and not by version, for the caller to log each
+// as passed over. A 404 ARTIFACT_NOT_FOUND is ErrDocumentNotFound wrapped around Dispatch's own
 // refusal, as ArtifactChanges answers it: a document deleted since its gate recorded it, whose
 // review history the caller records unread at once rather than read again on its backoff.
 func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error) {
-	var reviews []reviewResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &reviews); err != nil {
+	var response []reviewResponse
+	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &response); err != nil {
 		var refusal *Error
 		if errors.As(err, &refusal) && artifactNotFound(refusal) {
 			return 0, nil, documentNotFound(err)
 		}
 		return 0, nil, err
 	}
+	reviews, err := decodeReviews(artifactID, response)
+	if err != nil {
+		return 0, nil, err
+	}
 	approved := 0
+	var passed []Review
 	for _, review := range reviews {
-		if review.State == "approved" && review.Version < version && review.Version > approved {
-			approved = review.Version
+		switch {
+		case review.State != "approved" || review.Version >= version:
+		case !review.ByPerson():
+			passed = append(passed, review)
+		default:
+			approved = max(approved, review.Version)
 		}
 	}
-	return approved, nil, nil
+	return approved, passed, nil
 }
 
 func documentNotFound(err error) error {

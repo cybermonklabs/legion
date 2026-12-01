@@ -69,9 +69,9 @@ type Client interface {
 	// ARTIFACT_NOT_FOUND there is ErrDocumentNotFound, and its router's 404 `no route for …` or a
 	// 405 is ErrNoChangesRoute.
 	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (ArtifactChanges, error)
-	// ApprovedVersionBefore is the highest version of the document below version that a review
-	// approved (GET /api/v1/artifacts/{id}/reviews), 0 when no review approved one, and every
-	// approved review below version that is no person's (Review.ByPerson), which the reader passes
+	// ApprovedVersionBefore is the highest version of the document below version that a person
+	// approved (Review.ByPerson; GET /api/v1/artifacts/{id}/reviews), 0 when no person approved
+	// one, and every approved review below version that is no person's, which the reader passes
 	// over. A Dispatch that answers 404 ARTIFACT_NOT_FOUND there is ErrDocumentNotFound.
 	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
 	Handoff(ctx context.Context, id string) (Handoff, error)
@@ -360,7 +360,7 @@ func (a Actor) Person() bool { return a.Kind == "user" }
 // value that is no string reads as, any other word) is no person's. Actor.Person, which the ask
 // rules read, is not this rule.
 func ByPerson(actor Actor, kind *string) bool {
-	return false
+	return actor.Kind == "user" && actor.ID != "" && (kind == nil || *kind == "person")
 }
 
 // Name is the actor as `<kind>:<id>`, the form a claim's holder takes and Legion's notices name a
@@ -472,7 +472,24 @@ func (a Approval) Stands() bool {
 // ByPerson says whether the review the approval shows is a person's (ByPerson of By and Kind). An
 // approval that names nobody, the zero actor or a `user` with no id, is no person's.
 func (a Approval) ByPerson() bool {
-	return false
+	return ByPerson(a.By, a.Kind)
+}
+
+// Shows says whether review is the review the approval shows: the same version, state, actor,
+// kind, carries_version and time. The approval read and the reviews list are two requests that
+// share no review id, so a review that agrees in every field the rule of who approved reads is
+// taken as the one the approval shows.
+func (a Approval) Shows(review Review) bool {
+	return a.Version != nil && *a.Version == review.Version && a.State == review.State && a.By == review.Actor &&
+		equalPointed(a.Kind, review.Kind) && equalPointed(a.CarriesVersion, review.CarriesVersion) && a.At.Equal(review.At)
+}
+
+// equalPointed says whether a and b are both nil or point to equal values.
+func equalPointed[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // CarryOpens is the rule of a step that waits on version of a document and opens on Dispatch's
@@ -482,14 +499,41 @@ func (a Approval) ByPerson() bool {
 // below version, it opens only where the person's newest approved review of version, older than
 // the carry, is a carry whose CarriesVersion is O: Dispatch carried the same approval onto
 // version. It scans reviews, the document's whole list newest first, from the review after the
-// carry, for the first review of version that is `approved`, whose actor is the carry's (the same
-// kind and id) and which is a person's (Review.ByPerson), so a `plan_review` by the same `user` is
+// carry (the first review of the list the approval Shows; a list that holds none opens nothing),
+// for the first review of version that is `approved`, whose actor is the carry's (the same kind
+// and id) and which is a person's (Review.ByPerson), so a `plan_review` by the same `user` is
 // never the person's review; that review opens the step only where it is a carry of O. Where O is
 // above version, it does not open. passed is each `approved` review that is no person's which the
 // scan visits, whatever its version: from the review after the carry down to the review the scan
 // takes, or to the end of the list where it takes none.
 func CarryOpens(approval Approval, reviews []Review, version int) (opens bool, passed []Review) {
-	return false, nil
+	if !approval.Stands() || approval.CarriesVersion == nil || !approval.ByPerson() || approval.Version == nil || *approval.Version <= version {
+		return false, nil
+	}
+	origin := *approval.CarriesVersion
+	switch {
+	case origin == version:
+		return true, nil
+	case origin > version:
+		return false, nil
+	}
+	after := slices.IndexFunc(reviews, approval.Shows) + 1
+	if after == 0 {
+		return false, nil
+	}
+	for _, review := range reviews[after:] {
+		if review.State != "approved" {
+			continue
+		}
+		if !review.ByPerson() {
+			passed = append(passed, review)
+			continue
+		}
+		if review.Version == version && review.Actor == approval.By {
+			return review.CarriesVersion != nil && *review.CarriesVersion == origin, passed
+		}
+	}
+	return false, passed
 }
 
 // OwesDigest says whether Dispatch sends digest_owed and still owes the digest of the latest
@@ -562,7 +606,7 @@ type Review struct {
 
 // ByPerson says whether the review is a person's (ByPerson of Actor and Kind).
 func (r Review) ByPerson() bool {
-	return false
+	return ByPerson(r.Actor, r.Kind)
 }
 
 // Artifact is one document or file an issue holds, as Dispatch lists it: its id, the slug Dispatch

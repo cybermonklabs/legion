@@ -232,21 +232,29 @@ func TestHashGateReadApprovalRecordsOneReading(t *testing.T) {
 	})
 
 	// shown is the part of a read the rows of the rule of who approved hold: the review the read
-	// shows and its verdict, whatever else the read records of the approval; described says it.
+	// shows and its verdict, the kind and the carry of the review Dispatch recorded, and whether the
+	// read refused an approval, whatever else the read records of the approval; described says it.
 	shown := func(read ApprovalRead) ApprovalRead {
 		return ApprovalRead{Kind: read.Kind, Version: read.Version, Mark: read.Mark, Actor: read.Actor, Reason: read.Reason,
-			DigestOwed: read.DigestOwed, CurrentSHA256: read.CurrentSHA256, Verdict: read.Verdict, VerdictMark: read.VerdictMark}
+			DigestOwed: read.DigestOwed, CurrentSHA256: read.CurrentSHA256, Verdict: read.Verdict, VerdictMark: read.VerdictMark,
+			ReviewKind: read.ReviewKind, CarriesVersion: read.CarriesVersion, CarryKnown: read.CarryKnown, Refused: read.Refused}
 	}
 	described := func(read ApprovalRead) string {
-		owed, verdict := "absent", "none"
+		owed, verdict, kind, carries := "absent", "none", "absent", "none"
 		if read.DigestOwed != nil {
 			owed = fmt.Sprint(*read.DigestOwed)
 		}
 		if read.Verdict != nil {
 			verdict = fmt.Sprintf("%t at %+v", *read.Verdict, read.VerdictMark)
 		}
-		return fmt.Sprintf("{%s of version %d at %+v by %q, reason %q, digest_owed %s, current_sha256 %q, verdict %s}",
-			read.Kind, read.Version, read.Mark, read.Actor.Name(), read.Reason, owed, read.CurrentSHA256, verdict)
+		if read.ReviewKind != nil {
+			kind = fmt.Sprintf("%q", *read.ReviewKind)
+		}
+		if read.CarriesVersion != nil {
+			carries = fmt.Sprint(*read.CarriesVersion)
+		}
+		return fmt.Sprintf("{%s of version %d at %+v by %q, reason %q, digest_owed %s, current_sha256 %q, verdict %s, kind %s, carries_version %s (sent %t), refused %t}",
+			read.Kind, read.Version, read.Mark, read.Actor.Name(), read.Reason, owed, read.CurrentSHA256, verdict, kind, carries, read.CarryKnown, read.Refused)
 	}
 	for _, who := range []struct {
 		name         string
@@ -278,6 +286,12 @@ func TestHashGateReadApprovalRecordsOneReading(t *testing.T) {
 				if mode.owed != nil {
 					want.DigestOwed, want.CurrentSHA256 = new(false), digest
 					want.Verdict, want.VerdictMark = new(who.opens), record.EventMark{Seq: 7, At: readAt}
+				}
+				// The read names the kind and the carry Dispatch recorded, and says it refused an
+				// approval that is no person's.
+				want.ReviewKind, want.CarryKnown, want.Refused = who.kind, true, !who.opens
+				if who.carry {
+					want.CarriesVersion = new(1)
 				}
 				if got := shown(ReadApproval(read, 7, readAt, false)); !reflect.DeepEqual(got, want) {
 					t.Fatalf("ReadApproval = %s, want %s", described(got), described(want))

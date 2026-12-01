@@ -186,6 +186,13 @@ type resolvedBaselines struct {
 // item whose read failed names no pair and fills nothing. A failed read records its question
 // unread, or is returned beside what was read, as giveUpReason answers, and a failure is never
 // written as a version.
+//
+// Each approved review that is no person's which the read passed over (R2 of dispatch://INFRA-6845)
+// is logged once, right after the read (intake.NotAPersonsApprovalLine), with read `design_news`,
+// the question's document and the tree whose news it is (the row's issue, the tree's root), and no
+// issue and no sequence: a question names only a document and a version, a review of Dispatch's
+// list names neither an issue nor a sequence, and the told row's issue is the news's recipient, not
+// the document's owner.
 func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, items []owedNewsItem) (resolvedBaselines, error) {
 	type answer struct {
 		version int
@@ -202,7 +209,12 @@ func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, ite
 			question := item.Question()
 			got, asked := answers[question]
 			if !asked {
-				got.version, _, got.err = r.dispatch.ApprovedVersionBefore(ctx, question.ArtifactID, question.To)
+				var passed []dispatch.Review
+				got.version, passed, got.err = r.dispatch.ApprovedVersionBefore(ctx, question.ArtifactID, question.To)
+				for _, review := range passed {
+					r.log.Info(intake.NotAPersonsApprovalLine, append([]any{"read", "design_news", "artifact", question.ArtifactID, "tree", row.Issue},
+						intake.ReviewAttrs(review)...)...)
+				}
 				answers[question] = got
 				if got.err == nil {
 					resolved.answered = append(resolved.answered, question)
