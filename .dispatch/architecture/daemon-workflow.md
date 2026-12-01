@@ -123,7 +123,11 @@ Where the project's newest earlier `daemon_boot` row has no row of `design_gate_
 It then queues the gate seed of each registered step that the deployment takes (`record.TakesStep`) in each tree in the workflow (`record.EnqueueGateSeeds`), whose verdict tells each change from the standing that version mode reads, as any gate seed's does.
 
 The Go Dispatch client (`internal/dispatch`, `New` with its `Release` option) takes the daemon's release from the workflow runtime (`openWorkflow`), and at boot from `dispatchCredential` for the whoami of a credential traded under `dispatch_token_broker`, and names it in every request's `User-Agent`, `legion-daemon/<release>`, or `legion-daemon/(devel)` when none is named.
-It still calls `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274 and serves until a deployment ends it.
+It calls `/api/v1` for every read and write but the read of one issue, and Dispatch deprecates `/api/v1` from the first `legion-envoy` release that carries pull request #4274 and serves it until a deployment ends it.
+Every daemon read of one issue goes through `IssueRow`, which reads the issue's row alone, `GET /api/v2/issues/{key}?exclude=artifacts`, so its time does not grow with the issue's documents.
+On a 4xx that says the read is not served (each 4xx but a 404 `ISSUE_NOT_FOUND`, a 408 and a 429: a 400 `QUERY_KEY_UNKNOWN` from a Dispatch older than the `exclude` key, a router's 404, a proxy's codeless 4xx, a 401 or a 403), it reads the `/api/v2` detail, then the `/api/v1` detail, and the answer of the last read decides; a 404 `ISSUE_NOT_FOUND`, a 5xx, a 408, a 429, a transport failure or a deadline is returned as it is.
+Before each of those detail reads it logs one Warn line, `Dispatch does not serve the issue row read; reading the issue's whole detail`, with the issue, the refusal and the next read, to the logger its `Logs` option names (the daemon's own, through `daemonDispatchClient`), else `slog.Default()`.
+It keeps no memory of a refusal, so the first read after a Dispatch deploy that serves the row read is the row read.
 
 News that a holder is owed of an approved new version (`record.OwedNews`) reaches that holder from the record at send.
 The opened role message is composed when the gate opens, and only a holder that is owed no news gets it (`openingDelivery`).
