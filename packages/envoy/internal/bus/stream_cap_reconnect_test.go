@@ -98,6 +98,7 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 // connection is down, then reads the version as the client does, so the read sees the second outage
 // every time.
 func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
+	t.Parallel()
 	server, uri := testnats.Start(t)
 	var armed atomic.Bool
 	secondOutage := make(chan time.Time, 1)

@@ -14,10 +14,16 @@ import (
 // 1.4% of them over its 720 s (build-cluster Job legion-ci-bus-race-profile-rcv2l, 2026-11-23): its
 // tests wait on NATS, on proxies that never answer and on the bus's own request bounds, not on a
 // core, so go test's default of GOMAXPROCS (4 on CI's arm runner) left them waiting four at a time.
-// Every test calls t.Parallel except those that change or read back something the whole process
-// shares (t.Setenv, connectionBuild, the process's goroutines, and the default logger itself in
-// default_logger_test.go) or that hold a wall-clock bound close to what they wait for, which stay
-// serial and run before the rest. A test that reads log lines gives the clients it reads them from
+// Every test calls t.Parallel as its first statement, or says on its first line, in a
+// `// Not parallel:` comment, why it cannot, and TestEveryTestCallsParallelOrSaysWhyNot holds the
+// package to that (docs/testing.md, "A test in a package whose tests run beside each other"). The
+// tests that change or read back something the whole process shares (t.Setenv, connectionBuild,
+// the default logger, the sever hook, the process's goroutines or its allocations), or that hold
+// a wall-clock bound close to what they wait for, run alone, before the rest, and they are what
+// sets the run's floor: 59 of the package's 516 tests take 51 s of a 95 s -race run at
+// GOMAXPROCS=4 on a dev box (medians of three runs: 93.3, 94.5 and 97.0 s whole, 50.8, 51.3 and
+// 51.4 s of them alone), where the other 457 take 43 s between them.
+// A test that reads log lines gives the clients it reads them from
 // a logger of its own (WithLogger), never the default one. A test that needs a server has a
 // JetStream account of its own on the shared one (testnats.URL) or a server of its own. The shared
 // server starts with testnats' own number of accounts (firstAccounts), since a server's start time

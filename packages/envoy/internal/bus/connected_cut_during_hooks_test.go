@@ -25,6 +25,8 @@ const connectedClearedWithin = time.Second
 // deep review saw last 12.19 s after a cut. The client runs the hooks on a goroutine of its own
 // instead, so the callback returns at once and the cut's clear lands on the dispatcher behind it.
 func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
+	// Not parallel: Connected must read down within connectedClearedWithin (1 s) of the cut, a
+	// wall-clock bound.
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
 	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))

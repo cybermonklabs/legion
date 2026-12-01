@@ -339,8 +339,15 @@ func TestPublishHandler_RejectsInvalidSource(t *testing.T) {
 
 func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
+	return setupPublishTestClientOn(t, testnats.URL(t), options...)
+}
+
+// setupPublishTestClientOn is setupPublishTestClient on the server uri names, for a row with a
+// server of its own, rather than on the package's shared one (testnats.URL).
+func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
 	options = append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
+	client, err := bus.ConnectOwningStream([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -1707,7 +1714,14 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 // out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	return setupSessionsTestOn(t, testnats.URL(t), interests, live, options...)
+}
+
+// setupSessionsTestOn is setupSessionsTest on the server uri names, for a row with a server of its
+// own, rather than on the package's shared one (testnats.URL).
+func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}

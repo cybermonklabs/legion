@@ -1,8 +1,11 @@
-// Package horizontest holds the wait a test makes on work that waits on the event horizon. Three
-// packages make it: internal/dispatch/api and internal/dispatch/routes, whose servers run in the
-// test's own process, and cmd/dispatch, whose server is a process the test starts. It is an
-// ordinary package rather than a _test.go file because Go cannot share test-only code across
-// packages (internal/logtest says the same).
+// Package horizontest holds a shared wait for work that waits on the event horizon. The tests in
+// internal/dispatch/api use it with servers in their own process, and those in cmd/dispatch use
+// it with servers they start as separate processes. It is an ordinary package rather than a
+// _test.go file because Go cannot share test-only code across packages.
+//
+// Tests in internal/dispatch/routes instead wait for events_start and the replay with
+// testwait.Receive over ReadFirstFrame, and for a persisted horizon with testwait.Until over
+// events.Horizon's Safe and Persisted methods. These waits use only the test binary's deadline.
 //
 // Every event write of Dispatch's database holds the event horizon back until it ends
 // (internal/dispatch/events/horizon.go, "Costs"): a test's own fixture, the server's own request
@@ -80,7 +83,7 @@ const (
 	// which cmd/dispatch's DISPATCH_TEST_HORIZON_STALL_AFTER and DISPATCH_TEST_HORIZON_WARN_EVERY
 	// set for a test process, through api.Deps' HorizonStallAfter and HorizonWarnEvery). At the
 	// production five and thirty seconds the first warning would come after Base had already
-	// failed the wait. The test servers of api and routes, and AwaitPersisted's horizon, warn at it
+	// failed the wait. The test servers of api and AwaitPersisted's horizon warn at it
 	// too, so a row's output names whoever holds the horizon while it waits, though a wait in the
 	// test's own process reads no warning.
 	StallWarning = 250 * time.Millisecond

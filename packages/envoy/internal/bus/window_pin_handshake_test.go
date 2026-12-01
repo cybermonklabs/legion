@@ -251,9 +251,6 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	}
 }
 
-// Serial: its negative control reads nats.go's status within 100 ms of the wall clock on every
-// send, which parallel load pushed past (#5217).
-//
 // A window does not take a connection that stays connected for a lost one while a write holds
 // nats.go's connection lock: a slow socket holds it for as long as the write takes, and nothing
 // about the connection has changed. A send and a Probe of a window pinned before the write answer
@@ -267,6 +264,8 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 // answer ErrUnavailable, which costs the outbox the publisher hold for a connection that never
 // dropped.
 func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
+	// Not parallel: its negative control reads nats.go's status within 100 ms of the wall clock on
+	// every send, which parallel load pushed past (#5217).
 	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
 	w := client.WindowUntil(nil).(*window)
 	if err := firstSend(t, w, "control: the window's first send to pin the connection before the held write"); err != nil {

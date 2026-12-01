@@ -319,8 +319,8 @@ func deleteStreams(t testing.TB, uri string) {
 }
 
 // Server is a nats-server running in this test process, reached through a relay this process owns.
-// Every helper of this package that starts a server returns one, and start is the only thing that
-// makes one.
+// Every helper of this package that starts a server returns one, and startIn is the only thing
+// that makes one.
 type Server struct {
 	// store is the server's JetStream store, configPath its configuration file and args the
 	// arguments it was started with: a restart and a reload read the configuration again from that
@@ -731,14 +731,23 @@ const hostOnlyConfig = "host: 127.0.0.1\n"
 // its command line after it (so -js for JetStream, -DV for the protocol trace), behind a relay
 // holding the port of the URL it returns, and returns it once it accepts connections. When the
 // test ends the server is shut down, the relay closed and the server's directory removed; until
-// then AwaitConsumerStored finds the server by the relay address its URL names. It is the one
-// place a server of this package is made: every helper here is a call on it.
+// then AwaitConsumerStored finds the server by the relay address its URL names. It makes the
+// server's directory, which holds its configuration file and its JetStream store, in the default
+// directory for temporary files (os.TempDir).
 func start(t testing.TB, config string, serverArgs []string) *Server {
+	t.Helper()
+	return startIn(t, "", config, serverArgs)
+}
+
+// startIn is start with the server's directory made in parent, or in the default directory for
+// temporary files when parent is "". It is the one place a server of this package is made: every
+// helper here is a call on it, through start but for StartOnMemoryFilesystem.
+func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
 	t.Helper()
 	if config == "" {
 		config = hostOnlyConfig
 	}
-	dir, err := os.MkdirTemp("", "testnats")
+	dir, err := os.MkdirTemp(parent, "testnats")
 	if err != nil {
 		t.Fatalf("make the server's directory: %v", err)
 	}

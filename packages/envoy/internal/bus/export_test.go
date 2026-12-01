@@ -36,6 +36,11 @@ const (
 // dump's "created by" line.
 var RunEventWorkName = runtime.FuncForPC(reflect.ValueOf((*Client).runEventWork).Pointer()).Name()
 
+// CallbackLinesWriterName is the runtime symbol name of (*callbackLines).writeHeld, the goroutine a
+// connection's writer of its callbacks' lines runs while it holds a line, derived as
+// RunEventWorkName is.
+var CallbackLinesWriterName = runtime.FuncForPC(reflect.ValueOf((*callbackLines).writeHeld).Pointer()).Name()
+
 // StandJustBefore, RequireArmed, RequireNothingYet and EndsOnlyAt are standJustBefore,
 // requireArmed, requireNothingYet and endsOnlyAt, the steps of a row that moves a client's clock
 // (WithClock) or a dial clock (WithDialClock) past a wait only once the code has armed it, for a

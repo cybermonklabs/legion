@@ -21,6 +21,7 @@ import (
 // matches, wildcards included, with the concrete subject, body and stored time; past the last one
 // it is nats.ErrMsgNotFound, and with no stream nats.ErrStreamNotFound.
 func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
+	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -142,6 +143,8 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 // measured beside it, so a measurement that could not see the channel fails here rather than
 // passing the probe.
 func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
+	// Not parallel: it counts the bytes the process allocated per request (runtime.ReadMemStats
+	// around them), which a test beside it would be counted into.
 	client, responder := requestCoreClient(t)
 	subject := DeliverSubject("ses_allocation")
 	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond(nil) }); err != nil {

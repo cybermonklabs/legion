@@ -14,11 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -30,27 +32,40 @@ const (
 
 	verdictSecret = "s"
 	verdictHead   = "abcdef1234567890abcdef1234567890abcdef12"
+
+	// verdictSubject carries acme/widgets#42's settlements, which each listener subscribes to.
+	verdictSubject = "notifications.github.acme.widgets.pr.42.checks"
+	// verdictMarker is what settledByDebounce publishes on verdictSubject once every summary loop
+	// is parked, each pass they ran ended.
+	verdictMarker = "marker: published once the summary passes ended"
 )
 
-// verdictListener is the listener's real webhook handler over its real CI store and summary loop,
-// configured with a verdict App id (ENVOY_VERDICT_APP_ID) or none, with a subscription to
-// acme/widgets#42's settlements and the standard logger's lines.
-type verdictListener struct {
-	t       *testing.T
-	handler func(event, body string)
-	store   *cistore.Store
-	sub     *nats.Subscription
-	logged  *logtest.Buffer
+// verdictDeployment is a NATS server of the test's own, whose client owns the stream, the
+// listeners on it, and the clock their CI stores and summary loops run on: a fake that stands until
+// the test moves it. Each listener's loop runs at cmd/listener's debounce and tick (loopDebounce,
+// loopTick) on that fake. Two listeners on one deployment are one deployment before and after the
+// setting changed, on one clock.
+type verdictDeployment struct {
+	t         *testing.T
+	client    *bus.Client
+	fake      *clocktest.Fake
+	listeners []*verdictListener
 }
 
-// newVerdictListener is a listener configured with the verdict App, on a NATS server of its own.
-func newVerdictListener(t *testing.T) *verdictListener {
-	t.Helper()
-	return verdictListenerOn(t, verdictBus(t), fmt.Sprint(verdictApp))
-}
-
-// verdictBus is a bus client of a NATS server of the test's own, which owns the stream.
-func verdictBus(t *testing.T) *bus.Client {
+// newVerdictDeployment is a deployment with no listener yet. Its clock stands at a whole second,
+// so the millisecond a record's last event is stamped at and the instants of a loop's grid are
+// moments of the fake. settlement returns at the settlement, and a pass can outlive it asleep on
+// the fake: the backoff a pass that lost the compare-and-swap of its claim sleeps there (cistore's
+// casState), under no context the loop ends. So the deployment's cleanup moves the fake an hour on,
+// past every deadline armed on it. Cleanups run last in, first out, so the move comes after each
+// listener's loop context has ended (endLoop), and the connection's close comes after the move. The
+// move only sends on the timer such a pass sleeps on, and returns: the pass wakes on its own
+// goroutine, reads the record again from the stream leader while the connection closes, and ends,
+// declining the claim it finds there or failing that read on the closing connection. Its loop then
+// arms its next instant behind the fake, which fires its timer at once, and its select takes that
+// or its context's end: it can run more passes at the hour's mark, and it stops once it takes its
+// context's end (cistore.StartSummaryLoop).
+func newVerdictDeployment(t *testing.T) *verdictDeployment {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -58,40 +73,72 @@ func verdictBus(t *testing.T) *bus.Client {
 		t.Fatalf("bus connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return client
+	fake := clocktest.New(time.Date(2026, 11, 20, 3, 0, 0, 0, time.UTC))
+	t.Cleanup(func() { fake.Advance(time.Hour) })
+	return &verdictDeployment{t: t, client: client, fake: fake}
 }
 
-// verdictListenerOn is a listener on client whose ENVOY_VERDICT_APP_ID is verdictAppID, "" for
-// unset, as cmd/listener builds one: the setting goes to the webhook handler. Two of them on one
-// client are one deployment before and after the setting changed.
-func verdictListenerOn(t *testing.T, client *bus.Client, verdictAppID string) *verdictListener {
+// verdictListener is the listener's real webhook handler over its real CI store and summary loop,
+// configured with a verdict App id (ENVOY_VERDICT_APP_ID) or none, with a subscription to
+// acme/widgets#42's settlements and the standard logger's lines. Its store, and so its loop, run on
+// its deployment's fake clock.
+type verdictListener struct {
+	t          *testing.T
+	deployment *verdictDeployment
+	handler    func(event, body string)
+	store      *cistore.Store
+	// loopStart is where the fake stood as its summary loop started, where the loop's grid starts.
+	loopStart time.Time
+	// messages is what the subscription receives.
+	messages chan *nats.Msg
+	logged   *logtest.Buffer
+}
+
+// newVerdictListener is a listener configured with the verdict App, on a deployment of its own.
+func newVerdictListener(t *testing.T) *verdictListener {
 	t.Helper()
-	var logged logtest.Buffer
+	return verdictListenerOn(newVerdictDeployment(t), fmt.Sprint(verdictApp))
+}
+
+// verdictListenerOn is a listener on d whose ENVOY_VERDICT_APP_ID is verdictAppID, "" for unset, as
+// cmd/listener builds one: the setting goes to the webhook handler. It returns once the listener's
+// summary loop has armed its first instant, a tick past where the fake stood as the loop started,
+// so the row's moves of the fake reach each loop's first pass at that instant of its grid: the loop
+// arms it on a goroutine of its own, and one that armed it only after the row's first move of the
+// fake would arm it a tick past that move.
+func verdictListenerOn(d *verdictDeployment, verdictAppID string) *verdictListener {
+	t := d.t
+	t.Helper()
+	// The standard logger is written by goroutines this test does not end, an earlier test's
+	// watcher reporting a repair among them, while the test reads its lines: the buffer locks.
+	logged := &logtest.Buffer{}
 	previous, flags := log.Writer(), log.Flags()
-	log.SetOutput(&logged)
+	log.SetOutput(logged)
 	log.SetFlags(0)
 	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
-	store, err := cistore.Open(t.Context(), client.Conn, logging.New("test"),
-		cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
-	if err != nil {
-		t.Fatalf("open cistore: %v", err)
-	}
-	ready, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if err := store.WaitForCacheReady(ready); err != nil {
-		t.Fatalf("cache ready: %v", err)
-	}
+	store := openListener(t, d.client.Conn, cistore.WithClock(d.fake))
 	loop, endLoop := context.WithCancel(t.Context())
 	t.Cleanup(endLoop)
-	cistore.StartSummaryLoop(loop, store, client, 100*time.Millisecond, 20*time.Millisecond, metrics.New().NewGauge("held", ""), logging.New("e2e"))
-	sub, err := client.Conn.SubscribeSync("notifications.github.acme.widgets.pr.42.checks")
+	loopStart := d.fake.Now()
+	cistore.StartSummaryLoop(loop, store, d.client, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("e2e"))
+	// Every loop of d started at this moment arms its first instant at the same deadline, which the
+	// fake, standing where it stood as they started, has not reached: each such timer is pending.
+	started := 1
+	for _, other := range d.listeners {
+		if other.loopStart.Equal(loopStart) {
+			started++
+		}
+	}
+	d.fake.AwaitArmedCountAt(t, fmt.Sprintf("the first pass of each of the %d summary loops started at %s", started, loopStart.Format(time.RFC3339Nano)), loopStart.Add(loopTick), started)
+	messages := make(chan *nats.Msg, 64)
+	sub, err := d.client.Conn.ChanSubscribe(verdictSubject, messages)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	handler := webhook.GitHubHandler(verdictSecret, "@legion", "", verdictAppID, client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(verdictSecret, "@legion", "", verdictAppID, d.client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	deliveries := 0
-	return &verdictListener{t: t, store: store, sub: sub, logged: &logged, handler: func(event, body string) {
+	l := &verdictListener{t: t, deployment: d, store: store, loopStart: loopStart, messages: messages, logged: logged, handler: func(event, body string) {
 		t.Helper()
 		deliveries++
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
@@ -104,6 +151,27 @@ func verdictListenerOn(t *testing.T, client *bus.Client, verdictAppID string) *v
 			t.Fatalf("handler status = %d, body=%s", rr.Code, rr.Body.String())
 		}
 	}}
+	d.listeners = append(d.listeners, l)
+	return l
+}
+
+// pastDebounce is the head's debounce and a tick past the fake's present, where the head's last
+// write was stamped, since the fake stands until the test moves it: a loop settles a ready head at
+// the first instant of its grid past the debounce, which is no later than that.
+func (d *verdictDeployment) pastDebounce() time.Time {
+	return d.fake.Now().Add(loopDebounce + loopTick)
+}
+
+// cached waits until the cache of each of d's listeners holds the head's record as the bucket
+// holds it (awaitCachedAsStored), so each loop's change feed names the head's last write before the
+// fake moves: a pass that ran before its cache had the write would judge the record the write
+// replaced.
+func (d *verdictDeployment) cached() {
+	d.t.Helper()
+	key := cistore.Key("acme", "widgets", "42", verdictHead)
+	for _, l := range d.listeners {
+		awaitCachedAsStored(d.t, l.store, d.client.Conn, key)
+	}
 }
 
 // run delivers a completed check run of name on the head, created by app.
@@ -165,25 +233,113 @@ func TestASuiteWithNoAppIDStillHoldsTheHead(t *testing.T) {
 	l.recorded(820, "queued", "")
 	l.suite(900, "completed", "completed", "success", actionsApp)
 	l.run(1, "build", "success", actionsApp)
-	if settled, ok := l.settlement(2 * time.Second); ok {
+	if settled, ok := l.settledByDebounce(); ok {
 		t.Fatalf("the head settled as %+v while a suite naming no App was queued, want it held", settled)
 	}
 	if strings.Contains(l.logged.String(), "ci: left out the verdict App's own check suite") {
 		t.Fatalf("the listener left a suite naming no App out:\n%s", l.logged.String())
 	}
 	l.suiteWithoutApp(820, "completed", "completed", "success")
-	if _, ok := l.settlement(3 * time.Second); !ok {
-		t.Fatal("no settlement was published once the suite naming no App completed")
-	}
+	l.settlement("a settlement once the suite naming no App completed")
 }
 
-// settlement is the head's next settlement within wait, and false when none arrives.
-func (l *verdictListener) settlement(wait time.Duration) (cistore.Summary, bool) {
-	l.t.Helper()
-	msg, err := l.sub.NextMsg(wait)
-	if err != nil {
+// settledByDebounce reports the settlement a summary loop of the deployment published on what its
+// listeners have recorded, and false when none did. A row calls it before it first moves the fake,
+// so each listener's loop has its first instant armed (verdictListenerOn). Once every cache holds
+// the head's last write (cached), it moves the fake only while every loop is parked, its timer
+// armed. A loop's pass runs only after its timer has fired, and the loop arms the timer again only
+// from its select or at the pass's end, after the pass has published what it publishes
+// (cistore.StartSummaryLoop): a loop whose timer is armed runs no pass. While no pass contends for
+// a claim, the loops' timers are all that is armed on the fake, so every loop is parked once as
+// many deadlines are armed as there are loops. A pass that lost the compare-and-swap of a claim
+// sleeps a backoff on the fake (cistore's casState), which is armed in place of its loop's timer,
+// but it lost to a pass that claimed the head, and that pass publishes the settlement before its
+// own loop parks. While every loop is parked, it moves to the earliest moment armed, up to the
+// head's debounce and a tick past that write (pastDebounce), and once nothing is armed up to there,
+// it moves there. It counts no pass: a loop runs a pass that no move fired when a move overtook
+// the instant it arms between its read of that instant and its arm, which then fires at once
+// (clock.Timer's ResetAt), and that pass, too, has ended once its loop is parked. So once every
+// loop is parked with the fake there, each pass a loop ran has ended, and a ready head has been
+// attempted: a loop attempts it at the first instant of its grid past its debounce, which is no
+// later. Then it publishes verdictMarker on the subscription's subject over the connection the
+// loops publish on, and reads the subscription's first message: NATS hands a subscriber one
+// connection's messages in the order they were published, so a settlement any of those passes
+// published comes before it.
+func (l *verdictListener) settledByDebounce() (cistore.Summary, bool) {
+	t, d := l.t, l.deployment
+	t.Helper()
+	d.cached()
+	until := d.pastDebounce()
+	testwait.Until(t, fmt.Sprintf("each of the %d summary loops parked with the fake at %s, or a message on the subscription", len(d.listeners), until.Format(time.RFC3339Nano)), func() (string, bool) {
+		if len(l.messages) > 0 {
+			// A pass published: the read below reports what.
+			return "a message reached the subscription", true
+		}
+		there := false
+		armed, _ := d.fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			switch {
+			case len(armed) < len(d.listeners):
+				// A loop runs a pass.
+				return now, false
+			case !armed[0].After(until):
+				return armed[0], true
+			case now.Before(until):
+				return until, true
+			default:
+				there = true
+				return now, false
+			}
+		})
+		return fmt.Sprintf("the fake at %s, %d timers armed at %v", d.fake.Now().Format(time.RFC3339Nano), len(armed), armed), there
+	})
+	if err := d.client.Conn.Publish(verdictSubject, []byte(verdictMarker)); err != nil {
+		t.Fatalf("publish the marker: %v", err)
+	}
+	msg := testwait.Receive(t, "the marker published once every summary loop parked", l.messages)
+	if string(msg.Data) == verdictMarker {
 		return cistore.Summary{}, false
 	}
+	return l.decode(msg), true
+}
+
+// settlement waits for the head's next settlement through the shared wait (testwait.Until), whose
+// give-up names what, and returns it once it has read it. Between two reads it moves the fake to
+// the earliest moment armed on it, up to the head's debounce and a tick past its last write
+// (pastDebounce): a loop settles a ready head at the first instant of its grid past the debounce,
+// so one that has not by then does not on that clock. Such a moment is an instant a loop armed, or
+// the backoff that a pass which lost the compare-and-swap of its claim sleeps on the fake
+// (cistore's casState). It counts no pass, and a pass can still run, or sleep on the fake, once it
+// returns: the loser of two loops that attempted the head at one instant, or a pass that no move
+// fired, which a loop runs when a move overtook the instant it arms between its read of that
+// instant and its arm, which then fires at once (clock.Timer's ResetAt, cistore.StartSummaryLoop).
+// The row's end ends each loop's context, and the deployment's cleanup wakes a pass asleep on the
+// fake (newVerdictDeployment).
+func (l *verdictListener) settlement(what string) cistore.Summary {
+	t, d := l.t, l.deployment
+	t.Helper()
+	until := d.pastDebounce()
+	var msg *nats.Msg
+	testwait.Until(t, what, func() (string, bool) {
+		select {
+		case msg = <-l.messages:
+			return "a settlement", true
+		default:
+		}
+		armed, _ := d.fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 || armed[0].After(until) {
+				return now, false
+			}
+			return armed[0], true
+		})
+		return fmt.Sprintf("no settlement with the fake at %s, timers armed at %v, moved up to %s",
+			d.fake.Now().Format(time.RFC3339Nano), armed, until.Format(time.RFC3339Nano)), false
+	})
+	return l.decode(msg)
+}
+
+// decode is the settlement msg carries, failing the test when it carries none.
+func (l *verdictListener) decode(msg *nats.Msg) cistore.Summary {
+	l.t.Helper()
 	var env contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &env); err != nil {
 		l.t.Fatalf("checks envelope not JSON: %v", err)
@@ -192,7 +348,7 @@ func (l *verdictListener) settlement(wait time.Duration) (cistore.Summary, bool)
 	if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
 		l.t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
 	}
-	return sum, true
+	return sum
 }
 
 // GitHub makes an empty check suite for the verdict App on each push, queued until the App writes
@@ -208,10 +364,7 @@ func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 			}
 			l.suite(900, "completed", "completed", "success", actionsApp)
 			l.run(1, "build", "success", actionsApp)
-			settled, ok := l.settlement(3 * time.Second)
-			if !ok {
-				t.Fatal("no settlement was published with the verdict App's queued suite at the head")
-			}
+			settled := l.settlement("a settlement with the verdict App's queued suite at the head")
 			if settled.SHA != verdictHead || settled.Passed.Count != 1 || settled.Failed.Count != 0 {
 				t.Fatalf("settlement = %+v, want the head settled on its one passing check", settled)
 			}
@@ -231,16 +384,14 @@ func TestAnotherAppsIncompleteSuiteHoldsSettlement(t *testing.T) {
 	l.suite(811, "requested", "queued", "", otherApp)
 	l.suite(900, "completed", "completed", "success", actionsApp)
 	l.run(1, "build", "success", actionsApp)
-	if settled, ok := l.settlement(2 * time.Second); ok {
+	if settled, ok := l.settledByDebounce(); ok {
 		t.Fatalf("the head settled as %+v while GitHub Actions' suite was queued, want it held", settled)
 	}
 	if strings.Contains(l.logged.String(), "ci: left out the verdict App's own check suite") {
 		t.Fatalf("the listener left another App's suite out:\n%s", l.logged.String())
 	}
 	l.suite(810, "completed", "completed", "success", actionsApp)
-	if _, ok := l.settlement(3 * time.Second); !ok {
-		t.Fatal("no settlement was published once GitHub Actions' suite completed")
-	}
+	l.settlement("a settlement once GitHub Actions' suite completed")
 }
 
 // A listener without ENVOY_VERDICT_APP_ID recorded the verdict App's queued suite like any other
@@ -249,21 +400,18 @@ func TestAnotherAppsIncompleteSuiteHoldsSettlement(t *testing.T) {
 // queued suite of GitHub Actions or of no App (cistore's suiteHolds), and the head settles on its
 // CI.
 func TestAVerdictAppSuiteRecordedBeforeTheSettingDoesNotHoldTheHead(t *testing.T) {
-	client := verdictBus(t)
-	before := verdictListenerOn(t, client, "")
+	d := newVerdictDeployment(t)
+	before := verdictListenerOn(d, "")
 	before.recorded(800, "queued", fmt.Sprint(verdictApp))
 
-	after := verdictListenerOn(t, client, fmt.Sprint(verdictApp))
+	after := verdictListenerOn(d, fmt.Sprint(verdictApp))
 	after.suite(800, "completed", "completed", "success", verdictApp)
 	if !strings.Contains(after.logged.String(), "ci: left out the verdict App's own check suite suite=800") {
 		t.Fatalf("the listener with the setting logged\n%s\nwant the verdict App's completed suite left out", after.logged.String())
 	}
 	after.suite(900, "completed", "completed", "success", actionsApp)
 	after.run(1, "build", "success", actionsApp)
-	settled, ok := after.settlement(3 * time.Second)
-	if !ok {
-		t.Fatal("no settlement was published: the verdict App's suite recorded before the setting holds the head")
-	}
+	settled := after.settlement("a settlement, which the verdict App's suite recorded before the setting must not hold")
 	if settled.SHA != verdictHead || settled.Passed.Count != 1 || settled.Failed.Count != 0 {
 		t.Fatalf("settlement = %+v, want the head settled on its one passing check", settled)
 	}
@@ -272,18 +420,16 @@ func TestAVerdictAppSuiteRecordedBeforeTheSettingDoesNotHoldTheHead(t *testing.T
 // GitHub Actions' queued suite recorded before the setting still holds the head once the setting
 // names the verdict App, and the head settles once that suite completes.
 func TestAnotherAppsSuiteRecordedBeforeTheSettingStillHoldsTheHead(t *testing.T) {
-	client := verdictBus(t)
-	before := verdictListenerOn(t, client, "")
+	d := newVerdictDeployment(t)
+	before := verdictListenerOn(d, "")
 	before.recorded(810, "queued", fmt.Sprint(actionsApp))
 
-	after := verdictListenerOn(t, client, fmt.Sprint(verdictApp))
+	after := verdictListenerOn(d, fmt.Sprint(verdictApp))
 	after.suite(900, "completed", "completed", "success", actionsApp)
 	after.run(1, "build", "success", actionsApp)
-	if settled, ok := after.settlement(2 * time.Second); ok {
+	if settled, ok := after.settledByDebounce(); ok {
 		t.Fatalf("the head settled as %+v while GitHub Actions' suite recorded before the setting was queued, want it held", settled)
 	}
 	after.suite(810, "completed", "completed", "success", actionsApp)
-	if _, ok := after.settlement(3 * time.Second); !ok {
-		t.Fatal("no settlement was published once GitHub Actions' suite completed")
-	}
+	after.settlement("a settlement once GitHub Actions' suite completed")
 }
