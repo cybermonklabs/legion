@@ -216,6 +216,9 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
+	// The deployment's roles (plan.deploymentApps), which the runtime's bundle source below is
+	// built over too (sandboxRuntime).
+	opts.DeploymentApps = p.deploymentApps
 	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
 		p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
@@ -360,6 +363,16 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	if err != nil {
 		return sandbox.Options{}, fmt.Errorf("runtime.kubernetes.issue_volume: %w", err)
 	}
+	// The test database's own disk, parsed once here as the issue volume is; nil while the file
+	// sets none, which keeps the cluster in the pod's emptyDir.
+	var testPostgresDisk *resource.Quantity
+	if k.TestPostgresDisk != "" {
+		size, err := resource.ParseQuantity(k.TestPostgresDisk)
+		if err != nil {
+			return sandbox.Options{}, fmt.Errorf("runtime.kubernetes.test_postgres_disk: %w", err)
+		}
+		testPostgresDisk = &size
+	}
 	var tolerations []corev1.Toleration
 	for _, t := range k.Scheduling.Tolerations {
 		tolerations = append(tolerations, corev1.Toleration{
@@ -422,6 +435,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		SessionStore:            k.SessionStore,
 		Setup:                   k.Setup,
 		TestPostgres:            k.TestPostgres,
+		TestPostgresDisk:        testPostgresDisk,
 		// The guard's settings reach an accepted launcher on the answer to its hello (sandbox
 		// Runtime.LauncherResolver), each pod kind's from its own block: an issue pod's launchers
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher
@@ -699,7 +713,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 			// every launch's addressing reads its role's App's owners out of beside the drift
 			// check.
 			opts.Tokens = newImplementTokens(apps, serving)
-			opts.GitHubCredential = appauth.GitHubCredential(apps, served, renames, installed, left, opts.Log)
+			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.DeploymentApps, opts.Log)
 			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)

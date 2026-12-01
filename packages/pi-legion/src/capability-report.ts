@@ -478,6 +478,14 @@ function stepAt(file: string): string {
   return step === null ? GH_NO_STEP : `at ${step[1]}, ${step[2]} ms after legion gh started`;
 }
 
+/** Where `checkGitHub` runs its command: a directory that is no git repository, so the `legion gh`
+ * wrapper names no owner and uses `GH_CONFIG_DIR`, the issue owner's directory
+ * (`packages/daemon/cmd/legion/gh.go`, `runGh`; `packages/daemon/internal/ghroute/remotes.go`,
+ * `ReadGitRemotes` answers none outside a repository). From the workspace, remotes naming two
+ * owners — every fork checkout has `origin` and `upstream` — would turn this credential row into
+ * the wrapper's argument refusal. */
+const GITHUB_PROBE_CWD = "/";
+
 /** The role's own GitHub identity through GraphQL `viewer`, never REST `GET /user`: a role's `gh`
  * runs on its App's installation token, which GitHub answers `GET /user` to with 403 "Resource not
  * accessible by integration", and `{viewer{login}}` is how such a token reads its own identity —
@@ -493,7 +501,7 @@ function stepAt(file: string): string {
  * ends or at its deadline, whichever comes first. LEGION_GH_DEADLINE is the row's own deadline, in
  * Unix milliseconds, so the leak guard in `legion gh` waits for no rate-limit reset the row would
  * not see the end of; `legion gh` also stops the guard's children there, and exits 2. */
-const checkGitHub: Check = async (host, input, signal, row) => {
+const checkGitHub: Check = async (host, _input, signal, row) => {
   const stepDirectory = makeStepDirectory();
   const env: Record<string, string> = { LEGION_GH_DEADLINE: String(row.deadline) };
   if (stepDirectory !== undefined) {
@@ -511,7 +519,7 @@ const checkGitHub: Check = async (host, input, signal, row) => {
     const result = await host.run(
       "gh",
       ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"],
-      { cwd: input.cwd, signal, env }
+      { cwd: GITHUB_PROBE_CWD, signal, env }
     );
     if (result.code !== 0) {
       // A call that failed at or after the deadline reads as the row's miss, whatever ended it,

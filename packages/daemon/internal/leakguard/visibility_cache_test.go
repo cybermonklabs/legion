@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -67,8 +68,14 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		// The link's target is a private directory of this user holding a public entry, so the
+		// link alone makes the entry untrusted. Every t.TempDir is made 0777 less the umask, and one
+		// that others can read would be refused for its mode whatever the link.
 		"symlinked directory": func(t *testing.T, path, dir string) {
 			target := t.TempDir()
+			if err := os.Chmod(target, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			writeEntry(t, filepath.Join(target, filepath.Base(path)), Public)
 			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 				t.Fatal(err)
@@ -101,6 +108,24 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		// A FIFO where the guard's state directory or its entry should be is no state: the read
+		// refuses it at once, where an open that waits for a writer would hang every push.
+		"fifo in place of the directory": func(t *testing.T, _, dir string) {
+			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(dir, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"fifo in place of the entry": func(t *testing.T, path, dir string) {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := t.TempDir()
@@ -111,7 +136,10 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 			})
 			path := guard.visibilityCachePath(slug)
 			prepare(t, path, filepath.Dir(path))
-			if visibility, ok := guard.keptVisibility(slug); ok {
+			var visibility Visibility
+			var ok bool
+			answered(t, "the kept visibility read", func() { visibility, ok = guard.keptVisibility(slug) })
+			if ok {
 				t.Errorf("kept visibility = %q, true; want cache miss", visibility)
 			}
 		})

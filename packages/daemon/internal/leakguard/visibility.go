@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
 
@@ -322,10 +323,13 @@ func readKeptVisibilityFile(path string) ([]byte, bool) {
 	if pInfo, err := os.Lstat(parentPath); err != nil || !pInfo.IsDir() || !privateToUser(pInfo) {
 		return nil, false
 	}
-	dir, err := os.OpenFile(dirPath, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	// The open is rolefile.OpenDirectory's, which follows no link under gVisor either and waits on
+	// no FIFO.
+	dirfd, err := rolefile.OpenDirectory(unix.AT_FDCWD, dirPath, dirPath)
 	if err != nil {
 		return nil, false
 	}
+	dir := os.NewFile(uintptr(dirfd), dirPath)
 	defer dir.Close()
 	if !openedPrivateAs(dir, dirPath, fs.ModeDir) {
 		return nil, false
