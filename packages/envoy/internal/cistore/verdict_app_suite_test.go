@@ -1,7 +1,6 @@
 package cistore_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -40,7 +40,7 @@ type verdictListener struct {
 	handler func(event, body string)
 	store   *cistore.Store
 	sub     *nats.Subscription
-	logged  *bytes.Buffer
+	logged  *logtest.Buffer
 }
 
 // newVerdictListener is a listener configured with the verdict App, on a NATS server of its own.
@@ -66,7 +66,7 @@ func verdictBus(t *testing.T) *bus.Client {
 // client are one deployment before and after the setting changed.
 func verdictListenerOn(t *testing.T, client *bus.Client, verdictAppID string) *verdictListener {
 	t.Helper()
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(0)
