@@ -181,8 +181,8 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, issue record.Issue, p
 		}
 		return
 	}
-	// The same row Store.HandedOffWithoutOpenOrMergedPullRequest reads (phaseRowNowOrder), which the
-	// start's read of issues lists from, so both reads tell one handoff commit.
+	// Store.HandedOffWithoutOpenOrMergedPullRequest lists an issue only where the implementer's row
+	// now (phaseRowNowOrder) holds a commit, and this read tells that same row's commit.
 	commit := record.PhaseRowOf(rows, claim.RoleImplementer).HandoffCommit
 	if commit == "" {
 		return

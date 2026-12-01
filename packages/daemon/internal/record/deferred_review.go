@@ -10,11 +10,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-const dueReviewRows = ` from phases
+// dueReviewRows is the from and where of the reads of due technical reviews (DeferredReviewRows,
+// HasDeferredReviewRows), with the project as $1, the reviewer's role as $2 and the latest
+// completion as $3: the reviewer's row now of each reviewing issue of the project whose tree does
+// not linger, picked first (phaseRowNowOrder, as PhaseRowOf picks it), and kept where it completed
+// by $3 and waits on its stuck notice. A wait on another row of the reviewer is not read.
+const dueReviewRows = ` from (select distinct on (issue) * from phases
 	where issue in (select member.key from issues member
 		where member.project = $1 and member.phase = 'reviewing'
 		and not exists (select 1 from issues root where root.key = member.tree and root.linger_until is not null))
-	and role = $2 and completed_at <= $3 and decision ? 'deferredStuck'`
+	and role = $2 order by issue, ` + phaseRowNowOrder + `) phases
+	where completed_at <= $3 and decision ? 'deferredStuck'`
 
 func (s *Postgres) HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) (bool, error) {
 	var due bool

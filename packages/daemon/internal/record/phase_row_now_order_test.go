@@ -15,31 +15,38 @@ import (
 // in Go, whatever collation the database sorts text in by default. The rows stand level on one
 // entry, so the task decides, and their tasks sort one way in Go's byte order, which rowAbove
 // compares, and another in a collation of a language: en_US passes over `-` and `_` at its first
-// level, and it and ICU sort `B` after `a`. A row on a lower entry with a task above every other
-// keeps the entry first. The same rows ordered with the task in such a collation, as the order
-// read before it named "C", pick another row, which this test would catch: so it fails on any
-// server where the order drops its collation, and not only where the database's default is not
-// byte order.
+// level, and it and ICU sort `B` after `a`. Two rows stand level on entry and task at two places,
+// so the later place decides between them, and a row on a lower entry with a task above every
+// other keeps the entry first. The same rows ordered with the task in such a collation pick another
+// row, which this test would catch: so it fails on any server where the order drops its
+// collation, and not only where the database's default is not byte order.
 func TestThePhaseRowNowOrderPicksPhaseRowOfsRowInTheDatabase(t *testing.T) {
 	t.Parallel()
 	rows := []PhaseRow{{Role: claim.RoleImplementer, StepTask: "zz", StepPlace: 9, Entry: 4}}
 	for place, task := range []string{"ab", "a-c", "a-b", "A", "a_b", "B"} {
 		rows = append(rows, PhaseRow{Role: claim.RoleImplementer, StepTask: task, StepPlace: place + 1, Entry: 5})
 	}
-	want := PhaseRowOf(rows, claim.RoleImplementer).StepTask
+	rows = append(rows, PhaseRow{Role: claim.RoleImplementer, StepTask: "ab", StepPlace: 7, Entry: 5})
+	// step is the task and the place of a row.
+	type step struct {
+		task  string
+		place int
+	}
+	now := PhaseRowOf(rows, claim.RoleImplementer)
+	want := step{now.StepTask, now.StepPlace}
 	values := make([]string, len(rows))
 	args := make([]any, 0, 3*len(rows))
 	for i, row := range rows {
 		values[i] = fmt.Sprintf("($%d::bigint, $%d::text, $%d::integer)", 3*i+1, 3*i+2, 3*i+3)
 		args = append(args, row.Entry, row.StepTask, row.StepPlace)
 	}
-	// first is the task of the row a statement ordered by order puts first.
-	first := func(t *testing.T, tx pgx.Tx, order string) string {
+	// first is the step of the row a statement ordered by order puts first.
+	first := func(t *testing.T, tx pgx.Tx, order string) step {
 		t.Helper()
-		var task string
-		must(t, tx.QueryRow(t.Context(), `select step_task from (values `+strings.Join(values, ", ")+
-			`) as r(entry, step_task, step_place) order by `+order+` limit 1`, args...).Scan(&task))
-		return task
+		var got step
+		must(t, tx.QueryRow(t.Context(), `select step_task, step_place from (values `+strings.Join(values, ", ")+
+			`) as r(entry, step_task, step_place) order by `+order+` limit 1`, args...).Scan(&got.task, &got.place))
+		return got
 	}
 	inTx(t, migratedStore(t), func(tx pgx.Tx) {
 		// The database's default collation: its provider (c for libc, i for ICU, b for builtin, where
@@ -49,7 +56,7 @@ func TestThePhaseRowNowOrderPicksPhaseRowOfsRowInTheDatabase(t *testing.T) {
 			coalesce(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale'), d.datcollate)
 			from pg_database d where d.datname = current_database()`).Scan(&collation))
 		if got := first(t, tx, phaseRowNowOrder); got != want {
-			t.Fatalf("the statements' order puts first task %q in a database of collation %s, want %q, the row PhaseRowOf picks", got, collation, want)
+			t.Fatalf("the statements' order puts first %+v in a database of collation %s, want %+v, the row PhaseRowOf picks", got, collation, want)
 		}
 		// A collation of a language the server holds, in the database's encoding, preferring CI's.
 		var language string
@@ -67,9 +74,9 @@ func TestThePhaseRowNowOrderPicksPhaseRowOfsRowInTheDatabase(t *testing.T) {
 			t.Fatalf("the order %q names no step_task collate \"C\" to replace", phaseRowNowOrder)
 		}
 		if got := first(t, tx, faulty); got == want {
-			t.Fatalf("the order with the task in collation %s puts first task %q, the row PhaseRowOf picks: these rows would not catch an order that drops its collation",
+			t.Fatalf("the order with the task in collation %s puts first %+v, the row PhaseRowOf picks: these rows would not catch an order that drops its collation",
 				language, got)
 		}
-		t.Logf("the database's collation is %s; in %s the order would put first another row than PhaseRowOf's %q", collation, language, want)
+		t.Logf("the database's collation is %s; in %s the order would put first another row than PhaseRowOf's %+v", collation, language, want)
 	})
 }
