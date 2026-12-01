@@ -25,7 +25,7 @@
 #   agent          the run's agents, keyed `<store>:<name>.<field>` (file, session, issue, token)
 #   questions_file scripts/e2e/answer-loop/questions.json, the questions and their answer keys
 #   model_prices   the configured model prices as a JSON object
-#   controller_session  the stand-in session the daemons' controller notices are heard on
+#   controller_sessions  the controller stand-in's session id keyed by store
 #   mode           `workflow` when the daemon runs its workflow, else `claims-only`
 #   app_keys_missing  the App key command inputs the run was not given, an array of their names,
 #                  empty in workflow mode
@@ -917,13 +917,13 @@ first_reply_of() {
   inbox_jq "${3:-}" -r --arg a "In Reply To: $1" --arg b "In Reply To: $2" \
     '[.[]? | select((.text | contains($a)) or (.text | contains($b)))] | (.[0].text // empty)'
 }
-# controller_notices KIND NEEDLE [INBOX]: how many notices of KIND the controller stand-in received
+# controller_notices KIND NEEDLE [INBOX]: how many notices of KIND this pass's controller received
 # whose text holds NEEDLE. An empty NEEDLE, a person's reply Dispatch took none of, names no notice.
 # shellcheck disable=SC2016 # jq's variables, run through inbox_jq
 controller_notices() {
   local count=0
   if [ -n "${2:-}" ]; then
-    count=$(inbox_jq "${3:-}" --arg s "$controller_session" --arg k "\"kind\":\"$1\"" --arg n "$2" \
+    count=$(inbox_jq "${3:-}" --arg s "${controller_sessions[$store]}" --arg k "\"kind\":\"$1\"" --arg n "$2" \
       '[.[]? | select(.session == $s and (.text | contains($k)) and (.text | contains($n)))] | length') || count=0
   fi
   printf '%s\n' "$count"
@@ -1832,6 +1832,30 @@ merge_base_commit() {
   [[ $commit =~ $full ]] && [[ $head =~ $full ]] && [[ $base =~ $full ]] || return 1
   [ "$base" != 0000000000000000000000000000000000000000 ] || return 1
   printf '%s %s %s\n' "$base" "$commit" "$head"
+}
+# a13_probe_age NOW REGISTRY prints the age in milliseconds since the architect's last registration.
+# An unavailable timestamp does not measure an age, and a timestamp after NOW cannot come from the snapshot.
+a13_probe_age() {
+  jq -er --argjson now "$1" '.last_seen | numbers | select(. > 0 and . == floor and . <= $now) | $now - .' \
+    <<<"${2:-null}" 2>/dev/null
+}
+# The listener's session GoneHorizon (internal/session/state.go) and role KeptRoleWindow
+# (internal/bus/kept_expiry.go) are both one hour. Allow one sixth of that for switching stacks:
+# a 5-minute reaper grace and the next store's 65-second boot wait fit within 10 minutes.
+a13_max_age_gap_ms=600000
+# a13_probe_ages_match fails with a reason if the probe ages are missing or too far apart.
+a13_probe_ages_match() {
+  local dir=$evidence/a13 gap
+  if ! gap=$(jq -en --slurpfile base "$dir/base/$store/age.ms" --slurpfile branch "$dir/branch/$store/age.ms" '
+    [$base, $branch] | map(select(length == 1) | .[0] | numbers | select(. >= 0 and . == floor))
+    | select(length == 2) | (.[0] - .[1]) | fabs' 2>/dev/null); then
+    printf 'cannot compare probe ages: base or branch did not record a valid age for the architect session\n'
+    return 1
+  fi
+  if ((gap > a13_max_age_gap_ms)); then
+    printf 'base and branch probe ages differ by %s ms (maximum %s ms)\n' "$gap" "$a13_max_age_gap_ms"
+    return 1
+  fi
 }
 # a13_same FILE [SIDE]: SIDE's and base's FILE for the current store say the same thing — byte for
 # byte, but for what each stack minted for its own call, which no two calls can share. SIDE is

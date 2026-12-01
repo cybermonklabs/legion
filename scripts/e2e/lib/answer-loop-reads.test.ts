@@ -211,7 +211,10 @@ store=files
 run_tag=4242
 daemon_db=legion_files_4242
 repo=sjawhar/legion-smoke
-controller_session=controller-session
+declare -A controller_sessions=(
+  [files]=legion-e2eal-controller-4242-files
+  [postgres]=legion-e2eal-controller-4242-postgres
+)
 mode=workflow
 app_keys_missing=()
 questions_file=${shq(join(data, "questions.json"))}
@@ -2063,6 +2066,9 @@ echo "$read_said"`);
 
   test("controller_notices counts the stand-in's own notices alone", () => {
     expect(read("controller_notices agent-decision comment-77").text).toBe("1");
+    expect(read("controller_notices agent-decision comment-78").text).toBe("0");
+    expect(read("store=postgres; controller_notices agent-decision comment-78").text).toBe("1");
+    expect(read("store=postgres; controller_notices agent-decision comment-77").text).toBe("0");
     expect(read("controller_notices agent-decision comment-404").text).toBe("0");
     expect(read("controller_notices other-kind comment-77").text).toBe("0");
     expect(read("evidence=$empty_evidence; controller_notices agent-decision comment-77")).toEqual({
@@ -2144,19 +2150,17 @@ describe("the listener's log", () => {
 });
 
 describe("the listener's answers", () => {
-  const controller = "legion-e2eal-controller-4242";
-  const lanes = "notifications.legion.alf4242.controller notifications.legion.alp4242.controller";
-  /** The answer to the controller stand-in's registration once it holds both controller roles. */
+  const controller = "legion-e2eal-controller-4242-files";
+  const lane = "notifications.legion.alf4242.controller";
+  /** The answer to the files controller stand-in's registration once it holds its controller role. */
   const registered = JSON.stringify({
     session_id: controller,
     machine_id: "legion-e2eal-1",
     dir: "/work",
     topics: [
       `notifications.agent.${controller}`,
-      "notifications.legion.alf4242.controller",
-      "notifications.legion.alp4242.controller",
+      lane,
       "notifications.role.legion-alf4242-controller",
-      "notifications.role.legion-alp4242-controller",
     ],
     updated_at: 1794867234870,
     delivery: {
@@ -2168,17 +2172,16 @@ describe("the listener's answers", () => {
   });
 
   test("consumer_registration reads the consumer a registration was given and the topics it stored", () => {
-    expect(run(`consumer_registration ${shq(registered)} ${controller} ${lanes}`).code).toBe(0);
+    expect(run(`consumer_registration ${shq(registered)} ${controller} ${lane}`).code).toBe(0);
     expect(run(`consumer_registration ${shq(registered)} ${controller}`).code).toBe(0);
-    // The registration of a session holding no controller role: the listener left both lanes out
-    // of what it stored, with a warning, and still gave the session its consumer.
+    // The listener omitted the lane when the session had not yet claimed the controller role.
     const laneless = JSON.stringify({
       ...JSON.parse(registered),
       topics: [`notifications.agent.${controller}`],
       warnings: ["notifications.legion.alf4242.controller was not registered: …"],
     });
     expect(run(`consumer_registration ${shq(laneless)} ${controller}`).code).toBe(0);
-    expect(run(`consumer_registration ${shq(laneless)} ${controller} ${lanes}`).code).toBe(1);
+    expect(run(`consumer_registration ${shq(laneless)} ${controller} ${lane}`).code).toBe(1);
     // The listener's refusal of a registration that asks for no consumer (main's #2603) names no
     // delivery at all, which is what the rig's self-subscribed stand-ins were answered.
     const refused = JSON.stringify({
@@ -2211,6 +2214,33 @@ describe("the listener's answers", () => {
   });
 });
 
+test("register_asker gives each controller stand-in only its pass's role and lane", () => {
+  const result = run(`${rig("register_asker")}
+stores="files postgres"; asker_session=asker-session; stand_in_instance=inbox-instance
+declare -A seen=()
+register_stand_in() {
+  printf '%s %s\\n' "$1" "\${3:-}"
+  [ "$1" != "$asker_session" ] || return 0
+  if [ -z "\${seen[$1]:-}" ]; then
+    seen[$1]=1
+    return 1
+  fi
+}
+listener_url() { printf '%s\\n' "$1"; }
+envoy() { jq -r '[.session_id, .role, .client_instance_id] | join(" ")' <<<"$5"; }
+register_asker`);
+  expect(result.code).toBe(0);
+  expect(result.out.trimEnd().split("\n")).toEqual([
+    "asker-session ",
+    "legion-e2eal-controller-4242-files notifications.legion.alf4242.controller",
+    "legion-e2eal-controller-4242-files legion-alf4242-controller inbox-instance",
+    "legion-e2eal-controller-4242-files notifications.legion.alf4242.controller",
+    "legion-e2eal-controller-4242-postgres notifications.legion.alp4242.controller",
+    "legion-e2eal-controller-4242-postgres legion-alp4242-controller inbox-instance",
+    "legion-e2eal-controller-4242-postgres notifications.legion.alp4242.controller",
+  ]);
+});
+
 // A daemon publishes a controller notice only once the session its record names as the controller
 // holds the controller's role live at the listener (internal/daemon's controllerHolds, main's
 // #5866). Proof run 46652348391's files pass registered no session, every notice waited, and A6's
@@ -2226,7 +2256,7 @@ describe("the controller stand-in's registration with a pass's daemon", () => {
     mkdirSync(work, { recursive: true });
     writeFileSync(join(work, "operator-token"), "operator-bearer");
   });
-  const live = `{"role":"legion-alf4242-controller","holder":"controller-session","holder_state":"live"}`;
+  const live = `{"role":"legion-alf4242-controller","holder":"legion-e2eal-controller-4242-files","holder_state":"live"}`;
   const minted = `{"secret":"capability-1","designGateSteps":[],"watchedWorkflows":[]}`;
   const registered = `{"claimToken":"legion-alf4242-controller","role":"controller","generation":3,"secret":"session-secret","watchedWorkflows":[]}`;
   type Call = { url: string; header: string; body: unknown; stdin: boolean };
@@ -2286,11 +2316,11 @@ register_controller_stand_in`);
     expect(sent[1]?.stdin).toBe(true);
     expect(sent[1]?.body).toMatchObject({
       bootToken: "capability-1",
-      sessionId: "controller-session",
+      sessionId: "legion-e2eal-controller-4242-files",
       pluginContract: 321,
     });
     const body = sent[1]?.body as Record<string, string>;
-    expect(body.ompSessionFile).not.toBe("");
+    expect(body.ompSessionFile).toBe(join(work, "controller-stand-in-files.jsonl"));
     expect(body.agentId).not.toBe("");
     expect(err).toContain(
       '{"claimToken":"legion-alf4242-controller","role":"controller","generation":3}'
@@ -2302,7 +2332,11 @@ register_controller_stand_in`);
   test("a role the stand-in does not hold live registers nothing", () => {
     for (const [name, holder] of [
       ["another-holder", `{"holder":"another-session","holder_state":"live"}`],
-      ["unresponsive", `{"holder":"controller-session","holder_state":"unresponsive"}`],
+      ["other-pass", `{"holder":"legion-e2eal-controller-4242-postgres","holder_state":"live"}`],
+      [
+        "unresponsive",
+        `{"holder":"legion-e2eal-controller-4242-files","holder_state":"unresponsive"}`,
+      ],
       [
         "unclaimed",
         `{"error":"no holder for role legion-alf4242-controller","reason":"unclaimed"}`,
@@ -3965,6 +3999,53 @@ describe("the daemon's own record and state", () => {
 });
 
 describe("A13: the branch's answer against the base commit's", () => {
+  test("a13_probe_age subtracts the snapshot's last_seen from the probe time", () => {
+    expect(read(`a13_probe_age 1796161144431 '{"last_seen":1796158745702}'`)).toEqual({
+      code: 0,
+      text: "2398729",
+    });
+    for (const registry of [
+      "",
+      "{}",
+      '{"last_seen":0}',
+      '{"last_seen":"1796158745702"}',
+      '{"last_seen":1796161144432}',
+    ]) {
+      const result = read(`a13_probe_age 1796161144431 ${shq(registry)}`);
+      expect(result.code).not.toBe(0);
+      expect(result.text).toBe("");
+    }
+  });
+
+  test("a13_probe_ages_match refuses missing ages or a gap over ten minutes in either order", () => {
+    const timing = join(dir, "a13-timing");
+    const files = join(timing, "a13", "base", "files");
+    const branch = join(timing, "a13", "branch", "files");
+    mkdirSync(files, { recursive: true });
+    mkdirSync(branch, { recursive: true });
+    const check = () => read(`evidence=${shq(timing)}; a13_probe_ages_match`);
+    const missing = {
+      code: 1,
+      text: "cannot compare probe ages: base or branch did not record a valid age for the architect session",
+    };
+    writeFileSync(join(files, "age.ms"), "2398729\n");
+    expect(check()).toEqual(missing);
+    writeFileSync(join(branch, "age.ms"), "");
+    expect(check()).toEqual(missing);
+    writeFileSync(join(branch, "age.ms"), "2998729\n");
+    expect(check()).toEqual({ code: 0, text: "" });
+    writeFileSync(join(branch, "age.ms"), "2998730\n");
+    expect(check()).toEqual({
+      code: 1,
+      text: "base and branch probe ages differ by 600001 ms (maximum 600000 ms)",
+    });
+    writeFileSync(join(branch, "age.ms"), "1798728\n");
+    expect(check()).toEqual({
+      code: 1,
+      text: "base and branch probe ages differ by 600001 ms (maximum 600000 ms)",
+    });
+  });
+
   // Proof run 44095624771 built A13's base from main's tip at dispatch, a2b379d1, which carries
   // #4281's `requested_by.proven` and the branch did not, so the criterion read main's change as
   // the branch's. The base is the merge base of the revision and the checkout's head.
@@ -5192,7 +5273,8 @@ nothing_posted_to ${event} && echo quiet || echo "posted: $read_said"`).out.trim
     mkdirSync(evidenceDir, { recursive: true });
     const nothing = (comment: string, inbox = evidenceDir) =>
       run(`${rig("control_question")}\n${rig("control_mark")}\n${rig("control_notice")}\n${rig("a6_nothing_posted")}
-jq -cn --arg s "$controller_session" --arg t "Message:"$'\\n'"$(control_notice comment-61 A6)"$'\\n\\n'"Topic: notifications.agent.$controller_session" \\
+session=\${controller_sessions[$store]}
+jq -cn --arg s "$session" --arg t "Message:"$'\\n'"$(control_notice comment-61 A6)"$'\\n\\n'"Topic: notifications.agent.$session" \\
   '{at: "2026-11-24T12:00:00.000Z", session: $s, text: $t}' >${shq(join(evidenceDir, "inbox.jsonl"))}
 evidence=${shq(inbox)}
 a6_nothing_posted ${comment} && echo quiet || echo "posted: $read_said"`).out.trim();
@@ -5320,7 +5402,7 @@ a17_nothing_written && echo quiet || echo "written: $read_said"`)
   test("inbox_holds reads a marker in what the inbox relayed to one session", () => {
     expect(run("inbox_holds asker-session VIOLET-OTTER-88").code).toBe(0);
     // Another session's relay, a marker nobody relayed, no marker and no inbox hold nothing.
-    expect(run("inbox_holds controller-session VIOLET-OTTER-88").code).toBe(1);
+    expect(run("inbox_holds legion-e2eal-controller-4242-files VIOLET-OTTER-88").code).toBe(1);
     expect(run("inbox_holds asker-session never-relayed").code).toBe(1);
     expect(run("inbox_holds asker-session ''").code).toBe(1);
     expect(run("evidence=$empty_evidence; inbox_holds asker-session VIOLET-OTTER-88").code).toBe(1);
@@ -5528,7 +5610,7 @@ record_result() { printf 'RESULT %s %s: %s\\n' "$1" "$2" "$3"; }`;
 
   test("the inbox reads judge the inbox a control read once, and read it now where none is given", () => {
     const inbox = "inbox=$(inbox_listing)";
-    expect(read(`${inbox}; jq length <<<"$inbox"`).text).toBe("5");
+    expect(read(`${inbox}; jq length <<<"$inbox"`).text).toBe("6");
     expect(read("evidence=$bare_evidence; inbox_listing")).toEqual({ code: 0, text: "null" });
     expect(read("evidence=$empty_evidence; inbox_listing")).toEqual({ code: 0, text: "[]" });
     // Given a listing, each reads it and not the file, which is gone.
@@ -5536,6 +5618,9 @@ record_result() { printf 'RESULT %s %s: %s\\n' "$1" "$2" "$3"; }`;
     expect(read(`${gone}; inbox_replies event-two "$inbox"`).text).toBe("2");
     expect(read(`${gone}; inbox_reply event-one "$inbox"`).text).toContain("VIOLET-OTTER-88");
     expect(read(`${gone}; controller_notices agent-decision comment-77 "$inbox"`).text).toBe("1");
+    expect(
+      read(`${gone}; store=postgres; controller_notices agent-decision comment-78 "$inbox"`).text
+    ).toBe("1");
     expect(run(`${gone}; inbox_holds asker-session VIOLET-OTTER-88 "$inbox"`).code).toBe(0);
     expect(run(`${gone}; no_reply_to event-one "$inbox"`).code).toBe(1);
     // A listing that is none holds no reply.
@@ -5881,7 +5966,12 @@ control[files:A6.ask2]=ask-3; control[files:A6.comment2]=reply-control
 dispatch_get() { ${options.record ?? `jq -ce --arg p "$1" '.[$p]' "$fixtures/dispatch.json"`}; }
 decide_and_ask_read() { read_said="the leg over $(jq -c '[.replies[]?.id]' <<<"$6")"; return 1; }
 place_controller_notice() {
-  ${options.placed === false ? "return 0" : `jq -cn --arg s "$controller_session" --arg t "Message:"$'\\n'"$(control_notice "$1" "$2")"$'\\n\\n'"Topic: notifications.agent.$controller_session" '{at: "2026-11-24T12:00:00.000Z", session: $s, text: $t}' >>"$evidence/inbox.jsonl"`}
+  ${
+    options.placed === false
+      ? "return 0"
+      : `local session=\${controller_sessions[$store]}
+  jq -cn --arg s "$session" --arg t "Message:"$'\\n'"$(control_notice "$1" "$2")"$'\\n\\n'"Topic: notifications.agent.$session" '{at: "2026-11-24T12:00:00.000Z", session: $s, text: $t}' >>"$evidence/inbox.jsonl"`
+  }
 }
 control_read_a6`
       );

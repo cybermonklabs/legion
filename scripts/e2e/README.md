@@ -1739,6 +1739,7 @@ Read `summary.txt` for each store's verdicts, and `model-calls.jsonl` for provid
 The proxy redacts credential headers.
 Treat the conversation and request evidence as run data.
 Every workflow row must pass.
+A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
 A10 reports each of its five legs in one row.
 A route refusal fails that leg.
 Before suspending the pre-change reviewer, the rig checks its conversation for an assistant thinking block with a non-empty signature and records how many turns it took.
@@ -1747,6 +1748,8 @@ On the GPT-6.1 leg, the rig checks that the requests carry each stored or earlie
 The requests must include the stored id only for reasoning linked to a later `computer_call` with an id in the same response.
 A26 checks each request's tool names and checks that an extra tool prevents a model request and answer.
 The control rows repeat the answering rows' reads after the rig removes the `answers` block.
+A13 probes both stores on base, restores the same NATS snapshot, then probes both on the branch before any control runs.
+It logs each probe's age since the architect last registered and fails A13 if the ages are missing or differ by more than 10 minutes for either store.
 
 For debugging, `LEGION_E2E_ANSWER_LOOP_ONLY` selects criteria and `LEGION_E2E_ANSWER_LOOP_STORES` selects stores.
 A narrowed run or a key-file route serving only Anthropic does not prove the full matrix.

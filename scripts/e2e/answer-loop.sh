@@ -931,8 +931,7 @@ service_env=(env -i "PATH=$PATH" "LANG=C.UTF-8" "TZ=UTC" "LEGION_E2E_RUN=$work")
 # start logged (lib/rig.sh's report_port): nats-server takes no inherited socket, so no keeper holds
 # its port. Each start serves a port of its own, A13's restarts included, and everything that dials
 # NATS after a restart (the listener, Dispatch and each daemon's legion.yaml) is started or written
-# after it. The inbox too, once, in A13's branch phase, whose control rows read it (run_a13); the
-# base phase restarts NATS again and reads no inbox.
+# after it. A13 restarts the inbox only for the branch stack, whose control rows read it (run_a13).
 start_nats() {
   local offset
   mkdir -p "$work/nats-store"
@@ -1020,23 +1019,26 @@ start_proxy() {
     fail "the recording proxy logged no port; see $evidence/logs/proxy.log"
 }
 
-# start_inbox subscribes the run's inbox to the relay subjects of its two stand-in sessions,
+# start_inbox subscribes the run's inbox to each stand-in's relay subject,
 # `notifications.envoy.deliver.<session>`, where the listener relays each session's own consumer:
 # no session receives from a plain NATS subscription ("Session consumers" in
-# packages/envoy/AGENTS.md). The asker's consumer carries the answers to its questions, and the
-# controller stand-in's the notices on both passes' controller lanes, whose roles it holds
-# (register_asker). The inbox answers each frame `done` once it has recorded it, and the
-# listener's connection probe on the subject `done` too (lib/envoy-inbox.ts). It subscribes before
-# the first registration, so the relay of a consumer that registration creates finds it there.
+# packages/envoy/AGENTS.md). The asker's consumer carries the answers to its questions, and each
+# controller's carries notices for its pass (register_asker). The inbox answers each frame `done`
+# after recording it, and answers the listener's connection probe `done` too (lib/envoy-inbox.ts).
+# It subscribes before the first registration so a new consumer's relay finds it there.
 # The inbox also watches the first holder's session (holder_session), which A21's last leg registers
 # to claim a role that nobody holds.
 start_inbox() {
-  local offset
+  local offset session
+  local -a controller_watches=()
+  for session in "${controller_sessions[@]}"; do
+    controller_watches+=(--watch "$session=notifications.envoy.deliver.$session")
+  done
   offset=$(log_size inbox)
   start_process inbox "${service_env[@]}" "HOME=$work" bun "$root/scripts/e2e/lib/envoy-inbox.ts" \
     --nats "nats://127.0.0.1:$port_nats" --record "$evidence/inbox.jsonl" \
     --watch "$asker_session=notifications.envoy.deliver.$asker_session" \
-    --watch "$controller_session=notifications.envoy.deliver.$controller_session" \
+    "${controller_watches[@]}" \
     --watch "$holder_session=notifications.envoy.deliver.$holder_session"
   await_start inbox "$inbox_pid" 30 "the Envoy inbox" \
     sh -c "tail -c +$((offset + 1)) '$evidence/logs/inbox.log' | grep -q 'envoy-inbox listening'"
@@ -1283,6 +1285,7 @@ claim_is() { claim_json "$1" | jq -e "$2" >/dev/null; }
 # argument.
 register_controller_stand_in() {
   local contract role holder answer code
+  local controller_session=${controller_sessions[$store]}
   contract=$(bash "$root/scripts/daemon-contract.sh") ||
     fail "scripts/daemon-contract.sh named no daemon API contract to register the controller stand-in with"
   role=legion-${project,,}-controller
@@ -1297,7 +1300,7 @@ register_controller_stand_in() {
   answer=${answer%$'\n'*}
   { [ "$code" = 200 ] && jq -e '.secret | strings | length > 0' <<<"$answer" >/dev/null 2>&1; } ||
     fail "the $store pass's daemon minted no controller capability: ${code:-no answer} $(jq -c 'del(.secret)' <<<"$answer" 2>/dev/null || true)"
-  answer=$(jq -c --arg s "$controller_session" --arg f "$work/controller-stand-in.jsonl" --argjson c "$contract" \
+  answer=$(jq -c --arg s "$controller_session" --arg f "$work/controller-stand-in-$store.jsonl" --argjson c "$contract" \
     '{bootToken: .secret, sessionId: $s, ompSessionFile: $f, agentId: "answer-loop rig controller", pluginContract: $c}' <<<"$answer" |
     curl -sS --max-time 30 -H 'content-type: application/json' -w '\n%{http_code}' --data @- \
       "http://127.0.0.1:$port_daemon/legion/v1/claims/register") || answer=
@@ -1348,28 +1351,21 @@ more_than() {
   shift
   [ "$("$@")" -gt "$n" ]
 }
-# register_asker registers the run's two stand-in sessions on the listener as every session
-# registers now: each asks for a consumer of its own (`delivery.consumer`), since the listener
-# refuses a registration it can give no consumer (`409 not_requested`) and writes nothing for it.
-# Both carry one client instance for the run, which is also their consumers' epoch, as a plugin
-# mints one per NATS connection: the inbox holds one connection for the whole run. The first is the
-# asker, the sender of the run's questions: with it live in the listener's registry a send in its
-# name resolves, the answer to that send is stored on its agent subject, and its consumer relays
-# the answer to the inbox (start_inbox). The second stands in for the project's controller (the
-# operator launches none under tmux). It holds both passes' controller roles,
-# `legion-<project token>-controller`, because the listener stores a project's controller lane,
-# `notifications.legion.<project token>.controller`, only for the session holding that role
-# (bus.ReachesPrivateStreamSubject), and registers both lanes, so the notices the daemons publish
-# there reach the inbox through its consumer. Every registration renews the roles its session
-# holds; the roles are claimed, under the run's client instance, only after a registration whose
-# answer left a lane out, and that registration is made again. Each registration's answer is kept
-# in $work/registration-<session>.json, and register_asker fails unless both answers name consumer
-# delivery on the session's relay subject with every topic it registered (consumer_registration).
+# register_asker registers the asker and one controller stand-in per pass with the listener.
+# Each asks for a consumer of its own (delivery.consumer) and uses the inbox connection's client
+# instance as its epoch. The asker receives answers. Each controller holds only its project's
+# legion-<project token>-controller role and registers only that project's private controller lane.
+# Separate controller sessions keep the listener's per-session dedupe from dropping a notice
+# when both passes' daemon outboxes use the same row number. A registration that left the lane
+# out is repeated after the stand-in claims the role. Register all the stand-ins on each heartbeat
+# so a pass's notices still reach its inbox while the driver works on another pass.
 asker_session=legion-e2eal-asker-$$
-controller_session=legion-e2eal-controller-$$
 holder_session=legion-e2eal-holder-$$
 stand_in_instance=legion-e2eal-$$-$run_tag
-controller_lanes=("notifications.legion.alf$run_tag.controller" "notifications.legion.alp$run_tag.controller")
+declare -A controller_sessions=()
+for pass_store in $stores; do
+  controller_sessions[$pass_store]=legion-e2eal-controller-$$-$pass_store
+done
 # register_stand_in SESSION TITLE [TOPIC...] registers SESSION with a consumer of its own and every
 # TOPIC, keeps the listener's answer, and fails unless that answer gives both.
 register_stand_in() {
@@ -1383,16 +1379,19 @@ register_stand_in() {
   consumer_registration "$answer" "$session" "$@"
 }
 register_asker() {
-  local lane lane_project
+  local pass_store session lane_project lane
   register_stand_in "$asker_session" "answer-loop rig asker" || return 1
-  register_stand_in "$controller_session" "answer-loop rig controller" "${controller_lanes[@]}" && return 0
-  for lane in "${controller_lanes[@]}"; do
-    lane_project=${lane#notifications.legion.}
-    lane_project=${lane_project%.controller}
-    envoy -f -o /dev/null --data "$(jq -cn --arg s "$controller_session" --arg role "legion-$lane_project-controller" --arg instance "$stand_in_instance" \
+  for pass_store in $stores; do
+    session=${controller_sessions[$pass_store]}
+    lane_project=al${pass_store:0:1}$run_tag
+    lane=notifications.legion.$lane_project.controller
+    if register_stand_in "$session" "answer-loop rig controller" "$lane"; then
+      continue
+    fi
+    envoy -f -o /dev/null --data "$(jq -cn --arg s "$session" --arg role "legion-$lane_project-controller" --arg instance "$stand_in_instance" \
       '{session_id: $s, role: $role, soft: true, client_instance_id: $instance}')" "$(listener_url /v1/roles/set)" || return 1
+    register_stand_in "$session" "answer-loop rig controller" "$lane" || return 1
   done
-  register_stand_in "$controller_session" "answer-loop rig controller" "${controller_lanes[@]}"
 }
 
 # ---- the pass's Dispatch project -------------------------------------------------------------------
@@ -1946,9 +1945,13 @@ note "NATS $port_nats (pid $nats_pid), proxy $port_proxy (pid $proxy_pid), inbox
 # no consumer, ends the run naming the listener's answers: every answering criterion reads what the
 # asker is delivered. Their sessions lapse with the session bucket's TTL like any other, so a loop
 # renews them every minute, and an answer that comes late still finds the asker live.
+registration_files=("$work/registration-$asker_session.json")
+for pass_store in $stores; do
+  registration_files+=("$work/registration-${controller_sessions[$pass_store]}.json")
+done
 register_asker ||
-  fail "the listener gave a stand-in no consumer of its own: asker $(cat "$work/registration-$asker_session.json" 2>/dev/null); controller $(cat "$work/registration-$controller_session.json" 2>/dev/null)"
-note "the stand-ins registered with their own consumers: $(jq -c '{session_id, delivery, topics}' "$work/registration-$asker_session.json" "$work/registration-$controller_session.json" | tr '\n' ' ')"
+  fail "the listener gave a stand-in no consumer of its own: $(cat "${registration_files[@]}" 2>/dev/null || true)"
+note "the stand-ins registered with their own consumers: $(jq -c '{session_id, delivery, topics}' "${registration_files[@]}" | tr '\n' ' ')"
 # asker_heartbeat renews the stand-ins' registration every minute while the driver lives. It
 # starts in a process group of its own, as start_daemon's daemon does (lib/rig.sh's
 # start_grouped), since cleanup's stop_tree stops it with SIGSTOP first; out of the driver's group
@@ -5276,7 +5279,7 @@ read_failed() {
 # its question: what a row reading the asker's replies to EVENT would find had the loop posted one.
 place_inbox_reply() {
   local code
-  code=$(envoy -o /dev/null -w '%{http_code}' --data "$(jq -cn --arg s "$asker_session" --arg from "$controller_session" --arg m "$2" --arg e "$1" \
+  code=$(envoy -o /dev/null -w '%{http_code}' --data "$(jq -cn --arg s "$asker_session" --arg from "${controller_sessions[$store]}" --arg m "$2" --arg e "$1" \
     '{target_session: $s, source: "agent", source_session: $from, message: $m, in_reply_to: $e}')" "$(listener_url /v1/messages/send)") || code=unanswered
   note "placed on the asker's topic in reply to $1: \"$2\" (listener $code)"
   [ -n "$1" ] && [ "$code" = 200 ]
@@ -5311,7 +5314,7 @@ place_comment() {
 place_controller_notice() {
   local notice code
   notice=$(control_notice "$1" "$2")
-  code=$(envoy -o /dev/null -w '%{http_code}' --data "$(jq -cn --arg s "$controller_session" --arg from "$asker_session" --arg m "$notice" \
+  code=$(envoy -o /dev/null -w '%{http_code}' --data "$(jq -cn --arg s "${controller_sessions[$store]}" --arg from "$asker_session" --arg m "$notice" \
     '{target_session: $s, source: "agent", source_session: $from, message: $m}')" "$(listener_url /v1/messages/send)") || code=unanswered
   note "placed on the controller stand-in's topic: $notice (listener $code)"
   [ -n "$1" ] && [ "$code" = 200 ] &&
@@ -6265,18 +6268,26 @@ control_result() {
 }
 
 # ---- A13: refused exactly as today without answers --------------------------------------------------
-# a13_probe LABEL STORE: against whatever listener, Dispatch and daemon run now, the four answers a
-# stopped agent's message gets today, saved under $evidence/a13/<LABEL>/<STORE>/: an envoy_send to
+# a13_probe LABEL STORE REGISTRY captures the four answers a stopped agent's message gets today
+# under $evidence/a13/<LABEL>/<STORE>/: an envoy_send to
 # its session, a Dispatch message to its session and to its role (the delivery records, their ids
 # and times left out), and a publish to its role topic, last because it is the one call that can
 # change what the bus holds for the role. Both stacks probe the same snapshot of the bus, so each
 # answer is the other's but for what a fresh event mints (a13_same).
+# REGISTRY is the architect's record read just before the snapshot, even if a probe's send no
+# longer reports last_seen. Measure its age at the start of each probe.
 a13_probe() {
-  local label=$1 probe_store=$2 dir s r issue
+  local label=$1 probe_store=$2 registry=$3 dir s r issue age
   dir=$evidence/a13/$label/$probe_store
   mkdir -p "$dir"
   s=${agent[$probe_store:architect.session]}
   r=${agent[$probe_store:architect.token]}
+  if age=$(a13_probe_age "$(date +%s%3N)" "$registry"); then
+    printf '%s\n' "$age" >"$dir/age.ms"
+    note "$label $probe_store: architect $s last seen $age ms before the probe"
+  else
+    note "$label $probe_store: no usable last_seen for architect $s in the snapshot"
+  fi
   envoy -o "$dir/send.body" -w '%{http_code}\n' --data "$(jq -cn --arg s "$s" '{target_session: $s, source: "agent", source_session: "legion-e2eal-a13", message: "A13 probe: what did you decide?"}')" \
     "$(listener_url /v1/messages/send)" >"$dir/send.status"
   issue=$(dispatch_human POST issues "$(jq -cn --arg p "$a13_project" '{project: $p, title: "A13 probe", force: true}')" | jq -er .key)
@@ -6375,14 +6386,10 @@ for store in $stores; do
   pass
 done
 
-# A13: the same stopped agents, the same bus state, the branch with `answers` removed against the
-# base commit's binaries. In the branch's phase, after A13's own probes of each store, the control
-# rows of that store's answering rows run against the same daemon (run_controls); they read the
-# asker's inbox, so the inbox is started again on the restarted NATS, whose port is a new one. Then
-# A13's own control: the same probe against the branch's daemon with `answers` on, whose
-# comparison with the base commit must fail. The loop answers that probe's messages, so the
-# control's row reads every answer its daemon gave as an answering row reads its own, asking for no
-# write.
+# A13 probes both stores on base, restores the same bus snapshot, then probes both stores on the
+# branch with `answers` removed. No row controls run between those probes: their waits let the
+# session and role state age. After both comparisons, run each store's row controls with `answers`
+# removed, then probe the branch with `answers` on. Compare that probe with base as a control.
 # Both stacks are probed at one point of the role claim reaper, so the comparison reads the
 # branch's change and not the reaper's timing: both listeners run it every reap_period seconds
 # (scripts/e2e/envoy-session-states.sh's 20 s, not the deployment's five minutes) over a live
@@ -6394,53 +6401,22 @@ done
 # after its start, which still kept that claim as one it restored inside its grace. The first probe
 # of each listener waits out the rest of its window; every later one finds the pass logged already.
 run_a13() {
-  local differs probe_store branch control_differs live_window=300 reap_period=20
-  local -A control_from=()
+  local differs probe_store branch age_error control_differs control_from live_window=300 reap_period=20
+  local -A architect_registry=() a13_quiet=()
   local reaper_env=("ENVOY_ROLE_CLAIM_REAP_INTERVAL=${reap_period}s" "ENVOY_SESSION_LIVE_WINDOW=${live_window}s")
   begin a13
   store=-
   a13_project=A13$run_tag
+  for probe_store in $stores; do
+    architect_registry[$probe_store]=$(envoy "$(listener_url "/v1/registry/${agent[$probe_store:architect.session]}?include=stopped")") ||
+      architect_registry[$probe_store]=
+  done
+  stop_service inbox
   stop_service dispatch
   stop_service listener
   stop_service nats
   cp -a "$work/nats-store" "$work/nats-snapshot"
   start_nats
-  stop_service inbox
-  start_inbox
-  start_listener "$work/branch" "${reaper_env[@]}"
-  start_dispatch "$work/branch" dispatch
-  dispatch_human POST projects "$(jq -cn --arg key "$a13_project" '{key: $key, name: "A13 probes"}')" >/dev/null
-  declare -gA a13_quiet=()
-  for store in $stores; do
-    project="AL${store:0:1}$run_tag"
-    project=${project^^}
-    daemon_db=legion_${store}_$run_tag
-    state=$work/state-$store
-    # The pass's project kept the smoke repository as its default since the pass set it
-    # (map_repo), and the daemon reads each rig issue's repository from Dispatch, which resolves it
-    # to that default. Each file is written again for the NATS port this phase serves.
-    write_legion_config "$work/plain-$store.yaml" no
-    write_legion_config "$work/answers-$store.yaml" yes
-    start_daemon "$work/branch/legion" "$work/plain-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
-    sleep 65
-    a13_quiet[$store]=0
-    check_boot_without_answers || a13_quiet[$store]=1
-    await_reaper_pass "$live_window" "$reap_period"
-    a13_probe branch "$store"
-    run_controls
-    stop_daemon
-    # The daemon started next answers A13's control, and its row reads every answer this log names
-    # past the lines it holds now (answers_begin, below).
-    control_from[$store]=$(log_lines "$evidence/logs/daemon-$store.log") || control_from[$store]=
-    start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
-    sleep 65
-    await_reaper_pass "$live_window" "$reap_period"
-    a13_probe control "$store"
-    stop_daemon
-  done
-  stop_service dispatch
-  stop_service listener
-  restart_nats_from "$work/nats-snapshot"
   start_listener "$work/base" "${reaper_env[@]}"
   start_dispatch "$work/base" dispatch_base
   dispatch_human POST projects "$(jq -cn --arg key "$a13_project" '{key: $key, name: "A13 probes"}')" >/dev/null
@@ -6456,14 +6432,43 @@ run_a13() {
   map_repo "$project"
   write_legion_config "$work/base-a13.yaml" base
   start_daemon "$work/base/legion" "$work/base-a13.yaml" "$evidence/logs/base-daemon-a13.log" "$base_home" "$base_profile"
+  sleep 65
   for probe_store in $stores; do
     await_reaper_pass "$live_window" "$reap_period"
-    a13_probe base "$probe_store"
+    a13_probe base "$probe_store" "${architect_registry[$probe_store]}"
   done
   stop_daemon
+  stop_service dispatch
+  stop_service listener
+  restart_nats_from "$work/nats-snapshot"
+  start_inbox
+  start_listener "$work/branch" "${reaper_env[@]}"
+  start_dispatch "$work/branch" dispatch
+  dispatch_human POST projects "$(jq -cn --arg key "$a13_project" '{key: $key, name: "A13 probes"}')" >/dev/null
   for store in $stores; do
-    differs=$(a13_differs)
+    project="AL${store:0:1}$run_tag"
+    project=${project^^}
+    daemon_db=legion_${store}_$run_tag
+    state=$work/state-$store
+    # The pass's project retains the smoke repository as its default. Write both configurations
+    # again for the new NATS port.
+    write_legion_config "$work/plain-$store.yaml" no
+    write_legion_config "$work/answers-$store.yaml" yes
+    start_daemon "$work/branch/legion" "$work/plain-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+    sleep 65
+    a13_quiet[$store]=0
+    check_boot_without_answers || a13_quiet[$store]=1
+    await_reaper_pass "$live_window" "$reap_period"
+    a13_probe branch "$store" "${architect_registry[$store]}"
+    stop_daemon
+  done
+  for store in $stores; do
     printf '== A13 (%s): with answers removed, a stopped agent is refused exactly as the base commit refuses it\n' "$store"
+    if ! age_error=$(a13_probe_ages_match); then
+      record_result A13 FAIL "$age_error"
+      continue
+    fi
+    differs=$(a13_differs)
     note "branch vs base ($base_commit): $(cd "$evidence/a13" && for f in send.body publish.body; do printf '%s %s ' "$f" "$(sha256sum "branch/$store/$f" | cut -c1-12)/$(sha256sum "base/$store/$f" | cut -c1-12)"; done)"
     # Beside the comparison, what both commits answer today: the send is stored for the stopped
     # session (200, state stopped) and Dispatch's delivery to that session is queued for it, while
@@ -6479,6 +6484,22 @@ run_a13() {
     else
       record_result A13 FAIL "differs: ${differs:-nothing}; registry or loop lines with answers removed: ${a13_quiet[$store]}; the branch's send $(cat "$branch/send.status") $(jq -c '{recipient, state}' "$branch/send.body" 2>/dev/null), Dispatch to the session $(jq -c 'map({state, error})' "$branch/dispatch-session.json" 2>/dev/null), to the role $(jq -c 'map({state, error})' "$branch/dispatch-role.json" 2>/dev/null)"
     fi
+  done
+  for store in $stores; do
+    project="AL${store:0:1}$run_tag"
+    project=${project^^}
+    daemon_db=legion_${store}_$run_tag
+    state=$work/state-$store
+    start_daemon "$work/branch/legion" "$work/plain-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+    run_controls
+    stop_daemon
+    control_from=$(log_lines "$evidence/logs/daemon-$store.log") || control_from=
+    start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$evidence/logs/daemon-$store.log" "$branch_home" "$branch_profile"
+    sleep 65
+    await_reaper_pass "$live_window" "$reap_period"
+    a13_probe control "$store" "${architect_registry[$store]}"
+    stop_daemon
+
     # A13's control: the same probe of the branch's daemon with `answers` on. Its comparison with
     # the base commit must fail, a missing capture being no difference (a13_captured).
     printf '== A13 control (%s): with answers on, the branch answers a stopped agent unlike the base commit\n' "$store"
@@ -6492,7 +6513,7 @@ run_a13() {
     # lines are its alone. Once the row's result is recorded, the pass's read takes them again from
     # there under the same rule, each a line of answer_calls_tsv under the row's name.
     answers_taken=
-    answers_begin "A13 control" "$evidence/logs/daemon-$store.log" "${control_from[$store]}" every
+    answers_begin "A13 control" "$evidence/logs/daemon-$store.log" "$control_from" every
     if ! a13_captured control; then
       record_result "A13 control" FAIL "the probe of the branch with answers on, or the base commit's, captured nothing to compare under $evidence/a13"
     elif [ -n "$control_differs" ]; then
@@ -6500,7 +6521,7 @@ run_a13() {
     else
       record_result "A13 control" FAIL "with answers on, A13's comparison with the base commit held: every capture said what the base commit says"
     fi
-    answers_pass_from=${control_from[$store]}
+    answers_pass_from=$control_from
     read_pass_answers "$evidence/logs/daemon-$store.log"
   done
   pass
