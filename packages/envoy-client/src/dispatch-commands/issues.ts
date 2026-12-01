@@ -50,7 +50,7 @@ import {
 import { linkFor } from "./links";
 import { oneLineJson } from "./one-line-json";
 import { claimText, holdsSession, liveAgents, progressText, routeText } from "./render-issue";
-import { formatCheckResults } from "./render-results";
+import { formatCheckResults, formatNoVerificationDocument } from "./render-results";
 import { notSubscribed } from "./results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
 
@@ -926,7 +926,7 @@ export async function resultsCommand(context: CommandContext): Promise<DispatchT
   return {
     text: hasVerification
       ? formatCheckResults(results, brief, repositories)
-      : `${results.issue} has no Verification document, so it has no checks. Write one (verification.md) with a check block per thing that must be proved.`,
+      : formatNoVerificationDocument(results.issue),
     details: {
       issue,
       checks: checks.length,

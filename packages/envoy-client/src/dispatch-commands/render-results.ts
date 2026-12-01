@@ -14,12 +14,14 @@ import { actorText } from "../actor-text";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
-/** Escapes every control character (`\p{Cc}`: C0, DEL and C1) and Unicode line/paragraph
- *  separator of one printed line, `\n` as `\n` and others as `\uXXXX`. `formatCheckResults` runs it
- *  over each line it assembles and the issue key it names, and the fixed wording holds no such
- *  character, so no stored field can start a line or emit terminal escapes. */
+/** Escapes every control character (`\p{Cc}`: C0, DEL and C1), Unicode line/paragraph separator
+ *  and bidirectional embedding, override and isolate (U+202A-U+202E, U+2066-U+2069) of one
+ *  printed line, `\n` as `\n` and others as `\uXXXX`. `formatCheckResults` runs it over each line
+ *  it assembles and the issue key it names, `formatNoVerificationDocument` over the issue key it
+ *  names, and the fixed wording holds no such character, so no stored field can start a line, emit
+ *  terminal escapes or reorder how the rest of its line shows. */
 function escapeLineText(text: string): string {
-  return text.replace(/[\p{Cc}\u2028\u2029]/gu, (character) =>
+  return text.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, (character) =>
     character === "\n" ? "\\n" : `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
   );
 }
@@ -322,4 +324,10 @@ export function formatCheckResults(
     checkLines(check, brief, repositories?.[check.issue_key]).map(escapeLineText).join("\n")
   );
   return [`Checks of ${issue}:`, ...blocks].join("\n\n");
+}
+
+/** What `dispatch results` prints for an issue with no Verification document: that it has no
+ *  checks, and the document that would hold them. */
+export function formatNoVerificationDocument(issue: string): string {
+  return `${escapeLineText(issue)} has no Verification document, so it has no checks. Write one (verification.md) with a check block per thing that must be proved.`;
 }

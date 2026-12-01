@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch results` prints each bidirectional embedding, override and isolate (U+202A-U+202E,
+  U+2066-U+2069) in a check's words, a reading or any other field it prints as `\uXXXX`, as it
+  prints a control character, so no stored text reorders how the rest of its line shows. The
+  sentence for an issue with no Verification document escapes the issue key the same way.
+time: 2026-12-01T08:08:38Z
+custom:
+    Issue: INFRA-1253
