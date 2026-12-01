@@ -76,6 +76,7 @@ import { lineOnTop } from "./going-locators";
 import { usesFakeModels } from "./harness-models";
 import { focusThePage } from "./issue-page-g";
 import { seedLegionDaemon } from "./legion-seed";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledValue } from "./settled";
@@ -3680,7 +3681,7 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
   // One route for the page's live socket, whose mode each load sets: open passes it through to
   // the server, held opens it and answers nothing, closed drops it as a network would.
   let mode: "open" | "held" | "closed" = "open";
-  await page.routeWebSocket(/\/ws\/live$/u, (socket) => {
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
     if (mode === "open") socket.connectToServer();
     if (mode === "closed") void socket.close({ code: 1011, reason: "test network drop" });
   });
@@ -4082,7 +4083,7 @@ test("the Delivery page's session-groups editor draws no count from the previous
   // `holding` keeps each timeline subscribe the page sends, so the new window has no answer.
   let holding = false;
   const held: (() => void)[] = [];
-  await page.routeWebSocket(/\/ws\/live$/u, (socket) => {
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
     const server = socket.connectToServer();
     socket.onMessage((message) => {
       if (holding && timelineSubscribe(message)) {

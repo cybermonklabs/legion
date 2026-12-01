@@ -53,6 +53,10 @@ const (
 	driveRetitled      = "The title another writer gave it"
 	// driveRepo is the repository the drive project's issues name, on driveGitHub.
 	driveRepo = "acme/widgets"
+	// driveSpecRepo is the repository the drive project names a spec source: the architecture
+	// repository, the one whose branches driveGitHub answers for, since a save proves its branch
+	// (checkSourceAccess).
+	driveSpecRepo = "legion/arch"
 	// driveSessionsJSON is every session the listener stand-in lists: S alone, live, seen at a
 	// fixed moment, so two reads of the roster answer alike.
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
@@ -461,6 +465,9 @@ func (w *driveWorld) seed(t *testing.T) {
 	}, alice).ID
 	w.as(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"advances": []string{w.values["priority"]}}, http.StatusOK)
 
+	// A spec source of the drive project, named as a person names one, which the spec sources row
+	// lists.
+	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/spec-sources/"+driveSpecRepo, map[string]any{"branch": "main"}, http.StatusOK)
 	// P's own state: the issue pinned, the notes read, S's conversation pinned, and P's command-bar
 	// setting Auto-review, so the settings row reads the setting P stored rather than the default
 	// of a person who never set one. A run takes the mode when it starts, and each run seedWrites

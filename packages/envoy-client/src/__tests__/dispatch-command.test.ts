@@ -17,7 +17,7 @@ import {
 } from "../dispatch-command";
 import { executeDispatchTool } from "../dispatch-execute";
 import { NotUtf8Error } from "../dispatch-file-text";
-import { projectBody } from "./dispatch-command-surface-responses";
+import { projectBody, specSourceBody } from "./dispatch-command-surface-responses";
 
 const noFiles = {
   readText: (path: string): string => {
@@ -85,8 +85,8 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("names map both ways for all 148 tools, and no two flags of one command collide", () => {
-    expect(dispatchToolSpecs).toHaveLength(148);
+  test("names map both ways for all 149 tools, and no two flags of one command collide", () => {
+    expect(dispatchToolSpecs).toHaveLength(149);
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
       const flags = commandFlags(spec.name);
@@ -1062,5 +1062,86 @@ describe("dispatch project-update and the proven-sessions line of dispatch proje
         { key: "OPS", name: "Ops" },
       ],
     });
+  });
+});
+
+// `dispatch spec-source --action list` reads `GET /api/v1/projects/{key}/spec-sources` and prints
+// each source as `repo@branch`, and `--action remove` sends `DELETE` of the source's path with no
+// body, since that route acts as the person the credential names. Each case drives
+// `executeDispatchTool` over the shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch.
+describe("dispatch spec-source list and remove", () => {
+  const config = {
+    enabled: true,
+    url: "http://dispatch.test",
+    credential: bearerCredential("secret"),
+    error: null,
+  };
+
+  /** `dispatch_spec_source` with `args` over a fake Dispatch that answers every request with
+   *  `answer()`. */
+  function run(args: Record<string, unknown>, answer: () => Response) {
+    const dispatch = fakeDispatchFetch({ handler: answer });
+    const result = executeDispatchTool({
+      tool: "dispatch_spec_source",
+      args,
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-1",
+      config,
+      env: {},
+      exec: async (file, argv) => {
+        throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
+      },
+      fetchImpl: dispatch.fetchImpl,
+    });
+    return { result, requests: dispatch.calls };
+  }
+
+  test("list of a project that names none sends GET and says so", async () => {
+    const { result, requests } = run({ action: "list", project: "CORE" }, () => Response.json([]));
+
+    const answered = await result;
+
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      "GET /api/v1/projects/CORE/spec-sources",
+    ]);
+    expect(answered.text).toBe("CORE names no spec source.");
+    expect(answered.details).toEqual({ project: "CORE", sources: [] });
+  });
+
+  test("list prints each source as repo@branch, in the order Dispatch answered", async () => {
+    const { result } = run({ action: "list", project: "CORE" }, () =>
+      Response.json([
+        specSourceBody("CORE", "acme/app", "release"),
+        specSourceBody("CORE", "acme/lib", "main"),
+      ])
+    );
+
+    const answered = await result;
+
+    expect(answered.text).toBe("Spec sources of CORE:\n- acme/app@release\n- acme/lib@main");
+    expect(answered.details).toEqual({
+      project: "CORE",
+      sources: [
+        { repo: "acme/app", branch: "release", enabled: true },
+        { repo: "acme/lib", branch: "main", enabled: true },
+      ],
+    });
+  });
+
+  test("remove sends DELETE of the source's path with no body, and says what it removed", async () => {
+    const { result, requests } = run(
+      { action: "remove", project: "CORE", repo: "acme/app" },
+      () => new Response(null, { status: 204 })
+    );
+
+    const answered = await result;
+
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      "DELETE /api/v1/projects/CORE/spec-sources/acme/app",
+    ]);
+    expect(requests[0]?.body).toBe("");
+    expect(answered.text).toBe("Removed acme/app from the spec sources of CORE.");
+    expect(answered.details).toEqual({ project: "CORE", repo: "acme/app", removed: true });
   });
 });

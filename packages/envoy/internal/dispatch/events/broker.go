@@ -519,7 +519,7 @@ func Quiet(e model.Event) bool {
 		// author. Retain it for every stream consumer without waking anyone.
 		return true
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
-		"settings.project_default_assignee.updated",
+		"settings.project_default_assignee.updated", "settings.spec_source.updated",
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated", "going_plan.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed":

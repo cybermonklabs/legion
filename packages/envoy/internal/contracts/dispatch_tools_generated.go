@@ -645,6 +645,17 @@ var DispatchTools = []DispatchTool{
 		Label:      ToolLabel{Kind: "write", Verb: "sync", Present: "Syncing the architecture of {project}", Past: "Synced the architecture of {project}"},
 	},
 	{
+		Name:        "dispatch_spec_source",
+		Description: "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. action add names repo a spec source read from branch, or moves it to that branch; list prints each source; remove takes repo off the list. add is 409 SOURCE_ACCESS when the GitHub App cannot read repo or branch is not the name of one of its branches (a SHA, HEAD or a refs/ path included). remove, and an add that moves a source to another branch, need the person scope: a credential without it, such as the shared token, is refused with 403 OAUTH_SCOPE_REQUIRED. 404 SOURCE_NOT_FOUND when remove names no source of the project.",
+		Arguments: []ToolField{
+			{Name: "action", Kind: ToolFieldEnum, Required: true, Description: "add, list or remove.", Values: []string{"add", "list", "remove"}},
+			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose spec sources to change or list, such as CORE."},
+			{Name: "repo", Kind: ToolFieldString, Description: "The repository, owner/name, that add names or remove takes off; list takes none."},
+			{Name: "branch", Kind: ToolFieldString, Description: "The branch whose files The Spec of the repository is read from; add needs it."},
+		},
+		Example: json.RawMessage("{\"action\":\"add\",\"project\":\"CORE\",\"repo\":\"acme/app\",\"branch\":\"main\"}"),
+	},
+	{
 		Name:        "dispatch_open_asks",
 		Description: "List active unanswered asks, oldest first, with age and whose reply is needed. Omit project to see only this session's own authored asks (call before saying you are waiting for human input); supply project to see every open ask across that project's issues and documents, whoever authored them.",
 		Arguments: []ToolField{

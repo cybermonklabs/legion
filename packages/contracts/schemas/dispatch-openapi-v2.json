@@ -247,6 +247,54 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/artifacts/{id}/ask-attributes": {
+      "get": {
+        "description": "Test hook: read the attributes each ask block of a document holds in this process's live tree. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2TestArtifactsByIdAskAttributes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveAskAttributes"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true
+      }
+    },
     "/api/v2/_test/artifacts/{id}/hold-persistence": {
       "post": {
         "description": "Test hook: hold this process's appends of a document's browser updates for a duration.",
@@ -1618,7 +1666,7 @@
     },
     "/api/v2/artifacts/{id}": {
       "get": {
-        "description": "Read one artifact, of any owner and any kind. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. 404 ARTIFACT_NOT_FOUND.",
+        "description": "Read one artifact, of any owner and any kind. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. 404 ARTIFACT_NOT_FOUND.",
         "operationId": "getApiV2ArtifactsById",
         "parameters": [
           {
@@ -8745,7 +8793,7 @@
     },
     "/api/v2/going-actions": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: 26 tool specs that write, every tool spec agents operated Dispatch with when /api/v2 began that writes but dispatch_review and dispatch_project_update, and no tool spec that writes and was added later. Each is carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. A review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off, and the loop that proposes operations must never propose either. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_project_update and dispatch_spec_source, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
         "operationId": "getApiV2GoingActions",
         "parameters": [
           {
@@ -8848,7 +8896,7 @@
     },
     "/api/v2/going-requests": {
       "post": {
-        "description": "Ask a question of what Dispatch holds: records the question and answers 201 with its run - whose ends_at is the 20m0s the run has to answer in - and answers it behind that, each frame of the answer stored for GET /api/v2/going-requests/{id}/stream to carry. words is required (400 GOING_INPUT when it is blank) and at most 2000 characters (400 CAP_EXCEEDED); project is the project key the question is asked of, empty asking of every project (400 INVALID_PROJECT when it is not a key), and a credential scoped to one project may ask of any project or of every project. Such a credential gets 404 PROJECT_NOT_FOUND, and records nothing, for a project that does not exist and for a private project that it does not name. The run belongs to the credential that asked it, which the stream compares its reader with, so a credential that names nobody - the deployment's shared token - is refused 403 GOING_ASKER_NAMES_NOBODY and records nothing. With no model configured the run is recorded all the same and its stream carries the error frame NO_MODEL_CONFIGURED.",
+        "description": "Ask a question of what Dispatch holds: records the question and answers 201 with its run - whose ends_at is the 30s the run has to answer in - and answers it behind that, each frame of the answer stored for GET /api/v2/going-requests/{id}/stream to carry. words is required (400 GOING_INPUT when it is blank) and at most 2000 characters (400 CAP_EXCEEDED); project is the project key the question is asked of, empty asking of every project (400 INVALID_PROJECT when it is not a key), and a credential scoped to one project may ask of any project or of every project. Such a credential gets 404 PROJECT_NOT_FOUND, and records nothing, for a project that does not exist and for a private project that it does not name. The run belongs to the credential that asked it, which the stream compares its reader with, so a credential that names nobody - the deployment's shared token - is refused 403 GOING_ASKER_NAMES_NOBODY and records nothing. With no model configured the run is recorded all the same and its stream carries the error frame NO_MODEL_CONFIGURED.",
         "operationId": "postApiV2GoingRequests",
         "parameters": [
           {
@@ -8954,7 +9002,7 @@
     },
     "/api/v2/going-requests/{id}/stream": {
       "get": {
-        "description": "One run's answer as server-sent events: each frame is `id:` its sequence, `event:` its name (text, item, cut, changed, none, end, error) and `data:` the JSON that frame carries, flushed as it is written, and the stream ends on end or error. The frames of an answer are written once it is final, when the run's ending is stored and just before that ending, and the code of an error frame can also be SERVER_RESTARTED, SERVER_BUSY, ANSWER_STOPPED or ANSWER_SUPERSEDED. Its position is the Last-Event-ID header: the stream answers the frames after that sequence, so a reader that drops rereads nothing. Any pod serves it, since the frames are rows: a run whose server died, past its ends_at with no ending stored, is ended by the reader itself, with the error SERVER_RESTARTED. A run whose window ends while a model call waits on its reply ends with the error ANSWER_DID_NOT_ARRIVE, and one whose window ends while no model call waits on a reply, such as one that waited all of it for one of the server's model-call slots, or whose call the model's capacity could not fit into the time left (the quota's pacer, or a 429 the model service answered that the run could not wait out), with the error SERVER_BUSY, Dispatch too busy to finish it. Once a comment or an issue message whose text the run gave its model is deleted, every read of the stream gives none of the run's frames and only the error ANSWER_WITHDRAWN, under the id of the run's ending, and nothing to a reader that already holds that id. One process serves at most 4 streams of one run and 20 of one person's runs, and refuses the next 429 GOING_RUN_READERS_FULL. A run the record does not hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 GOING_REQUEST_NOT_FOUND, so an id tells a caller nothing it did not already know.",
+        "description": "One run's answer as server-sent events: each frame is `id:` its sequence, `event:` its name (text, item, cut, changed, none, end, error) and `data:` the JSON that frame carries, flushed as it is written, and the stream ends on end or error. Its position is the Last-Event-ID header: the stream answers the frames after that sequence, so a reader that drops rereads nothing. Any pod serves it, since the frames are rows: a run past its ends_at that stored no ending is ended by the reader itself, with the error ANSWER_DID_NOT_ARRIVE. Once a comment or an issue message whose text the run gave its model is deleted, every read of the stream gives none of the run's frames and only the error ANSWER_WITHDRAWN, under the id of the run's ending, and nothing to a reader that already holds that id. A run the record does not hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 GOING_REQUEST_NOT_FOUND, so an id tells a caller nothing it did not already know.",
         "operationId": "getApiV2GoingRequestsByIdStream",
         "parameters": [
           {
@@ -9019,7 +9067,6 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "GOING_REQUEST_NOT_FOUND": 404,
-          "GOING_RUN_READERS_FULL": 429,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
@@ -9952,7 +9999,7 @@
     },
     "/api/v2/issues/{key}/artifacts": {
       "get": {
-        "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+        "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
         "operationId": "getApiV2IssuesByKeyArtifacts",
         "parameters": [
           {
@@ -19199,7 +19246,7 @@
     },
     "/api/v2/projects/{key}/artifacts": {
       "get": {
-        "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist.",
         "operationId": "getApiV2ProjectsByKeyArtifacts",
         "parameters": [
           {
@@ -22529,12 +22576,6 @@
       "ActorAct": {
         "additionalProperties": false,
         "properties": {
-          "agent": {
-            "type": "string"
-          },
-          "run": {
-            "type": "string"
-          },
           "scopes": {
             "items": {
               "type": "string"
@@ -22654,12 +22695,6 @@
               "null",
               "string"
             ]
-          },
-          "last_activity_issue": {
-            "type": "string"
-          },
-          "last_activity_type": {
-            "type": "string"
           },
           "last_seen": {
             "format": "int64",
@@ -24286,6 +24321,12 @@
         "properties": {
           "approval": {
             "$ref": "#/components/schemas/ArtifactApprovalWithTrees"
+          },
+          "asks": {
+            "items": {
+              "$ref": "#/components/schemas/TextAsk"
+            },
+            "type": "array"
           },
           "blocks": {
             "items": {
@@ -26914,9 +26955,6 @@
               }
             ]
           },
-          "claim_changed": {
-            "type": "boolean"
-          },
           "closed_at": {
             "format": "date-time",
             "type": [
@@ -26982,16 +27020,6 @@
           },
           "plan_artifact_id": {
             "type": "string"
-          },
-          "previous_claim": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/IssueClaim"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "primary_artifact_id": {
             "type": "string"
@@ -27082,9 +27110,7 @@
           "verification_artifact_id",
           "plan_artifact_id",
           "decisions_artifact_id",
-          "last_seq",
-          "claim_changed",
-          "previous_claim"
+          "last_seq"
         ],
         "type": "object"
       },
@@ -28567,9 +28593,6 @@
       },
       "CreateGoingRequestInput": {
         "properties": {
-          "context": {
-            "$ref": "#/components/schemas/GoingContextInput"
-          },
           "project": {
             "type": "string"
           },
@@ -28708,12 +28731,6 @@
               {
                 "type": "null"
               }
-            ]
-          },
-          "route": {
-            "type": [
-              "null",
-              "string"
             ]
           },
           "spec": {
@@ -31211,9 +31228,6 @@
               "null"
             ]
           },
-          "previous_token": {
-            "type": "string"
-          },
           "token": {
             "type": "string"
           },
@@ -31244,7 +31258,6 @@
           "applied",
           "changed",
           "lost_ops",
-          "previous_token",
           "token",
           "unchanged_ops",
           "version",
@@ -31280,9 +31293,6 @@
               "null"
             ]
           },
-          "previous_token": {
-            "type": "string"
-          },
           "token": {
             "type": "string"
           },
@@ -31313,7 +31323,6 @@
           "applied",
           "changed",
           "lost_ops",
-          "previous_token",
           "token",
           "unchanged_ops",
           "version",
@@ -31903,23 +31912,6 @@
         "required": [
           "model_configured"
         ],
-        "type": "object"
-      },
-      "GoingContextInput": {
-        "properties": {
-          "block": {
-            "type": "string"
-          },
-          "issue": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "project": {
-            "type": "string"
-          }
-        },
         "type": "object"
       },
       "GoingRequest": {
@@ -33785,9 +33777,6 @@
           "progress": {
             "$ref": "#/components/schemas/IssueProgress"
           },
-          "project": {
-            "type": "string"
-          },
           "rank": {
             "type": "string"
           },
@@ -33846,7 +33835,6 @@
         },
         "required": [
           "key",
-          "project",
           "title",
           "status",
           "priority",
@@ -35009,6 +34997,25 @@
           "state_url",
           "created_by",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "LiveAskAttributes": {
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {
+            "additionalProperties": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "blocks"
         ],
         "type": "object"
       },
@@ -42266,6 +42273,47 @@
         ],
         "type": "object"
       },
+      "TextAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "answered_at": {
+            "type": "string"
+          },
+          "answered_by": {
+            "type": "string"
+          },
+          "block_id": {
+            "type": "string"
+          },
+          "copied_from": {
+            "type": "string"
+          },
+          "copied_from_document": {
+            "type": "string"
+          },
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "answered",
+              "resolved"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "block_id"
+        ],
+        "type": "object"
+      },
       "ThreadMarkV2Input": {
         "properties": {
           "dismissed": {
@@ -42704,7 +42752,6 @@
       "ASK_ANSWER_CHANGED": 409,
       "ASK_APPROVAL_REVIEW": 409,
       "ASK_BLOCK_TEXT": 400,
-      "ASK_CHANGED": 409,
       "ASK_EDITED": 409,
       "ASK_ID_INPUT": 400,
       "ASK_KIND_FIXED": 409,
@@ -42737,10 +42784,8 @@
       "CHECK_CONTENDED": 409,
       "CHECK_PROVED_BY_CI": 409,
       "CLAIM_CONTENDED": 409,
-      "CLAIM_HOLDER_CHANGED": 409,
       "CODE_MISMATCH": 403,
       "CODE_REQUIRED": 400,
-      "COMMENT_CHANGED": 409,
       "COMMENT_ID_INPUT": 400,
       "COMMENT_NOT_FOUND": 404,
       "COMPONENTS_INPUT": 400,
@@ -42761,8 +42806,6 @@
       "DEPLOY_NOT_NEWEST": 409,
       "DEPLOY_RUN_NOT_FOUND": 404,
       "DISPATCH_SIGNIN_OFF": 400,
-      "DOCUMENT_CHANGED": 409,
-      "DOCUMENT_EXISTS": 409,
       "DOCUMENT_LIVE": 409,
       "DOCUMENT_LOADS": 409,
       "DOCUMENT_UNLOADABLE": 409,
@@ -42792,22 +42835,8 @@
       "GITHUB_APP_UNCONFIGURED": 503,
       "GITHUB_UNREADABLE": 502,
       "GOING_ASKER_NAMES_NOBODY": 403,
-      "GOING_CONDITION_MISSING": 500,
       "GOING_INPUT": 400,
-      "GOING_PLAN_CHANGED": 409,
-      "GOING_PLAN_INPUT": 400,
-      "GOING_PLAN_NOT_CURRENT": 409,
-      "GOING_PLAN_NOT_FOUND": 404,
-      "GOING_PLAN_NOT_WAITING": 409,
-      "GOING_PLAN_VALUES": 400,
       "GOING_REQUEST_NOT_FOUND": 404,
-      "GOING_ROUTE_FAILED": 500,
-      "GOING_RUN_NOT_ENDED": 409,
-      "GOING_RUN_NOT_FOUND": 404,
-      "GOING_RUN_NOT_LATEST": 409,
-      "GOING_RUN_QUEUE_FULL": 429,
-      "GOING_RUN_READERS_FULL": 429,
-      "GOING_RUN_WITHDRAWN": 409,
       "GRANT_ID_INPUT": 400,
       "GRANT_MOVING": 409,
       "HANDOFF_FORBIDDEN": 403,
@@ -42889,7 +42918,6 @@
       "MACHINE_LOGIN_NOT_FOUND": 404,
       "MEMBER_KIND_UNCHECKABLE": 503,
       "MENTION_INPUT": 400,
-      "MESSAGE_CHANGED": 409,
       "MESSAGE_ID_INPUT": 400,
       "MESSAGE_INPUT": 400,
       "MESSAGE_NOT_FOUND": 404,
@@ -42936,7 +42964,6 @@
       "PRIORITY_INPUT": 400,
       "PRIORITY_NOT_FOUND": 404,
       "PROJECT_ACCESS_UNAVAILABLE": 503,
-      "PROJECT_CHANGED": 409,
       "PROJECT_EXISTS": 409,
       "PROJECT_NOT_FOUND": 404,
       "PROJECT_SCOPE": 403,
@@ -42971,7 +42998,6 @@
       "ROUTE_CHANGED": 409,
       "ROUTE_INVALID": 400,
       "RUN_ID_INPUT": 400,
-      "RUN_NEEDS_PERSON_CREDENTIAL": 403,
       "SCOPES_ON_DENIAL": 400,
       "SCOPES_REQUIRED": 400,
       "SCOPE_NOT_ASKED": 400,

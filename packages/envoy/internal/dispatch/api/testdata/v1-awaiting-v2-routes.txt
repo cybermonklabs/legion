@@ -31,3 +31,6 @@ PUT /api/v1/me/going/settings # #3924, the command bar's agent runs, plans, sett
 GET /api/v1/projects/{key}/activity # #3924, the command bar's agent runs, plans, settings and project activity (post-freeze, awaiting /api/v2)
 GET /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
 POST /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
+GET /api/v1/projects/{key}/spec-sources # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)

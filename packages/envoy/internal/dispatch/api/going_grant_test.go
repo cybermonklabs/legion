@@ -59,8 +59,11 @@ func TestTheBarsMarkOnAWrite(t *testing.T) {
 
 	t.Run("an approval answered through the bar carries", func(t *testing.T) {
 		artifact := document.PrimaryArtifactID
-		reviewDocument(t, rig.mux, artifact, "alice", "approved", "")
 		asks := insertDecisionBlocks(t, rig.mux, document.Key, artifact, waveAsk, 2, map[string]string{"wave": "How many regions take the first wave?"})
+		// alice approves the version that holds the block; the bar's answer then writes a version that
+		// differs from it in the server-owned attributes of its ask block alone, which carries her
+		// approval (docs' attribute case).
+		approveVersion(t, rig.mux, artifact, "alice", 2)
 		doer := rig.served.goingDoer(goingCallerOf(t, rig, false), testServerURL)
 		if status, body := goingInProcessSend(t, doer, goingJSONSend(t, http.MethodPost, "/api/v1/asks/"+asks["wave"]+"/answer", map[string]any{
 			"selected": []string{"Two"}, "text": "Two regions first.", "expected_edited_at": nil,
@@ -68,7 +71,7 @@ func TestTheBarsMarkOnAWrite(t *testing.T) {
 			t.Fatalf("the bar's answer: status=%d body=%s", status, body)
 		}
 		waitForArtifactVersion(t, rig.mux, artifact, 3)
-		requireCarriedReview(t, rig.mux, artifact, 3, 1, nil)
+		requireCarriedByTheAttributeCase(t, rig.mux, artifact, "alice", 2, 3)
 		read := decodeBody[struct {
 			Ask struct {
 				Answer *model.AskAnswer `json:"answer"`

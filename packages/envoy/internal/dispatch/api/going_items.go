@@ -18,7 +18,8 @@ import (
 // The five arms mirror the kind arms of search.go's own txt lateral (issue/document/comment/ask/
 // message -> table and text column); the two must stay in sync, since this is the text the model
 // is given to read for a hit search showed it, and a hit whose body says something other than
-// what search ranked is a hit the answer cites for words no reader finds there.
+// what search ranked is a hit the answer cites for words no reader finds there. The ask's arm is
+// the same expression as search's (askSearchTextOf), its answer read from the ask's node.
 //
 // The one arm written differently is the issue's, and deliberately: search's txt lateral reuses
 // r.issue_title, the title alone, because a snippet is drawn around the query's own words in it,
@@ -54,7 +55,7 @@ select w.kind, w.id, left(txt.text, $3::int)
       when 'comment' then (select c.body from comments c
         left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
         where c.id = w.uuid and ` + access.ScopeCoversSQL("coalesce(i.project_key, a.project_key)", "$4") + `)
-      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, k.answer) from asks k
+      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k
         left join issues i on i.key = k.issue_key left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
         where k.id = w.uuid and ` + access.ScopeCoversSQL("coalesce(i.project_key, a.project_key)", "$4") + `)
       when 'message' then (select m.body from messages m left join issues i on i.key = m.issue_key
