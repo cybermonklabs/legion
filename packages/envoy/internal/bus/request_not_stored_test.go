@@ -25,7 +25,16 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
 	client := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithStreamMaxBytes(limit))...)
-	js := cluster.JetStream(t)
+	// The row's own reads and purges of the stream need answers, so its JetStream context waits to
+	// the test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds, which a loaded
+	// runner can pass (INFRA-3149's ruling on the request wait). nats.go's PurgeStream takes no
+	// wait of its own call, so the context's is the one it keeps.
+	conn := testnats.Connect(t, cluster.URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
 	testnats.AwaitSettledStream(t, js, Stream)
 
 	// forward is the envelope the outbox sends a role's holder, its topic the role's whatever

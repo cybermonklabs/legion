@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -38,7 +39,16 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 
 	// Step 1: the stream, at three copies with a leader.
 	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
-	js := cluster.JetStream(t)
+	// The row's reads and updates of the stream need answers, so its JetStream context waits to the
+	// test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds, which a loaded runner
+	// can pass (INFRA-3149's ruling on the request wait); the one publish that may go unanswered
+	// names a wait of its own (step 2).
+	conn := testnats.Connect(t, cluster.URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
 	info := testnats.AwaitSettledStream(t, js, Stream)
 	if info.Config.Replicas != 3 || info.Cluster == nil || info.Cluster.Leader == "" {
 		t.Fatalf("the stream holds %d copies with cluster %+v, want three copies and a leader", info.Config.Replicas, info.Cluster)
@@ -51,7 +61,9 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	// an answer, so the publish can time out (nats.ErrTimeout) rather than be answered no-responders
 	// (nats.ErrNoStreamResponse). A server that stored the message and never answered would time out
 	// too, so the publish's result decides nothing: the step reads the stream's last sequence before
-	// and after it, and the publish keeps its bounded wait (Cluster.JetStream's).
+	// and after it. The publish is a write the server may apply, sent once, so it keeps the bus's
+	// ten seconds (RequestTimeout, nats.AckWait on the call) rather than the context's wait to the
+	// give-up, which a publish that draws no answer would wait out whole.
 	original := info.Config
 	narrowed := original
 	narrowed.Subjects = slices.Clone(original.Subjects)
@@ -73,7 +85,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 		!slices.Contains(read, "notifications.team.__envoy_move_frozen.>") {
 		t.Fatalf("the server reads the stream's subjects as %v, want notifications.team.> narrowed", read)
 	}
-	_, err := js.Publish(teamT, []byte("narrowed"))
+	_, err = js.Publish(teamT, []byte("narrowed"), nats.AckWait(RequestTimeout))
 	if last := testnats.AwaitSettledStream(t, js, Stream).State.LastSeq; last != settled.State.LastSeq {
 		t.Fatalf("a JetStream publish on %s while narrowed returned %v, and the stream's last sequence moved from %d to %d: the stream stored it",
 			teamT, err, settled.State.LastSeq, last)
