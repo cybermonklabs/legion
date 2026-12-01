@@ -45,11 +45,18 @@ func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.Connect
 	return &durableRig{uri: uri, client: client, conn: conn, durable: bus.ListenerDurable("durable-names-" + id.New())}
 }
 
-// bind binds the rig's durable as the listener's start and rebuild do, and waits for the server to
-// report it bound.
+// bind binds the rig's durable as the listener's start and rebuild do, with a handler that acks
+// each message (bindWith).
 func (r *durableRig) bind(t *testing.T) *natsgo.Subscription {
 	t.Helper()
-	sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	return r.bindWith(t, func(msg *natsgo.Msg) { _ = msg.Ack() })
+}
+
+// bindWith binds the rig's durable with handler as the listener's start and rebuild do, and waits
+// for the server to report it bound.
+func (r *durableRig) bindWith(t *testing.T, handler natsgo.MsgHandler) *natsgo.Subscription {
+	t.Helper()
+	sub, err := startListenerSubscription(r.client, r.durable, handler)
 	if err != nil {
 		t.Fatalf("bind %s: %v", r.durable, err)
 	}
@@ -216,30 +223,23 @@ func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {
 	}
 	before := store("before")
 	taken := make(chan uint64, 64)
-	sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) {
+	r.bindWith(t, func(msg *natsgo.Msg) {
 		if meta, err := msg.Metadata(); err == nil {
 			taken <- meta.Sequence.Stream
 		}
 		_ = msg.Ack()
 	})
+	record, _, err := r.client.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
 	if err != nil {
-		t.Fatalf("bind %s: %v", r.durable, err)
+		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := awaitDurableBound(context.Background(), clock.Real(), r.client, r.durable, 25*time.Millisecond, 10*time.Second); err != nil {
-		t.Fatalf("wait for %s bound: %v", r.durable, err)
-	}
-	current := r.current(t)
+	current := record.Current
 	info, err := r.client.JS().ConsumerInfo(bus.Stream, current)
 	if err != nil {
 		t.Fatalf("read the durable's current %s: %v", current, err)
 	}
 	if info.Config.DeliverPolicy != natsgo.DeliverNewPolicy {
 		t.Errorf("the durable %s with no record was created at deliver policy %s, want \"new\"", current, deliverPolicyName(info.Config.DeliverPolicy))
-	}
-	record, _, err := r.client.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
-	if err != nil {
-		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
 	if record.Start != before+1 {
 		t.Errorf("the record of %s saves start %d, want %d, the sequence after the stream's last at the reservation", r.durable, record.Start, before+1)

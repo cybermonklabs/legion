@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -37,11 +38,8 @@ func CheckMachineID(input, id string) error {
 
 // CheckMachineIDInMode is CheckMachineID for the machine id of a listener whose consumer-name
 // setting is consumerNames, the value CheckConsumerNames takes: it holds the id to the durable the
-// listener names in that mode, as the listener's start does (internal/config's Load). Unset or
-// fixed, that is listener-<id>, bus.CheckListenerMachineID's limit, and every refusal is
-// CheckMachineID's. Fresh, it is a fresh name, listener-<id>~ and 22 characters
-// (consumernames.FreshName), bus.CheckFreshListenerMachineID's limit: an id whose fresh durable is
-// over NATS's 255 bytes, a plain id over 223 bytes, is refused naming the mode. Any other value is
+// listener names in that mode, as the listener's start does (internal/config's Load), by
+// bus.CheckListenerMachineIDInMode, whose fresh-mode refusal names the mode. Any other value is
 // CheckConsumerNames's to refuse, and is held to the fixed limit here.
 func CheckMachineIDInMode(input, id, consumerNames string) error {
 	if id == "" {
@@ -58,11 +56,7 @@ func CheckMachineIDInMode(input, id, consumerNames string) error {
 			return InputErrorf(input, "%s contains whitespace other than a space%s", input, machineIDCarryRefusal)
 		}
 	}
-	checkListener := bus.CheckListenerMachineID
-	if consumerNames == consumerNamesFresh {
-		checkListener = bus.CheckFreshListenerMachineID
-	}
-	if err := checkListener(id); err != nil {
+	if err := bus.CheckListenerMachineIDInMode(id, consumernames.Mode(consumerNames)); err != nil {
 		return InputErrorf(input, "%s %w", input, err)
 	}
 	return nil

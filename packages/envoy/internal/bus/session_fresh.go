@@ -495,8 +495,9 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 				return start, err
 			}
 		}
-		passedOver := s.passedOverBy(ctx, name, info, filters, ackFloor(info)+1)
-		replaced, err := s.fresh.names.Replace(ctx, sel, ackFloor(info)+1, create)
+		startSeq := ackFloor(info) + 1
+		passedOver := s.passedOverBy(ctx, name, info, filters, startSeq)
+		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, create)
 		if errors.Is(err, consumernames.ErrConflict) {
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
 				continue

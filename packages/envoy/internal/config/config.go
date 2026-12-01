@@ -67,11 +67,8 @@ func (s Service) ListenAddress() string {
 // PORT is unset. With ENVOY_LISTEN_FD it inspects the inherited socket that names, and
 // ENVOY_LISTEN_HOST and PORT, each only when set, must name the socket's address: no default stands
 // in for one that is unset, and PORT=0 names no socket. It only inspects the socket; main adopts
-// it. It refuses an ENVOY_MACHINE_ID whose NATS names another id can give, or NATS refuses: with
-// ENVOY_CONSUMER_NAMES unset or fixed, an id whose durable, listener-<id>, is over NATS's 255-byte
-// limit for a consumer name (bus.CheckListenerMachineID: a plain id fits up to 246 bytes), and in
-// the fresh mode an id whose fresh durable, listener-<id>~ and 22 characters, is over that limit
-// (bus.CheckFreshListenerMachineID: a plain id fits up to 223 bytes), naming the mode. So it reads
+// it. It refuses an ENVOY_MACHINE_ID whose NATS names another id can give, or NATS refuses, by the
+// rule of the naming mode ENVOY_CONSUMER_NAMES sets (bus.CheckListenerMachineIDInMode), so it reads
 // ENVOY_CONSUMER_NAMES before it checks the id.
 func Load(defaultPort int) (Service, error) {
 	machine := strings.TrimSpace(os.Getenv("ENVOY_MACHINE_ID"))
@@ -82,11 +79,7 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
-	checkMachine := bus.CheckListenerMachineID
-	if consumerNames == consumernames.ModeFresh {
-		checkMachine = bus.CheckFreshListenerMachineID
-	}
-	if err := checkMachine(machine); err != nil {
+	if err := bus.CheckListenerMachineIDInMode(machine, consumerNames); err != nil {
 		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID %q %w", machine, err)
 	}
 	raw := strings.TrimSpace(os.Getenv("NATS_URLS"))

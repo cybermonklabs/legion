@@ -989,7 +989,7 @@ const HoldBarrierStream = "ENVOY_HOLD_BARRIER"
 // sessionConsumerRecordsBucket is the bucket that records each listener session consumer's name
 // (envoy-infra consumer-names), which the operator reads outside a hold, message by message, and
 // snapshots and rewrites inside one.
-const sessionConsumerRecordsBucket = "envoy_session_consumers"
+const sessionConsumerRecordsBucket = consumernames.SessionBucket
 
 // measureStream is the measurement job's stream, the one stream no client depends on, which the
 // operator creates only inside a hold (envoy-infra streams update): a create carries a

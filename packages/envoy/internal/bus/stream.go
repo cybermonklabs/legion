@@ -338,6 +338,15 @@ func CheckFreshListenerMachineID(machineID string) error {
 	return nil
 }
 
+// CheckListenerMachineIDInMode is the rule for a listener's machine id in naming mode mode:
+// CheckFreshListenerMachineID's for consumernames.ModeFresh, CheckListenerMachineID's otherwise.
+func CheckListenerMachineIDInMode(machineID string, mode consumernames.Mode) error {
+	if mode == consumernames.ModeFresh {
+		return CheckFreshListenerMachineID(machineID)
+	}
+	return CheckListenerMachineID(machineID)
+}
+
 // checkMachineIDEscape refuses a machine id that holds machineIDEscape, in either naming mode
 // (CheckListenerMachineID, CheckFreshListenerMachineID).
 func checkMachineIDEscape(machineID string) error {
