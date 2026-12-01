@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -286,7 +287,8 @@ func TestGoingRunsOlderThanSevenDaysAreNotReturned(t *testing.T) {
 }
 
 // The maintenance pass deletes a conversation whose newest run is older than seven days and keeps
-// one inside them.
+// one inside them. The sweep ticks on a fake clock, which the test moves to its first tick once the
+// sweep has armed it.
 func TestGoingRunsSweepDeletesARunPastSevenDays(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRunsRig(t)
@@ -303,9 +305,14 @@ func TestGoingRunsSweepDeletesARunPastSevenDays(t *testing.T) {
 		return count == 1
 	}
 	leases := sweepLeases(t, rig.database)
+	start := time.Now()
+	fake := clocktest.New(start)
 	runSweep(t, func(ctx context.Context) {
-		RunMaintenanceSweep(ctx, rig.database.Pool, maintenanceTestInterval, leases, nil)
+		runMaintenanceSweepOn(ctx, fake, rig.database.Pool, MaintenanceSweepInterval, leases, nil)
 	})
+	due := start.Add(MaintenanceSweepInterval)
+	fake.AwaitArmedCountAt(t, "the maintenance sweep's first tick", due, 1)
+	fake.Set(due)
 	waitUntil(t, "the 8-day run deleted by a maintenance pass", func() bool { return !stored(old) })
 	if !stored(kept) {
 		t.Fatal("the maintenance pass deleted the 6-day run, want it kept")
