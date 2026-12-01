@@ -128,32 +128,37 @@ func TestTheReplacedAccountsApprovalPageEndsWithTheRevoke(t *testing.T) {
 //
 // The rounds make a statistical claim: with the code changed as either control says, at least one
 // round fails in one run of the test with probability at least 1 − α, α = 10⁻⁶, on a runner whose
-// catch rate is no worse than the worst run measured. The rounds come in blocks of four, one round
-// at each head start of 0 to 3 ms (decisionHeadStart), and a block misses only when each of its
-// four rounds misses, so blocks = ⌈ln α / ln m⌉, with m = ∏ₖ(1 − pₖ) over the four head starts and
-// pₖ the Wilson 95 % lower bound of the control's catch rate at head start k in one run;
-// rounds = 4 × blocks, from the worst of the 26 runs of eight measurements. Each run is 1000
-// rounds, 250 at each head start, on CI's Postgres image:
+// catch rate is no worse than the worst run measured. The controls are caught almost only at head
+// start 0 ms (decisionHeadStart): of the 2935 rounds that caught the no-lock control in 26 measured
+// runs of 1000 rounds, 250 at each head start of 0 to 3 ms on CI's Postgres image, 2853 came at
+// 0 ms. So the rounds at 0 ms alone carry the claim: rounds = ⌈ln α / ln(1 − p)⌉, with p the Wilson
+// 95 % lower bound of a control's catch rate at 0 ms in one run, read on the worst run:
 //
-//   - store.HoldBrowserSessionTx taking no lock caught 39 to 161 of 250 at head start 0 ms, and 0
-//     to 9 at 1 to 3 ms; the rate moves with the runner and its load. The worst runs of the eight
-//     measurements read m = 0.655, 0.576, 0.815, 0.821, 0.805, 0.703, 0.573 and 0.882: 33, 26, 68,
-//     71, 64, 40, 25 and 110 blocks. The rounds rest on the worst, m = 0.8818 (a run that caught
-//     [39 2 0 0]): 110 blocks, 440 rounds, and at that rate a run of the test misses the defect
-//     with probability m¹¹⁰ ≈ 9.8 × 10⁻⁷. On a runner whose catch rate is worse than every run
-//     measured, the miss probability is higher.
+//   - store.HoldBrowserSessionTx taking no lock caught 39 to 161 of 250 at head start 0 ms from run
+//     to run; the rate moves with the runner and its load. The worst run caught 39 of 250:
+//     p = 0.1163, 112 rounds, and at that rate a run of the test misses the defect with probability
+//     (1 − p)¹¹² ≈ 9.7 × 10⁻⁷. On a runner whose catch rate is worse than every run measured, the
+//     miss probability is higher.
 //   - store.HoldBrowserSessionTx ignoring the session it reads caught 247 to 250 of 250 at head
-//     start 0 ms: m at most 0.035, 5 blocks, 20 rounds.
+//     start 0 ms: p at least 0.965, 5 rounds.
 //   - The unchanged code caught nothing in any run.
+//
+// The test runs 136 rounds in eight groups of 17: 14 at head start 0 ms, then one each at 1, 2 and
+// 3 ms. The 112 rounds at 0 ms carry the claim above; the 24 at 1 to 3 ms keep under test the order
+// in which the decision commits first. Each round asks on a request of its own, as nearly every
+// measured round at 0 ms did: the lifetime moves on after every round, so no ask is handed the live
+// grant an approved round left, and a round that decided nothing cancels its own request, since the
+// request machine refuses a second pending request of the name with another lifetime
+// (requests.Machine.Create, ErrRequestPending).
 func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	enrollmentID, key := r.benSession(t, "ben-box")
-	const rounds = 440
-	// lifetime is the grant each round asks for. An approved round leaves a live grant, which an
-	// ask of the same lifetime would be handed back instead of a record (requests.Machine.Create
-	// reuses it), so the round after asks for a second more; a round that decided nothing leaves
-	// its request pending, which the next ask, of the same lifetime, joins.
+	const rounds = 136
+	// lifetime is the grant each round asks for. It moves on after every round, so no ask is handed
+	// the live grant an approved round left, and a round that decided nothing cancels its request,
+	// because requests.Machine.Create refuses a second pending request of the name with another
+	// lifetime (ErrRequestPending); so every round asks on a request of its own.
 	lifetime := 600
 	var decidedFirst, refused int
 	for i := range rounds {
@@ -195,7 +200,7 @@ func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t
 		go func() {
 			defer wg.Done()
 			<-start
-			decisionHeadStart(i)
+			decisionHeadStart(headStart(i))
 			if _, revokeErr = r.enrollments.RevokePersonSubject(ctx, ada, r.issuer.URL(), replaced, holder, 1); revokeErr != nil {
 				return
 			}
@@ -215,22 +220,35 @@ func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t
 		switch final {
 		case "approved":
 			decidedFirst++
-			lifetime++
 		case "pending":
 			refused++
 			requireSignInLink(t, ciphertest.Response{Status: answer.Code, Header: answer.Header(), Body: answer.Body.String()}, p.recordID)
+			if err := r.machine.Cancel(ctx, p.requestID, enrollmentID); err != nil {
+				t.Fatalf("round %d: cancel the request the round decided nothing on: %v", i, err)
+			}
 		default:
 			t.Fatalf("round %d: the record is %s after the race, want approved or still pending", i, final)
 		}
+		lifetime++
 	}
 	t.Logf("%d rounds: the decision committed first in %d and decided nothing in %d", rounds, decidedFirst, refused)
 }
 
-// decisionHeadStart holds back the revoke of round i by i%4 milliseconds, the decision's head
-// start. The decision reads its form and checks its token before its transaction starts, so a
-// revoke started with it nearly always takes the person's lock first; the head start lets the
-// decision take the lock first in some rounds, so the order of the two is not the same in every
-// round. The test's rounds come in blocks of four, one round at each head start.
-func decisionHeadStart(i int) {
-	testwait.Pause(time.Duration(i%4) * time.Millisecond)
+// headStart is the head start in milliseconds of round i (decisionHeadStart): in each group of 17
+// rounds, 0 in the first 14, then 1, 2 and 3 in the last three.
+func headStart(i int) int {
+	k := i % 17
+	if k < 14 {
+		return 0
+	}
+	return k - 13
+}
+
+// decisionHeadStart holds back the revoke of a round by ms milliseconds, the decision's head start.
+// The decision reads its form and checks its token before its transaction starts, so a revoke
+// started with it nearly always takes the person's lock first; a head start lets the decision take
+// the lock first in some rounds, so the order of the two is not the same in every round. The test
+// runs its rounds in eight groups of 17: 14 at head start 0 ms, then one each at 1, 2 and 3 ms.
+func decisionHeadStart(ms int) {
+	testwait.Pause(time.Duration(ms) * time.Millisecond)
 }
