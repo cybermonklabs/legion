@@ -1,0 +1,269 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The projects, people and sessions of the restart rows. rewindProject is public until a row puts
+// its key, naming rewindMember alone; rewindDecoyProject's key names neither person, and only the
+// decoy's token lists it.
+const (
+	rewindProject      = "RWND"
+	rewindDecoyProject = "DCOY"
+	rewindMember       = "rewind-member@example.com"
+	rewindOutsider     = "rewind-outsider@example.com"
+
+	rewindFollower   = "ses_rewind_follower"
+	rewindUnseeing   = "ses_rewind_unseeing"
+	rewindRegistrant = "ses_rewind_registrant"
+	rewindDecoy      = "ses_rewind_decoy"
+
+	// rewindIssue is the issue topic the followers follow, in the old form a session registers it
+	// in, and rewindEvent the subject of an event of that issue, in the new form Dispatch names it
+	// in.
+	rewindIssue = "notifications.dispatch.issue.RWND-1.>"
+	rewindEvent = "notifications.dispatch.issue.RWND.RWND-1.comment.created"
+	// rewindTeam is a team topic the followers follow: a message on it has each session's consumer
+	// look for its next message, and so pass over every message stored before it that its filter
+	// does not take. rewindDecoyTeam is the decoy's one topic.
+	rewindTeam      = "notifications.team.rewind"
+	rewindDecoyTeam = "notifications.team.rewind-decoy"
+
+	// rewindRestartLine is what the listener logs when a write of a session consumer's filter
+	// restarts it at a project's key time (sessionDelivery.rewind).
+	rewindRestartLine = "session consumer restarted at or before a project's key time"
+)
+
+// A project turns closing while a session that sees it follows one of its issues: Dispatch puts the
+// project's key and from then on stores the project's events only in the private form. This
+// listener's view applies the key, and the refilter gives the session the project's private filters
+// one session at a time (refilterLoop). Before the refilter reaches the session, Dispatch stores
+// three of the project's events in the private form and a team message follows them, so the
+// session's consumer, whose filter has no private form yet, looks and passes the three over; the
+// refilter is held there by the session's lock, which the row holds. Each row, on one listener
+// whose user holds the private form's grant:
+//
+//   - follower_gets_each_event: the session whose person the key names gets each of the three
+//     events once the refilter has given it the private filters, named by its public subject: the
+//     refilter restarted its consumer at the key's time, less keyTimeMargin, and logged that once
+//     for the session and the project. Before, the refilter updated the filter in place and the
+//     consumer, already past the three, never delivered them;
+//   - unseeing_session_not_restarted: the session whose token lists the project but whose person
+//     the key does not name gains no private filter, and the refilter of it restarts nothing: its
+//     consumer is the one created before, at the same start, with its position not moved back, and
+//     no restart is logged for it.
+func TestARefilterThatGivesAProjectsPrivateFiltersRestartsTheConsumerAtTheKeyTime(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+	rig.startView(t)
+	follower := rig.startSession(t, rig.token(rewindFollower, rewindMember, rewindProject), rewindFollower, rewindIssue, rewindTeam)
+	unseeing := rig.startSession(t, rig.token(rewindUnseeing, rewindOutsider, rewindProject), rewindUnseeing, rewindIssue, rewindTeam)
+	for _, session := range []string{rewindFollower, rewindUnseeing} {
+		requireNoPrivateFilter(t, rig, session)
+	}
+	// Both relays are pulling: a team message reaches both sessions.
+	first := newEnvelope("agent", rewindTeam, "a team message before the project turns closing")
+	storeAsDispatch(t, rig, rewindTeam, first)
+	follower.awaitFrame(t, first.EventID)
+	unseeing.awaitFrame(t, first.EventID)
+
+	// The refilter of each session waits for the session's lock, which a write of its filter takes
+	// (storedFilterWrite), until both consumers have passed the events over. The hold is far inside
+	// that write's budget (sessionConsumerCallTimeout).
+	unlockFollower := rig.deps.consumers.locks.lock(rewindFollower)
+	unlockUnseeing := rig.deps.consumers.locks.lock(rewindUnseeing)
+	rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(rewindProject, nil, []string{rewindMember})))
+	var events []string
+	var lastEvent uint64
+	for n := range 3 {
+		item := newEnvelope("agent", rewindEvent, fmt.Sprintf("event %d of the closing project, stored before the refilter", n))
+		lastEvent = storeAsDispatch(t, rig, contracts.PrivateSubject(rewindProject, rewindEvent), item)
+		events = append(events, item.EventID)
+	}
+	passer := newEnvelope("agent", rewindTeam, "a team message after the closing project's events")
+	passerSeq := storeAsDispatch(t, rig, rewindTeam, passer)
+	follower.awaitFrame(t, passer.EventID)
+	unseeing.awaitFrame(t, passer.EventID)
+	requireNoPrivateFilter(t, rig, rewindFollower)
+	info, err := rig.consumers.Info(context.Background(), rewindFollower)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", rewindFollower, err)
+	}
+	if info.Delivered.Stream < lastEvent {
+		t.Fatalf("UNKNOWN: the consumer of %s has examined the stream up to %d, before the last event at %d: it has not passed the events over, so the row tests nothing", rewindFollower, info.Delivered.Stream, lastEvent)
+	}
+	testwait.Eventually(t, "the consumer of "+rewindUnseeing+" to take the ack of the team message", func() bool {
+		info, err := rig.consumers.Info(context.Background(), rewindUnseeing)
+		return err == nil && info.AckFloor.Stream >= passerSeq
+	})
+	before, err := rig.consumers.Info(context.Background(), rewindUnseeing)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", rewindUnseeing, err)
+	}
+	logged := rig.harness.logs.Len()
+	unlockFollower()
+	unlockUnseeing()
+
+	t.Run("follower_gets_each_event", func(t *testing.T) {
+		for n, event := range events {
+			if subject := envoySubject(follower.awaitFrame(t, event)); subject != rewindEvent {
+				t.Fatalf("the frame of event %d names %q in Envoy-Subject, want the public %s", n, subject, rewindEvent)
+			}
+		}
+		requirePrivateFilterOf(t, rig, rewindFollower)
+		// The refilter logs the restart once its call has answered, which the relay can beat to
+		// the session with the first frame of the consumer it created.
+		restarts := testwait.Until(t, "the refilter's line for the restart of "+rewindFollower, func() (int, bool) {
+			restarts := rewindRestarts(rig.harness.logs.String()[logged:], rewindFollower)
+			return restarts, restarts > 0
+		})
+		if restarts != 1 {
+			t.Fatalf("the refilter logged %d restarts of the consumer of %s for %s, want one", restarts, rewindFollower, rewindProject)
+		}
+	})
+
+	t.Run("unseeing_session_not_restarted", func(t *testing.T) {
+		// A write of the refilter of this session is made here, whenever the refilter's own made
+		// its: both find no private filter to give.
+		if err := rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, rewindUnseeing, filterAfterPrivateProjects); err != nil {
+			t.Fatalf("the refilter's write of the filter of %s: %v", rewindUnseeing, err)
+		}
+		requireNoPrivateFilter(t, rig, rewindUnseeing)
+		after, err := rig.consumers.Info(context.Background(), rewindUnseeing)
+		if err != nil {
+			t.Fatalf("read the consumer of %s after the refilter: %v", rewindUnseeing, err)
+		}
+		if !after.Created.Equal(before.Created) || after.Config.OptStartSeq != before.Config.OptStartSeq {
+			t.Fatalf("the consumer of %s after the refilter was created at %s starting at %d, want the one created at %s starting at %d", rewindUnseeing, after.Created, after.Config.OptStartSeq, before.Created, before.Config.OptStartSeq)
+		}
+		if after.Delivered.Stream < before.Delivered.Stream || after.AckFloor.Stream < before.AckFloor.Stream {
+			t.Fatalf("the consumer of %s after the refilter has examined up to %d with its floor at %d, moved back from %d and %d", rewindUnseeing, after.Delivered.Stream, after.AckFloor.Stream, before.Delivered.Stream, before.AckFloor.Stream)
+		}
+		if restarts := rewindRestarts(rig.harness.logs.String()[logged:], rewindUnseeing); restarts != 0 {
+			t.Fatalf("the refilter logged %d restarts of the consumer of %s, want none", restarts, rewindUnseeing)
+		}
+		for _, event := range events {
+			unseeing.requireNoFrame(t, event, 0)
+		}
+	})
+}
+
+// A project turns closing while a session that sees it follows one of its issues, and the
+// session's own heartbeat registration gives its consumer the project's private filters before the
+// refilter does: this listener's view has applied the key, so the registration builds the private
+// filters from it (consumerFor). The refilter is held by a decoy whose token lists another project
+// only: that project's key put first has the refilter wait for the decoy's lock, which the row
+// holds, so the closing project's change finds the refilter busy and the session waits behind it.
+// Meanwhile Dispatch stores three of the closing project's events in the private form, and a team
+// message after them has the session's consumer, whose filter has no private form yet, pass the
+// three over. The registration then gains the private filters, and the session gets each of the
+// three, named by its public subject, while the refilter is still held: the registration's write
+// restarted its consumer at the key's time, less keyTimeMargin, and that restart is logged once
+// for the session and the project. The refilter, once the decoy's lock is free, gains nothing more
+// and restarts nothing again. Before, the registration updated the filter in place, and the
+// refilter, finding the filter already there, did too: the consumer, past the three, never
+// delivered them.
+func TestARegistrationThatGivesAProjectsPrivateFiltersRestartsTheConsumerAtTheKeyTime(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+	rig.startView(t)
+	token := rig.token(rewindRegistrant, rewindMember, rewindProject)
+	registrant := rig.startSession(t, token, rewindRegistrant, rewindIssue, rewindTeam)
+	rig.startSession(t, rig.token(rewindDecoy, rewindOutsider, rewindDecoyProject), rewindDecoy, rewindDecoyTeam)
+	requireNoPrivateFilter(t, rig, rewindRegistrant)
+	first := newEnvelope("agent", rewindTeam, "a team message before the project turns closing")
+	storeAsDispatch(t, rig, rewindTeam, first)
+	registrant.awaitFrame(t, first.EventID)
+
+	unlockDecoy := sync.OnceFunc(rig.deps.consumers.locks.lock(rewindDecoy))
+	t.Cleanup(unlockDecoy)
+	rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(rewindDecoyProject, nil, []string{"rewind-nobody@example.com"})))
+	testwait.Eventually(t, "the refilter to wait for the lock of "+rewindDecoy, func() bool { return lockAwaited(rig, rewindDecoy) })
+	rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(rewindProject, nil, []string{rewindMember})))
+	var events []string
+	var lastEvent uint64
+	for n := range 3 {
+		item := newEnvelope("agent", rewindEvent, fmt.Sprintf("event %d of the closing project, stored before the registration", n))
+		lastEvent = storeAsDispatch(t, rig, contracts.PrivateSubject(rewindProject, rewindEvent), item)
+		events = append(events, item.EventID)
+	}
+	passer := newEnvelope("agent", rewindTeam, "a team message after the closing project's events")
+	storeAsDispatch(t, rig, rewindTeam, passer)
+	registrant.awaitFrame(t, passer.EventID)
+	requireNoPrivateFilter(t, rig, rewindRegistrant)
+	info, err := rig.consumers.Info(context.Background(), rewindRegistrant)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", rewindRegistrant, err)
+	}
+	if info.Delivered.Stream < lastEvent {
+		t.Fatalf("UNKNOWN: the consumer of %s has examined the stream up to %d, before the last event at %d: it has not passed the events over, so the row tests nothing", rewindRegistrant, info.Delivered.Stream, lastEvent)
+	}
+	logged := rig.harness.logs.Len()
+
+	rig.register(t, token, rewindRegistrant, rewindIssue, rewindTeam)
+	if !lockAwaited(rig, rewindDecoy) {
+		t.Fatalf("UNKNOWN: the refilter no longer waits for the lock of %s, so it may have reached %s before the registration did", rewindDecoy, rewindRegistrant)
+	}
+	requirePrivateFilterOf(t, rig, rewindRegistrant)
+	if restarts := rewindRestarts(rig.harness.logs.String()[logged:], rewindRegistrant); restarts != 1 {
+		t.Fatalf("the registration logged %d restarts of the consumer of %s for %s, want one", restarts, rewindRegistrant, rewindProject)
+	}
+	for n, event := range events {
+		if subject := envoySubject(registrant.awaitFrame(t, event)); subject != rewindEvent {
+			t.Fatalf("the frame of event %d names %q in Envoy-Subject, want the public %s", n, subject, rewindEvent)
+		}
+	}
+
+	unlockDecoy()
+	if err := rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, rewindRegistrant, filterAfterPrivateProjects); err != nil {
+		t.Fatalf("the refilter's write of the filter of %s: %v", rewindRegistrant, err)
+	}
+	if restarts := rewindRestarts(rig.harness.logs.String()[logged:], rewindRegistrant); restarts != 1 {
+		t.Fatalf("after the refilter %d restarts of the consumer of %s for %s are logged, want the registration's one", restarts, rewindRegistrant, rewindProject)
+	}
+}
+
+// requirePrivateFilterOf waits for session's consumer to filter on rewindProject's private form of
+// rewindIssue.
+func requirePrivateFilterOf(t *testing.T, rig *privateRig, session string) {
+	t.Helper()
+	want := contracts.PrivateSubject(rewindProject, rewindIssue)
+	testwait.Eventually(t, "the consumer of "+session+" to filter on "+want, func() bool {
+		for _, filter := range rig.filters(t, session) {
+			if filter == want {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// lockAwaited reports whether session's lock is held and another caller waits for it
+// (sessionLocks): with the row holding the decoy's lock, the waiter is the refilter.
+func lockAwaited(rig *privateRig, session string) bool {
+	locks := &rig.deps.consumers.locks
+	locks.mu.Lock()
+	defer locks.mu.Unlock()
+	held := locks.locks[session]
+	return held != nil && held.users >= 2
+}
+
+// rewindRestarts is how many lines of logs say a write of session's consumer filter restarted it at
+// rewindProject's key time.
+func rewindRestarts(logs, session string) int {
+	restarts := 0
+	for _, line := range strings.Split(logs, "\n") {
+		if strings.Contains(line, rewindRestartLine) && strings.Contains(line, `"session_id":"`+session+`"`) && strings.Contains(line, `"project":"`+rewindProject+`"`) {
+			restarts++
+		}
+	}
+	return restarts
+}

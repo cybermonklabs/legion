@@ -1,0 +1,361 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+// The tests of the rewind rule (SetRewind): a write of a session consumer's filter that gives it
+// subjects the rule answers a time for never leaves the consumer past a message stored at or after
+// that time. Each consumer follows its session's agent subject, and the write adds sinceGained, a
+// subject whose messages the consumer passed over while its filter left it out.
+const (
+	sinceGained   = "notifications.github.o.r.>"
+	sinceOnGained = "notifications.github.o.r.push"
+)
+
+// storedAt is when the stream stored the message at seq on subject, on the server's clock.
+func storedAt(t *testing.T, owner *Client, subject string, seq uint64) time.Time {
+	t.Helper()
+	stored, err := owner.NextStoredMessage(context.Background(), subject, seq)
+	if err != nil || stored.Sequence != seq {
+		t.Fatalf("read message %d on %s: %+v, %v", seq, subject, stored, err)
+	}
+	return stored.Time
+}
+
+// passOver has session's consumer, on its agent subject alone, pass over two messages stored on
+// sinceGained: the pull hands over and acks the agent message stored after them, so the consumer
+// moves past both. It returns the sequences of the two passed over and of the delivered one.
+func passOver(t *testing.T, owner *Client, consumers *SessionConsumers, session string) (first, second, delivered uint64) {
+	t.Helper()
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	first = publishStored(t, owner, sinceOnGained, "first passed over")
+	second = publishStored(t, owner, sinceOnGained, "second passed over")
+	delivered = publishStored(t, owner, agent, "delivered")
+	pull := pullSession(t, consumers, session)
+	if msg := next(t, pull); msg.StreamSeq != delivered {
+		t.Fatalf("first message = %d, want %d", msg.StreamSeq, delivered)
+	} else if err := msg.Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	pull.Stop()
+	waitForAckFloor(t, consumers, session, delivered)
+	info, err := consumers.Info(context.Background(), session)
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+	if info.Delivered.Stream < second {
+		t.Fatalf("UNKNOWN: the consumer's delivered stream sequence is %d, below %d: it has not passed the messages on %s over, so the row tests nothing", info.Delivered.Stream, second, sinceGained)
+	}
+	return first, second, delivered
+}
+
+// rewindCall is one question a write asked the rewind rule (rewindAt), with the start of the
+// restart it reported, if any.
+type rewindCall struct {
+	session       string
+	current, next []string
+	restarted     *SessionConsumerStart
+}
+
+// rewindAt sets consumers' rewind rule to answer when for every write it is asked of, and returns
+// what each write asked it and reported.
+func rewindAt(consumers *SessionConsumers, when time.Time) *[]rewindCall {
+	calls := &[]rewindCall{}
+	consumers.SetRewind(func(sessionID string, current, next []string) (SessionRewind, bool) {
+		*calls = append(*calls, rewindCall{session: sessionID, current: current, next: next})
+		call := len(*calls) - 1
+		return SessionRewind{Since: when, Restarted: func(start SessionConsumerStart) { (*calls)[call].restarted = &start }}, true
+	})
+	return calls
+}
+
+// targetOf is the filters subjects reduce to for session's consumer (sessionConsumerTarget).
+func targetOf(t *testing.T, session string, subjects ...string) []string {
+	t.Helper()
+	_, filters, err := sessionConsumerTarget(session, subjects)
+	if err != nil {
+		t.Fatalf("target: %v", err)
+	}
+	return filters
+}
+
+// A filter update that gains a subject the rule answers a time for creates the consumer again at
+// the first sequence the stream stored at or after that time, with the new filter: it delivers the
+// messages on the gained subject it passed over before the update, in stream order, and then the
+// message after them it had delivered and the session acked, once more. The rule is asked once,
+// with the filters the consumer carried and the ones the update sets, and is told the start.
+func TestRestartSinceStartsAtTheFirstMessageStoredSinceItsTime(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_since_first"
+	agent := contracts.LegacyAgentSubject(session)
+	first, second, delivered := passOver(t, owner, consumers, session)
+	before, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+
+	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, first))
+	if err := consumers.UpdateFilter(ctx, session, []string{agent, sinceGained}); err != nil {
+		t.Fatalf("update filter: %v", err)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("the rule was asked %d times, want once", len(*calls))
+	}
+	call := (*calls)[0]
+	if call.session != session || !slices.Equal(call.current, before.Config.FilterSubjects) || !slices.Equal(call.next, targetOf(t, session, agent, sinceGained)) {
+		t.Fatalf("the rule was asked %+v, want %s with the filters the consumer carried, %v, and the ones the update sets", call, session, before.Config.FilterSubjects)
+	}
+	want := SessionConsumerStart{Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1}
+	if call.restarted == nil || *call.restarted != want {
+		t.Fatalf("the rule was told the restart %+v, want %+v", call.restarted, want)
+	}
+	after, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("info after the update: %v", err)
+	}
+	if after.Created.Equal(before.Created) || after.Config.OptStartSeq != first {
+		t.Fatalf("after the update the consumer was created at %s starting at %d, want it created again at %d", after.Created, after.Config.OptStartSeq, first)
+	}
+	pull := pullSession(t, consumers, session)
+	for _, want := range []uint64{first, second, delivered} {
+		if msg := next(t, pull); msg.StreamSeq != want {
+			t.Fatalf("after the restart got seq %d, want %d", msg.StreamSeq, want)
+		}
+	}
+	requireNoMessage(t, pull, 300*time.Millisecond)
+}
+
+// An Ensure of an existing consumer whose filter gains a subject the rule answers a time for never
+// starts it above the sequence after its ack floor: a message the consumer delivered before that
+// time and the session never acknowledged is delivered again first, then the message it passed
+// over, then the one after it, which the session acked. Ensure answers the start it created the
+// consumer at, with Updated beside Created, since it found the consumer and changed it.
+func TestEnsureRestartsAtTheRewindTimeNoHigherThanTheAckFloor(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_since_floor"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	held := publishStored(t, owner, agent, "held")
+	passed := publishStored(t, owner, sinceOnGained, "passed over")
+	later := publishStored(t, owner, agent, "later")
+	pull := pullSession(t, consumers, session)
+	if msg := next(t, pull); msg.StreamSeq != held {
+		t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
+	}
+	if msg := next(t, pull); msg.StreamSeq != later {
+		t.Fatalf("second message = %d, want %d", msg.StreamSeq, later)
+	} else if err := msg.Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	pull.Stop()
+	waitForAckPending(t, consumers, session, 1)
+	waitForStoredState(t, owner, session)
+
+	rewindAt(consumers, storedAt(t, owner, sinceOnGained, passed))
+	start, err := consumers.Ensure(ctx, session, []string{agent, sinceGained}, later+1)
+	if err != nil {
+		t.Fatalf("ensure with the gained subject: %v", err)
+	}
+	if start != (SessionConsumerStart{Created: true, Updated: true, StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1}) {
+		t.Fatalf("Ensure gaining a subject at the time of message %d with message %d unacked = %+v, want the consumer created again at %d, the sequence after its floor", passed, held, start, held)
+	}
+	again := pullSession(t, consumers, session)
+	for _, want := range []uint64{held, passed, later} {
+		if msg := next(t, again); msg.StreamSeq != want {
+			t.Fatalf("after the restart got seq %d, want %d", msg.StreamSeq, want)
+		}
+	}
+	requireNoMessage(t, again, 300*time.Millisecond)
+}
+
+// A filter update the rule answers a time for keeps a consumer that has examined nothing the stream
+// stored from that time on: no create is sent and the consumer's creation time stays, its filters
+// change in place, the rule is told of no restart, and the consumer delivers the message stored at
+// that time once.
+func TestRestartSinceKeepsAConsumerThatExaminedNothingStoredSinceItsTime(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_since_kept"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	// No pull is open and the message is on no filter of the consumer, so the server has the
+	// consumer look for nothing: it has examined nothing from the message on.
+	unseen := publishStored(t, owner, sinceOnGained, "stored since")
+	before, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+	if before.Delivered.Stream >= unseen {
+		t.Fatalf("UNKNOWN: the consumer's delivered stream sequence is %d, at or past %d: it examined the message, so the row tests nothing", before.Delivered.Stream, unseen)
+	}
+
+	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, unseen))
+	consumers.SetCreateFault(func(consumer string) error {
+		t.Errorf("the update created consumer %s", consumer)
+		return errors.New("no create expected")
+	})
+	err = consumers.UpdateFilter(ctx, session, []string{agent, sinceGained})
+	consumers.SetCreateFault(nil)
+	if err != nil {
+		t.Fatalf("update filter: %v", err)
+	}
+	if len(*calls) != 1 || (*calls)[0].restarted != nil {
+		t.Fatalf("the rule was asked %d times and told %+v, want once and of no restart", len(*calls), *calls)
+	}
+	after, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("info after the update: %v", err)
+	}
+	if !after.Created.Equal(before.Created) {
+		t.Fatalf("the consumer was created again at %s, want the one created at %s kept", after.Created, before.Created)
+	}
+	if got, want := slices.Sorted(slices.Values(after.Config.FilterSubjects)), targetOf(t, session, agent, sinceGained); !slices.Equal(got, want) {
+		t.Fatalf("the kept consumer filters on %v, want %v", got, want)
+	}
+	pull := pullSession(t, consumers, session)
+	if msg := next(t, pull); msg.StreamSeq != unseen || msg.Delivered != 1 {
+		t.Fatalf("after the update got seq %d delivery %d, want seq %d delivery 1", msg.StreamSeq, msg.Delivered, unseen)
+	}
+	requireNoMessage(t, pull, 300*time.Millisecond)
+}
+
+// A write the rule answers none for is the update it was before the rule: the consumer that passed
+// messages over is kept, its filters change in place, and it delivers none of the messages it
+// passed over. A write that changes no filter asks the rule nothing.
+func TestRestartSinceAnsweredNoneUpdatesTheFilterInPlace(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_since_none"
+	agent := contracts.LegacyAgentSubject(session)
+	passOver(t, owner, consumers, session)
+	before, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+
+	asked := 0
+	consumers.SetRewind(func(string, []string, []string) (SessionRewind, bool) {
+		asked++
+		return SessionRewind{}, false
+	})
+	consumers.SetCreateFault(func(consumer string) error {
+		t.Errorf("the write created consumer %s", consumer)
+		return errors.New("no create expected")
+	})
+	start, err := consumers.Ensure(ctx, session, []string{agent, sinceGained}, 0)
+	if err != nil || start.Created || !start.Updated || start.StartSeq != before.Config.OptStartSeq {
+		t.Fatalf("Ensure the rule answers none for = %+v, %v; want the consumer updated in place, starting at %d", start, err, before.Config.OptStartSeq)
+	}
+	if _, err := consumers.Ensure(ctx, session, []string{agent, sinceGained}, 0); err != nil {
+		t.Fatalf("ensure again: %v", err)
+	}
+	consumers.SetCreateFault(nil)
+	if asked != 1 {
+		t.Fatalf("the rule was asked %d times, want once: by the write that changed the filter alone", asked)
+	}
+	after, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("info after the writes: %v", err)
+	}
+	if got, want := slices.Sorted(slices.Values(after.Config.FilterSubjects)), targetOf(t, session, agent, sinceGained); !after.Created.Equal(before.Created) || !slices.Equal(got, want) {
+		t.Fatalf("the consumer after the writes was created at %s and filters on %v, want the one created at %s kept, filtering on %v", after.Created, got, before.Created, want)
+	}
+	pull := pullSession(t, consumers, session)
+	requireNoMessage(t, pull, 300*time.Millisecond)
+}
+
+// A restart under the rule whose create fails after its delete leaves its start pending, as a
+// restart at the floor does: the next Ensure creates the consumer at that start, below the one it
+// is given, so the session still gets the messages stored from the rule's time on.
+func TestRestartSinceWhoseCreateFailedLeavesItsStartPending(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_since_pending"
+	agent := contracts.LegacyAgentSubject(session)
+	first, second, delivered := passOver(t, owner, consumers, session)
+	waitForStoredState(t, owner, session)
+
+	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, first))
+	refused := errors.New("the test refuses the create")
+	consumers.SetCreateFault(func(string) error { return refused })
+	err := consumers.UpdateFilter(ctx, session, []string{agent, sinceGained})
+	consumers.SetCreateFault(nil)
+	if !errors.Is(err, refused) {
+		t.Fatalf("an update whose restart's create was refused = %v, want the refusal", err)
+	}
+	if len(*calls) != 1 || (*calls)[0].restarted != nil {
+		t.Fatalf("the rule was asked %d times and told %+v, want once and of no restart", len(*calls), *calls)
+	}
+	if _, err := consumers.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
+		t.Fatalf("info after the refused create = %v, want ErrSessionConsumerNotFound", err)
+	}
+
+	start, err := consumers.Ensure(ctx, session, []string{agent, sinceGained}, delivered+1)
+	if err != nil {
+		t.Fatalf("ensure after the refused create: %v", err)
+	}
+	if !start.Created || start.StartSeq != first {
+		t.Fatalf("Ensure after the refused create = %+v, want the consumer created at the pending start %d", start, first)
+	}
+	pull := pullSession(t, consumers, session)
+	for _, want := range []uint64{first, second, delivered} {
+		if msg := next(t, pull); msg.StreamSeq != want {
+			t.Fatalf("after the create got seq %d, want %d", msg.StreamSeq, want)
+		}
+	}
+}
+
+// A restart at the floor whose filter gains a subject the rule answers a time for neither keeps a
+// consumer with nothing awaiting an ack that passed messages over, as it keeps one otherwise, nor
+// creates it again above the first message stored from that time on: it delivers the messages it
+// passed over, then the one after them it had delivered and the session acked, once more.
+func TestRestartAtFloorStartsNoLaterThanTheRewindTime(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := context.Background()
+	const session = "ses_since_relay"
+	agent := contracts.LegacyAgentSubject(session)
+	first, second, delivered := passOver(t, owner, consumers, session)
+	waitForStoredState(t, owner, session)
+
+	calls := rewindAt(consumers, storedAt(t, owner, sinceOnGained, first))
+	start, err := consumers.RestartAtFloor(ctx, session, []string{agent, sinceGained})
+	if err != nil {
+		t.Fatalf("restart at floor: %v", err)
+	}
+	want := SessionConsumerStart{Created: true, StartSeq: first, StreamID: streamIDOf(t, consumers), AckFloor: first - 1}
+	if start != want {
+		t.Fatalf("RestartAtFloor gaining a subject at the time of message %d with everything acked through %d = %+v, want the consumer created again at %d", first, delivered, start, first)
+	}
+	if len(*calls) != 1 || (*calls)[0].restarted == nil || *(*calls)[0].restarted != want {
+		t.Fatalf("the rule was asked %d times and told %+v, want once and of the restart", len(*calls), *calls)
+	}
+	pull := pullSession(t, consumers, session)
+	for _, want := range []uint64{first, second, delivered} {
+		if msg := next(t, pull); msg.StreamSeq != want {
+			t.Fatalf("after the restart got seq %d, want %d", msg.StreamSeq, want)
+		}
+	}
+	requireNoMessage(t, pull, 300*time.Millisecond)
+}

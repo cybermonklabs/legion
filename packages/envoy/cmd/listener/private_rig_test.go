@@ -6,7 +6,8 @@ package main
 // JetStream whose listener user holds the grant a test chooses, with a broker stand-in for tokens
 // (ciphertokentest.StubBroker, as edge_rig_test.go uses it). No Dispatch runs, and no environment
 // variable turns any of this on. all_public_test.go uses it, and so do the tests of the private
-// form, the delivery gate, limited members and Slack.
+// form, the delivery gate, the refilter's restart (private_rewind_test.go), limited members and
+// Slack.
 
 import (
 	"context"

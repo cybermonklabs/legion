@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -210,6 +211,10 @@ type SessionConsumers struct {
 	// the read and the change makes differ from the real loss by one. It is set before the handle
 	// is used, and read without a lock.
 	narrowed func(sessionID string, passedOver map[string]uint64, confirmed bool)
+	// rewind, when not nil, is the rule a write of a consumer's filter that changes it asks for the
+	// time the consumer must be restarted from (SetRewind). It is set before the handle is used,
+	// and read without a lock.
+	rewind func(sessionID string, current, next []string) (SessionRewind, bool)
 
 	// streamMu guards streamNext and streamReading (streamState).
 	streamMu sync.Mutex
@@ -383,9 +388,10 @@ type SessionConsumerStart struct {
 	// its filters, or one of the settings a session consumer carries (updated). An Ensure with
 	// neither Created nor Updated set found the consumer already as it asked for and sent
 	// nothing, so a caller repairing a consumer knows from the two whether it created it,
-	// changed it, or left it standing (cmd/listener's repairRegistered logs which). A restart
-	// (RestartAtFloor, KeepListed) reports neither: what it did to a consumer it kept is the
-	// start it answers.
+	// changed it, or left it standing (cmd/listener's repairRegistered logs which). An Ensure
+	// that found the consumer and created it again under the rewind rule (setFilters) sets both.
+	// A restart (RestartAtFloor, KeepListed) reports neither: what it did to a consumer it kept is
+	// the start it answers.
 	Updated bool
 	// StartSeq is the stream sequence the consumer starts at: the one a consumer the call created
 	// starts at, and, for one it found and updated, the one it was created at (an update may not
@@ -422,7 +428,9 @@ type SessionConsumerStart struct {
 // starts there. The server moves that position only when the consumer looks for its next message,
 // at each pull request and each message stored on one of its filters (nats-server v2.10.29 signals
 // a consumer only for those), so a message stored on the new subject after the consumer last
-// looked, and before the update, is delivered too.
+// looked, and before the update, is delivered too. A filter the rewind rule (SetRewind) answers a
+// time for restarts the consumer instead where it has looked past that time (setFilters), and
+// the answer is then the created start, with Updated set beside Created.
 //
 // A missing consumer is created at the first of these the call has: the start a restart of it
 // (RestartAtFloor) on this SessionConsumers left pending, because that restart deleted the
@@ -467,13 +475,13 @@ func (s *SessionConsumers) Ensure(ctx context.Context, sessionID string, subject
 		// failed never reached the server, or its create did. Its start is the sequence it was
 		// created at, which the caller records for the durable path (SessionConsumerStart).
 		s.setPendingStart(name, 0)
-		changed, err := s.update(ctx, sessionID, name, info, filters)
-		return SessionConsumerStart{StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}, err
+		return s.setFilters(ctx, sessionID, name, info, filters)
 	}
 }
 
 // UpdateFilter makes the existing consumer of sessionID filter on what subjects reduce to, keeping
-// its position (Ensure); it returns ErrSessionConsumerNotFound when the session has none.
+// its position (Ensure) unless the rewind rule restarts it (setFilters); it returns
+// ErrSessionConsumerNotFound when the session has none.
 func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -483,8 +491,87 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 	if err != nil {
 		return err
 	}
-	_, err = s.update(ctx, sessionID, name, info, filters)
+	_, err = s.setFilters(ctx, sessionID, name, info, filters)
 	return err
+}
+
+// SessionRewind is the rewind rule's answer for a write of a session consumer's filter
+// (SetRewind): the time from which the consumer must deliver every message on its new filter, and
+// Restarted, which a write that restarted the consumer for it calls once the create is confirmed,
+// with the start the consumer was created at. Restarted may be nil.
+type SessionRewind struct {
+	Since     time.Time
+	Restarted func(start SessionConsumerStart)
+}
+
+// SetRewind sets the rewind rule: every write of an existing consumer's filter that changes it -
+// Ensure's update, UpdateFilter, and RestartAtFloor's keep or its create - hands rewind the
+// session, the filter subjects the consumer carries and the ones the write sets, and where it
+// answers a time, the write never leaves the consumer past a message stored at or after that time:
+// it starts the consumer at the first stream sequence stored at or after it (firstStoredSince),
+// or at the sequence after its ack floor where that is lower, unless the consumer has examined
+// nothing stored from that time on and keeps its position (rewindFrom, setFilters,
+// RestartAtFloor). cmd/listener's rule answers the key time of each project whose private form a
+// filter gains. A create where no consumer stands asks nothing: it starts at a position no later
+// than the one the consumer it replaces held (Ensure). Call it before the handle is used.
+func (s *SessionConsumers) SetRewind(rewind func(sessionID string, current, next []string) (SessionRewind, bool)) {
+	s.rewind = rewind
+}
+
+// rewindFrom is the highest start a write that sets filters on consumer name, read as info, may
+// leave the consumer at under the rewind rule (SetRewind), with the rule's answer: the first stream
+// sequence stored at or after the time the rule answers (firstStoredSince), and math.MaxUint64, no
+// bound, where the write changes no filter, no rule is set, or the rule answers none.
+func (s *SessionConsumers) rewindFrom(ctx context.Context, sessionID string, info *jetstream.ConsumerInfo, filters []string) (uint64, SessionRewind, error) {
+	current := info.Config.FilterSubjects
+	if info.Config.FilterSubject != "" {
+		current = append(slices.Clip(current), info.Config.FilterSubject)
+	}
+	if s.rewind == nil || slices.Equal(current, filters) {
+		return math.MaxUint64, SessionRewind{}, nil
+	}
+	rewind, ok := s.rewind(sessionID, current, filters)
+	if !ok {
+		return math.MaxUint64, SessionRewind{}, nil
+	}
+	first, err := s.firstStoredSince(ctx, rewind.Since)
+	if err != nil {
+		return 0, SessionRewind{}, err
+	}
+	return first, rewind, nil
+}
+
+// setFilters makes consumer name, read as info, filter on filters with the session consumer
+// settings, for Ensure and UpdateFilter: an update in place that keeps the consumer's position
+// (update), unless the write gains a filter the rewind rule answers a time for and the consumer
+// has already examined a message stored at or after that time - its delivered stream sequence,
+// which nats-server v2.15.1 reports as the sequence before the one the consumer examines next
+// (server/consumer.go infoWithSnapAndReply, Delivered.Stream is o.sseq-1), is at or past the first
+// one stored then (rewindFrom). nats-server moves a consumer that looks and finds nothing on its
+// filters past every message it skipped, and an update does not move it back, so such a consumer
+// is restarted there, or at the sequence after its ack floor where that is lower, as
+// RestartAtFloor restarts one (recreate). A consumer that has examined nothing from that time on
+// is updated in place: it examines every such message with the new filter, and a message it
+// delivered that the session has not acknowledged stays with it.
+//
+// The answer is the consumer's own start for an update, Updated where the update changed it, and
+// the created start of a restart, with Updated set beside Created: the call found the consumer
+// and changed it, by creating it again.
+func (s *SessionConsumers) setFilters(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
+	upTo, rewind, err := s.rewindFrom(ctx, sessionID, info, filters)
+	if err != nil {
+		return SessionConsumerStart{}, err
+	}
+	if info.Delivered.Stream < upTo {
+		changed, err := s.update(ctx, sessionID, name, info, filters)
+		return SessionConsumerStart{StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}, err
+	}
+	start, err := s.recreate(ctx, sessionID, name, filters, info, nil, upTo, rewind)
+	if err != nil {
+		return SessionConsumerStart{}, err
+	}
+	start.Updated = true
+	return start, nil
 }
 
 // RestartAtFloor restarts sessionID's consumer at its ack floor: it reads the stream sequence up to
@@ -548,6 +635,12 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // missing with no pending start (never created, or removed after SessionConsumerInactiveThreshold)
 // is ErrSessionConsumerNotFound, as before.
 //
+// A filter that gains what the rewind rule (SetRewind) answers a time for holds the restart to
+// that time too: the consumer is kept only where it has examined nothing stored from that time on,
+// and one it creates again starts at the first sequence stored at or after that time where that is
+// below the sequence after its floor (rewindFrom). A consumer created at a pending start asks
+// nothing of the rule, as Ensure's create of a missing one does not.
+//
 // The pending start is this SessionConsumers' own, in memory. Its rule holds only while every call
 // for one session through it waits for the one before (the listener holds a lock per session
 // around each): two at once could read and change the consumer between each other's info, delete
@@ -565,18 +658,50 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 	// share (streamState); only a restart that can keep the consumer waits for it.
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
-	if err == nil && info.NumAckPending == 0 {
-		// A consumer keepAtFloor does not keep, its next sequence past the stream's end, is
-		// restarted below at that sequence, as one awaiting an ack is.
-		if start, kept, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || kept {
-			return start, err
+	upTo, rewind := uint64(math.MaxUint64), SessionRewind{}
+	if err == nil {
+		var ruleErr error
+		if upTo, rewind, ruleErr = s.rewindFrom(ctx, sessionID, info, filters); ruleErr != nil {
+			return SessionConsumerStart{}, ruleErr
+		}
+		if info.NumAckPending == 0 && info.Delivered.Stream < upTo {
+			// A consumer keepAtFloor does not keep, its next sequence past the stream's end, is
+			// restarted below at that sequence, as one awaiting an ack is.
+			if start, kept, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || kept {
+				return start, err
+			}
 		}
 	}
+	return s.recreate(ctx, sessionID, name, filters, info, err, upTo, rewind)
+}
+
+// firstStoredSince is the first stream sequence the stream stored at or after at, on any subject
+// (Client.FirstStoredMessageSince on >), and math.MaxUint64, past every sequence, when it stored
+// nothing then.
+func (s *SessionConsumers) firstStoredSince(ctx context.Context, at time.Time) (uint64, error) {
+	switch stored, err := s.client.FirstStoredMessageSince(ctx, ">", at); {
+	case err == nil:
+		return stored.Sequence, nil
+	case errors.Is(err, nats.ErrMsgNotFound):
+		return math.MaxUint64, nil
+	default:
+		return 0, err
+	}
+}
+
+// recreate is the delete and create of a restart of consumer name that did not keep it, read as
+// info or found missing (err): RestartAtFloor's, and the one setFilters makes under the rewind
+// rule. It deletes the consumer and creates it again at the sequence after its floor (ackFloor),
+// or at upTo where that is lower, and creates a missing consumer at its pending start
+// (RestartAtFloor alone hands it one). A missing consumer with no pending start is
+// ErrSessionConsumerNotFound. A create confirmed for rewind, the rule's answer that set upTo, is
+// reported to its Restarted.
+func (s *SessionConsumers) recreate(ctx context.Context, sessionID, name string, filters []string, info *jetstream.ConsumerInfo, err error, upTo uint64, rewind SessionRewind) (SessionConsumerStart, error) {
 	var startSeq uint64
 	var passedOver map[string]uint64
 	switch {
 	case err == nil:
-		startSeq = ackFloor(info) + 1
+		startSeq = min(ackFloor(info)+1, upTo)
 		// The consumer created again at startSeq holds nothing on a subject its filter drops,
 		// so every message on it from startSeq on, delivered and awaiting an ack or not, is
 		// passed over: counted before the delete, as an update's are (passedOverBy). The loss is
@@ -609,11 +734,15 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 		return SessionConsumerStart{}, err
 	}
 	s.setPendingStart(name, 0)
+	if rewind.Restarted != nil {
+		rewind.Restarted(start)
+	}
 	return start, nil
 }
 
 // keepAtFloor is RestartAtFloor of consumer name, read as info, when nothing it delivered awaits an
-// ack: it updates the consumer's filters and settings in place, drops any pending start (the
+// ack and, under the rewind rule (SetRewind), it has examined nothing stored from the rule's time
+// on: it updates the consumer's filters and settings in place, drops any pending start (the
 // consumer exists, so it holds its own position), and returns the sequence the consumer examines
 // next as the start, with the stream's identity and gap as the stream read it held that sequence
 // to reads them, and true.
@@ -621,9 +750,9 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 // A consumer whose next sequence (ackFloor plus one) is past the sequence after the stream's last
 // is not kept (RestartAtFloor): that sequence is held to stream, joined before the consumer's info
 // was read, and to a second read where it is past that one's end (pastStreamEnd). keepAtFloor then
-// sends no update, leaves any pending start, and returns false, and RestartAtFloor deletes the
-// consumer and creates it at that next sequence, which create clamps to the stream's first
-// sequence.
+// sends no update, leaves any pending start, and returns false, and the restart deletes the
+// consumer and creates it at that next sequence, or at the rewind rule's lower start, which create
+// clamps to the stream's first sequence when it is past the end.
 //
 // On nats-server v2.15.1 the consumers that reach that check past the end are the two whose ack
 // floor, as the server reports it, is above the stream's last sequence (RestartAtFloor): the one a

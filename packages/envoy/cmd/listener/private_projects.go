@@ -154,7 +154,8 @@ type privateProjects struct {
 	// each record it took, and the last sequence of each read it completed. values keeps each
 	// key's last valid value, nil for a key that has held no valid value since it was last absent:
 	// a project key with a nil value, and a limited-members key with a nil value, answer unknown.
-	values  kvwatch.Copy[privatebucket.Value]
+	// Beside each value it keeps the time of the key's record that value came from (heldValue).
+	values  kvwatch.Copy[heldValue]
 	applied uint64
 	// held is each key, a project's or limited-members, the view has held since it last saw that
 	// key go: a key enters it when the copy stores it, and leaves it only at a delete or purge the
@@ -171,7 +172,7 @@ type privateProjects struct {
 	// unknown until the copy holds it with a valid value or the carry ends; its carried value is
 	// the last valid value a record of no valid value keeps (decode). The loop drops the carried
 	// keys once the carry has ended (endCarry).
-	carried    map[string]privatebucket.Value
+	carried    map[string]heldValue
 	carryUntil time.Time
 	watcher    *kvwatch.Watcher
 	// stopped is set by end: no watcher starts after it.
@@ -196,16 +197,27 @@ func newPrivateProjects(logger *logging.Logger) *privateProjects {
 	return v
 }
 
+// heldValue is a key's value as the view holds it, with when the hub stored the record of the key
+// that value came from (kvwatch.Entry.Created, on the clock of the server that stored it): the
+// key's time, which a session's consumer is restarted from when a filter write gives it the
+// project's private filters (keyTime). A record that is no value of its key keeps the value it
+// replaced with that value's time, and a key that has held no valid value takes the time of the
+// first record of it the view took since the key was last absent (decode).
+type heldValue struct {
+	value privatebucket.Value
+	at    time.Time
+}
+
 // emptyCopy is a copy of the bucket that holds no key. Each key it stores enters the held set.
-func (v *privateProjects) emptyCopy() kvwatch.Copy[privatebucket.Value] {
-	return kvwatch.NewCopy(kvwatch.Rows[privatebucket.Value]{Decode: v.decode, Stored: v.stored, Removed: v.removed})
+func (v *privateProjects) emptyCopy() kvwatch.Copy[heldValue] {
+	return kvwatch.NewCopy(kvwatch.Rows[heldValue]{Decode: v.decode, Stored: v.stored, Removed: v.removed})
 }
 
 // carriedLocked is the keys the view carries from a lost or recreated bucket while the carry
 // lasts, under mu: while the view is lost, and until carryUntil once it has found the bucket again
 // or begun the recreated read. It is nil once the carry has ended, though the loop has not dropped
 // the keys yet (endCarry).
-func (v *privateProjects) carriedLocked() map[string]privatebucket.Value {
+func (v *privateProjects) carriedLocked() map[string]heldValue {
 	if len(v.carried) == 0 || v.state != privateProjectsLost && !v.now().Before(v.carryUntil) {
 		return nil
 	}
@@ -214,12 +226,12 @@ func (v *privateProjects) carriedLocked() map[string]privatebucket.Value {
 
 // getLocked is key's last value as the view holds it, under mu: the copy's, else the one the view
 // carries from a lost or recreated bucket (carriedLocked).
-func (v *privateProjects) getLocked(key string) (privatebucket.Value, bool) {
-	if value, held := v.values.Get(key); held {
-		return value, true
+func (v *privateProjects) getLocked(key string) (heldValue, bool) {
+	if held, ok := v.values.Get(key); ok {
+		return held, true
 	}
-	value, held := v.carriedLocked()[key]
-	return value, held
+	held, ok := v.carriedLocked()[key]
+	return held, ok
 }
 
 // holdsKeyLocked reports whether the view holds a key, a project's or limited-members, of its copy,
@@ -234,7 +246,7 @@ func (v *privateProjects) holdsKeyLocked() bool {
 // that lasts from an earlier loss or recreated read holds, so a second loss or recreated read
 // during the carry keeps both.
 func (v *privateProjects) carryLocked() {
-	carried := make(map[string]privatebucket.Value, v.values.Len())
+	carried := make(map[string]heldValue, v.values.Len())
 	maps.Copy(carried, v.carriedLocked())
 	maps.Insert(carried, v.values.All())
 	v.carried = carried
@@ -416,8 +428,8 @@ func (v *privateProjects) projectLocked(project string) projectAnswer {
 		}
 		return answer
 	}
-	if value, held := v.values.Get(project); held {
-		if valid, ok := value.(privatebucket.Project); ok {
+	if held, ok := v.values.Get(project); ok {
+		if valid, ok := held.value.(privatebucket.Project); ok {
 			answer.state, answer.value = projectPrivate, valid
 		}
 		return answer
@@ -462,6 +474,33 @@ func (v *privateProjects) answers() (anyPrivate, anyUnknown bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.answersLocked()
+}
+
+// keyTime is project's key time: when the hub stored the record of the project's key that the
+// view holds, in its copy or carried from a lost or recreated bucket (heldValue), and whether the
+// view holds one. For "*", the private form of every project a session this replica has not
+// admitted filters on (privateFilterProjects), it is the earliest key time of every project key
+// the view holds. A project the view holds no key of has none, whatever it answers.
+func (v *privateProjects) keyTime(project string) (time.Time, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if project != "*" {
+		held, ok := v.getLocked(project)
+		return held.at, ok && !held.at.IsZero()
+	}
+	var earliest time.Time
+	note := func(key string, held heldValue) {
+		if key != privatebucket.LimitedMembersKey && !held.at.IsZero() && (earliest.IsZero() || held.at.Before(earliest)) {
+			earliest = held.at
+		}
+	}
+	for key, held := range v.values.All() {
+		note(key, held)
+	}
+	for key, held := range v.carriedLocked() {
+		note(key, held)
+	}
+	return earliest, !earliest.IsZero()
 }
 
 // limitState is the view's answer for whether a person is a limited member (limitation).
@@ -511,14 +550,14 @@ func (v *privateProjects) limitationLocked(person string, tokenProjects []string
 		}
 		return answer
 	}
-	value, held := v.values.Get(privatebucket.LimitedMembersKey)
-	if !held {
+	held, ok := v.values.Get(privatebucket.LimitedMembersKey)
+	if !ok {
 		if _, held := v.held[privatebucket.LimitedMembersKey]; !held {
 			answer.state = limitNone
 		}
 		return answer
 	}
-	members, valid := value.(privatebucket.LimitedMembers)
+	members, valid := held.value.(privatebucket.LimitedMembers)
 	if !valid {
 		return answer
 	}
@@ -881,23 +920,27 @@ func (v *privateProjects) end(ctx context.Context) {
 }
 
 // decode is the copy's reading of a record (kvwatch.Rows.Decode), called under mu. A value
-// privatebucket.Decode takes is the key's value. A value it refuses is logged at ERROR with its
-// key and revision, never its bytes, and removes or narrows nothing: the key keeps its last valid
-// value, a carried one among them (getLocked), or a nil one when it has had none, so a key with no
-// valid value yet answers unknown. A key that is neither limited-members nor a project key names
-// nothing a reader asks of, and is kept as no key.
-func (v *privateProjects) decode(entry kvwatch.Entry) (privatebucket.Value, bool, error) {
+// privatebucket.Decode takes is the key's value, held with the record's time. A value it refuses
+// is logged at ERROR with its key and revision, never its bytes, and removes or narrows nothing:
+// the key keeps its last valid value and that value's time, a carried one among them (getLocked),
+// or a nil one when it has had none, so a key with no valid value yet answers unknown, with the
+// time of the first such record the view took. A key that is neither limited-members nor a
+// project key names nothing a reader asks of, and is kept as no key.
+func (v *privateProjects) decode(entry kvwatch.Entry) (heldValue, bool, error) {
 	value, err := privatebucket.Decode(entry.Key, entry.Value)
 	if err == nil {
-		return value, true, nil
+		return heldValue{value: value, at: entry.Created}, true, nil
 	}
 	v.logger.Error("private projects: a value of the bucket is no record of its key; the key keeps its last valid value",
 		slog.String("bucket", privatebucket.Bucket), slog.String("key", entry.Key),
 		slog.Uint64("revision", entry.Revision), slog.String("error", err.Error()))
 	if entry.Key != privatebucket.LimitedMembersKey && !projectKeyPattern.MatchString(entry.Key) {
-		return nil, false, nil
+		return heldValue{}, false, nil
 	}
-	kept, _ := v.getLocked(entry.Key)
+	kept, ok := v.getLocked(entry.Key)
+	if !ok {
+		kept.at = entry.Created
+	}
 	return kept, true, nil
 }
 
@@ -905,7 +948,7 @@ func (v *privateProjects) decode(entry kvwatch.Entry) (privatebucket.Value, bool
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // stored records a key the copy stored (kvwatch.Rows.Stored) in the held set, under mu.
-func (v *privateProjects) stored(key string, _ privatebucket.Value) {
+func (v *privateProjects) stored(key string, _ heldValue) {
 	v.held[key] = struct{}{}
 }
 
@@ -914,7 +957,7 @@ func (v *privateProjects) stored(key string, _ privatebucket.Value) {
 // unless the view carries the key from a lost or recreated bucket: the read that removed it is of
 // a bucket created again, not the one the key was held in, so the key stays held, and answers
 // unknown, until the carry ends (endCarry).
-func (v *privateProjects) removed(key string, _ privatebucket.Value) {
+func (v *privateProjects) removed(key string, _ heldValue) {
 	if _, carried := v.carried[key]; !carried {
 		delete(v.held, key)
 	}

@@ -414,6 +414,119 @@ func (m *sessionDelivery) withPrivateFilters(sessionID string, filter []string) 
 	return withPrivate
 }
 
+// rewind is the rewind rule of this listener's session consumers (bus.SessionConsumers.SetRewind),
+// which every write of an existing consumer's filter that changes it asks: a registration's
+// (consumerFor) and a repair's (repairRegistered) Ensure, a stored row's (storedFilterStep, which
+// the refilter of a change of the view writes through), and the relay's restart
+// (bus.SessionConsumers.RestartAtFloor). A write that gives sessionID's consumer, filtering on
+// current, the private form of a project it did not carry, of which the view holds a key, must
+// leave the consumer at or before the project's first private-form message, since until then the
+// consumer may have passed over such messages: nats-server moves a consumer that looks and finds
+// nothing on its filters past every message it skipped, and a filter update does not move it
+// back. The rule answers the earliest such project's key time less keyTimeMargin (gainedKeys), and
+// a consumer restarted for it is logged at INFO once for each such project. A write that gains no
+// such project asks for nothing and changes the filter in place, so a session that gains no
+// private filter is never restarted.
+//
+// Every private-form message of a project is stored after its key's put: Dispatch writes the key
+// before the closing commits and stores the project's events in the private form only after that,
+// and a listener stores a message of the project in that form only once its view holds the key, or
+// while its view cannot tell (projectUnknown) - after the put too where the project held a key by
+// then. A copy made while a view could not tell, of a project that held no key then, is stored
+// before any key time of it, and no restart from the key reaches it. The restart can hand the
+// session again, once, what it acknowledged from that time on.
+func (m *sessionDelivery) rewind(sessionID string, current, next []string) (bus.SessionRewind, bool) {
+	gained := m.gainedKeys(current, next)
+	if len(gained) == 0 {
+		return bus.SessionRewind{}, false
+	}
+	earliest := gained[0].at
+	for _, key := range gained[1:] {
+		if key.at.Before(earliest) {
+			earliest = key.at
+		}
+	}
+	since := earliest.Add(-keyTimeMargin)
+	return bus.SessionRewind{Since: since, Restarted: func(start bus.SessionConsumerStart) {
+		for _, key := range gained {
+			m.logger.Info("session consumer restarted at or before a project's key time: the filter write gave it the project's private filters, so it delivers again from shortly before the key's put",
+				slog.String("session_id", sessionID), slog.String("project", key.project), slog.Time("key_time", key.at),
+				slog.Time("since", since), slog.Uint64("consumer_start", start.StartSeq))
+		}
+	}}, true
+}
+
+// keyTimeMargin is how far before a project's key time the rewind rule restarts a session's
+// consumer whose filter gains the project's private form (rewind). The key time is when a server
+// stored the key's record in envoy_private_projects, on that server's clock, and the time a
+// message is weighed by is when a server stored it in the notification stream, on that server's
+// clock: two servers of one hub where the bucket's stream and the notification stream have
+// different leaders, whose clocks NTP keeps within a fraction of a second of each other, so a few
+// seconds covers one being ahead.
+const keyTimeMargin = 5 * time.Second
+
+// gainedKey is a project whose private filters a write of a session consumer's filter gives the
+// consumer, with the project's key time (privateProjects.keyTime).
+type gainedKey struct {
+	project string
+	at      time.Time
+}
+
+// gainedKeys is each project, in key order, whose private form next, the filter subjects a write
+// sets on the consumer, filters on and current, the ones the consumer carries, does not, of which
+// the view holds a key, with its key time. A wildcard in the project's place (the "*" a session
+// this replica has not admitted filters on, privateFilterProjects) is every project's private
+// form: current holding one gains nothing, and next holding one gains "*", whose key time is the
+// earliest the view holds. A next with no private form, every write of an all-public deployment,
+// reads nothing further and allocates nothing.
+func (m *sessionDelivery) gainedKeys(current, next []string) []gainedKey {
+	gaining := privateFormProjects(next)
+	if len(gaining) == 0 {
+		return nil
+	}
+	had := privateFormProjects(current)
+	if _, every := had["*"]; every {
+		return nil
+	}
+	var gained []gainedKey
+	for _, project := range slices.Sorted(maps.Keys(gaining)) {
+		if _, ok := had[project]; ok {
+			continue
+		}
+		if at, ok := m.privateProjects.keyTime(project); ok {
+			gained = append(gained, gainedKey{project: project, at: at})
+		}
+	}
+	return gained
+}
+
+// privateFormPrefix is what a subject in the private form begins with, before its project
+// (contracts.PrivateSubject).
+var privateFormPrefix = strings.TrimSuffix(contracts.PrivateSubject("*", ""), "*.")
+
+// privateFormProjects is the project of each of filters in the private form, "*" for one whose
+// project is a wildcard: the "*" privateFilterProjects gives a session this replica has not
+// admitted, or a reduction of it to ">" (bus.ReduceFilterSubjects). It is nil, allocated for
+// nothing, where none of filters is in the private form.
+func privateFormProjects(filters []string) map[string]struct{} {
+	var projects map[string]struct{}
+	for _, filter := range filters {
+		rest, private := strings.CutPrefix(filter, privateFormPrefix)
+		if !private {
+			continue
+		}
+		project, _, _ := strings.Cut(rest, ".")
+		if project == ">" {
+			project = "*"
+		}
+		if projects == nil {
+			projects = map[string]struct{}{}
+		}
+		projects[project] = struct{}{}
+	}
+	return projects
+}
+
 // resumeHeld, at the edge, resumes sessionID's relay as a registration does, with a mark of its own
 // (mark): a resume starts this replica's relay run for the session if it had ended for want of an
 // admission, which the entry's change (a relayCheck) does not, and ends a pause on a frame sent
@@ -491,6 +604,10 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 		}
 		logger.Warn(filterLeftOutLine, attrs...)
 	})
+	// A write of a consumer's filter that gives it a project's private form starts it no later
+	// than that project's key time (rewind): a registration's, a repair's, a stored row's and the
+	// relay restart's alike, through the one rule the handle applies to each of them.
+	consumers.SetRewind(delivery.rewind)
 	// Logged here rather than where it was derived: this is where the first consumer that
 	// carries it becomes possible, so a listener that reaches this line has consumers to carry
 	// it and one whose connection failed logs no threshold at all.
@@ -641,13 +758,15 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			if consumerCallAnswered(err) {
 				return 0, filterWriteNotMade
 			}
+		case start.Updated:
+			// An Ensure that found the consumer and created it again under the rewind rule sets
+			// Created beside Updated: it changed the consumer it found, which was there.
+			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
+				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter))
 		case start.Created:
 			m.logger.Warn("listener created the consumer of a session the bucket holds a record for again",
 				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter),
 				slog.Uint64("consumer_start", want.start), slog.Uint64("ack_floor", ackFloor))
-		case start.Updated:
-			m.logger.Warn("listener set the filter of the consumer of a session to the topics the bucket holds for it",
-				slog.String("session_id", sessionID), slog.String("after", after), slog.Any("filter", want.filter))
 		default:
 			// The call sent nothing because the consumer is already what this row asks for, so
 			// no filter of an older row stands and the fence ends here, on whatever pass. This

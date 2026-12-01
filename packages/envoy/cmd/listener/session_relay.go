@@ -1205,7 +1205,8 @@ func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]s
 // again from the newest row (fenceFilterWrite), since the restart's write may be an older row's
 // filter over the one a registration on another listener set. The correction is a filter update
 // and no second restart: the consumer the restart left keeps the position it has, which is where
-// the restart put it.
+// the restart put it, unless the correction gives it a project's private form, which the rewind
+// rule restarts it at the project's key time for (sessionDelivery.rewind).
 //
 // The caller holds the session's lock, as it does for the restart's own call, so the corrections
 // are ordered with every other consumer call this listener makes for the session, and each one
@@ -1929,8 +1930,12 @@ func (m *sessionRelays) followPrivateProjects() {
 }
 
 // refilterLoop writes the filter of each session followPrivateProjects asked for, while the
-// session is this listener's to relay (wanted), until the relays stop. A write that fails is
-// logged where it fails (storedFilterWrite), and the session's next registration sets the filter.
+// session is this listener's to relay (wanted), until the relays stop. A write that gives the
+// session a project's private filters restarts its consumer at the project's key time, since the
+// consumer may have passed over the project's private-form messages stored before the write
+// reached the session (sessionDelivery.rewind, the rule every write of a consumer's filter
+// follows); every other write changes the filter in place. A write that fails is logged where it
+// fails (storedFilterWrite), and the session's next registration sets the filter.
 func (m *sessionRelays) refilterLoop() {
 	for {
 		select {
