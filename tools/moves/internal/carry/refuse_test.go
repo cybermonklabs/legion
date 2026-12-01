@@ -71,6 +71,26 @@ func TestCarryRefusesDirtyOrRebase(t *testing.T) {
 			refused(t, runCarry(t, carry.Options{Dir: h.dir, Target: "main"}), tc.kind, h.dir, head, status)
 		})
 	}
+
+	// A git rebase stopped in a colocated jj workspace is refused before any jj command runs,
+	// and git's rebase state is still there afterwards.
+	t.Run("a git rebase stopped in a colocated jj workspace", func(t *testing.T) {
+		testrepo.RequireJJ(t)
+		h := newRename(t, branchWork())
+		ws := filepath.Join(t.TempDir(), "ws")
+		testrepo.JJ(t, filepath.Dir(ws), "git", "clone", "--colocate", h.dir, ws)
+		testrepo.JJ(t, ws, "new", h.head)
+		if _, err := testrepo.Try(ws, "git", "-c", "sequence.editor=true", "rebase", "-i", "--exec", "false", h.base); err == nil {
+			t.Fatal("the rebase did not stop")
+		}
+		o := runCarry(t, carry.Options{Dir: ws})
+		if o.code != 1 || !strings.Contains(o.printed, "REFUSED [rebase-in-progress]") {
+			t.Fatalf("want a rebase-in-progress refusal:\n%s", o)
+		}
+		if _, err := os.Stat(filepath.Join(ws, ".git", "rebase-merge")); err != nil {
+			t.Fatalf("git's rebase state is gone after the refusal: %v", err)
+		}
+	})
 }
 
 // A criss-cross history has two merge bases, and the carry refuses it, naming both.

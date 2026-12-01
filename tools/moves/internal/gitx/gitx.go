@@ -20,38 +20,55 @@ import (
 )
 
 // Repo is one checkout: Dir is its root, and GitDir is git's store for it, which in a jj
-// workspace is the store jj names (`jj git root`), since jj keeps each of its commits there.
+// workspace is the store jj names (`jj git root`), since jj keeps each of its commits there. JJ
+// says the checkout is a jj workspace.
 type Repo struct {
 	Dir, GitDir string
+	JJ          bool
 }
 
-// Open finds the checkout that holds dir: the jj workspace when `jj root` answers for dir, else
-// the git checkout. jj is asked first because a colocated jj workspace is a git checkout too.
+// Open finds the innermost checkout that holds dir. A jj workspace is chosen when `jj root`
+// answers for dir and its root is the git toplevel or lies below it (a colocated workspace is a
+// git checkout too); a git checkout nested inside a jj workspace, such as a git worktree made
+// there, is that git checkout.
 func Open(ctx context.Context, dir string) (*Repo, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	if root, err := jjLine(ctx, abs, "root"); err == nil && root != "" {
-		store, err := jjLine(ctx, root, "git", "root")
-		if err != nil {
-			return nil, fmt.Errorf("%s is a jj workspace whose git store jj does not name: %w", root, err)
-		}
-		return &Repo{Dir: root, GitDir: store}, nil
-	}
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel", "--absolute-git-dir")
 	cmd.Dir = abs
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", abs, err, strings.TrimSpace(stderr.String()))
+	out, gitErr := cmd.Output()
+	var lines []string
+	if gitErr == nil {
+		if lines = strings.Split(strings.TrimSpace(string(out)), "\n"); len(lines) != 2 {
+			return nil, fmt.Errorf("git rev-parse --show-toplevel --absolute-git-dir in %s answered %q", abs, out)
+		}
 	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) != 2 {
-		return nil, fmt.Errorf("git rev-parse --show-toplevel --absolute-git-dir in %s answered %q", abs, out)
+	if root, err := jjLine(ctx, abs, "root"); err == nil && root != "" && (gitErr != nil || within(root, lines[0])) {
+		store, err := jjLine(ctx, root, "git", "root")
+		if err != nil {
+			return nil, fmt.Errorf("%s is a jj workspace whose git store jj does not name: %w", root, err)
+		}
+		return &Repo{Dir: root, GitDir: store, JJ: true}, nil
+	}
+	if gitErr != nil {
+		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", abs, gitErr, strings.TrimSpace(stderr.String()))
 	}
 	return &Repo{Dir: lines[0], GitDir: lines[1]}, nil
+}
+
+// within reports whether directory inner is outer or lies below it, symbolic links resolved.
+func within(inner, outer string) bool {
+	if resolved, err := filepath.EvalSymlinks(inner); err == nil {
+		inner = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(outer); err == nil {
+		outer = resolved
+	}
+	return inner == outer || strings.HasPrefix(inner, outer+string(filepath.Separator))
 }
 
 func jjLine(ctx context.Context, dir string, args ...string) (string, error) {

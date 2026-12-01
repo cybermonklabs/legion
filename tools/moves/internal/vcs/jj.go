@@ -22,6 +22,7 @@ import (
 type jjCheckout struct {
 	root, target, head string
 	repo               *gitx.Repo
+	colocated          bool
 	made               []string
 }
 
@@ -48,10 +49,17 @@ func (j *jjCheckout) one(ctx context.Context, revset, template string) (string, 
 
 func (j *jjCheckout) quotedRoot() string { return shellQuoted(j.root) }
 
-// Refuse refuses a working-copy commit with a conflict, one that is a merge already, one that
-// holds changes of its own (jj keeps no uncommitted state: every change is in @, so a working
-// copy nobody touched is an empty @), and a branch head with a conflict.
+// Refuse refuses, in a colocated workspace, a git operation in progress, checked before any jj
+// command that loads the workspace (jj's own snapshot can clear git's rebase state); then a
+// working-copy commit with a conflict, one that is a merge already, one that holds changes of its
+// own (jj keeps no uncommitted state: every change is in @, so a working copy nobody touched is an
+// empty @), and a branch head with a conflict.
 func (j *jjCheckout) Refuse(ctx context.Context) error {
+	if j.colocated {
+		if err := (&gitCheckout{root: j.root, repo: j.repo}).inProgress(ctx); err != nil {
+			return err
+		}
+	}
 	root := j.quotedRoot()
 	state, err := j.one(ctx, "@", `conflict ++ " " ++ empty ++ " " ++ parents.len() ++ " " ++ parents.map(|c| c.commit_id()).join(",")`)
 	if err != nil {

@@ -81,8 +81,8 @@ type Conflict struct {
 	NoCommit bool
 }
 
-// Detect finds the checkout that holds dir: the jj workspace when `jj root` answers for dir,
-// else the git checkout.
+// Detect finds the innermost checkout that holds dir (gitx.Open): a jj workspace, colocated or
+// not, or a git checkout, a git worktree nested in a jj workspace included.
 func Detect(ctx context.Context, dir string) (Checkout, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -92,8 +92,9 @@ func Detect(ctx context.Context, dir string) (Checkout, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := run(ctx, abs, "jj", "root"); err == nil {
-		return &jjCheckout{root: repo.Dir, repo: repo}, nil
+	if repo.JJ {
+		colocated := filepath.Dir(repo.GitDir) == repo.Dir && filepath.Base(repo.GitDir) == ".git"
+		return &jjCheckout{root: repo.Dir, repo: repo, colocated: colocated}, nil
 	}
 	return &gitCheckout{root: repo.Dir, repo: repo}, nil
 }
