@@ -20,9 +20,7 @@ import (
 
 // A fresh-mode listener's stop gives a delivery still in its handler the deliveries' whole share of
 // the drain, stopDeliveriesDrain (10 s), on its generation's own connection: a handler that is still
-// running 8 s into the stop has its message acknowledged before that connection closes. Before the
-// fix the generation connection drained within 10 s of which bus.Client.Drain keeps drainHookReserve
-// (3 s) from the deliveries, so the handler was cut off at 7 s and its acknowledgement was lost.
+// running 8 s into the stop has its message acknowledged before that connection closes.
 func TestAFreshListenersStopLetsAHandlerEightSecondsInAcknowledge(t *testing.T) {
 	// Not parallel: it holds a handler 8 s into the stop and requires its acknowledgement inside the
 	// generation connection's 10 s drain (stopDeliveriesDrain), a 2 s margin a loaded run can spend.

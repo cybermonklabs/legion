@@ -37,14 +37,13 @@ import (
 // monitor rebuilds nothing and never terminates, and every message published before, during and
 // after the drop is delivered and acknowledged, none lost. A message the server sent into the
 // dropped socket before it saw the drop is delivered again only once the durable's AckWait
-// (consumerAckWait, 60 s) passes: in 3 of 10 runs (2026-12-01) the first message published during
-// the drop was handled 60 s into the wait after it, and every message was then acknowledged.
+// (consumerAckWait, 60 s) passes: in 3 of 10 runs the first message published during the drop
+// was handled 60 s into the wait after it, and every message was then acknowledged.
 // So the wait after the drop covers one AckWait, and the one before it does not need to.
 //
 // Control, an -overlay of durable.go that makes the row fail: durableSubOK reading the listener's
-// own client in the fresh mode too (`return client.SubOK()`), which the code did before the fix. The
-// listener's own client holds no subscription of the durable there, so /healthz answers 503
-// "subscription inactive".
+// own client in the fresh mode too (`return client.SubOK()`). The listener's own client holds no
+// subscription of the durable there, so /healthz answers 503 "subscription inactive".
 func TestAFreshListenerOnDispatchsGrantFollowsItsDurableThroughADroppedConnection(t *testing.T) {
 	t.Parallel()
 	hub := startDispatchGrantHub(t)

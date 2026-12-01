@@ -514,8 +514,7 @@ func leaderServes(cluster *natsgo.ClusterInfo, copies int) bool {
 // reportsLeaderSince is whether the nats-server this binary links reports a group leader's
 // LeaderSince at all. The 2.10 line, which forced-order.sh links with -server 2.10.29, reports none:
 // an R3 stream there read with its leader named and both replicas current, and no LeaderSince, for
-// the whole 546 s of a wait (envoy-go-race job 142588071068, 2026-12-01), so a wait on more than one
-// copy never ended there.
+// the whole 546 s of a wait, so a wait on more than one copy never ended there.
 var reportsLeaderSince = !strings.HasPrefix(natsserver.VERSION, "2.10.")
 
 // settled reports whether cluster shows n settled copies: a leader that takes a write

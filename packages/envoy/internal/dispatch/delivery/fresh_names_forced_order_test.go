@@ -72,8 +72,8 @@ func heldServer(t *testing.T, hub *freshHub) *testnats.Server {
 // in a step-down (its request must be empty), so each step down hands the consumer to another
 // replica the server picks, and the row asks again until it picks server. A replica that is not
 // current cannot be picked, and a member just restarted can lag for a while under load (on 2.10.29
-// at a load average of about 830, 2026-11-21, twenty asks never handed the consumer to it, and
-// 2026-11-22 a restarted replica was still not current 60 s on), so each ask waits until server's
+// at a load average of about 830, twenty asks never handed the consumer to it, and a restarted
+// replica was still not current 60 s on), so each ask waits until server's
 // replica is current. Just after a restart a step-down can also be answered by a member that does
 // not hold the consumer yet ("consumer not found"); that answer, or none, or a leader that stays,
 // is asked again, within the same 20 asks. A run whose restarted replica cannot be made to lead
@@ -187,8 +187,8 @@ func ackThrough(t *testing.T, sub *natsgo.Subscription, last uint64) *natsgo.Msg
 // At R3 a run can judge nothing, on either build, and then the row runs again on a new hub, at
 // most heldWriteAttempts times, and fails if none judged. The held replica can write the
 // same-name consumer's file again after the late write and before the restart stops it, replacing
-// the late write (overwritten; on the build before, 3 of 13 runs of delivery-jobs at R3 on 2.15.1,
-// 2026-11-21, came back with ack floor 0), so the restart reads the later write; or the restarted
+// the late write (overwritten; on the build before, 3 of 13 runs of delivery-jobs at R3 on 2.15.1
+// came back with ack floor 0), so the restart reads the later write; or the restarted
 // replica cannot be made to lead (leadOn), so the floor read is another replica's.
 func TestForcedOrderAPredecessorsHeldWriteReachesNoSuccessor(t *testing.T) {
 	for _, topology := range hubTopologies {
@@ -261,9 +261,9 @@ func predecessorsHeldWriteReachesNoSuccessor(t *testing.T, topology hubTopology,
 	// with the handlers held, the successor stops once it has delivered every message, or its
 	// ack-pending bound, and has written that state. Released earlier, the late write can be
 	// overwritten by the successor's next write, and the row then passes on the build before the
-	// fresh mode by chance (a probe of that build's delivery-jobs run at 2026-11-21T06:22Z: the
-	// late write, floor 51, landed after the successor's last write, delivered 60, and the
-	// successor came back with floor 51).
+	// fresh mode by chance (a probe of that build's delivery-jobs run: the late write, floor 51,
+	// landed after the successor's last write, delivered 60, and the successor came back with
+	// floor 51).
 	_, settling := hub.admin(t)
 	waitFor(t, 30*time.Second, func() bool {
 		info, err := settling.ConsumerInfo(bus.Stream, successor)
@@ -428,7 +428,7 @@ func sameNameRecreationLoses(t *testing.T, hub *freshHub, hooks *testnats.Hooks,
 		t.Fatalf("delete the control consumer: %v", err)
 	}
 	// On R3 the delete's answer can come before the consumer's removal is applied, and a create of
-	// the same name then is refused as a name in use (2.15.1, 2026-11-22: "consumer name already in
+	// the same name then is refused as a name in use (2.15.1: "consumer name already in
 	// use"), so the create waits until a read answers that there is no such consumer.
 	waitFor(t, 30*time.Second, func() bool {
 		_, err := js.ConsumerInfo(bus.Stream, name)

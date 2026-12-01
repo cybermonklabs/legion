@@ -230,8 +230,7 @@ func (r signalledRow) Scan(dest ...any) error {
 // A fixed process whose database role may not read the cutover row has not read its marker:
 // Postgres's refusal of the read (SQLSTATE 42501) is a read error, never no marker, so the start
 // reads again until its context ends and never starts, and each take-over refuses before it
-// changes anything. Only a missing table or row is no marker. Before the fix the refusal read as no
-// marker, and the process ran the fixed names over a store it could not read.
+// changes anything. Only a missing table or row is no marker.
 func TestAFixedProcessWhoseRoleMayNotReadTheMarkerNeverRuns(t *testing.T) {
 	shrink := namingMarkerRetry
 	namingMarkerRetry = 10 * time.Millisecond
@@ -284,8 +283,7 @@ func TestAFixedProcessWhoseRoleMayNotReadTheMarkerNeverRuns(t *testing.T) {
 
 // A fixed process's read of its marker after a reconnect is retried every namingMarkerRetry until
 // it answers: one reconnect whose first read the database fails, and whose next read finds the
-// cutover done, makes the process exit, with no second reconnect. Before the fix the watch waited
-// for the next reconnect, which may never come.
+// cutover done, makes the process exit, with no second reconnect.
 func TestAFixedProcessRetriesAFailedMarkerReadAfterAReconnect(t *testing.T) {
 	shrink := namingMarkerRetry
 	namingMarkerRetry = 10 * time.Millisecond
@@ -310,8 +308,7 @@ func TestAFixedProcessRetriesAFailedMarkerReadAfterAReconnect(t *testing.T) {
 // fixed durable again, whichever of its connections comes back first. The convert writes the
 // marker done and deletes the fixed durable; the intake's own connection then reconnects, and
 // neither the database listener nor the publisher signals anything. The intake's next take-over
-// reads done, refuses, and tells the process to exit, naming the setting. Before the fix it
-// created the fixed name again: for delivery-events, at deliver policy all, every retained event.
+// reads done, refuses, and tells the process to exit, naming the setting.
 func TestAFixedIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T) {
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
@@ -919,8 +916,7 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 // client of its own (heldDurable.nats is nil until a take-over succeeds), and every later attempt
 // fails at its first read of the store. The stop that follows confirms the hand-backs on the
 // connection they were published on and releases the hold, and the next holder is delivered every
-// message. Before the fix the stop flushed the intake's own client, nil here, and the process
-// panicked.
+// message.
 func TestAStopAfterAFirstTakeOverFailedPastItsCreateCompletes(t *testing.T) {
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {

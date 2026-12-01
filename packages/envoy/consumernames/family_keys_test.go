@@ -20,10 +20,7 @@ import (
 // fixed name, so a record of daemon/p keyed by the listener's durable, an open replace of that
 // durable, passed both, and so did the durable itself; and a session-store key DurableKey made of a
 // daemon's or Dispatch's durable did the same for that durable. The control is each family's own
-// keys, which pass. Before, FamilyNaming took any key for Dispatch's and the daemons' stores and any
-// key without DurableKey's prefix for the session store, and an empty Dispatch key got an empty
-// prefix; at ef39a215be the session store still took DurableKey of any durable, and at 603723946b
-// Dispatch's store refused legion-state-events, the Legion state intake's durable.
+// keys, which pass.
 func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 	consumer := func(name, logical string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: map[string]string{LogicalMetadataKey: logical}}}

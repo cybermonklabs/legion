@@ -27,9 +27,7 @@ import (
 // the cutover converted, Dispatch's sentinel envoy.sentinel/dispatch reading done, it refuses,
 // tells the process (IntakeNaming.Converted, naming the setting), and never creates
 // legion-state-events: the cutover's convert deleted that fixed name, and creating it again would
-// be the same-name re-creation the fresh names end. Two more attempts create nothing either. At
-// 603723946bf6 StartIntake took no naming, and the intake created legion-state-events over the
-// converted store.
+// be the same-name re-creation the fresh names end. Two more attempts create nothing either.
 func TestAFixedLegionStateIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T) {
 	rig := newIntakeRig(t)
 	writeCutoverDone(t, rig)
@@ -59,8 +57,7 @@ func TestAFixedLegionStateIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T
 // of intake_consumers), and before the cutover has written its sentinel the store refuses every
 // call: the take-over stops before it creates anything and says so at ERROR, naming the durable.
 // It creates neither the fixed legion-state-events nor any generation legion-state-events~<gen>,
-// and two more attempts create nothing either. At 603723946bf6 StartIntake took no naming, so the
-// intake ran the fixed take-over whatever the process's mode, and created legion-state-events.
+// and two more attempts create nothing either.
 func TestAFreshLegionStateIntakeCreatesNothingBeforeTheCutover(t *testing.T) {
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))

@@ -71,7 +71,7 @@ jobs:
     # up to 5 minutes, and runs the one test, which took 75 s on the linked server and 69 s on
     # v2.10.29 in CI (run 45057610590), so 6 minutes each and 12 together; on a dev box at a load of
     # 900 to 1,250, with an empty build cache as CI's is, the two took 371 s and 120 s, compile
-    # included (2026-11-22). So 114 in all, under 117.
+    # included. So 114 in all, under 117.
     timeout-minutes: 117
     services:
       postgres:
