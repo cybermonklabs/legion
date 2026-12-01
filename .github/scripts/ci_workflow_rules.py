@@ -114,7 +114,7 @@ def ci_only_documents(documents: dict) -> dict:
     each workflow it calls that no other workflow of this repository calls and whose `on:`
     declares workflow_call and nothing else.
 
-    The rule below is about conditions that are dead because the workflow they are in has no
+    The rule below is about conditions that decide nothing because the workflow they are in has no
     push trigger, and that reason carries to a called file only when ci.yaml is the only way
     into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
     file two workflows call is live under each caller's events, and a file with a trigger of its
@@ -124,7 +124,7 @@ def ci_only_documents(documents: dict) -> dict:
     caller; .github/workflows/worker-image.yaml is called by release.yaml twice. The
     .github/workflows/ci-job-*.yaml files, which hold the steps of one ci.yaml job each, are the
     other case: nothing else calls them and they run on workflow_call alone, so a push condition
-    in one of them is as dead as it would be in ci.yaml."""
+    in one of them decides nothing, as in ci.yaml."""
     called_elsewhere: set = set()
     for path, document in directory_workflows().items():
         if path != WORKFLOW:

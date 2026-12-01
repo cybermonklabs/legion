@@ -1393,7 +1393,7 @@ repository builds, which carries Chromium, WebKit and Firefox at /ms-playwright,
 ~/.cache/ms-playwright restore would carry nothing they do not already have, and
 ci-caches.yaml's browsers job, the only writer of that entry, is gone with the restores
 (dispatch://INFRA-1443). setup-bun reads and writes its cache only on main
-(.github/actions/setup-bun), which of this workflow's events is the dispatched run alone, and
+(.github/actions/setup-bun), and
 not in the tool-fallback and tool-fallback-arm jobs at all: that action reads the id of the
 job that called it and passes no-cache for those two on every ref, so a restored Bun cannot
 stand in for the install each of their cases is a reading of. Two more families are the composite
@@ -1405,8 +1405,8 @@ or $RUNNER_TEMP/spec-check and not from the Go caches above, keyed on the Go ver
 setup-go installed and on the SHA-256 of packages/envoy/go.sum (a miss restores the newest entry
 of that Go version), and the ci-caches.yaml job of the action's name fills it on main. Each
 action saves only in a push, schedule or workflow_dispatch run, so within this workflow, which
-runs on no push and no schedule, only a dispatched run can save it (the bypass check dispatches
-one at main), only on a miss of the exact key, and into the scope of the ref it was dispatched
+runs on no push, only a dispatched or a scheduled run can save it (the bypass check dispatches
+one at main), only on a miss of the exact key, and into the scope of the ref it ran
 on. check-ci-filters.sh's cache-family rule reads a workflow's own actions/cache steps and not a
 composite action's, so this paragraph is the one record of the two actions' restores and saves.
 

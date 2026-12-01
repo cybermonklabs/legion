@@ -182,8 +182,8 @@
 #      event, so the reason above carries to a called file only when ci.yaml is the only way
 #      into it: docs-site.yaml is called by docs-pages.yaml too, which runs on a push to main,
 #      and worker-image.yaml by release.yaml, so a push condition in either is live code there,
-#      while one in a file that holds the steps of a single ci.yaml job is as dead as it would
-#      be in ci.yaml itself. It refuses those two comparisons and
+#      while one in a file that holds the steps of a single ci.yaml job decides nothing, as in
+#      ci.yaml itself. It refuses those two comparisons and
 #      nothing else: `github.ref_name`, and `github.ref` outside such a comparison, are left
 #      alone, since a merge_group run's github.ref really is a branch ref
 #      (refs/heads/gh-readonly-queue/...) and a startsWith on it is live. As everywhere here, the
