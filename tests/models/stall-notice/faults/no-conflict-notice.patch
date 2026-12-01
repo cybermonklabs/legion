@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -484,7 +484,7 @@
+       else conflictNeedsMerge(x.phase, r, true, x.ci == CI_GREEN)
+     val a = if (why != "") mergeForward(i, x, why) else { r: x, rows: Set() }
+     // main at 824cea7ea76f logs a conflict no ask covers, and tells nobody.
+-    val b = if (MAIN_RULES) a else tellConfirmedConflict(i, a.r)
++    val b = a
+     { r: b.r, rows: a.rows.union(b.rows) }
+   }
+ 

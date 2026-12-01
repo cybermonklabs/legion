@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -1431,7 +1431,7 @@
+   temporal fairReads = ISSUES.forall(i => weakFair(read(i), vars) and weakFair(confirmRow(i), vars) and weakFair(applyAny(i), vars))
+   // Reads are applied before a tick. Repeated finite read batches may enable that tick only
+   // intermittently; real time still passes, so weak fairness is not enough for this abstraction.
+-  temporal fairTicks = strongFair(tick, vars)
++  temporal fairTicks = weakFair(tick, vars)
+   temporal fairOutbox = ISSUES.forall(i => weakFair(deliverFor(i), vars))
+   temporal fairSessions = ISSUES.forall(i => weakFair(launch(i), vars))
+ 

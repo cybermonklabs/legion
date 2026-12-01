@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -475,7 +475,7 @@
+ 
+   /// workflow's ConflictNoticeAt: whether a queued conflict notice m still applies to the record.
+   pure def noticeApplies(m: Row, x: Record): bool =
+-    conflictNoticeOwed(x) and x.phase == m.phase and x.head == m.head and matches(x, { head: m.head, role: m.role, phase: m.phase })
++    conflictNoticeOwed(x) and x.phase == m.phase and x.head == m.head
+ 
+   /// The decision on a confirmed conflict in workflow's Engine.mergeability.
+   def decide(i: str, x: Record, r: Rules): Step = {

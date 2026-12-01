@@ -1,0 +1,142 @@
+{
+  "window": [
+    "2026-11-22T10:29:26Z",
+    "2026-11-29T10:29:26Z"
+  ],
+  "merged_prs": 965,
+  "legion_merged_prs": 190,
+  "main_pushes": 586,
+  "main_pushes_per_hour": {
+    "n": 168,
+    "median": 3.0,
+    "p90": 6,
+    "max": 11,
+    "sum": 586
+  },
+  "main_push_gaps_minutes": {
+    "n": 585,
+    "median": 10.0,
+    "p90": 43.8167,
+    "max": 176.55,
+    "sum": 10006.2333
+  },
+  "legion_lifetime_hours": {
+    "n": 190,
+    "median": 7.9322,
+    "p90": 148.0814,
+    "max": 406.4986,
+    "sum": 8612.7978
+  },
+  "head_pushes": {
+    "n": 190,
+    "median": 7.0,
+    "p90": 64,
+    "max": 187,
+    "sum": 4175
+  },
+  "head_pushes_while_open": {
+    "n": 190,
+    "median": 5.5,
+    "p90": 56,
+    "max": 186,
+    "sum": 3844
+  },
+  "main_concurrency": {
+    "population": 1528,
+    "hourly": {
+      "n": 168,
+      "median": 410.0,
+      "p90": 441,
+      "max": 455,
+      "sum": 68421
+    },
+    "peak": 462
+  },
+  "phases": {
+    "sample_prs": 4,
+    "instances": {
+      "acceptance review": 2,
+      "implementation": 24,
+      "merge": 1,
+      "retro": 1,
+      "review": 10,
+      "testing": 22
+    },
+    "per_pr_instances": {
+      "INFRA-1588": 25,
+      "INFRA-4115": 21,
+      "INFRA-6322": 12,
+      "INFRA-6180": 2
+    },
+    "sequences": {
+      "INFRA-1588": [
+        "implementation",
+        "testing",
+        "implementation",
+        "testing",
+        "implementation",
+        "testing",
+        "implementation",
+        "testing",
+        "implementation",
+        "testing",
+        "review",
+        "implementation",
+        "testing",
+        "review",
+        "acceptance review",
+        "implementation",
+        "testing",
+        "review",
+        "implementation",
+        "testing",
+        "implementation",
+        "testing",
+        "implementation",
+        "testing",
+        "implementation"
+      ],
+      "INFRA-4115": [
+        "implementation",
+        "testing",
+        "implementation",
+        "testing",
+        "implementation",
+        "testing",
+        "implementation",
+        "testing",
+        "review",
+        "implementation",
+        "testing",
+        "review",
+        "implementation",
+        "testing",
+        "review",
+        "retro",
+        "merge",
+        "implementation",
+        "testing",
+        "review",
+        "implementation"
+      ],
+      "INFRA-6322": [
+        "implementation",
+        "testing",
+        "implementation",
+        "testing",
+        "review",
+        "implementation",
+        "testing",
+        "review",
+        "implementation",
+        "testing",
+        "review",
+        "acceptance review"
+      ],
+      "INFRA-6180": [
+        "implementation",
+        "testing"
+      ]
+    }
+  }
+}
