@@ -366,6 +366,11 @@ var localStepEnv = map[string]map[string]string{
 	".github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/Vet envoy-infra for darwin, its live-test tags included": {
 		"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB",
 	},
+	// The same vet for linux: 10.2 GiB at peak with two compiles and the default GC, 5.3 GiB with
+	// one and the 3 GiB soft limit.
+	".github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/Vet envoy-infra, its live-test tags included": {
+		"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB",
+	},
 }
 
 // stepEnv is run.ExecOptions.StepEnv over localStepEnv.
