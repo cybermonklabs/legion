@@ -2465,9 +2465,7 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
 // the counts arrive, on the owner's answer of 2026-11-30 23:01Z, so this row no longer holds each
 // control's left edge or width to what it measured before the counts arrived.
 // SLOW(>=2s): the whole issue, and two loads of the page, each with three reads held.
-test("a press on Decisions before the counts arrive opens Decisions, and no control moves when they do", async ({
-  browser,
-}) => {
+test("a press on Decisions before the counts arrive opens Decisions", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const countPaths = new Set(
