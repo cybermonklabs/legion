@@ -521,13 +521,15 @@ type readCommand struct {
 }
 
 // startMark is one start command as its connection's reader read it: received, the moment the
-// reader read it, which the bound of its wait for its role's gh files counts from, and stopped, a
-// channel of this start's own that a stop of its generation read after it closes
-// (awaitGitHubCredential). The zero mark is a start no connection read, as a test's own call is:
-// no stop ends its wait, and a credential it names is past its bound at once.
+// reader read it, which the bound of its wait for its role's gh files counts from; stopped, a
+// channel of this start's own that a stop of its generation read after it closes; and
+// connectionEnded, the connection's own channel, which its reader closes when the connection ends
+// (credentialEnded). The zero mark is a start no connection read, as a test's own call is: no stop
+// and no connection's end ends its wait, and a credential it names is past its bound at once.
 type startMark struct {
-	received time.Time
-	stopped  chan struct{}
+	received        time.Time
+	stopped         chan struct{}
+	connectionEnded <-chan struct{}
 }
 
 // commandQueue is one daemon connection's commands, in the order its reader read them, for serve
@@ -535,7 +537,9 @@ type startMark struct {
 // the next, so a stop is read at once whatever serve is working on and whatever is queued before
 // it (a start that waits for its role's gh files, a workspace read behind that start). It marks
 // each start as it reads it (startMark), and a stop closes the mark of each start of its generation
-// read before it, which ends that start's wait. The marks are this connection's alone: an answered
+// read before it, which ends that start's wait. When a read fails, as it does once the connection
+// ends, the reader closes ended, which ends the wait of every start of the connection still
+// waiting, since that start's sender is gone. The marks are this connection's alone: an answered
 // start's mark is dropped (answered), a stop drops those it closed, and the queue ends with its
 // connection, whose close ends the reader's read. Nothing bounds the queue: the daemon, its one
 // sender, sends a role a few commands while one start is answered.
@@ -547,13 +551,16 @@ type commandQueue struct {
 	// starts is, by generation, the stopped channel of each start read and neither answered nor
 	// stopped yet.
 	starts map[uint64][]chan struct{}
+	// ended is closed when the reader has read the connection's last frame and stops.
+	ended chan struct{}
 }
 
 func newCommandQueue() *commandQueue {
-	return &commandQueue{ready: make(chan struct{}, 1), starts: map[uint64][]chan struct{}{}}
+	return &commandQueue{ready: make(chan struct{}, 1), starts: map[uint64][]chan struct{}{}, ended: make(chan struct{})}
 }
 
-// read reads the connection's commands into the queue until a read fails, which it queues last.
+// read reads the connection's commands into the queue until a read fails, which it queues last,
+// and then closes ended.
 func (q *commandQueue) read(reader *shimwire.Reader) {
 	for {
 		frame, err := readFrame(reader)
@@ -561,7 +568,7 @@ func (q *commandQueue) read(reader *shimwire.Reader) {
 		q.mu.Lock()
 		switch command := frame.(type) {
 		case shimwire.LauncherStart:
-			next.mark = startMark{received: time.Now(), stopped: make(chan struct{})}
+			next.mark = startMark{received: time.Now(), stopped: make(chan struct{}), connectionEnded: q.ended}
 			q.starts[command.Generation] = append(q.starts[command.Generation], next.mark.stopped)
 		case shimwire.LauncherStop:
 			for _, stopped := range q.starts[command.Generation] {
@@ -576,6 +583,7 @@ func (q *commandQueue) read(reader *shimwire.Reader) {
 		default:
 		}
 		if err != nil {
+			close(q.ended)
 			return
 		}
 	}
@@ -826,6 +834,12 @@ type manager struct {
 	child      *child
 	lastExit   *shimwire.LauncherExit
 	requests   map[string]request
+	// credentialRead, where a test sets it, is called after each read of the role's gh files that
+	// a start's wait makes (awaitGitHubCredential), with whether the read found the start's token,
+	// once the wait has asked its mark for the last time: a case waits on it for a read it must
+	// have seen, or acts between the wait's last check and the one start makes before the child.
+	// Nil outside tests.
+	credentialRead func(matched bool)
 	// gitLocks is the pod's one sweep of the clone's stale git locks, which every role manager
 	// of the container shares: the first role start that carries a workspace tells it which
 	// clone to sweep, when the container's working directory did not (gitLockSweep.learn). It is
@@ -990,8 +1004,9 @@ func (m *manager) state() error {
 // SIGTERM) no generation starts, since one started then would be given the whole stop grace from
 // that moment and outlast the pod's own; the session lookup a resume waits on ends with it too.
 // The wait for the role's gh files to hold the credential the start names ends sooner: at the
-// bound the start names, counted from mark.received, or at a stop of its generation read after it
-// (mark.stopped, awaitGitHubCredential).
+// bound the start names, counted from mark.received, at a stop of its generation read after it
+// (mark.stopped), or at the end of the connection that read it (mark.connectionEnded), and start
+// asks all three once more before the child (credentialEnded, awaitGitHubCredential).
 func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mark startMark) shimwire.LauncherStartResult {
 	if err := command.Validate(); err != nil {
 		return shimwire.LauncherStartResult{ID: command.ID, Error: err.Error()}
@@ -1000,7 +1015,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	// refuse is how a start that cannot run answers: the refusal is remembered under the command's
 	// id, so a retry of that id is answered with it rather than tried again. A refusal over the
 	// session to resume names its kind in the answer's own field, and the remembered answer carries
-	// it too, so the retry says the same thing (shimwire.SessionRefusal).
+	// it too, so the retry says the same thing (shimwire.SessionRefusal). A refusal for the end of
+	// the start's connection is not remembered (errConnectionEnded): its sender is gone, and the
+	// same start sent again on a later connection runs anew.
 	refuse := func(cause error) shimwire.LauncherStartResult {
 		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error()}
 		for _, kind := range []shimwire.SessionRefusal{shimwire.SessionGone, shimwire.SessionStoreUnreachable} {
@@ -1009,7 +1026,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 				break
 			}
 		}
-		m.remember(command.ID, body, result)
+		if !errors.Is(cause, errConnectionEnded) {
+			m.remember(command.ID, body, result)
+		}
 		return result
 	}
 	m.mu.Lock()
@@ -1120,15 +1139,25 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	// The orphan reaper must see this PID as the direct child before it can observe its exit, and
 	// stopActive, which takes the lock, either sees this generation or finds the container
-	// stopping here and nothing started.
+	// stopping here and nothing started. A start that waited for its role's gh files asks its mark
+	// and its bound once more here (credentialEnded), the last moment before the child, so a stop
+	// of its generation, the end of its connection or its bound that came after the wait's own last
+	// check still starts no child. A stop read after this moment finds the child: serve handles it
+	// only once this start has answered.
 	m.mu.Lock()
+	var refusal error
 	if ctx.Err() != nil {
+		refusal = errors.New("the launcher's container is stopping; no generation starts")
+	} else if command.GitHubCredential != nil {
+		refusal = credentialEnded(command.Generation, *command.GitHubCredential, mark)
+	}
+	if refusal != nil {
 		m.mu.Unlock()
 		if process.status != nil {
 			_ = process.status.Close()
 			_ = process.write.Close()
 		}
-		return abandon(errors.New("the launcher's container is stopping; no generation starts"))
+		return abandon(refusal)
 	}
 	if err := process.start(); err != nil {
 		m.mu.Unlock()
@@ -1164,37 +1193,55 @@ func (m *manager) ghRoot(env []string) string {
 // test shortens it.
 var credentialPoll = time.Second
 
+// errConnectionEnded is credentialEnded's answer for a start whose connection ended before its
+// child started (startMark.connectionEnded).
+var errConnectionEnded = errors.New("the daemon connection that sent this start ended before its child started")
+
+// credentialEnded is why a start that names want must give up on its role's gh files, or nil while
+// it need not: a stop of generation read after the start closed mark.stopped; the connection that
+// read the start ended (mark.connectionEnded), so its sender is gone and the daemon reads the
+// launcher's state afresh on its next connection; or the bound want names passed, counted from
+// mark.received, the moment the connection's reader read the start. A start no connection read
+// has neither channel, so only its bound ends it here.
+func credentialEnded(generation uint64, want shimwire.LauncherGitHubCredential, mark startMark) error {
+	select {
+	case <-mark.stopped:
+		return fmt.Errorf("a stop of generation %d ended the wait for the role's gh files to hold the credential of this start", generation)
+	case <-mark.connectionEnded:
+		return errConnectionEnded
+	default:
+	}
+	if bound := time.Duration(want.WaitMs) * time.Millisecond; !time.Now().Before(mark.received.Add(bound)) {
+		return fmt.Errorf("the role's gh files did not hold the credential of this start within its bound of %s", bound)
+	}
+	return nil
+}
+
 // awaitGitHubCredential waits, reading every credentialPoll, until the role's hosts.yml that want
 // names holds a token whose SHA-256 is want's digest. It reads the file as every reader of a role's
-// gh files does (ghconfig.DirToken): a regular file only, never through a link, never waiting on
-// a named pipe, and no more than ghconfig.MaxFileBytes of it; Validate has refused a HostsFile
-// that is no hosts.yml under the role's gh directory. It answers why it gives up: a stop of
-// generation read after the start closed mark.stopped (commandQueue; a start no connection read
-// has no channel, and no stop ends its wait); the bound want names passed, counted from
-// mark.received, the moment the connection's reader read the start; or ctx, the container's,
-// ended. It asks all three before each read and again once a read finds the token, so a start
-// that is stopped or past its bound starts no child, whatever its files hold. The start's sender
-// must set the bound to end before its own wait on the start does, so the refusal reaches it
-// while it still waits, and the stop it sends after a start it gave up on finds no child.
+// gh files does (ghconfig.DirToken): a regular file only, never itself a link, never waiting on a
+// named pipe, and no more than ghconfig.MaxFileBytes of it; Validate has refused a HostsFile that
+// is no hosts.yml under the role's gh directory. It gives up where credentialEnded answers (a stop
+// of generation read after the start, the end of the start's connection, the bound), or where ctx,
+// the container's, ended, and asks both before each read and again once a read finds the token.
+// start asks credentialEnded once more immediately before the child, so a start that is stopped,
+// past its bound or left by its connection before that moment starts no child, whatever its files
+// hold. The start's sender must set the bound to end before its own wait on the start does, so the
+// refusal reaches it while it still waits, and the stop it sends after a start it gave up on finds
+// no child.
 func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, generation uint64, want shimwire.LauncherGitHubCredential,
 	mark startMark) error {
 	dir := filepath.Join(m.ghRoot(env), filepath.Dir(filepath.FromSlash(want.HostsFile)))
-	bound := time.Duration(want.WaitMs) * time.Millisecond
-	deadline := mark.received.Add(bound)
 	ended := func() error {
-		select {
-		case <-mark.stopped:
-			return fmt.Errorf("a stop of generation %d ended the wait for the role's gh files to hold the credential of this start", generation)
-		case <-ctx.Done():
-			return errors.New("the role's gh files do not hold the credential of this start yet")
-		default:
+		if err := credentialEnded(generation, want, mark); err != nil {
+			return err
 		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("the role's gh files did not hold the credential of this start within its bound of %s", bound)
+		if ctx.Err() != nil {
+			return errors.New("the role's gh files do not hold the credential of this start yet")
 		}
 		return nil
 	}
-	expired := time.NewTimer(time.Until(deadline))
+	expired := time.NewTimer(time.Until(mark.received.Add(time.Duration(want.WaitMs) * time.Millisecond)))
 	defer expired.Stop()
 	tick := time.NewTicker(credentialPoll)
 	defer tick.Stop()
@@ -1202,11 +1249,22 @@ func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, gener
 		if err := ended(); err != nil {
 			return err
 		}
-		if token, err := ghconfig.DirToken(dir); err == nil && shimwire.GitHubTokenDigest(token) == want.TokenDigest {
-			return ended()
+		token, err := ghconfig.DirToken(dir)
+		matched := err == nil && shimwire.GitHubTokenDigest(token) == want.TokenDigest
+		if matched {
+			if err := ended(); err != nil {
+				return err
+			}
+		}
+		if m.credentialRead != nil {
+			m.credentialRead(matched)
+		}
+		if matched {
+			return nil
 		}
 		select {
 		case <-mark.stopped:
+		case <-mark.connectionEnded:
 		case <-ctx.Done():
 		case <-expired.C:
 		case <-tick.C:

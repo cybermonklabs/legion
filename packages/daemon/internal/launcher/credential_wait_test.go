@@ -21,11 +21,12 @@ import (
 // nothing and says why, and so does a start whose credential never comes, at the bound it names,
 // while the container lives on, and a start whose hosts.yml is a named pipe, which the wait never
 // waits on. A start already past its bound, or already stopped, starts nothing even where its
-// files hold the credential. A start that names no credential starts at once. A launcher whose
-// configuration names its gh directory (Config.GHDir) reads the files there and not under the
-// start's LEGION_GH_OWNERS_DIR. Each case has its own files and its own launcher, and no case
-// reads the clock against a span of its own: each waits for an answer under the test binary's
-// deadline (testwait) and reads what the answer says.
+// files hold the credential, and nor does a start whose stop is read after its wait found the
+// credential and before its child starts. A start that names no credential starts at once. A
+// launcher whose configuration names its gh directory (Config.GHDir) reads the files there and
+// not under the start's LEGION_GH_OWNERS_DIR. Each case has its own files and its own launcher,
+// and no case reads the clock against a span of its own: each waits for an answer, or for a read
+// the start made, under the test binary's deadline (testwait) and reads what the answer says.
 func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testing.T) {
 	// Not parallel: it writes the package variable credentialPoll, which every start's wait reads;
 	// its cases run beside each other.
@@ -116,20 +117,46 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 		c.requireNoChild(t)
 	})
 
+	t.Run("a start stopped after its files held the credential and before its child", func(t *testing.T) {
+		t.Parallel()
+		c := newCredentialCase(t, Config{})
+		root := credentialFiles(t, "ghs_review", "review")
+		// The stop is read once the wait has found the token and asked the start's mark for the
+		// last time: only the check start makes immediately before the child can see it.
+		stopped := make(chan struct{})
+		c.m.credentialRead = func(matched bool) {
+			if matched {
+				close(stopped)
+			}
+		}
+		got := c.start(context.Background(), 1, root, credentialFor("ghs_review", time.Hour), startMark{received: time.Now(), stopped: stopped})
+		if got.OK || !strings.Contains(got.Error, "stop of generation 1") {
+			t.Fatalf("the start = %+v, want the refusal naming the stop of generation 1", got)
+		}
+		c.requireNoChild(t)
+	})
+
 	t.Run("the files come to hold the credential", func(t *testing.T) {
 		t.Parallel()
 		c := newCredentialCase(t, Config{})
 		root := credentialFiles(t, "ghs_implement", "implement")
+		// The read the case waits for before it writes the start's token: the wait's first, which
+		// finds the implement App's.
+		reads := make(chan bool, 1)
+		c.m.credentialRead = func(matched bool) {
+			select {
+			case reads <- matched:
+			default:
+			}
+		}
 		done := make(chan shimwire.LauncherStartResult, 1)
 		go func() {
 			done <- c.start(context.Background(), 1, root, credentialFor("ghs_review", time.Hour), startMark{received: time.Now()})
 		}()
 		// The cases above show that no child starts while the files hold another token; this one
-		// shows that the wait goes on reading them until they hold the start's.
-		select {
-		case got := <-done:
-			t.Fatalf("the start answered %+v while the gh files held the implement App's token", got)
-		default:
+		// shows that the wait reads them again until they hold the start's.
+		if matched := testwait.Receive(t, "the start's first read of its gh files", reads); matched {
+			t.Fatal("the start's first read found the review App's token, which the files did not hold yet")
 		}
 		writeHosts(t, root, "ghs_review", "review")
 		if got := testwait.Receive(t, "the answer of a start whose files came to hold its credential", done); !got.OK {
@@ -237,6 +264,45 @@ func TestAStopEndsTheWaitOfEachStartOfItsGenerationForItsCredential(t *testing.T
 	g.send(stop)
 	requireStoppedStart(t, g.reply(), first.ID, 1)
 	requireStoppedStart(t, g.reply(), second.ID, 1)
+	if stopped, ok := g.reply().(shimwire.LauncherStopResult); !ok || !stopped.OK || stopped.ID != stop.ID {
+		t.Fatalf("stop result = %#v, want the stop obeyed with no child to end", stopped)
+	}
+	requireNeverRan(t, marker)
+}
+
+// The end of the daemon connection that sent a start ends that start's wait for its role's gh
+// files: its sender is gone, so no child starts for it. The daemon's end stops sending, as a
+// daemon that exits does; the start answers its refusal naming the connection's end, though its
+// bound is a day; and the launcher dials the daemon again, where its first state holds no child.
+// The refusal is not remembered: the same start sent again on the new connection waits anew, and
+// its stop ends it.
+func TestTheEndOfItsConnectionEndsTheWaitOfAStartForItsCredential(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+	start := waitingStart(g, 1, marker)
+	start.GitHubCredential.WaitMs = int(24 * time.Hour / time.Millisecond)
+	g.send(start)
+	first := g.roleConn
+	sending, ok := first.conn.(interface{ CloseWrite() error })
+	if !ok {
+		t.Fatalf("the daemon end's connection is a %T, which cannot end its sending alone", first.conn)
+	}
+	if err := sending.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	answer := g.reply()
+	if got, ok := answer.(shimwire.LauncherStartResult); !ok || got.OK || got.ID != start.ID || !strings.Contains(got.Error, "connection that sent this start ended") {
+		t.Fatalf("the answer = %#v, want start %s's refusal naming the end of its connection", answer, start.ID)
+	}
+	if state := g.accept(); state.Child != nil {
+		t.Fatalf("the launcher's first state on its next connection = %+v, want no child", state)
+	}
+	_ = first.conn.Close()
+	g.send(start)
+	stop := shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000}
+	g.send(stop)
+	requireStoppedStart(t, g.reply(), start.ID, 1)
 	if stopped, ok := g.reply().(shimwire.LauncherStopResult); !ok || !stopped.OK || stopped.ID != stop.ID {
 		t.Fatalf("stop result = %#v, want the stop obeyed with no child to end", stopped)
 	}
