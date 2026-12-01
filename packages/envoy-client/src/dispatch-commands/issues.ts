@@ -980,7 +980,7 @@ export async function resultsCommand(
     })
   );
   return {
-    text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf }),
+    text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf, at }),
     details,
   };
 }

@@ -1,14 +1,12 @@
 package api
 
-// routes_v2_shape_test.go is c-shape of dispatch://INFRA-4071: the rules of the
-// parent's shape (dispatch://INFRA-2946/spec, R1), decided from each /api/v2 row's declarations and
-// its path, over every route the rules of /api/v2 bind, and the rules a /api/v1 row's path and
-// shape can decide over the v1 rows.
+// routes_v2_shape_test.go holds the rules of /api/v2's shape (R1), decided from each
+// /api/v2 row's declarations and its path, over every route the rules of /api/v2 bind, and the
+// rules a /api/v1 row's path and shape can decide over the v1 rows.
 //
 // A singleton is named in the singular (R1.1). A singleton that holds a set takes the singular of
 // the plural /api/v1 named it by, and -set, so its name is predictable from v1: /limits is
-// /limit-set and /issues/{key}/role-holders /issues/{key}/role-holder-set (the architect's ruling,
-// dispatch://INFRA-4071/comment/fa6c9d57-e6a5-462b-8d95-063e5b48b163).
+// /limit-set and /issues/{key}/role-holders /issues/{key}/role-holder-set.
 
 import (
 	"fmt"
@@ -42,14 +40,14 @@ var shapeUnsetWords = []string{"null", "nil", "unset", "empty", "unassigned", "u
 // shapeBooleanSpellings are the values of a two-valued filter that is a boolean spelled as a string.
 var shapeBooleanSpellings = []string{"true", "false", "yes", "no", "on", "off", "0", "1"}
 
-// shapeR13Rows are the rows R1.3 of the parent's spec names as the exemptions from rule 2: the
+// shapeR13Rows are the rows the shape's R1.3 names as the exemptions from R1.2: the
 // cross-project issue list, which lists the rows /projects/{key}/issues lists for several
 // projects, and the issue create, whose project comes from its body: a create names its
 // project there, an import by an external reference included, since Dispatch finds no project
 // from a repository (createIssueFrom).
 var shapeR13Rows = map[string]bool{http.MethodGet + " /issues": true, http.MethodPost + " /issues": true}
 
-// shapeRule is one rule of the parent's R1 the table test decides.
+// shapeRule is one rule of /api/v2's shape (R1) the table test decides.
 type shapeRule struct {
 	name, rule string
 	// faults is every way route breaks the rule, standing in table.
@@ -181,7 +179,7 @@ func shapeWindowKeys(fields []string) []string {
 	return keys
 }
 
-// shapeRules are the rules of the parent's R1 the test decides.
+// shapeRules are the rules of /api/v2's shape (R1) the test decides.
 func shapeRules() []shapeRule {
 	noop := func(http.ResponseWriter, *http.Request) {}
 	type widgetQuery struct{ pageQuery }
@@ -577,10 +575,9 @@ func actionWordOf(segment string) string {
 	return ""
 }
 
-// TestTheV2TableKeepsTheOneShape is c-shape's /api/v2 half: every route the rules of /api/v2 bind
-// keeps every rule, the test names each route it checked and each row of the INFRA-979 tree it
-// left out (OfINFRA979), and for each rule a made-up row that breaks it alone is refused by it
-// alone.
+// TestTheV2TableKeepsTheOneShape is this file's /api/v2 half: every route the rules of /api/v2 bind
+// keeps every rule, the test names each route it checked and each row marked OfINFRA979 it left
+// out, and for each rule a made-up row that breaks it alone is refused by it alone.
 func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 	t.Parallel()
 	var checked []apiRoute
@@ -642,11 +639,11 @@ func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 }
 
 // v1ActionWordPaths are the rows of /api/v1 whose path holds an action word, each of which the
-// route map renames (dispatch://INFRA-2946/artifact/route-map-md, section (a)), and the ones
-// merges of main added after it: #4374's dismiss, whose /api/v2 route is the state write
-// PUT /api/v2/credential-requests/{id}/state with {"state": "dismissed"}, and #3512's two history
-// reads, whose /api/v2 routes are GET /api/v2/comments/{id}/corrections and
-// GET /api/v2/messages/{id}/corrections.
+// route map renames, and the ones merges of main added after it:
+// POST /api/v1/credential-requests/{id}/dismiss, whose /api/v2 route is the state write
+// PUT /api/v2/credential-requests/{id}/state with {"state": "dismissed"}, and the two history
+// reads GET /api/v1/comments/{id}/history and GET /api/v1/messages/{id}/history, whose /api/v2
+// routes are GET /api/v2/comments/{id}/corrections and GET /api/v2/messages/{id}/corrections.
 var v1ActionWordPaths = []string{
 	"DELETE /api/v1/me/asks/{id}/snooze",
 	"GET /api/v1/comments/{id}/history",
@@ -688,7 +685,7 @@ var v1ActionWordPaths = []string{
 	"PUT /api/v1/me/threads/{id}/read",
 }
 
-// TestTheShapeRulesRefuseTheV1Rows is c-shape's /api/v1 half: three rules of R1, run on each v1
+// TestTheShapeRulesRefuseTheV1Rows is this file's /api/v1 half: three rules of R1, run on each v1
 // row read as a /api/v2 row at its path under /api/v2 with the columns of R1 its path and shape
 // decide (a v1 row declares none), refuse the action-word paths the route map lists, every list
 // that answers a bare array at a path the map keeps, and the 15 slug addresses. The action-word
