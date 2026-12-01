@@ -2724,6 +2724,80 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 	}
 }
 
+// TestRunTimeFaultsTellModelNoReplyFromServerBusy: a time fault ends ANSWER_DID_NOT_ARRIVE only
+// where a model call was made and its reply did not come; where the pacer cannot fit the first
+// call into the time left, or the context passed its deadline before any call went out, no model
+// call is made and the run ends SERVER_BUSY.
+func TestRunTimeFaultsTellModelNoReplyFromServerBusy(t *testing.T) {
+	t.Run("model held the call past its deadline", func(t *testing.T) {
+		model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
+		answerer := testAnswerer(t, model, going.AnswererConfig{})
+		stream := &answerStream{}
+		ctx := newEndableDeadline(t, time.Now().Add(20*time.Second))
+		ran := make(chan error, 1)
+		go func() {
+			ran <- answerer.Run(ctx, testReads().request("who owns the broadcast order", stream), stream.emit)
+		}()
+		testwait.Eventually(t, "the model to take the run's call", func() bool { return model.Calls() == 1 })
+		ctx.end()
+		if err := testwait.Receive(t, "the run to end once its deadline passed", ran); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if got := stream.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
+			t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
+		}
+		if got := model.Calls(); got != 1 {
+			t.Errorf("model served %d calls, want 1", got)
+		}
+	})
+
+	t.Run("pacer cannot fit the first call into the time left", func(t *testing.T) {
+		frozen := time.Now()
+		model := goingtest.NewModel(t, answer("The first run's answer."))
+		answerer := testAnswerer(t, model, going.AnswererConfig{
+			TokensPerMinute: 1,
+			Now:             func() time.Time { return frozen },
+		})
+		// Spend the pacer's share on a prior run so the next run's first call cannot fit in 10 s.
+		prior := &answerStream{}
+		if err := answerer.Run(t.Context(), testReads().request("who owns the broadcast order", prior), prior.emit); err != nil {
+			t.Fatalf("prior Run: %v", err)
+		}
+		prior.ended(t)
+		before := model.Calls()
+
+		stream := &answerStream{}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := answerer.Run(ctx, testReads().request("who owns the broadcast order now", stream), stream.emit); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if got := stream.code(t); got != contracts.GoingErrorServerBusy {
+			t.Errorf("error code = %s, want %s", got, contracts.GoingErrorServerBusy)
+		}
+		if got := model.Calls() - before; got != 0 {
+			t.Errorf("model served %d calls for the refused run, want 0", got)
+		}
+	})
+
+	t.Run("deadline passed before any model call", func(t *testing.T) {
+		model := goingtest.NewModel(t, answer("Unreachable."))
+		answerer := testAnswerer(t, model, going.AnswererConfig{})
+		stream := &answerStream{}
+		ctx := newEndableDeadline(t, time.Now().Add(-time.Second))
+		ctx.end()
+		if err := answerer.Run(ctx, testReads().request("who owns the broadcast order", stream), stream.emit); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if got := stream.code(t); got != contracts.GoingErrorServerBusy {
+			t.Errorf("error code = %s, want %s", got, contracts.GoingErrorServerBusy)
+		}
+		if got := model.Calls(); got != 0 {
+			t.Errorf("model served %d calls, want 0", got)
+		}
+	})
+}
+
 // TestRunEndsAStoppedRunWithItsStopsCode: a run whose caller cancels its context while the model
 // holds the call ends with the code the cancel's cause names (going.Stop), ANSWER_STOPPED where
 // the cause names none, and a run whose context passes its deadline ends with
@@ -2832,15 +2906,15 @@ func (d *deadlineTransport) sent() ([]time.Time, int) {
 	return slices.Clone(d.deadlines), d.unbounded
 }
 
-// TestRunEndsWithTheDeadlineWhenTheQuotaCannotPaceTheCall: a call estimated past a minute's whole
+// TestRunEndsServerBusyWhenTheQuotaCannotPaceTheCall: a call estimated past a minute's whole
 // share is made at once while the share is unspent, and a quota of 1 token a minute paces calls
 // rather than refusing them all; a quota that cannot pace the next call inside the time left
-// ends that run as the deadline does, and no call is made: the quota is taken before the request
-// goes out. The time left is the 10 s the caller's context gives the second run, as a server's
-// window of a run puts its deadline on the run's context; the run's own window is far longer
-// than any wait the quota asks. The clock stands still, so the second run finds the first run's
-// token still spent.
-func TestRunEndsWithTheDeadlineWhenTheQuotaCannotPaceTheCall(t *testing.T) {
+// ends that run SERVER_BUSY, and no call is made: the quota is taken before the request goes out.
+// The time left is the 10 s the caller's context gives the second run, as a server's window of a
+// run puts its deadline on the run's context; the run's own window is far longer than any wait
+// the quota asks. The clock stands still, so the second run finds the first run's token still
+// spent.
+func TestRunEndsServerBusyWhenTheQuotaCannotPaceTheCall(t *testing.T) {
 	frozen := time.Now()
 	model := goingtest.NewModel(t, answer("The first run's answer."))
 	answerer := testAnswerer(t, model, going.AnswererConfig{
@@ -2863,8 +2937,8 @@ func TestRunEndsWithTheDeadlineWhenTheQuotaCannotPaceTheCall(t *testing.T) {
 	if err := answerer.Run(ctx, testReads().request("who owns the broadcast order now", second), second.emit); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got := second.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
-		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
+	if got := second.code(t); got != contracts.GoingErrorServerBusy {
+		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorServerBusy)
 	}
 	if got := model.Calls(); got != 1 {
 		t.Errorf("model served %d calls, want the first run's one alone: the quota could pace no second call within the 10 s its caller left it", got)
@@ -2875,7 +2949,7 @@ func TestRunEndsWithTheDeadlineWhenTheQuotaCannotPaceTheCall(t *testing.T) {
 // made is a quarter of the characters the call sends - its messages, the system prompt among
 // them, and each tool's name, description and argument schema, as the model got them. Of a share
 // of twice that, two runs of the same question each make their call; of a share a token short of
-// it, the second run is refused, as the deadline ends a run, and makes none. The pacer's clock
+// it, the second run is refused SERVER_BUSY, and makes none. The pacer's clock
 // stands an hour ahead, so the share earns nothing back, and a call it cannot pace at once would
 // wait past the run's window.
 func TestARunsEstimateCountsTheToolsItSends(t *testing.T) {
@@ -2959,7 +3033,7 @@ func TestARunsEstimateCountsTheToolsItSends(t *testing.T) {
 // the completion tokens - is charged the rest as it ends, and the next run waits for it. Of a
 // share of 100,000 tokens a minute, a call that spent 200,000, 139,000 of them reasoning the
 // provider counts apart, leaves the next run a minute's wait, which the 10 s its caller's context
-// leaves it cannot hold, so it is refused as the deadline ends a run and makes no call. A call
+// leaves it cannot hold, so it ends SERVER_BUSY and makes no call. A call
 // that spent 61,000, its reasoning among its completion tokens, leaves the next run room, and it
 // makes its call. The pacer's clock stands still, so the share earns nothing back.
 func TestEachCallIsChargedWhatItSpentPastItsDraw(t *testing.T) {
@@ -2996,8 +3070,8 @@ func TestEachCallIsChargedWhatItSpentPastItsDraw(t *testing.T) {
 				t.Fatalf("Run: %v", err)
 			}
 			if c.calls == 1 {
-				if got := second.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
-					t.Errorf("the second run ended with %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
+				if got := second.code(t); got != contracts.GoingErrorServerBusy {
+					t.Errorf("the second run ended with %s, want %s", got, contracts.GoingErrorServerBusy)
 				}
 			} else {
 				second.ended(t)

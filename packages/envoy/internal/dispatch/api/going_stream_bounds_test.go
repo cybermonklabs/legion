@@ -57,12 +57,20 @@ func TestAShortAnswerStreamEndsAtTheServersShutdownWritingNothingMore(t *testing
 	testwait.Receive(t, "the run's frame (the stream's second flush)", sink.flushed)
 	written := storedFramesText(t, rig, run.ID, 1)
 
+	select {
+	case <-served:
+		t.Fatalf("the stream returned before the server's lifetime ended, having written %q", sink.text())
+	default:
+	}
 	stopped := time.Now()
 	stop()
 	select {
 	case <-served:
 	case <-time.After(goingStreamGrace):
 		t.Fatalf("the stream was still open %s after the server's lifetime ended, having written %q", goingStreamGrace, sink.text())
+	}
+	if returned.Before(stopped) {
+		t.Fatalf("the stream returned %s before the server's lifetime ended: it ended by itself rather than at shutdown", stopped.Sub(returned))
 	}
 	requireGapWithin(t, meter, "the stream did not end at the server's shutdown", stopped, returned, time.Second)
 	if got := sink.text(); got != written {

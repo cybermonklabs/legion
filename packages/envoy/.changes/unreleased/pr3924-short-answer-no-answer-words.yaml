@@ -18,10 +18,12 @@ body: |-
   an answer such as "Dispatch holds no blocked issues in DEMO." is asked once more, on any model
   call, to say instead that the question needs the full answer, which reads those links, such as
   "This needs the full answer, which reads the issues' links.", and not that Dispatch holds no
-  answer: Dispatch holds the links, and the card keeps Open in panel for the full answer. Any
-  other such answer is asked to make the read that covers it, and the call that
-  answers must make that read: "Dispatch holds no further report of what that comment says.",
-  after a read of the roster alone, is asked to search the issue that comment is on. Such an
+  answer: Dispatch holds the links, and the card keeps Open in panel for the full answer. Where
+  the run can still make the read that covers it - its search or read budget is not spent, the
+  tool is offered, and the answering call is not the attempt's last - any other such answer is
+  asked to make that read, and the call that answers must make it: "Dispatch holds no further
+  report of what that comment says.", after a read of the roster alone, is asked to search the
+  issue that comment is on; otherwise it is asked to answer without that claim. Such an
   answer is read by its form, a sentence in which Dispatch is the subject of a denied hold or
   have, such as one in which Dispatch "has no", "does not hold", "doesn't have" or "holds
   nothing", where "Dispatch holds no answer" alone is an answer of no answer; what it lacks is

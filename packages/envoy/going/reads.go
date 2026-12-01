@@ -185,7 +185,7 @@ func (r *answerRun) readTools() []agentloop.Tool {
 			Description: tool.description,
 			Schema:      tool.schema,
 			Run: func(ctx context.Context, call agentloop.ToolCall) (string, bool) {
-				begun := r.steps.toolBegins()
+				begun := r.toolBegins()
 				output, isError := r.readCall(ctx, tool.name, read, call)
 				r.steps.toolCall(tool.name, begun, time.Now(), ctx.Err() != nil)
 				r.toolChars.Add(int64(len(output)))

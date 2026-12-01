@@ -3,15 +3,17 @@ body: |-
   The command bar's short answer has 20 minutes from the `POST` that asked it, where it had 30
   seconds: the time four model calls of a background run may take (`contracts.GoingModelCallMax`
   calls of the five minutes the agent gives one model call), so no call the background agent's own
-  bound of one call would let finish is cut. No card a person waits on meets it: it ends only a run
-  whose model service holds a call open and that nobody stopped, with `ANSWER_DID_NOT_ARRIVE`, and
-  the card then says "The model did not reply." The window is still each run's
-  `going_requests.ends_at`, by which a reader or the maintenance sweep ends a run whose server died.
-  A reader or the sweep ends such a run with `SERVER_RESTARTED` once it is past its `ends_at` and
-  the 5 seconds its own writes have, and a run that waited all of its window for one of the
-  server's 32 model-call slots ends `SERVER_BUSY` ("Dispatch was too busy to answer. Ask again."),
-  a code an `error` frame of `GET /api/v2/going-requests/{id}/stream` can carry as well, so
-  `ANSWER_DID_NOT_ARRIVE` is left for a model that did not reply.
+  bound of one call would let finish is cut. No card a person waits on meets it: past it, a run
+  ends with `ANSWER_DID_NOT_ARRIVE` ("The model did not reply.") only where a model call was made
+  and its reply did not come. The window is still each run's `going_requests.ends_at`, by which a
+  reader or the maintenance sweep ends a run whose server died. A reader or the sweep ends such a
+  run with `SERVER_RESTARTED` once it is past its `ends_at` and the 5 seconds its own writes have,
+  and a run where no model call was made - one that waited out its window for one of the server's
+  32 model-call slots, or where Dispatch could not fit a model call into the time left (such as a
+  pacer refusal or a slot that came too late) - ends `SERVER_BUSY` ("Dispatch was too busy to
+  answer. Ask again."), a code an `error` frame of `GET /api/v2/going-requests/{id}/stream` can
+  carry as well, so `ANSWER_DID_NOT_ARRIVE` stays only where a model call was made and its reply
+  did not come.
   `DISPATCH_GOING_RUN_WINDOW`, a Go duration, sets a shorter window; unset, it is 20 minutes, and a
   value that does not parse, one at or below zero, or one above 20 minutes refuses boot, naming the
   setting. A run still answering when its server shuts down is ended by that server once the HTTP

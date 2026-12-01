@@ -346,12 +346,13 @@ func goingContextFrom(input *goingContextInput) (*goingContext, error) {
 // The run is bounded as going_quick.go says: it is its person's one question in flight until a
 // newer one of theirs takes its turn, which ends it with ANSWER_SUPERSEDED as its author's cancel
 // ends it with ANSWER_STOPPED; it asks a model only in one of the server's slots, which it waits
-// for within its window and ends with SERVER_BUSY where the window ends first; its window is
-// goingQuickTime; and the server's shutdown ends it with SERVER_RESTARTED (endGoingRunsAtShutdown),
-// as a reader or the sweep does once a run's server died under it. Each of the three stops - the
-// newer question, the cancel and the shutdown - stores the run's ending first and then cancels the
-// run with a cause naming that ending (going.Stop), so the answer stops at once and logs the stop
-// as a stop.
+// for within its window and ends with SERVER_BUSY (no model call made) where the window ends first
+// or where a slot comes too late for the pacer to fit a model call into the time left; its window
+// is goingQuickTime, past which a model call still out ends ANSWER_DID_NOT_ARRIVE; and the
+// server's shutdown ends it with SERVER_RESTARTED (endGoingRunsAtShutdown), as a reader or the
+// sweep does once a run's server died under it. Each of the three stops - the newer question, the
+// cancel and the shutdown - stores the run's ending first and then cancels the run with a cause
+// naming that ending (going.Stop), so the answer stops at once and logs the stop as a stop.
 //
 // Words the fast tier answers - an issue's key, or a hit's own title or name (goingNamedHit) -
 // are answered with that hit and ask no model at all: not the decider, not the answer (R2).
@@ -659,16 +660,18 @@ func holdGoingV2Frame(held []goingEvent, frame goingEvent) []goingEvent {
 // (endGoingRun settles which one): the run's own writes end with that grace, so its server died.
 // That is how a stream ends when the pod that took the POST is gone: nothing else would ever store
 // that run's ending until the sweep ran. Inside that grace the reader leaves the ending to the run,
-// which stores ANSWER_DID_NOT_ARRIVE or SERVER_BUSY at its ends_at. A run given a post that has
-// since been deleted is written goingWithdrawal's frame and nothing else.
+// which stores ANSWER_DID_NOT_ARRIVE (a model call still out) or SERVER_BUSY (no slot or no time
+// left to pace a model call) at its ends_at. A run given a post that has since been deleted is
+// written goingWithdrawal's frame and nothing else.
 //
 // The server's shutdown ends the stream at its next wait with nothing more written
 // (server.lifetime), as it ends the stream of an agent run: a reader of a run another pod
 // answers, or of a run whose pod is gone, would otherwise hold the shutdown until the run's
 // ends_at, minutes away, and it resumes on another pod from the frame it holds. Past
-// goingReadersPerRun streams of one run, or goingReadersPerPerson of one person's runs
-// (goingQuickPerson), on this process, the next is refused 429 GOING_RUN_READERS_FULL, through
-// the count the stream of an agent run is refused by (goingRunReaders).
+// goingReadersPerRun (4) streams of one short answer, or goingReadersPerPerson (20) of one
+// person's short answers (goingQuickPerson), on this process, the next is refused
+// 429 GOING_RUN_READERS_FULL, in a goingRunReaders count of its own (server.goingAnswerReaders,
+// separate from the agent-run streams' server.goingReaders).
 func (s *server) streamGoingFrames(w http.ResponseWriter, r *http.Request, hold goingHold) {
 	request, ok := s.readCallersGoingRequest(w, r)
 	if !ok {

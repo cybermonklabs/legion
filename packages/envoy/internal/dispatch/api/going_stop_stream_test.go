@@ -3,14 +3,20 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // answerStoppedCode is the stop's own code on the wire, the code the card reads to say "You
@@ -61,48 +67,97 @@ func readGoingStreamWithin(t *testing.T, rig goingRoutesRig, id, login string, w
 	return frames, took
 }
 
-// A run its person stopped - with the card's Stop or Esc in the box, which is the cancel route -
-// stores an ending of its own: the stop's code, which the card says as "You stopped this
-// answer.". A run that a newer question of its person ended is no stop the person made, and it
-// stores an ending of its own too: the code the card says as "A newer question replaced this
-// answer.", whether the server ends it for that newer question or the bar's own cancel at the
-// keystroke ends it, naming the newer question as its reason. So a reader of either run's stream
-// is written the frames the run stored and then that ending at once, rather than held open, its
-// record polled, until the run's window ends and then told that the model did not reply. The
-// server's log names that ending's code: it neither says that the run ran out of time nor gives
-// the code of a model that did not reply.
+// causeRecordingAnswerer wraps an Answerer so a stop test can observe the cause each question's
+// context ended with, and whether a call is still held, while running the real going.Answerer.
+type causeRecordingAnswerer struct {
+	inner  Answerer
+	mu     sync.Mutex
+	active map[string]bool
+	causes map[string]error
+}
+
+func newCauseRecordingAnswerer(inner Answerer) *causeRecordingAnswerer {
+	return &causeRecordingAnswerer{
+		inner:  inner,
+		active: map[string]bool{},
+		causes: map[string]error{},
+	}
+}
+
+func (c *causeRecordingAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+	c.mu.Lock()
+	c.active[request.Words] = true
+	c.mu.Unlock()
+	err := c.inner.Run(ctx, request, emit)
+	cause := context.Cause(ctx)
+	c.mu.Lock()
+	delete(c.active, request.Words)
+	c.causes[request.Words] = cause
+	c.mu.Unlock()
+	return err
+}
+
+func (c *causeRecordingAnswerer) Blocks() (blocks, known bool) { return c.inner.Blocks() }
+
+func (c *causeRecordingAnswerer) causeOf(words string) (error, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cause, ok := c.causes[words]
+	return cause, ok
+}
+
+func (c *causeRecordingAnswerer) holding(words string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.active[words]
+}
+
+// A run its person stopped - with the card's Stop or Esc in the box, which is the cancel route,
+// with no body or naming the stop - stores an ending of its own: the stop's code, which the card
+// says as "You stopped this answer.". A run that a newer question of its person ended is no stop
+// the person made, and it stores an ending of its own too: the code the card says as "A newer
+// question replaced this answer.", whether the server ends it for that newer question or the bar's
+// own cancel at the keystroke ends it, naming the newer question as its reason. Each row marks the
+// run cancelled in its record, cancels the answer's context with a cause naming that ending
+// (going.Stop), writes the frames the run stored and then that ending at once to any reader of its
+// stream rather than waiting for ends_at (minutes away), and logs that ending's code without
+// saying that the run ran out of time or giving the code of a model that did not reply.
 func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	cancel := func(body any) func(t *testing.T, rig goingRoutesRig, id string) {
+		return func(t *testing.T, rig goingRoutesRig, id string) {
+			cancelled := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+id+"/cancel", body, "alice")
+			if cancelled.Code != http.StatusOK {
+				t.Fatalf("cancel: status=%d body=%s", cancelled.Code, cancelled.Body.String())
+			}
+		}
+	}
 	for _, stopped := range []struct {
 		how  string
 		code string
 		stop func(t *testing.T, rig goingRoutesRig, id string)
 	}{
-		{how: "the cancel route", code: answerStoppedCode, stop: func(t *testing.T, rig goingRoutesRig, id string) {
-			cancelled := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+id+"/cancel", nil, "alice")
-			if cancelled.Code != http.StatusOK {
-				t.Fatalf("cancel: status=%d body=%s", cancelled.Code, cancelled.Body.String())
-			}
-		}},
-		{how: "the cancel route naming a newer question", code: answerSupersededCode, stop: func(t *testing.T, rig goingRoutesRig, id string) {
-			cancelled := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+id+"/cancel", map[string]any{"reason": "superseded"}, "alice")
-			if cancelled.Code != http.StatusOK {
-				t.Fatalf("cancel: status=%d body=%s", cancelled.Code, cancelled.Body.String())
-			}
-		}},
+		{how: "the cancel route", code: answerStoppedCode, stop: cancel(nil)},
+		{how: "the cancel route naming the stop", code: answerStoppedCode, stop: cancel(map[string]any{"reason": "stopped"})},
+		{how: "the cancel route naming a newer question", code: answerSupersededCode, stop: cancel(map[string]any{"reason": "superseded"})},
 		{how: "a newer question of its person", code: answerSupersededCode, stop: func(t *testing.T, rig goingRoutesRig, _ string) {
 			askRun(t, rig, "alice", map[string]any{"words": "and when do they leave?"})
 		}},
 	} {
 		t.Run(stopped.how, func(t *testing.T) {
 			logged := captureLog(t)
+			held := make(chan struct{})
+			release := sync.OnceFunc(func() { close(held) })
 			answer := strings.Repeat("The pelicans arrive in spring and leave in autumn. ", 12)
 			answerer, _ := newGoingModelAnswerer(t,
-				goingtest.Reply{Final: &goingtest.Final{Answer: answer}, Chunk: 4, Pause: 100 * time.Millisecond},
+				goingtest.Reply{Final: &goingtest.Final{Answer: answer}, Chunk: 6, Hold: held, HoldAfter: 5},
 				goingtest.Reply{Final: &goingtest.Final{Answer: "They leave in autumn."}},
 			)
-			rig := newGoingRoutesRig(t, answerer)
-			id := askRun(t, rig, "alice", map[string]any{"words": "when do the pelicans arrive?"})
+			recorded := newCauseRecordingAnswerer(answerer)
+			rig := newGoingRoutesRig(t, recorded)
+			t.Cleanup(release)
+			const words = "when do the pelicans arrive?"
+			id := askRun(t, rig, "alice", map[string]any{"words": words})
 			awaitGoing(t, "the answer's first text frame", func() bool {
 				frames, _, err := rig.server.readGoingStream(context.Background(), id, 0)
 				if err != nil {
@@ -115,6 +170,9 @@ func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
 				}
 				return false
 			})
+			if row, err := rig.server.readGoingRequest(context.Background(), id); err != nil || time.Until(row.EndsAt) < time.Minute {
+				t.Fatalf("the run's record ends at %v (%v), want minutes away: a wait for ends_at must not pass this row", row.EndsAt, err)
+			}
 			stopped.stop(t, rig, id)
 
 			// The reader gives up after 10 s; the run's own window is minutes long, so a stream
@@ -144,6 +202,21 @@ func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
 				t.Errorf("the stopped run's stream ended after %v, want it to end at once", took.Round(time.Millisecond))
 			}
 
+			// The stop marks the record and stores the ending before it ends the answer's
+			// context, so once that context has ended its cause names the stop and the record
+			// reads cancelled.
+			awaitGoing(t, "the answer's context to end", func() bool {
+				_, ok := recorded.causeOf(words)
+				return ok
+			})
+			if cause, _ := recorded.causeOf(words); cause != (going.Stop{Code: stopped.code}) {
+				t.Errorf("the answer's context ended with %v, want the stop that names %s", cause, stopped.code)
+			}
+			var cancelled bool
+			if err := rig.database.Pool.QueryRow(context.Background(), `select cancelled_at is not null from going_requests where id = $1::uuid`, id).Scan(&cancelled); err != nil || !cancelled {
+				t.Errorf("the run's record reads cancelled %t (%v), want it cancelled", cancelled, err)
+			}
+
 			// The stopped run's steps line is logged once its answer has stopped.
 			awaitGoing(t, "the stopped run's steps line", func() bool {
 				return strings.Contains(logged.String(), "code="+stopped.code)
@@ -157,19 +230,59 @@ func TestAStoppedRunsStreamEndsAtOnceWithItsOwnEnding(t *testing.T) {
 	}
 }
 
-// A cancel whose reason is neither of the two is refused, 400 INVALID_BODY, and stops nothing: the
-// run answers to its end, so a client's mistyped reason never reads as the person's stop.
+// A cancel whose reason is neither stopped nor superseded is refused 400 INVALID_BODY in words
+// naming the two, and a body that is no JSON is refused 400 INVALID_JSON; neither marks the run
+// cancelled or stores an ending, so the model keeps holding the call and the run answers to its
+// end once released.
 func TestACancelWithAnUnknownReasonIsRefusedAndTheRunAnswers(t *testing.T) {
 	t.Parallel()
+	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
 	answerer, _ := newGoingModelAnswerer(t, goingtest.Reply{
-		Final: &goingtest.Final{Answer: strings.Repeat("The pelicans arrive in spring. ", 6)}, Chunk: 4, Pause: 50 * time.Millisecond,
+		Final: &goingtest.Final{Answer: strings.Repeat("The pelicans arrive in spring. ", 6)}, Chunk: 6, Hold: held, HoldAfter: 5,
 	})
-	rig := newGoingRoutesRig(t, answerer)
-	id := askRun(t, rig, "alice", map[string]any{"words": "when do the pelicans arrive?"})
+	recorded := newCauseRecordingAnswerer(answerer)
+	rig := newGoingRoutesRig(t, recorded)
+	t.Cleanup(release)
+	const words = "when do the pelicans arrive?"
+	id := askRun(t, rig, "alice", map[string]any{"words": words})
+	awaitGoing(t, "the answer's first text frame", func() bool {
+		frames, _, err := rig.server.readGoingStream(context.Background(), id, 0)
+		if err != nil {
+			return false
+		}
+		for _, frame := range frames {
+			if frame.Event.Name == contracts.GoingEventText {
+				return true
+			}
+		}
+		return false
+	})
 	refused := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+id+"/cancel", map[string]any{"reason": "later"}, "alice")
-	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_BODY" {
-		t.Fatalf("a cancel with the reason \"later\" answered %d %s %q, want 400 INVALID_BODY", refused.Code, code, text)
+	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.InvalidBody.V1Name() {
+		t.Fatalf("a cancel with the reason \"later\" answered %d %s %q, want 400 %s", refused.Code, code, text, apicode.InvalidBody.V1Name())
+	} else if !strings.Contains(text, "stopped") || !strings.Contains(text, "superseded") {
+		t.Errorf("a cancel with the reason \"later\" was refused in the words %q, want them to name stopped and superseded", text)
 	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests/"+id+"/cancel", strings.NewReader("not json"))
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set("Content-Type", "application/json")
+	malformed := httptest.NewRecorder()
+	rig.handler.ServeHTTP(malformed, request)
+	if code, text := refusalOf(t, malformed); malformed.Code != http.StatusBadRequest || code != apicode.InvalidJSON.V1Name() {
+		t.Errorf("a cancel whose body is no JSON answered %d %s %q, want 400 %s", malformed.Code, code, text, apicode.InvalidJSON.V1Name())
+	}
+	var cancelled bool
+	if err := rig.database.Pool.QueryRow(context.Background(), `select cancelled_at is not null from going_requests where id = $1::uuid`, id).Scan(&cancelled); err != nil || cancelled {
+		t.Errorf("the run's record reads cancelled %t (%v), want it not cancelled", cancelled, err)
+	}
+	if _, err := rig.server.readGoingTerminalEvent(context.Background(), id); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("the run's ending reads %v, want none stored", err)
+	}
+	if !recorded.holding(words) {
+		t.Errorf("the model is no longer holding the call after refused cancels")
+	}
+	release()
 	stored := rig.awaitTerminal(t, id)
 	if last := stored[len(stored)-1]; !strings.Contains(last, " "+contracts.GoingEventEnd+" ") {
 		t.Fatalf("after the refused cancel the run stored %v, want it to answer to its end", stored)

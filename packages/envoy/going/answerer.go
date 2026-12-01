@@ -585,15 +585,21 @@ func structuredOutputRefusal(detail string) bool {
 // said here, once, for an operator: the run stopped by its caller, the run's time running out,
 // the service's refusal and every other way a call failed. A context its caller cancelled is a
 // stop, logged at info with the code its cause names (stoppedCode); only the context past its
-// deadline, the quota past it and the run's own window (agentloop.FaultTime) are the run running
-// out of time. What is logged carries no credential and none of the question's words: the detail
-// of a time or provider fault names the call and what the service answered, and the fault of a
-// reply is logged without its detail, which quotes the model's own words.
+// deadline or the run's own window (agentloop.FaultTime) while a model call is out ends
+// ANSWER_DID_NOT_ARRIVE, because the model did not reply. A pacer refusal (ErrQuotaPastDeadline),
+// and any other time fault with no model call out, ends SERVER_BUSY, because no model call was
+// made. What is logged carries no credential and none of the question's words: the detail of a
+// time or provider fault names the call and what the service answered, and the fault of a reply
+// is logged without its detail, which quotes the model's own words.
 func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentloop.Result, runErr error) string {
 	switch code, stopped := stoppedCode(ctx); {
 	case runErr != nil && stopped:
 		return run.stopped(code)
 	case runErr != nil && isDeadline(ctx, runErr):
+		if !run.callOut.Load() || run.paceFailed.Load() {
+			slog.Warn("going: the run had no time left to make a model call", "error", runErr)
+			return contracts.GoingErrorServerBusy
+		}
 		slog.Warn("going: the run ran out of time with no answer", "error", runErr)
 		return contracts.GoingErrorAnswerDidNotArrive
 	case runErr != nil:
@@ -604,14 +610,18 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 	case "", agentloop.FaultCalls:
 		return ""
 	case agentloop.FaultTime:
+		if !run.callOut.Load() || run.paceFailed.Load() {
+			slog.Warn("going: the run had no time left to make a model call", "detail", result.Detail)
+			return contracts.GoingErrorServerBusy
+		}
 		slog.Warn("going: the run ran out of time with no answer", "detail", result.Detail)
 		return contracts.GoingErrorAnswerDidNotArrive
 	case agentloop.FaultProviderError:
 		if run.paceFailed.Load() {
 			// The quota could not pace a call inside what was left of the window
-			// (ErrQuotaPastDeadline), which is the run reaching its deadline.
-			slog.Warn("going: the run ran out of time with no answer", "detail", result.Detail)
-			return contracts.GoingErrorAnswerDidNotArrive
+			// (ErrQuotaPastDeadline), so no model call was made.
+			slog.Warn("going: the quota could not pace a call inside what was left of the window", "detail", result.Detail)
+			return contracts.GoingErrorServerBusy
 		}
 		// The reader is told ANSWER_FAILED and no more than that, so this is the one place
 		// the run's refusal is said: an operator whose deployment answers 401 reads it here,
@@ -630,12 +640,26 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 // agentloop calls before every HTTP attempt, the retry included, so the quota is charged for each
 // attempt the service is sent (Pacer.Paced). Each attempt is charged the estimate of what it
 // sends: the system prompt, the question and its items, the tool definitions, and the tool
-// output so far. A deployment that names no quota is not paced.
+// output so far. A deployment that names no quota is not paced; either way the wrapper records
+// that an HTTP attempt cleared pacing and credential read (callOut), so faultCode tells a time
+// fault while a model call is out from one before any call was made.
 func (a *Answerer) paced(run *answerRun) agentloop.Model {
-	if a.pacer == nil {
-		return a.model
+	model := a.model
+	token := model.Endpoint.Token
+	model.Endpoint.Token = func(ctx context.Context) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		key, err := token(ctx)
+		if err == nil {
+			run.callOut.Store(true)
+		}
+		return key, err
 	}
-	return a.pacer.Paced(a.model, run.estimate, run.charge)
+	if a.pacer == nil {
+		return model
+	}
+	return a.pacer.Paced(model, run.estimate, run.charge)
 }
 
 // answerRun is one run's own state: what the model has been given, what is left of the run's
@@ -690,8 +714,12 @@ type answerRun struct {
 	prompt    int
 	toolChars atomic.Int64
 	// paceFailed says the quota refused to pace an attempt, which ends the call as a provider
-	// error and the run as its deadline.
+	// error and the run as SERVER_BUSY, with no model call made.
 	paceFailed atomic.Bool
+	// callOut says a model call's HTTP attempt cleared pacing and credential read and has not
+	// yet ended in a tool call or step: a time fault while it is true is ANSWER_DID_NOT_ARRIVE,
+	// and one while it is false is SERVER_BUSY, since no model call was waiting on a reply.
+	callOut atomic.Bool
 	// pacer is the answerer's pacer, nil where the deployment names no quota, and drawn the
 	// tokens it drew for the HTTP attempts of the model call in flight, which that call is
 	// charged against as it ends (settle).
@@ -727,6 +755,8 @@ type answerRun struct {
 // attemptEnded).
 func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadline time.Time, calls int,
 	filter *answerFilter, structured bool) (agentloop.Result, error) {
+	r.callOut.Store(false)
+	r.paceFailed.Store(false)
 	left := time.Until(deadline)
 	if left <= 0 {
 		return agentloop.Result{Fault: agentloop.FaultTime, Detail: "the run's window was spent before the call"}, nil
@@ -783,6 +813,7 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 		call.OnText = func(delta string) error { return r.write(filter, delta) }
 	}
 	call.OnStep = func(step agentloop.Step) error {
+		r.callOut.Store(false)
 		settled.Add(1)
 		r.settle(step.Usage)
 		r.steps.stepGiven(time.Now())
@@ -807,6 +838,7 @@ func (r *answerRun) charge(charge Charge) {
 	}
 	if charge.Err != nil {
 		r.paceFailed.Store(true)
+		r.callOut.Store(false)
 		return
 	}
 	r.drawn.Add(int64(charge.Drawn))
@@ -1749,13 +1781,19 @@ func (r *answerRun) searchTool() agentloop.Tool {
 			contracts.GoingSearchMax),
 		Schema: searchToolSchema,
 		Run: func(ctx context.Context, call agentloop.ToolCall) (string, bool) {
-			begun := r.steps.toolBegins()
+			begun := r.toolBegins()
 			output, isError := r.searchCall(ctx, call)
 			r.steps.toolCall(contracts.GoingSearchTool, begun, time.Now(), ctx.Err() != nil)
 			r.toolChars.Add(int64(len(output)))
 			return output, isError
 		},
 	}
+}
+
+// toolBegins marks the model call that invoked a tool as ended and records its end on steps.
+func (r *answerRun) toolBegins() time.Time {
+	r.callOut.Store(false)
+	return r.steps.toolBegins()
 }
 
 // searchCall answers one call of the search tool.
@@ -1833,22 +1871,23 @@ func writeItem(out *strings.Builder, hit Hit, body string) {
 }
 
 // readFaultCode names what a failed store read ends the run with, and whether that is a stop: the
-// run was stopped (stoppedCode), it ran out of time, or the store failed. One look at ctx decides
-// both, so the code and the stop always agree.
+// run was stopped (stoppedCode), it ran out of time with no model call out (SERVER_BUSY), or the
+// store failed. One look at ctx decides both, so the code and the stop always agree.
 func readFaultCode(ctx context.Context, err error) (string, bool) {
 	if code, stopped := stoppedCode(ctx); stopped {
 		return code, true
 	}
 	if isDeadline(ctx, err) {
-		return contracts.GoingErrorAnswerDidNotArrive, false
+		return contracts.GoingErrorServerBusy, false
 	}
 	return contracts.GoingErrorAnswerFailed, false
 }
 
 // isDeadline reports whether err is this run running out of time: its context passed its
 // deadline, or a call could not be made inside the time the run had left (ErrQuotaPastDeadline,
-// which wraps context.DeadlineExceeded). Both are one ending, so the caller needs no second code
-// for the quota. A context its caller cancelled is a stop (stoppedCode), not this.
+// which wraps context.DeadlineExceeded). faultCode maps a time fault while a model call is out to
+// ANSWER_DID_NOT_ARRIVE, and a pacer refusal or any time fault with no model call out to
+// SERVER_BUSY. A context its caller cancelled is a stop (stoppedCode), not this.
 func isDeadline(ctx context.Context, err error) bool {
 	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
 }

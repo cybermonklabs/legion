@@ -25,18 +25,21 @@ import (
 //     (cancelGoingRequest), so a keystroke stops the answer to the words before it and every
 //     reader of that answer's stream is told so at once;
 //   - goingQuickSlots at once in this server: the next waits for a free slot, within its window,
-//     and ends with SERVER_BUSY where that window ends first;
+//     and ends with SERVER_BUSY (no model call made) where that window ends first, or where a slot
+//     comes too late for the pacer to fit a model call into the time left;
 //   - each model call's stream read through going's 4 MiB limit (answerStreamLimit), past which
 //     that call fails the answer, and Jev's answer through agentloop's own limit of a decision;
 //   - goingQuickTime, 20 minutes from the POST, for the whole loop - every call, search and read
-//     of it together - past which the answer fails with ANSWER_DID_NOT_ARRIVE: the time
+//     of it together - past which a model call still out ends with ANSWER_DID_NOT_ARRIVE (and a
+//     time fault with no model call out ends with SERVER_BUSY): the time
 //     contracts.GoingModelCallMax model calls of a background run may take (going/agent's five
 //     minutes for one model call), which no card a person waits on meets, so it ends only a run
 //     whose model service holds a call open and that nobody stopped;
 //   - the server's shutdown, which ends each one in flight with SERVER_RESTARTED rather than
 //     wait out its window (endGoingRunsAtShutdown);
 //   - 25% of the chat model's quota, which the answerer paces its calls to (going's
-//     answerQuotaShare), the agent pacing its runs to the other 75%.
+//     answerQuotaShare), the agent pacing its runs to the other 75%; a call the pacer cannot fit
+//     into what is left of the window ends SERVER_BUSY with no model call made.
 
 // goingQuickSlots is how many short answers this server answers at once.
 const goingQuickSlots = 32
