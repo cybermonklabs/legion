@@ -528,6 +528,35 @@ func TestALaterAggregateReadsTheRowsOfTheGroups(t *testing.T) {
 		})
 	}
 
+	// The blocked issues of a project: DEMO-31 alone is blocked, by DEMO-30. A sum of the column a
+	// count wrote, after a filter that keeps the groups with a blocker, adds the counts those groups
+	// hold, whatever the count's column is named; the control counts the kept groups with no sum.
+	const blocked = `[{"key":"DEMO-29","blocked_by":[]},{"key":"DEMO-30","blocked_by":[]},{"key":"DEMO-31","blocked_by":["DEMO-30"]},{"key":"DEMO-32","blocked_by":null}]`
+	for _, row := range []struct{ name, chain, want string }{
+		{
+			name:  "a sum of a count named n, after a filter of the counted groups, adds the counts the groups hold",
+			chain: `[{"op":"group","field":"blocked_by"},{"op":"count","as":"n"},{"op":"filter","field":"blocked_by","is_not":"none"},{"op":"sum","field":"n","as":"blocked"}]`,
+			want:  `[{"blocked":1}]`,
+		},
+		{
+			name:  "a sum of a count written over its own column adds the counts the groups hold",
+			chain: `[{"op":"group","field":"blocked_by"},{"op":"count","as":"issues"},{"op":"filter","field":"blocked_by","is_not":"none"},{"op":"sum","field":"issues","as":"issues"}]`,
+			want:  `[{"issues":1}]`,
+		},
+		{
+			name:  "control: the groups the filter keeps, counted",
+			chain: `[{"op":"group","field":"blocked_by"},{"op":"filter","field":"blocked_by","is_not":"none"},{"op":"count","as":"blocked"}]`,
+			want:  `[{"blocked":1,"blocked_by":"DEMO-30"}]`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := runChain(t, row.chain, blocked)
+			if err != nil || got != row.want {
+				t.Errorf("the chain answered %s, %v; want %s", got, err, row.want)
+			}
+		})
+	}
+
 	t.Run("a table of a sum of the rows of the groups draws the sum's column alone", func(t *testing.T) {
 		block, err := going.ParseRunBlock(json.RawMessage(`{"kind":"table","title":"Open issues","steps":[{"step":2,"call":1}],` +
 			`"chain":[{"op":"group","field":"status"},{"op":"count","as":"n"},{"op":"filter","field":"status","is_not":"done"},{"op":"sum","field":"n","as":"open"}]}`))
