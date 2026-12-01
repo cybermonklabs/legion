@@ -1142,8 +1142,8 @@ A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `
 ## The server `LEGION_TEST_PG_DSN` names
 
 The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names. CI's daemon-go jobs give
-them the pgvector row of `.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6 with
-pgvector), the `services:` Postgres of `.github/workflows/ci-job-daemon-go.yaml`, and 18 is Cloud
+them the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and
+`pg_textsearch` 1.3.1 preloaded), the `services:` Postgres of `.github/workflows/ci-job-daemon-go.yaml`, and 18 is Cloud
 SQL's major too. On a development box, start that image with the three lines the daemon's skip
 message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`): a daemon
 test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its
