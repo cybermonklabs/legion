@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -115,7 +116,10 @@ var errListenerRefill = fmt.Errorf("%w: the listener was refilling its sessions 
 // routeRosterTimeout bounds the one listener read a roster fetch makes. The listener answers in
 // milliseconds; a listener that has stopped answering would otherwise hold every issue list and
 // detail, and every agents list, waiting on that fetch for the client's whole five-second window,
-// when the read's answer is only "unknown" (an issue read) or a 503 (the agents list).
+// when the read's answer is only "unknown" (an issue read) or a 503 (the agents list). The bound
+// runs on the server's clock (Deps.Clock), as the client's window does: a test whose stand-in
+// holds the read runs the server on a clocktest fake and moves it to the bound to end the read,
+// or holds the fake still so that neither the bound nor the window ends it.
 const routeRosterTimeout = 2 * time.Second
 
 // routeRosterTTL is how long one listener answer serves every process's issue reads and agents
@@ -149,9 +153,10 @@ type rosterCache struct {
 	ttl        time.Duration
 	silenceTTL time.Duration
 	// timeout overrides the bound on a fetch's listener read; zero, which every server the
-	// deployment builds leaves it, means routeRosterTimeout. Only a test that holds a fetch open
-	// while other reads arrive sets it, so how long it holds the fetch is its own choice rather
-	// than a race against two seconds of wall clock.
+	// deployment builds leaves it, means routeRosterTimeout. Either runs on the server's clock
+	// (Deps.Clock). Only a test whose server runs on the real clock sets it, so that how long its
+	// listener takes to answer is its own choice rather than a race against two seconds of wall
+	// clock; a test on a clocktest fake moves the fake to the bound instead.
 	timeout time.Duration
 
 	mu sync.Mutex
@@ -163,6 +168,11 @@ type rosterCache struct {
 	builtSent time.Time
 	// fetch is the listener read in flight, nil when none is.
 	fetch *rosterFetch
+	// waiting is how many reads wait on fetch: a read counts itself from the moment it holds the
+	// fetch in flight, under mu, until it leaves its wait. Nothing in the process reads it; a test
+	// waits on it for every read it started to have joined the fetch before it lets the listener
+	// answer or ends a read's request.
+	waiting atomic.Int32
 }
 
 // rosterFetch is one listener read that every read in this process arriving while it runs waits
@@ -243,7 +253,9 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 		// found the row stale, is when its call counts as sent.
 		s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
 	}
+	cache.waiting.Add(1)
 	cache.mu.Unlock()
+	defer cache.waiting.Add(-1)
 	select {
 	case <-fetch.done:
 		return fetch.roster, nil
@@ -443,10 +455,11 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 	return own
 }
 
-// listRouteRoster asks the listener who is running, within routeRosterTimeout, and answers its
-// roster, unanswered with the listener client's error when it did not answer.
+// listRouteRoster asks the listener who is running, within routeRosterTimeout on the server's
+// clock, and answers its roster, unanswered with the listener client's error when it did not
+// answer.
 func (s *server) listRouteRoster(ctx context.Context) routeRoster {
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(s.rosters.timeout, routeRosterTimeout))
+	ctx, cancel := s.clock().WithTimeout(ctx, cmp.Or(s.rosters.timeout, routeRosterTimeout))
 	defer cancel()
 	sessions, err := s.deps.Envoy.Sessions(ctx)
 	var refilling *envoy.RefillingError

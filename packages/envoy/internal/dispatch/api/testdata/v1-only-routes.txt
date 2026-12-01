@@ -9,11 +9,10 @@
 # declares.
 #
 # It holds the 184 rows of c8a44f97's testdata/routes.txt that are no rows of the INFRA-979 tree
-# (those five are rows marked OfINFRA979, served in both versions), less the two a pull request merged
-# into main took out of /api/v1 (#4457 removed PUT and DELETE
-# /api/v1/settings/repo-projects/{owner}/{repo}, so 182), and each row another pull request
-# merged into main before /api/v2's change merged. Such a row is added here at the forward merge
-# that brings it, with its successor and its route-map entry in the same commit, and ends in a
+# (those five are rows marked OfINFRA979, served in both versions), less the rows that
+# v1RowsMainRemoved in routes_versions_test.go counts. It also holds each row another pull
+# request merged into main before /api/v2's change merged. Such a row is added here at the forward
+# merge that brings it, with its successor and its route-map entry in the same commit, and ends in a
 # ` # ` note naming that pull request: it is outside the bound of 137 /api/v2 routes for the rows
 # of c8a44f97 (TestEveryV1RowNamesItsV2Route). A row a pull request merged into main after
 # /api/v2's freeze (67bcd7c7) is added here the same way and to v1-awaiting-v2-routes.txt too: it
@@ -235,7 +234,6 @@ GET /api/v1/search/results
 GET /api/v1/settings/architecture-sources
 GET /api/v1/settings/new-issue
 GET /api/v1/settings/project-default-assignees
-GET /api/v1/settings/repo-projects
 GET /api/v1/signins
 POST /api/v1/signins/{id}/revoke
 GET /api/v1/users

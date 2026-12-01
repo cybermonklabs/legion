@@ -1,6 +1,6 @@
 import { createIssue, createProject } from "./api";
 import { pressOnceTheShellListens } from "./keyboard";
-import { sql } from "./psql";
+import { setNextIssueNumber } from "./seed";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -20,7 +20,7 @@ const decoyTitle = "Astrolabe 1042 calibration";
  *  to reach it would be the whole cost of the row. */
 async function seedProject(project: string): Promise<string> {
   await createProject({ key: project, name: `${project} work` });
-  await sql(`update projects set next_number = 1042 where key = '${project}'`);
+  await setNextIssueNumber(project, 1042);
   const target = await createIssue({ project, title: targetTitle });
   await createIssue({ project, title: decoyTitle });
   return target.key;
