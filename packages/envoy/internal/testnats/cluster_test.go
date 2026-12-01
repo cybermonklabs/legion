@@ -192,3 +192,43 @@ func TestTheClusterIsNotReadyUntilEveryMembersReplyWildcardIsRouted(t *testing.T
 		t.Fatalf("after AwaitReady, replyRoutesReady = %v, want nil", err)
 	}
 }
+
+// A member holds no interest in a subject a client of another member subscribed while the routes
+// were frozen, every member holds it once AwaitInterest has run, and a cluster with no member
+// running holds it nowhere: interestHeld reads each running member's own account, the
+// subscriptions its routes carry included, and names a member that holds none.
+func TestAMemberHoldsNoInterestInASubscriptionItsRoutesHaveNotCarried(t *testing.T) {
+	t.Parallel()
+	cluster := StartCluster(t, 3)
+	const subject = "example.interest"
+	thaw := cluster.FreezeRoutes(t)
+	defer thaw()
+	conn, err := AwaitConnectSeed(t, cluster.Servers[0].URL(), "")
+	if err != nil {
+		t.Fatalf("connect to member n1: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.SubscribeSync(subject); err != nil {
+		t.Fatalf("subscribe to %s through member n1: %v", subject, err)
+	}
+	if err := conn.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription through member n1: %v", err)
+	}
+	if err := cluster.interestHeld(subject); err == nil || err.Error() != "member n2 holds no interest in "+subject {
+		t.Fatalf("with the routes frozen after n1 took the subscription, interestHeld = %v, want member n2 to hold none", err)
+	}
+
+	thaw()
+	cluster.AwaitInterest(t, subject)
+	if err := cluster.interestHeld(subject); err != nil {
+		t.Fatalf("after AwaitInterest, interestHeld = %v, want nil", err)
+	}
+
+	conn.Close()
+	for _, server := range cluster.Servers {
+		server.Stop(t)
+	}
+	if err := cluster.interestHeld(subject); err == nil || err.Error() != "no member is running to hold interest in "+subject {
+		t.Fatalf("with every member stopped, interestHeld = %v, want no member running", err)
+	}
+}

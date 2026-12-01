@@ -174,6 +174,41 @@ func (c *Cluster) URLs() []string {
 // client connects to whichever member answers and reconnects to another.
 func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 
+// AwaitInterest waits, until the end of a wait on a server's own fact (until, testDeadline), for
+// interestHeld: every running member to hold interest in subject. A subscription reaches the other
+// members over the routes after the member its client is on has taken it, so a flush of that
+// client proves it on that member alone, and a member that has not heard it yet delivers a
+// message published to subject to no one.
+func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
+	t.Helper()
+	until(t, boundOf(t), fmt.Sprintf("every running member to hold interest in %s", subject), func() (error, bool) {
+		err := c.interestHeld(subject)
+		return err, err == nil
+	})
+}
+
+// interestHeld reports a running member whose global account holds no interest in subject, from
+// a subscription of its own clients or one its routes carry from another member
+// (Account.SubscriptionInterest, read in this process), or that no member is running; nil when
+// every running member holds it.
+func (c *Cluster) interestHeld(subject string) error {
+	running := 0
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		running++
+		if !srv.GlobalAccount().SubscriptionInterest(subject) {
+			return fmt.Errorf("member %s holds no interest in %s", c.Name(i), subject)
+		}
+	}
+	if running == 0 {
+		return fmt.Errorf("no member is running to hold interest in %s", subject)
+	}
+	return nil
+}
+
 // AwaitReady waits until one running member leads the JetStream meta group, that leader counts
 // every running member, and no stopped one, as an online peer, every running member is current
 // with it, JetStream answers an account info request on every running member, and every running

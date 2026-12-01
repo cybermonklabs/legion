@@ -3,7 +3,9 @@
 package testnats_test
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -37,7 +39,10 @@ func TestTheCalloutFixtureSendsUnknownClientsToTheService(t *testing.T) {
 // stream of three copies made through one member holds a copy on each. It fails when a member
 // admits a client it should send to the service (the server enforces no callout), when a request
 // from a member the service is not connected to never reaches it (the members are not routed), or
-// when the stream cannot hold three copies (JetStream is not clustered across them).
+// when the stream cannot hold three copies (JetStream is not clustered across them). A connect
+// that ends with no answer from the member fails as no answer, never as an admission, and one the
+// member ended at its authentication timeout, which asks the service nothing, is made again
+// (connectPastAuthenticationTimeouts).
 func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -46,7 +51,7 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 		NKey: staticKey, Publish: []string{"$JS.API.>", "example.>"}, Subscribe: []string{"_INBOX.>", "example.>"},
 	})
 	require.Len(t, cluster.Servers, 3)
-	service, err := testnats.ConnectSeed(t, cluster.Servers[0].URL(), keys.ServiceSeed)
+	service, err := connectPastAuthenticationTimeouts(t, cluster.Servers[0].URL(), keys.ServiceSeed)
 	require.NoError(t, err, "the service's own user is a static auth user, admitted without a callout")
 	defer service.Close()
 	var requests, encrypted atomic.Int32
@@ -58,27 +63,37 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 		_ = msg.Respond(nil)
 	})
 	require.NoError(t, err)
-	require.NoError(t, service.Flush())
+	require.NoError(t, service.FlushWithContext(testnats.Context(t)))
+	// The flush shows the subscription on n1 alone. n2 and n3 hear it over their routes, and until
+	// then each sends its authorization requests to no one and refuses the client at its
+	// authorization timeout, a request the service never counts.
+	cluster.AwaitInterest(t, natsserver.AuthCalloutSubject)
 
 	for i, url := range cluster.URLs() {
 		before := requests.Load()
-		unknown, err := testnats.ConnectSeed(t, url, "")
-		if err == nil {
+		unknown, err := connectPastAuthenticationTimeouts(t, url, "")
+		var timeout net.Error
+		switch {
+		case err == nil:
 			unknown.Close()
+			t.Fatalf("member %s admitted a client with no credential", cluster.Name(i))
+		case errors.As(err, &timeout) && timeout.Timeout():
+			t.Fatalf("member %s gave a client with no credential no answer within the connect's timeout, half of what was left of the test's wait: %v", cluster.Name(i), err)
+		case !errors.Is(err, natsgo.ErrAuthorization):
+			t.Fatalf("member %s answered a client with no credential with %v, not the authorization violation", cluster.Name(i), err)
 		}
-		require.ErrorIs(t, err, natsgo.ErrAuthorization, "member %s did not return the expected refusal", cluster.Name(i))
 		testwait.Eventually(t, "the authorization request from member "+cluster.Name(i), func() bool {
 			return requests.Load() == before+1
 		})
-		static, err := testnats.ConnectSeed(t, url, staticSeed)
+		static, err := connectPastAuthenticationTimeouts(t, url, staticSeed)
 		require.NoError(t, err, "member %s refused its static user", cluster.Name(i))
 		static.Close()
 	}
-	require.NoError(t, service.Flush())
+	require.NoError(t, service.FlushWithContext(testnats.Context(t)))
 	require.EqualValues(t, 3, requests.Load(), "the static user's connections sent the service a request")
 	require.EqualValues(t, 3, encrypted.Load(), "a member's request was not sealed to the service's key")
 
-	static, err := testnats.ConnectSeed(t, cluster.URL(), staticSeed)
+	static, err := connectPastAuthenticationTimeouts(t, cluster.URL(), staticSeed)
 	require.NoError(t, err)
 	defer static.Close()
 	js, err := static.JetStream(testnats.MaxWait(t))
@@ -87,6 +102,30 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 	require.NoError(t, err)
 	info := testnats.AwaitSettledStream(t, js, "THREE")
 	require.Equal(t, 3, testnats.Copies(info.Cluster))
+}
+
+// errAuthenticationTimeout is nats-server's "Authentication Timeout" as nats.go reads it: a
+// server's -ERR matches the error whose text is its own, lowercased (natsProtoErr.Is, nats.go
+// v1.55.0 nats.go:3229-3231).
+var errAuthenticationTimeout = errors.New("nats: authentication timeout")
+
+// connectPastAuthenticationTimeouts is testnats.ConnectSeed made again, until the end of the
+// test's wait (testwait.Until), while the server answers "Authentication Timeout", and returns any
+// other answer. The server sends that when it reads a connect's CONNECT later than its
+// authorization timeout after it accepted the connection (CalloutAuthTimeout), which a loaded
+// runner can delay, and it then returns before it authenticates the connect, so it asks the auth
+// service nothing about it (processConnect, nats-server v2.15.1 server/client.go:2332-2346).
+func connectPastAuthenticationTimeouts(t *testing.T, url, seed string) (*natsgo.Conn, error) {
+	t.Helper()
+	type answer struct {
+		conn *natsgo.Conn
+		err  error
+	}
+	got := testwait.Until(t, fmt.Sprintf("an answer of the server at %s to a connect other than its authentication timeout", url), func() (answer, bool) {
+		conn, err := testnats.ConnectSeed(t, url, seed)
+		return answer{conn: conn, err: err}, !errors.Is(err, errAuthenticationTimeout)
+	})
+	return got.conn, got.err
 }
 
 // requireCalloutRequests connects to url as the auth service (keys.ServiceSeed) and reads the
