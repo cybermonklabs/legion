@@ -1,7 +1,7 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { act, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -260,57 +260,6 @@ test("a read of the state asked while the header's pin is out waits for its answ
   }
 });
 
-afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
-
-/** Opens the header's route or parent editor, as the reader does, from its row of Details, and
- *  hands back its field. */
-const editors: Record<"parent" | "route", (user: UserEvent) => Promise<HTMLElement>> = {
-  parent: async (user) => {
-    await openIssueDetails(user);
-    await user.click(screen.getByRole("button", { name: "None, set parent issue" }));
-    return screen.getByRole("textbox", { name: "Parent" });
-  },
-  route: async (user) => {
-    await openIssueDetails(user);
-    await user.click(screen.getByRole("button", { name: "Messages default to no route" }));
-    return screen.getByRole("textbox", { name: "Message route" });
-  },
-};
-
-// The Escape that cancels an IME composition is the input method's key: the route's and the
-// parent's editor each stay open with the reader's draft. Chromium and Firefox mark such a key
-// `isComposing`; Safari sends it after the composition's end, unmarked, with keyCode 229. A plain
-// Escape after it is the reader's, and drops the draft and closes the editor. The title's editor
-// takes both keys under both marks in its own row, below the next one.
-test.each(
-  (["route", "parent"] as const).flatMap((editor) =>
-    COMPOSITION_MARKS.map(([mark, marked]) => [editor, mark, marked] as const)
-  )
-)(
-  "an Escape that ends an IME composition in the %s's editor, marked by %s, leaves the editor open with its draft",
-  async (editor, _mark, marked) => {
-    const client = new QueryClient({
-      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-    });
-    const view = renderHeader(client, <Header state={unpinnedState} />);
-    try {
-      const field = await editors[editor](view.user);
-      await waitFor(() => expect(field).toHaveFocus());
-      await view.user.clear(field);
-      await view.user.type(field, "CORE-7");
-      pressInputMethodKey(field, "Escape", marked);
-      expect(field).toBeInTheDocument();
-      expect(field).toHaveValue("CORE-7");
-      expect(field).toHaveFocus();
-
-      await view.user.keyboard("{Escape}");
-      expect(field).not.toBeInTheDocument();
-    } finally {
-      view.unmount();
-    }
-  }
-);
-
 // A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
 // input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
 // end, as Safari sends it (WebKit bug 165004). In the route's and the parent's boxes, which
@@ -346,6 +295,7 @@ test("an input method's Escape in the route's or the parent's box keeps the edit
     }
   } finally {
     view.unmount();
+    window.localStorage.removeItem(ALICE_DETAILS_KEY);
   }
 });
 
