@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -504,10 +505,18 @@ func Copies(cluster *natsgo.ClusterInfo) int {
 // copies. nats-server names a group's new leader before that leader takes a write, and reports
 // LeaderSince only once it does (bus's leaderNotServing gives the server lines), so a group of
 // more than one copy has a serving leader only with LeaderSince set; one copy has no Raft node,
-// reports none, and its named member serves.
+// reports none, and its named member serves. A server that never reports LeaderSince
+// (reportsLeaderSince) shows no more than the leader's name, which is then all this can read.
 func leaderServes(cluster *natsgo.ClusterInfo, copies int) bool {
-	return cluster != nil && cluster.Leader != "" && (copies <= 1 || cluster.LeaderSince != nil)
+	return cluster != nil && cluster.Leader != "" && (copies <= 1 || cluster.LeaderSince != nil || !reportsLeaderSince)
 }
+
+// reportsLeaderSince is whether the nats-server this binary links reports a group leader's
+// LeaderSince at all. The 2.10 line, which forced-order.sh links with -server 2.10.29, reports none:
+// an R3 stream there read with its leader named and both replicas current, and no LeaderSince, for
+// the whole 546 s of a wait (envoy-go-race job 142588071068, 2026-12-01), so a wait on more than one
+// copy never ended there.
+var reportsLeaderSince = !strings.HasPrefix(natsserver.VERSION, "2.10.")
 
 // settled reports whether cluster shows n settled copies: a leader that takes a write
 // (leaderServes), and n-1 replicas, every one current with the leader and none offline. Every wait
