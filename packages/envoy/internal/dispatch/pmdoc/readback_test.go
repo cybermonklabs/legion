@@ -238,22 +238,33 @@ func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {
 // budget of its own: beside a stored table whose spans cover 5,940 cells a paragraph is stored and
 // a table whose body row is shorter than its header is still refused as reading back otherwise,
 // and beside one whose read-back would pad more than a read-back's budget the write is refused,
-// naming the limit, rather than stored without the check.
+// naming the limit, rather than stored without the check. None of the writes holds an address, so
+// the base reader reads each as the rule does (readsAlike).
 func TestAWriteReadsStoredSpansBackOnABudgetOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	paragraph := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "New."}}}
 	shortRow := spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{1, 1}})
 	spanned := documentBesideSpannedTable(100, 60)
-	if _, err := FallBackMisreadWrite(spanned, documentAdding(spanned, paragraph)); err != nil {
+	beside := documentAdding(spanned, paragraph)
+	if _, err := FallBackMisreadWrite(spanned, beside, readsAlike(beside)); err != nil {
 		t.Errorf("a paragraph beside a table spanning 5,940 cells: %v, want it stored", err)
 	}
-	if _, err := FallBackMisreadWrite(spanned, documentAdding(spanned, shortRow)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
+	short := documentAdding(spanned, shortRow)
+	if _, err := FallBackMisreadWrite(spanned, short, readsAlike(short)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "reads back otherwise") {
 		t.Errorf("a short-rowed table beside a table spanning 5,940 cells: %v, want it refused as reading back otherwise", err)
 	}
 	past := documentBesideSpannedTable(1000, 101)
-	if _, err := FallBackMisreadWrite(past, documentAdding(past, paragraph)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "limit 100000") {
+	pastBeside := documentAdding(past, paragraph)
+	if _, err := FallBackMisreadWrite(past, pastBeside, readsAlike(pastBeside)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "limit 100000") {
 		t.Errorf("a paragraph beside a table spanning 100,899 cells: %v, want it refused naming the read-back limit", err)
 	}
+}
+
+// readsAlike is the edit fallback's second reading (FallBackMisreadWrite's written) of after, the
+// tree a write of text holding no address leaves: after itself, since the base reader reads such
+// text as the rule does.
+func readsAlike(after *Node) func() (*Node, error) {
+	return func() (*Node, error) { return after, nil }
 }
 
 // documentBesideSpannedTable is a paragraph and a table under a header of width cells, each of

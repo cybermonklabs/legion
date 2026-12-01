@@ -282,9 +282,11 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 //     mutate, a fork whose room owes a settlement takes that repair (repairOwedBeforeMutate), so
 //     the write starts from, checks its precondition against and answers the token of the tree
 //     the document stores; after mutate, what mutate wrote takes it too, where a textblock the
-//     write changed holds an `@` (changesTextHoldingAt): an inline replace, or a delete that joins
-//     text into such an address. Both are this operation's own updates. A margin record leaves
-//     the text as it was.
+//     write changed holds an `@` (changesTextHoldingAt): a delete that joins text into such an
+//     address, or a write that carries no writer's markdown. Both are this operation's own
+//     updates. A write of the writer's markdown (an insert, a replace, an accepted suggestion)
+//     takes the edit fallback with that markdown before (pmdoc.FallBackMisreadWrite), so what it
+//     wrote reads back already. A margin record leaves the text as it was.
 //
 // It writes the transaction's fork of the room (see liveWrite), appends the update inside the
 // transaction, and leaves the room and the credit to its ledger's Commit, so a transaction that
@@ -451,9 +453,9 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 	// After mutate, what it wrote takes the base's email links too, where a textblock it changed
 	// holds an `@` (changesTextHoldingAt, every textblock of a tree written over one outside the
-	// schema): text an inline replace writes, or a delete joins, into an address the renderer
-	// cannot write as the rule reads it. Any other write costs that walk alone. The check reads
-	// back the rendering just made; only a repair that wrote has the fork read and rendered again.
+	// schema): text a delete joins into an address the renderer cannot write as the rule reads
+	// it. Any other write costs that walk alone. The check reads back the rendering just made;
+	// only a repair that wrote has the fork read and rendered again.
 	fellBack := false
 	if err == nil && mutated && writesTextHoldingAt(before.Node(), tree.Node()) {
 		if fellBack, err = op.repairEmailLinks(tree.Node(), markdown); err != nil {

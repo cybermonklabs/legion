@@ -55,11 +55,11 @@ const (
 // No writer's markdown stands behind a live document's tree, so the second tier reads the tree's
 // rendering with the base's links, keeping each block of doc with its id and attributes and taking
 // that reading's inline nodes only for a textblock that reads back otherwise and whose text holds
-// an `@` (withBaseReading); where such a textblock holds a mark the rendering does not write, a
-// comment's anchor, the second and third tiers give no tree, so no tier drops one. The third tier
-// stores that tree, or doc itself where every textblock that reads back otherwise already holds
-// the base's reading: then doc is answered with changed false, and the write stores doc's
-// rendering. A doc whose text holds no `@` takes no tier (fallBack).
+// an `@` (withBaseReading), each mark the rendering does not write, a comment's anchor, laid over
+// the same text there (carryUnwrittenMarks), so no tier drops one. The third tier stores that
+// tree, or doc itself where every textblock that reads back otherwise already holds the base's
+// reading: then doc is answered with changed false, and the write stores doc's rendering. A doc
+// whose text holds no `@` takes no tier (fallBack).
 //
 // Where no tier gives a tree the write stores, doc is answered unchanged with changed false, and a
 // write refuses it (documentMisread). doc is never written; the tree answered shares its nodes
@@ -120,6 +120,12 @@ func readsBackJudge(next, back *Node) (bool, error) {
 // where reading is doc. err is reading's error or any other error but a refusal (ErrSchema), which
 // is this package's bug; a refused step ends its tier.
 //
+// A tier's tree is taken only where it differs from doc in its links alone (differsInLinksAlone),
+// and otherwise the next tier is tried, or the write refused (R1 of INFRA-4848): the base reader's
+// reading of a text the base refuses can read emphasis beside an address otherwise than the rule
+// does, `_$}@e.co_` beside bold as `*$}@e.co*` with its delimiters as text, and a write that
+// stored that reading would store text or marks no one wrote.
+//
 // A reader links an address only from text holding an `@`, so where doc's text holds none
 // (TextHoldsAt) every reading of the base is the rule's, and no tier is tried: a tree of the base
 // there would only be the misread itself.
@@ -155,8 +161,11 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 		if err != nil {
 			return doc, noFallback, read, err
 		}
-		if finished {
+		if finished && differsInLinksAlone(doc, next) {
 			return next, baseLinksTier, back, nil
+		}
+		if finished {
+			break
 		}
 		tree = next
 	}
@@ -164,7 +173,7 @@ func fallBack(doc *Node, read WrittenReadBack, reading func(base *Node) (*Node, 
 	if err != nil {
 		return doc, noFallback, read, err
 	}
-	if whole == nil {
+	if whole == nil || !differsInLinksAlone(doc, whole) {
 		return doc, noFallback, read, nil
 	}
 	wholeBack, wholeBase := read, base
@@ -209,8 +218,17 @@ func notRefusal(err error) error {
 // base reader, as before did not read them otherwise (misreadSince over readBackEither). Where no
 // tier gives one, after is answered with its misread. err is any error but a refusal, which is
 // this package's bug.
-func FallBackMisread(before, after *Node) (tree *Node, misread string, err error) {
-	return fallBackMisread(before, after, maxSpanCells)
+//
+// An edit carries its writer's markdown (an insert's markdown, a replace's with, an accepted
+// suggestion's text), so its second tier is that markdown's reading by the base reader, as an
+// upload's is (writtenAsBase), not the base reader's reading of after's rendering, which the live
+// path takes: written is the tree the same edit over before leaves with the base reader's reading
+// of its markdown (ParseFragmentAsBase, ParseInlineAsBase) in place of the rule's, asked only where
+// the second tier is tried. Each textblock of after that reading holds otherwise takes its inline
+// nodes, with after's anchors laid over the same text (withReading). So an edit of a text stores
+// what an upload of the edited document's text stores (R1 of INFRA-4848).
+func FallBackMisread(before, after *Node, written func() (*Node, error)) (tree *Node, misread string, err error) {
+	return fallBackMisread(before, after, written, maxSpanCells)
 }
 
 // FallBackMisreadWrite is FallBackMisread for a write into a document: the tree the write stores,
@@ -225,8 +243,8 @@ func FallBackMisread(before, after *Node) (tree *Node, misread string, err error
 // parse pads the rows a span leaves short on the read-back's own budget (ParseRendering). The
 // fallback's tiers, which run only where after newly reads back otherwise and its text holds an
 // `@`, read each tree they try as Render writes it, the rendering a write stores.
-func FallBackMisreadWrite(before, after *Node) (*Node, error) {
-	tree, misread, err := fallBackMisread(before, after, 0)
+func FallBackMisreadWrite(before, after *Node, written func() (*Node, error)) (*Node, error) {
+	tree, misread, err := fallBackMisread(before, after, written, 0)
 	if err := refuseMisread(misread, nil, err); err != nil {
 		return nil, err
 	}
@@ -237,8 +255,8 @@ func FallBackMisreadWrite(before, after *Node) (*Node, error) {
 // adding at most spanCells empty cells, as newMisread does. before is read back once, for after
 // and every tree a tier tries (staleMisreadsOf). Where spanCells is maxSpanCells, a tree of the
 // first two tiers is judged by the read-back the tier made of it; spanless, it is read back again
-// as newMisread reads it.
-func fallBackMisread(before, after *Node, spanCells int) (*Node, string, error) {
+// as newMisread reads it. A refusal of written's reading leaves no second tier.
+func fallBackMisread(before, after *Node, written func() (*Node, error), spanCells int) (*Node, string, error) {
 	stale := staleMisreadsOf(before, spanCells)
 	misread, err := newMisread(stale, after, spanCells)
 	if err != nil || misread == "" {
@@ -265,7 +283,13 @@ func fallBackMisread(before, after *Node, spanCells int) (*Node, string, error) 
 			return left == "", err
 		}
 	}
-	reading := func(base *Node) (*Node, error) { return withBaseReading(after, read.Tree, base), nil }
+	reading := func(*Node) (*Node, error) {
+		tree, err := written()
+		if err != nil {
+			return nil, notRefusal(err)
+		}
+		return withReading(after, tree), nil
+	}
 	fallen, tier, _, err := fallBack(after, read, reading, done, judge)
 	if err != nil || tier == noFallback {
 		return after, misread, err
@@ -275,22 +299,43 @@ func fallBackMisread(before, after *Node, spanCells int) (*Node, string, error) 
 
 // writtenAsBase is markdown, a write's, read by the base reader (parseWriteAsBase), with the block
 // ids and attributes doc, the write's parse of the same markdown (parseForWrite), gives its
-// blocks: doc with each textblock holding the base's inline nodes where they differ, doc itself
-// where none does, or nil where the base reader refuses the markdown or reads other blocks. It is
-// the second tier's tree of a write whose markdown is known (baseReadingTier).
+// blocks (withReading), or nil where the base reader refuses the markdown or reads other blocks.
+// It is the second tier's tree of a write whose markdown is known (baseReadingTier).
 func writtenAsBase(markdown string, doc *Node) (*Node, error) {
 	base, err := parseWriteAsBase(markdown)
 	if err != nil {
 		return nil, notRefusal(err)
 	}
+	return withReading(doc, base), nil
+}
+
+// withReading is doc with each textblock whose inline nodes reading, another reader's tree of the
+// same text, holds otherwise holding reading's, each mark doc's textblock holds that the rendering
+// does not write laid over the same text there (carryUnwrittenMarks): doc itself where no
+// textblock changes, and nil where the two do not hold blocks of the same kinds one for one
+// (pairReadings), or where a textblock whose marks are to be laid holds other text (the second
+// tier then gives no tree, and the next is tried). Every block keeps doc's node, its id and every
+// attribute.
+func withReading(doc, reading *Node) *Node {
 	inline := map[*Node][]*Node{}
-	if !pairReadings(doc, base, inline) {
-		return nil, nil
+	if !pairReadings(doc, reading, inline) {
+		return nil
+	}
+	for textblock, nodes := range inline {
+		carried, ok := carryUnwrittenMarks(textblock, nodes)
+		switch {
+		case !ok:
+			return nil
+		case inlineEqual(carried, textblock.Children):
+			delete(inline, textblock)
+		default:
+			inline[textblock] = carried
+		}
 	}
 	if len(inline) == 0 {
-		return doc, nil
+		return doc
 	}
-	return withInline(doc, inline), nil
+	return withInline(doc, inline)
 }
 
 // pairReadings adds to inline each textblock of doc whose inline nodes reading, another reader's
@@ -321,14 +366,15 @@ func pairReadings(doc, reading *Node, inline map[*Node][]*Node) bool {
 // back as back and as base under the base reader, with each textblock that reads back otherwise
 // and whose text holds an `@` (TextHoldsAt) holding base's inline nodes, where they are not doc's
 // as written already: in a textblock whose text holds none, base reads what the rule reads, the
-// misread itself. Every block keeps doc's node, its id and every attribute. It is doc itself where
-// no textblock changes, and nil where the three do not pair block for block (pairTextblocks), or
-// where a textblock to change holds a mark the rendering does not write (an anchor), which base's
-// reading would drop, or where base reads it otherwise than doc writes it in anything but its
-// links (withoutLinks): base then misreads the textblock's text or marks too, as `_$}@e.co_`
-// beside bold, read back as `*$}@e.co*` with its delimiters as text, and a write that stored that
-// reading would store text or marks no one wrote, where the base refuses an edit writing them. So
-// the tier changes only a textblock's links.
+// misread itself. Each mark the rendering does not write that such a textblock holds (an anchor),
+// which base's reading has not, is laid over the same text there (carryUnwrittenMarks), so a
+// person's anchored textblock is repaired too. Every block keeps doc's node, its id and every
+// attribute. It is doc itself where no textblock changes, and nil where the three do not pair
+// block for block (pairTextblocks), or where base reads a textblock to change otherwise than doc
+// writes it in anything but its links (withoutLinks): base then misreads the textblock's text or
+// marks too, as `_$}@e.co_` beside bold, read back as `*$}@e.co*` with its delimiters as text, and
+// a write that stored that reading would store text or marks no one wrote, where the base refuses
+// an edit writing them. So the tier changes only a textblock's links.
 func withBaseReading(doc, back, base *Node) *Node {
 	var triples []textblockReadings
 	if !pairTextblocks(doc, back, base, &triples) {
@@ -343,15 +389,129 @@ func withBaseReading(doc, back, base *Node) *Node {
 		if inlineEqual(written, triple.back.Children) || inlineEqual(written, triple.base.Children) {
 			continue
 		}
-		if holdsUnwrittenMark(triple.tree.Children) || !inlineEqual(withoutLinks(written), withoutLinks(triple.base.Children)) {
+		if !inlineEqual(withoutLinks(written), withoutLinks(triple.base.Children)) {
 			return nil
 		}
-		inline[triple.tree] = triple.base.Children
+		carried, ok := carryUnwrittenMarks(triple.tree, triple.base.Children)
+		if !ok {
+			return nil
+		}
+		inline[triple.tree] = carried
 	}
 	if len(inline) == 0 {
 		return doc
 	}
 	return withInline(doc, inline)
+}
+
+// differsInLinksAlone reports whether tree, a tier's tree of doc, holds doc's blocks, text, marks
+// and attributes but for their block ids, so that the two differ in their links alone: they hold
+// nodes of the same kinds one for one, and each textblock of the two, as written (asWritten) with
+// no link mark (withoutLinks), holds the same inline nodes. A node the two share is not walked.
+func differsInLinksAlone(doc, tree *Node) bool {
+	if doc == tree {
+		return true
+	}
+	if doc.Type != tree.Type || doc.Text != tree.Text || !attrsEqualButBlockID(doc.Attrs, tree.Attrs) || !marksEqual(sortedMarks(doc.Marks), sortedMarks(tree.Marks)) {
+		return false
+	}
+	if isTextblock(doc.Type) {
+		return inlineEqual(withoutLinks(asWritten(doc).Children), withoutLinks(asWritten(tree).Children))
+	}
+	if len(doc.Children) != len(tree.Children) {
+		return false
+	}
+	for index, child := range doc.Children {
+		if !differsInLinksAlone(child, tree.Children[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+// carryUnwrittenMarks is reading, the inline nodes another reader reads textblock's text as, with
+// each mark of textblock's that the rendering does not write (a comment's, a suggestion's or an
+// ask's anchor; renderedMarkTypes) laid over the same text, and each mark of reading's the
+// rendering does not write taken off, so the anchors are textblock's: each text of reading cut
+// where an anchor of textblock's starts or ends (textCursor), and each inline node that is no text
+// given the anchors of textblock's node in its place. Neighbouring texts under the same marks are
+// one, as the parser joins them. It is reading itself where textblock holds no such mark, and ok
+// is false where the two, as written with no link mark (asWritten, withoutLinks), hold other text
+// or other inline nodes: there is no same text to lay an anchor over.
+func carryUnwrittenMarks(textblock *Node, reading []*Node) (carried []*Node, ok bool) {
+	tree := textblock.Children
+	if !holdsUnwrittenMark(tree) {
+		return reading, true
+	}
+	if !inlineEqual(withoutLinks(asWritten(textblock).Children), withoutLinks(asWritten(&Node{Type: textblock.Type, Children: reading}).Children)) {
+		return nil, false
+	}
+	for t, r := 0, 0; ; {
+		tEnd, rEnd := textRunEnd(tree, t), textRunEnd(reading, r)
+		run, ok := carryRun(tree[t:tEnd], reading[r:rEnd])
+		if !ok {
+			return nil, false
+		}
+		carried = append(carried, run...)
+		ended := tEnd == len(tree)
+		if ended != (rEnd == len(reading)) {
+			return nil, false
+		}
+		if ended {
+			return carried, true
+		}
+		leaf, other := tree[tEnd], reading[rEnd]
+		if leaf.Type != other.Type {
+			return nil, false
+		}
+		carried = append(carried, &Node{Type: other.Type, Attrs: other.Attrs, Text: other.Text, Marks: withAnchorsOf(leaf, other), Children: other.Children})
+		t, r = tEnd+1, rEnd+1
+	}
+}
+
+// carryRun is reading, a stretch of text nodes between two inline nodes that are not text, with the
+// anchors of tree, the stretch of the textblock that holds them, laid over the same text
+// (carryUnwrittenMarks); ok is false where the two stretches hold other text.
+func carryRun(tree, reading []*Node) (run []*Node, ok bool) {
+	text := stretchText(reading)
+	if stretchText(tree) != text {
+		return nil, false
+	}
+	treeCursor, readCursor := textCursor{nodes: tree, index: -1}, textCursor{nodes: reading, index: -1}
+	// from is where the node last added starts in text, which a piece under the same marks
+	// extends.
+	from := 0
+	for start := 0; start < len(text); {
+		anchored, read := treeCursor.at(start), readCursor.at(start)
+		end := min(treeCursor.end, readCursor.end)
+		marks := withAnchorsOf(anchored, read)
+		if last := len(run) - 1; last >= 0 && marksEqual(run[last].Marks, marks) {
+			run[last].Text = text[from:end]
+		} else {
+			from = start
+			run = append(run, &Node{Type: "text", Attrs: read.Attrs, Text: text[start:end], Marks: marks})
+		}
+		start = end
+	}
+	return run, true
+}
+
+// withAnchorsOf is the marks of read with each mark the rendering does not write taken off and
+// anchored's put on in their place (renderedMarkTypes), in order (sortMarks).
+func withAnchorsOf(anchored, read *Node) []Mark {
+	marks := make([]Mark, 0, len(read.Marks)+len(anchored.Marks))
+	for _, mark := range read.Marks {
+		if renderedMarkTypes[mark.Type] {
+			marks = append(marks, mark)
+		}
+	}
+	for _, mark := range anchored.Marks {
+		if !renderedMarkTypes[mark.Type] {
+			marks = append(marks, mark)
+		}
+	}
+	sortMarks(marks)
+	return marks
 }
 
 // withoutLinks is nodes, a textblock's inline nodes, with no link mark: each node without its

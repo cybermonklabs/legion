@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/reviewshapes"
 )
 
 // Go links exactly what the browser editor's engine (remark-gfm) links, and leaves text where the
@@ -19,7 +21,10 @@ import (
 // whole, an address alone is linked whole, a later address a reader links from inside it after
 // an email link that would not read on into it holds no link, and an address that inline markup
 // or a link a reader made that would read on into it splits, or that a web address reaches into
-// once its link went, keeps remark-gfm's reading.
+// once its link went, keeps remark-gfm's reading. An address inside a bare `dispatch://` address
+// holds no link (keepAddressesWhole), and the rule reads the run across the texts that leaves
+// beside it, as the engine does. An address inline markup splits holds no one run, so it reads as
+// the base reader (baseEmailReader) reads it.
 func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ markdown, want string }{
@@ -69,6 +74,11 @@ func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 		{"alice@example.com'bob-smith@example.com", `text "alice@example.com" link mailto:alice@example.com | text "'bob-smith@example.com"`},
 		{"alice@example.com%bob-smith@example.com", `text "alice@example.com" link mailto:alice@example.com | text "%bob-smith@example.com"`},
 		{"mail a@b.co&c-d@e.co now", `text "mail " | text "a@b.co" link mailto:a@b.co | text "&c-d@e.co now"`},
+		{"dispatch://person/john.doe@example.com", `text "dispatch://person/john.doe@example.com"`},
+		{"dispatch://issue/ACME-1/agent-hosts@example.com", `text "dispatch://issue/ACME-1/agent-hosts@example.com"`},
+		{"dispatch://person/a@b.co/x-y@example.com", `text "dispatch://person/a@b.co/x-y@example.com"`},
+		{"see dispatch://person/a@b.co then agent-hosts@example.com", `text "see dispatch://person/a@b.co then " | text "agent-hosts@example.com" link mailto:agent-hosts@example.com`},
+		{"dispatch://x@y.co,agent-hosts@example.com", `text "dispatch://x@y.co,agent-hosts@example.com"`},
 	} {
 		doc, err := Parse(test.markdown)
 		if err != nil {
@@ -80,6 +90,18 @@ func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 		if err := RefuseMisreadDocument(doc); err != nil {
 			t.Errorf("a write of %q is refused: %v", test.markdown, err)
 		}
+	}
+	const split = "*agent*-hosts@example.com"
+	rule, err := Parse(split)
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", split, err)
+	}
+	base, err := parseWriteAsBase(split)
+	if err != nil {
+		t.Fatalf("the base reader's reading of %q: %v", split, err)
+	}
+	if !base.Equal(rule) {
+		t.Errorf("%q: the base reader reads %s, the rule %s", split, inlineSummaries(base), inlineSummaries(rule))
 	}
 }
 
@@ -631,10 +653,16 @@ func fallbackStores(t *testing.T, tree *Node) (string, bool) {
 // R4 (INFRA-4224) stores every text the base stores. A write of each fallbackShape is stored, by
 // the tier the row names, as the text main stores: a tree of the first two tiers reads back as
 // itself in Go and in the browser editor's engine, and the last tier's rendering, which the rule
-// reads as another tree, reads back under the base reader as the tree stored.
+// reads as another tree, reads back under the base reader as the tree stored. The replacement's
+// parse (ParseWrittenAsReplacement), which POST /api/v1/markdown/round-trip answers and `dispatch
+// artifact --force` reads, stores each as the write does (R1 of INFRA-4848). The rows are the texts
+// api's TestEveryWriteThatCarriesTheWritersTextTakesTheFallback sends (reviewshapes.FallbackTexts).
 func TestLinkifyStoresWhatOnlyTheFallbackStores(t *testing.T) {
 	var readsBack []*Node
 	var markdowns []string
+	if texts := reviewshapes.FallbackTexts; len(texts) != len(fallbackShapes) || !slices.EqualFunc(texts, fallbackShapes, func(text string, shape fallbackShape) bool { return text == shape.markdown }) {
+		t.Errorf("reviewshapes.FallbackTexts = %q, not the texts of fallbackShapes", texts)
+	}
 	for _, shape := range fallbackShapes {
 		tree, written, tier, err := parseWritten(shape.markdown, nil)
 		if err != nil {
@@ -649,6 +677,9 @@ func TestLinkifyStoresWhatOnlyTheFallbackStores(t *testing.T) {
 		}
 		if written.Markdown != shape.stored {
 			t.Errorf("a write of %q stores %q, where main stores %q", shape.markdown, written.Markdown, shape.stored)
+		}
+		if _, replaced, err := ParseWrittenAsReplacement(shape.markdown); err != nil || replaced.Markdown != written.Markdown {
+			t.Errorf("the replacement's parse of %q stores %q (%v), where a write stores %q", shape.markdown, replaced.Markdown, err, written.Markdown)
 		}
 		back, err := ParseRendering(written.Markdown)
 		if tier == baseStoredTier {
@@ -676,11 +707,10 @@ func TestLinkifyStoresWhatOnlyTheFallbackStores(t *testing.T) {
 // The server's write of an editor's tree has no writer's markdown to fall back from. For each
 // fallbackShape, the fallback of the rule's tree (FallBackEmailLinks of Parse) answers, by the tier
 // the row names, a tree a write stores, its rendering reading back as it under the rule or, where
-// the rule reads a textblock otherwise, under the base reader; and an edit that inserts the text
-// as a paragraph after another, or replaces that paragraph with it (FallBackMisreadWrite), is
-// stored so too.
+// the rule reads a textblock otherwise, under the base reader. An edit carries its markdown: each
+// shapeEdit of the text, judged with the base reader's reading of it beside the edit's tree
+// (FallBackMisreadWrite), is stored so too, as an upload of the edited document's text stores it.
 func TestFallBackEmailLinksStoresWhatOnlyTheFallbackStores(t *testing.T) {
-	before := parseFixture(t, "First.\n")
 	for _, shape := range fallbackShapes {
 		doc, err := Parse(shape.markdown)
 		if err != nil {
@@ -703,20 +733,23 @@ func TestFallBackEmailLinksStoresWhatOnlyTheFallbackStores(t *testing.T) {
 		if rendering, stores := fallbackStores(t, tree); !stores {
 			t.Errorf("FallBackEmailLinks(Parse(%q)) answers %s, written %q, which a write does not store", shape.markdown, inlineSummaries(tree), rendering)
 		}
-		for _, edit := range []struct {
-			name  string
-			after *Node
-		}{
-			{name: "an insert after a paragraph", after: &Node{Type: "doc", Children: append(slices.Clone(before.Children), doc.Children...)}},
-			{name: "a replacement of that paragraph", after: &Node{Type: "doc", Children: doc.Children}},
-		} {
-			stored, err := FallBackMisreadWrite(before, edit.after)
-			if err != nil {
-				t.Errorf("%s of %q is refused: %v", edit.name, shape.markdown, err)
+		for _, edit := range shapeEdits {
+			edited, rejection, err := edit.of(shape.markdown, false)
+			if err != nil || rejection != "" {
+				t.Errorf("%s of %q: %v %s", edit.name, shape.markdown, err, rejection)
 				continue
 			}
-			if rendering, stores := fallbackStores(t, stored); !stores {
-				t.Errorf("%s of %q stores %s, written %q, which a write does not store", edit.name, shape.markdown, inlineSummaries(stored), rendering)
+			stored, err := FallBackMisreadWrite(edited.before, edited.after, edited.written)
+			if err != nil {
+				t.Errorf("%s of %q is refused: %v", edited.name, shape.markdown, err)
+				continue
+			}
+			rendering, stores := fallbackStores(t, stored)
+			if !stores {
+				t.Errorf("%s of %q stores %s, written %q, which a write does not store", edited.name, shape.markdown, inlineSummaries(stored), rendering)
+			}
+			if _, uploaded, err := ParseWritten(edited.upload, nil); err != nil || rendering != uploaded.Markdown {
+				t.Errorf("%s of %q stores %q, where an upload of the same text stores %q (%v)", edited.name, shape.markdown, rendering, uploaded.Markdown, err)
 			}
 		}
 	}

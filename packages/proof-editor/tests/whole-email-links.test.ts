@@ -354,6 +354,31 @@ const CONTROL_ROWS: readonly Row[] = [
     definition: "[r]: mailto:a@b.test",
     runs: [plain("x"), address("a@b.test")],
   },
+  {
+    // An address inside a bare `dispatch://` address holds no link
+    // (`remarkKeepAddressesWhole`), which leaves the texts beside it unmerged; the rule reads
+    // the run across them, as Go does.
+    markdown: "dispatch://person/john.doe@example.com",
+    runs: [plain("dispatch://person/john.doe@example.com")],
+  },
+  {
+    markdown: "dispatch://issue/ACME-1/agent-hosts@example.com",
+    runs: [plain("dispatch://issue/ACME-1/agent-hosts@example.com")],
+  },
+  {
+    markdown: "dispatch://person/a@b.co/x-y@example.com",
+    runs: [plain("dispatch://person/a@b.co/x-y@example.com")],
+  },
+  {
+    // An address after the `dispatch://` address's end is linked whole.
+    markdown: "see dispatch://person/a@b.co then agent-hosts@example.com",
+    runs: [plain("see dispatch://person/a@b.co then "), address("agent-hosts@example.com")],
+  },
+  {
+    // No email link starts inside the `dispatch://` address.
+    markdown: "dispatch://x@y.co,agent-hosts@example.com",
+    runs: [plain("dispatch://x@y.co,agent-hosts@example.com")],
+  },
 ];
 
 /** A hard break, an inline node with no text. */
@@ -581,4 +606,22 @@ test("the transformer touches no node of a document that holds no such link", ()
     expect(after[index][0]).toBe(node);
     expect(after[index][1]).toBe(children);
   });
+});
+
+/**
+ * An address the writer splits with inline markup holds no one run, so it keeps the base's
+ * reading (R1): the rule leaves the tree remark-gfm reads of `*agent*-hosts@example.com`, its link
+ * to `-hosts@example.com` included, as it is, as Go's rule leaves the base reader's.
+ */
+test("an address inline markup splits reads as the base reader reads it", () => {
+  const markdown = "*agent*-hosts@example.com";
+  const parser = unified().use(remarkParse).use(remarkGfm);
+  const parsed = parser.runSync(parser.parse(markdown), markdown) as TreeNode;
+  const links = nodesOf(parsed).filter(([node]) => node.url !== undefined);
+  expect(links.map(([node]) => node.url)).toEqual(["mailto:-hosts@example.com"]);
+  const base = structuredClone(parsed);
+
+  unified().use(remarkWholeEmailLinks).runSync(parsed, markdown);
+
+  expect(parsed).toEqual(base);
 });

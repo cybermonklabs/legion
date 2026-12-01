@@ -141,6 +141,32 @@ func parseWriteAsBase(markdown string) (*Node, error) {
 	return parseMarkdown(baseEmailReader, LineFeeds(markdown), fromStart, true, NewWriteBudget(), nil)
 }
 
+// ParseFragmentAsBase is ParseFragment of markdown read with the base's email links
+// (baseEmailReader), on a budget of its own: the base reader's reading of the markdown an edit
+// writes into a document, an insert's or a block replace's or an accepted suggestion's, which an
+// edit writes as it writes the rule's reading of the same markdown for the edit fallback's second
+// tier (FallBackMisreadWrite). It makes none of ParseFragment's refusals of a repeated or an
+// uncreatable block: the rule's reading of the same markdown made them already. Each block it
+// leaves without an id is minted one, as ParseFragment mints it.
+func ParseFragmentAsBase(markdown string, opensDocument bool) (*Node, error) {
+	doc, err := parseMarkdown(baseEmailReader, LineFeeds(markdown), fromStart, opensDocument, NewWriteBudget(), nil)
+	if err != nil {
+		return nil, err
+	}
+	EnsureBlockIDs(doc)
+	return doc, nil
+}
+
+// ParseInlineAsBase is ParseInline of markdown read with the base's email links (baseEmailsKey),
+// on a budget of its own: the base reader's reading of the text an inline replace writes into a
+// textblock, for the edit fallback's second tier (FallBackMisreadWrite), as ParseFragmentAsBase is
+// of a fragment's.
+func ParseInlineAsBase(markdown string) ([]*Node, error) {
+	context := parser.NewContext()
+	context.Set(baseEmailsKey, true)
+	return readInline(markdown, inlineMarkdown.run, context, NewWriteBudget())
+}
+
 // ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
 // top-level children, the byte offset in markdown where the goldmark block it was converted from
 // starts (startOf): a paragraph's first line, and every other block's recorded position, so a
@@ -270,6 +296,40 @@ func parseWritten(markdown string, live *Node) (*Node, WrittenReadBack, fallback
 	if err != nil {
 		return nil, WrittenReadBack{}, noFallback, err
 	}
+	return fallBackWritten(markdown, doc)
+}
+
+// ParseWrittenAsReplacement is ParseWritten of markdown as the most permissive replacement of a
+// whole document parses it: one whose live document holds every block id the markdown names on
+// two blocks and every element in it this build cannot create yet, so that it makes neither
+// refusal of a repeated id (RepeatedBlockID) nor of an element this build cannot create
+// (refuseUncreatable), which ParseWritten over no live document makes. It is the parse a
+// replacement makes when its live document holds the same, and every refusal it makes is one
+// every replacement of a whole document makes too. Every other step is ParseWritten's, as a
+// replacement makes it: the write budget, the schema, the ids, where a block id named twice stays
+// on its first block and each later block naming it is minted another (EnsureBlockIDs), and the
+// read-back with the write path's fallback over markdown (fallBackWritten), so POST
+// /api/v1/markdown/round-trip and `dispatch artifact` read what an upload stores. The live
+// document it stands for is no document in particular, so it carries no id onto a block the
+// markdown leaves unchanged (carryBlockIDs), and a block naming none is minted one, as a new
+// document's is.
+func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
+	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
+	if err != nil {
+		return nil, WrittenReadBack{}, err
+	}
+	EnsureBlockIDs(doc)
+	tree, read, _, err := fallBackWritten(markdown, doc)
+	return tree, read, err
+}
+
+// fallBackWritten is doc, the tree a write parsed of markdown, with the read-back of the markdown
+// it is stored as (WrittenReadBack), or, where doc reads back otherwise, the tree of the first tier
+// of the write path's fallback that gives one a write stores, its read-back and the tier, the
+// second tier reading markdown with the base reader (writtenAsBase); or the refusal of a document
+// that reads back otherwise (RefuseMisreadDocument) where no tier gives one. ParseWritten and
+// ParseWrittenAsReplacement share it.
+func fallBackWritten(markdown string, doc *Node) (*Node, WrittenReadBack, fallbackTier, error) {
 	read, misread, refused, err := documentMisread(doc)
 	if misread != "" {
 		reading := func(*Node) (*Node, error) { return writtenAsBase(markdown, doc) }
@@ -285,39 +345,6 @@ func parseWritten(markdown string, live *Node) (*Node, WrittenReadBack, fallback
 		return nil, WrittenReadBack{}, noFallback, err
 	}
 	return doc, read, noFallback, nil
-}
-
-// ParseWrittenAsReplacement is ParseWritten of markdown as the most permissive replacement of a
-// whole document parses it: one whose live document holds every block id the markdown names on
-// two blocks and every element in it this build cannot create yet, so that it makes neither
-// refusal of a repeated id (RepeatedBlockID) nor of an element this build cannot create
-// (refuseUncreatable), which ParseWritten over no live document makes. It is the parse a
-// replacement makes when its live document holds the same, and every refusal it makes is one
-// every replacement of a whole document makes too. Every other step is ParseWritten's, as a
-// replacement makes it: the write budget, the schema, the ids, where a block id named twice stays
-// on its first block and each later block naming it is minted another (EnsureBlockIDs), and the
-// read-back. The live document it stands for is no document in particular, so it carries no id
-// onto a block the markdown leaves unchanged (carryBlockIDs), and a block naming none is minted
-// one, as a new document's is.
-func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
-	if err != nil {
-		return nil, WrittenReadBack{}, err
-	}
-	EnsureBlockIDs(doc)
-	return withWrittenReadBack(doc)
-}
-
-// withWrittenReadBack is doc, the tree a write parsed, with the read-back of the markdown it is
-// stored as (WrittenReadBack), or the refusal of a document that reads back otherwise
-// (RefuseMisreadDocument): ParseWrittenAsReplacement's read-back, which ParseWritten makes too,
-// after the write path's fallback (parseWritten).
-func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := documentMisread(doc)
-	if err := refuseMisread(misread, refused, err); err != nil {
-		return nil, WrittenReadBack{}, err
-	}
-	return doc, read, nil
 }
 
 // ParseFragment parses markdown a caller writes into a document, rather than one that begins it,

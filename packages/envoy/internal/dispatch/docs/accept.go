@@ -90,13 +90,14 @@ func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBl
 // refuseMisreadAccept refuses an accept whose document reads back otherwise where it did not
 // before, its attributes and text as well as its blocks, such as a task item emptied to `- [ ]`,
 // which reads back as a plain item, and answers the tree the accept stores: after, or the tree the
-// write path's fallback stores in its place (pmdoc.FallBackMisread). A block that already read
+// write path's fallback stores in its place (pmdoc.FallBackMisread), whose second tier is written,
+// the same accept of the base reader's reading of the suggestion's text. A block that already read
 // back otherwise the same way before the accept, the one it changed included, is not the accept's.
 // The checks before it read one block at a time; this one reads the blocks beside each other. The
 // refusal names what reads back and advises rejecting. An error reading the document back that is
 // no refusal, a panic (pmdoc.ErrPanic) among them, is pmdoc's bug, and is its error.
-func refuseMisreadAccept(before, after *pmdoc.Node, with string) (*pmdoc.Node, error) {
-	stored, misread, err := pmdoc.FallBackMisread(before, after)
+func refuseMisreadAccept(before, after *pmdoc.Node, with string, written func() (*pmdoc.Node, error)) (*pmdoc.Node, error) {
+	stored, misread, err := pmdoc.FallBackMisread(before, after, written)
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +107,33 @@ func refuseMisreadAccept(before, after *pmdoc.Node, with string) (*pmdoc.Node, e
 	return nil, &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 		"replace_with %q leaves blocks the document reads back otherwise (%s); reject the suggestion", with, misread,
 	)}
+}
+
+// spliceAccepted writes replacement, a reading of an accepted suggestion's text, over match in
+// valid, the textblock at holding match's start, and answers the tree it leaves and where match
+// lies (matchedBlocks): an inline replacement takes covering, the anchors the suggestion lay wholly
+// inside but its own; and a table the splice cut is padded to its width on budget, as the browser
+// editor's table plugin pads it after an accept that writes where Splice does (padsLikeTheBrowser),
+// before anything reads the accept back. The accept's reading by the rule and the base reader's,
+// the edit fallback's second tier, are written alike.
+func spliceAccepted(valid pmdoc.ValidDocument, match pmdoc.Range, at pmdoc.TextblockAt, inline bool, covering []pmdoc.Mark, replacement *pmdoc.Node, budget *pmdoc.WriteBudget) (*pmdoc.Node, matchBlocks, error) {
+	if inline {
+		pmdoc.AddMarks(replacement, covering)
+	}
+	next, err := valid.Splice(match, replacement)
+	if err != nil {
+		return nil, matchBlocks{}, acceptSpliceRefusal(err)
+	}
+	found, err := matchedBlocks(valid, match)
+	if err != nil {
+		return nil, matchBlocks{}, err
+	}
+	if padsLikeTheBrowser(valid.Node(), match, at, inline) {
+		if next, err = padCutTables(next, found, budget); err != nil {
+			return nil, matchBlocks{}, acceptSpliceRefusal(err)
+		}
+	}
+	return next, found, nil
 }
 
 // acceptRefusal says what an accepted suggestion's text does where it lands, why the document

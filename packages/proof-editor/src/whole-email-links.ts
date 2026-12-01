@@ -307,8 +307,10 @@ function writtenExplicitOnly(
 
 /**
  * Applies the rule to the children of `parent`, at any depth, in order, so a text that a removed
- * link joined is the text before the next link. The text before a link is the engine's one text
- * node there, so the node before that text, if any, is no text. A node this changes loses its
+ * link joined is the text before the next link. The run is read across every text node before
+ * the link, back to another node, as Go reads the text and string nodes there: the texts beside
+ * an address `remarkKeepAddressesWhole` unlinked are left unmerged (`unlinkInRun`), so the run
+ * can start in an earlier text than the one right before the link. A node this changes loses its
  * position, as the nodes the transform splits off do: its offsets would no longer be the
  * source's. A parent whose links all stand keeps every node and the array it came in with.
  */
@@ -325,11 +327,11 @@ function wholeEmailLinks(parent: MdastNode, source: string): void {
       continue;
     }
     // The run, back from the link: `length` characters, of which `linked` says whether GFM links
-    // each in a local part, starting at `start` in the text right before the link. `crossed` is
-    // whether it reaches into a link remark-gfm made that it reads through, and `split` whether
-    // markup, or a link remark-gfm made that would read on into it or that the renderer writes
-    // explicit only, splits the address.
-    const before = children[index - 1];
+    // each in a local part, starting at `start` in `children[first]`, the earliest text it lies
+    // in. `crossed` is whether it reaches into a link remark-gfm made that it reads through, and
+    // `split` whether markup, or a link remark-gfm made that would read on into it or that the
+    // renderer writes explicit only, splits the address.
+    let first = index;
     let start = 0;
     let length = 0;
     let linked = true;
@@ -354,7 +356,10 @@ function wholeEmailLinks(parent: MdastNode, source: string): void {
       }
       length += value.length - end;
       crossed ||= through && end < value.length;
-      if (at === index - 1) start = end;
+      if (!through) {
+        first = at;
+        start = end;
+      }
       if (end > 0) break;
     }
     if (length === 0 || split || (linked && crossed)) {
@@ -364,42 +369,52 @@ function wholeEmailLinks(parent: MdastNode, source: string): void {
       index += 1;
       continue;
     }
-    const after = children[index + 1];
     if (!linked) {
       // The link goes, unless a web address would then reach into its text: its text and the
-      // text after it, if any, join the text before it.
-      const head = isText(before) ? before.value : "";
-      const joined = head + address.value + (isText(after) ? after.value : "");
-      if (webAddressReachesInto(joined, head.length, head.length + address.value.length)) {
+      // texts beside it, back to another node before it and on to another node after it, join
+      // into one text.
+      let head = index;
+      let before = "";
+      for (let node = children[head - 1]; isText(node); node = children[head - 1]) {
+        before = node.value + before;
+        head -= 1;
+      }
+      let tail = index + 1;
+      let joined = before + address.value;
+      for (let node = children[tail]; isText(node); node = children[tail]) {
+        joined += node.value;
+        tail += 1;
+      }
+      if (webAddressReachesInto(joined, before.length, before.length + address.value.length)) {
         index += 1;
         continue;
       }
-      if (isText(before)) {
-        before.value = joined;
-        delete before.position;
-        children.splice(index, isText(after) ? 2 : 1);
-        continue;
-      }
-      address.value = joined;
-      delete address.position;
-      children.splice(index, isText(after) ? 2 : 1, address);
-      index += 1;
+      const text = head < index ? (children[head] as TextNode) : address;
+      text.value = joined;
+      delete text.position;
+      children.splice(head, tail - head, text);
+      index = head + 1;
       continue;
     }
-    // The link takes the run, which lies in the text before it, and that text keeps what stands
-    // before the run.
-    if (!isText(before)) throw new Error("a run of the text before a link lies in no text");
-    address.value = before.value.slice(start) + address.value;
+    // The link takes the run, which lies in the texts from `first` to the link, all of them text
+    // since a link it read through would have crossed: the first keeps what stands before the
+    // run, and the rest go into the link.
+    const runHead = children[first] as TextNode;
+    let run = runHead.value.slice(start);
+    for (let at = first + 1; at < index; at += 1) run += (children[at] as TextNode).value;
+    address.value = run + address.value;
     child.url = `mailto:${address.value}`;
     delete child.position;
     delete address.position;
     if (start === 0) {
-      children.splice(index - 1, 1);
+      children.splice(first, index - first);
+      index = first + 1;
       continue;
     }
-    before.value = before.value.slice(0, start);
-    delete before.position;
-    index += 1;
+    runHead.value = runHead.value.slice(0, start);
+    delete runHead.position;
+    children.splice(first + 1, index - first - 1);
+    index = first + 2;
   }
 }
 

@@ -1548,7 +1548,8 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 			at = pmdoc.Range{From: 0, To: pmdoc.Size(tree.node)}
 		}
 		// Front matter opens only the document's start, so only there does the insert read it.
-		with, err := parseFragmentInput(op.Markdown, opensDocument(tree.node, at.From), budget)
+		opens := opensDocument(tree.node, at.From)
+		with, err := parseFragmentInput(op.Markdown, opens, budget)
 		if err != nil {
 			return nil, invalidMarkdownOp("markdown", err)
 		}
@@ -1576,8 +1577,15 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		}
 		// What is stored is the document's rendering, so an insert that leaves it reading back
 		// otherwise than it did would store another document than the one it wrote, unless the
-		// write path's fallback finds a tree it stores (pmdoc.FallBackMisreadWrite).
-		out, err = pmdoc.FallBackMisreadWrite(tree.node, out)
+		// write path's fallback finds a tree it stores (pmdoc.FallBackMisreadWrite), whose second
+		// tier is the same insert of the base reader's reading of the markdown, as an upload's is.
+		out, err = pmdoc.FallBackMisreadWrite(tree.node, out, func() (*pmdoc.Node, error) {
+			base, err := pmdoc.ParseFragmentAsBase(op.Markdown, opens)
+			if err != nil {
+				return nil, err
+			}
+			return valid.Splice(at, asUploaded(base))
+		})
 		if err != nil {
 			return nil, invalidSchemaOp("markdown", err)
 		}
@@ -2223,10 +2231,13 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	blocks := false
 	level := 0
 	var tick *bool
+	// replacement is the `with` as the replace writes it, and opens whether it lands where the
+	// document begins: the edit fallback's second tier reads it again with the base reader.
+	var replacement string
+	opens := false
 	if code {
 		with = codeReplacement(op.With)
 	} else {
-		var replacement string
 		if replacement, level, err = replacementMarkdown(tree.node, r, op.Find, op.With, byMarker); err != nil {
 			return nil, err
 		}
@@ -2269,7 +2280,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 		// elementCount), so charging this parse as well would halve the `with` one operation
 		// may send. The cost is one uncharged parse an operation, bounded by a budget of its
 		// own as every other parse is.
-		opens := opensDocument(tree.node, r.From)
+		opens = opensDocument(tree.node, r.From)
 		parsed, parseErr := pmdoc.ParseFragment(replacement, opens, pmdoc.NewWriteBudget())
 		switch {
 		case parseErr == nil:
@@ -2298,63 +2309,16 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 		)}
 	}
 	// The text written over the match stays inside every ask and comment anchor the match lay
-	// wholly inside, so each anchor's quote is still the whole text it covers. The inline path
-	// writes one textblock's text and carries the marks over all of it; the block path writes
-	// blocks, and carries them on one block of what it writes (markBlockReplacement).
-	covering := pmdoc.AnchorMarksCovering(tree.node, r)
-	if blocks {
-		if err := markBlockReplacement(with, covering, op.With); err != nil {
-			return nil, err
-		}
-	} else {
-		pmdoc.AddMarks(with, covering)
-	}
-	valid, err := tree.validated("Splice")
+	// wholly inside, so each anchor's quote is still the whole text it covers (replaceWrite).
+	write := replaceWrite{tree: tree, at: at, r: r, blocks: blocks, covering: pmdoc.AnchorMarksCovering(tree.node, r), level: level, tick: tick, with: op.With}
+	next, valid, found, err := write.write(with)
 	if err != nil {
 		return nil, err
-	}
-	var next *pmdoc.Node
-	if blocks {
-		if next, err = blockReplacement(valid, at, r, with, op.With); err != nil {
-			return nil, err
-		}
-	} else {
-		next, err = valid.Splice(r, with)
-		err = invalidSchemaOp("with", err)
-		// A heading rename is one paragraph of text, since the block path refuses every match
-		// in a heading, so the level is the inline path's alone.
-		if err == nil && level != 0 {
-			next, err = pmdoc.SetHeadingLevel(next, r.From, level)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	// A task item's box is set on the tree either path wrote: `done\n\n- a` over `- [ ] todo`
-	// writes the item's text and a list under it, and the box is the item's own attribute
-	// still.
-	if tick != nil {
-		if next, err = pmdoc.SetTaskChecked(next, r.From, *tick); err != nil {
-			return nil, err
-		}
-	}
-	// The document-level blocks the replace changed, found once over the tree it started from
-	// and read by the settlement and by every refusal below, each of which found them for
-	// itself before.
-	found, err := matchedBlocks(valid, r)
-	if err != nil {
-		return nil, err
-	}
-	// What the block path wrote is settled and its block ids carried, on the tree the task
-	// box was set on: the settlement removes children and moves every position after them,
-	// so nothing that reads a position may run after it.
-	if blocks {
-		next = settleBlockReplacement(valid, next, found, at, r, with, op.With)
 	}
 	// The two read-back checks below read the blocks this replace changed, and the block it
 	// lands in can hold the whole document's text: each block is rendered and parsed once for
-	// the two (blockReadBacks). What the block path wrote is judged after them, over the
-	// document as a whole (refuseWrittenBlocks).
+	// the two (blockReadBacks). What the replace wrote is then judged over the document as a
+	// whole (refuseWrittenBlocks, or the edit fallback of the inline path's text).
 	backs := blockReadBacks{}
 	if code {
 		return next, refuseCodeThatReshapesItsBlock(valid, next, found, at, "with", op.With, backs)
@@ -2368,18 +2332,114 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	if err := refuseReshapedReplacement(valid, next, found, op.With, backs); err != nil {
 		return nil, err
 	}
-	// What the inline path wrote is judged by the block checks above alone. An address its text
-	// writes that the renderer cannot write as next reads it takes the base's email links once the
-	// batch is written, over what the write changed (applyLiveOperation), so the tree answered
-	// here can still be the rule's.
-	if !blocks {
-		return next, nil
+	// written is the same replace of the base reader's reading of the `with`: the edit fallback's
+	// second tier, as an upload's reads its markdown (pmdoc.FallBackMisreadWrite).
+	written := func() (*pmdoc.Node, error) {
+		var base *pmdoc.Node
+		if blocks {
+			fragment, err := pmdoc.ParseFragmentAsBase(replacement, opens)
+			if err != nil {
+				return nil, err
+			}
+			base = asUploaded(fragment)
+		} else {
+			inline, err := pmdoc.ParseInlineAsBase(replacement)
+			if err != nil {
+				return nil, err
+			}
+			base = inlineParagraph(inline, replacement, edgesOf(at, r))
+		}
+		next, _, _, err := write.write(base)
+		return next, err
 	}
-	stored, err := refuseWrittenBlocks(tree.node, next, with)
+	if !blocks {
+		// The inline path's text is judged as an insert's markdown is where it writes text
+		// holding an `@`, the one text the email rule reads otherwise than the base (R1 of
+		// INFRA-4848), so an inline replace stores what an upload of the edited text stores.
+		// Text holding none is judged by the block checks above alone, as before the rule.
+		if !writesTextHoldingAt(tree.node, next) {
+			return next, nil
+		}
+		stored, err := pmdoc.FallBackMisreadWrite(tree.node, next, written)
+		if err != nil {
+			return nil, invalidSchemaOp("with", err)
+		}
+		return stored, nil
+	}
+	stored, err := refuseWrittenBlocks(tree.node, next, with, written)
 	if err != nil {
 		return next, err
 	}
 	return stored, nil
+}
+
+// replaceWrite is how a replace writes a reading of its `with` over the match r of the textblock
+// at in tree: the reading the document keeps, and the base reader's, which the edit fallback's
+// second tier reads (pmdoc.FallBackMisreadWrite). covering is the ask and comment anchors the
+// match lay wholly inside, level a heading rename's level (0 for none) and tick a task item's box
+// the `with` sets (nil for none); with is the `with` as sent, for the refusals' words.
+type replaceWrite struct {
+	tree     *batchTree
+	at       pmdoc.TextblockAt
+	r        pmdoc.Range
+	blocks   bool
+	covering []pmdoc.Mark
+	level    int
+	tick     *bool
+	with     string
+}
+
+// write writes fragment, a reading of the `with`, over the match, and answers the tree it leaves,
+// the tree it was written into (validated once for the batch) and where the match lies there.
+// fragment takes the covering anchors: the inline path writes one textblock's text and carries
+// them over all of it; the block path writes blocks, and carries them on one block of what it
+// writes (markBlockReplacement). The block path's blocks are then settled and their block ids
+// carried (settleBlockReplacement), on the tree the task box was set on: the settlement removes
+// children and moves every position after them, so nothing that reads a position runs after it.
+func (w replaceWrite) write(fragment *pmdoc.Node) (next *pmdoc.Node, valid pmdoc.ValidDocument, found matchBlocks, err error) {
+	if w.blocks {
+		if err := markBlockReplacement(fragment, w.covering, w.with); err != nil {
+			return nil, valid, found, err
+		}
+	} else {
+		pmdoc.AddMarks(fragment, w.covering)
+	}
+	if valid, err = w.tree.validated("Splice"); err != nil {
+		return nil, valid, found, err
+	}
+	if w.blocks {
+		if next, err = blockReplacement(valid, w.at, w.r, fragment, w.with); err != nil {
+			return nil, valid, found, err
+		}
+	} else {
+		next, err = valid.Splice(w.r, fragment)
+		err = invalidSchemaOp("with", err)
+		// A heading rename is one paragraph of text, since the block path refuses every match
+		// in a heading, so the level is the inline path's alone.
+		if err == nil && w.level != 0 {
+			next, err = pmdoc.SetHeadingLevel(next, w.r.From, w.level)
+		}
+		if err != nil {
+			return nil, valid, found, err
+		}
+	}
+	// A task item's box is set on the tree either path wrote: `done\n\n- a` over `- [ ] todo`
+	// writes the item's text and a list under it, and the box is the item's own attribute
+	// still.
+	if w.tick != nil {
+		if next, err = pmdoc.SetTaskChecked(next, w.r.From, *w.tick); err != nil {
+			return nil, valid, found, err
+		}
+	}
+	// The document-level blocks the replace changed, found once over the tree it started from
+	// and read by the settlement and by every refusal of the replace.
+	if found, err = matchedBlocks(valid, w.r); err != nil {
+		return nil, valid, found, err
+	}
+	if w.blocks {
+		next = settleBlockReplacement(valid, next, found, w.at, w.r, fragment, w.with)
+	}
+	return next, valid, found, nil
 }
 
 // inlineReplacement parses replace's `with` as one textblock's inline content, which is what a
@@ -2413,9 +2473,17 @@ func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudg
 			markdown,
 		)}
 	}
+	return inlineParagraph(inline, markdown, edges), nil
+}
+
+// inlineParagraph is inline, a reading of markdown as one textblock's inline content, as an inline
+// replace writes it over its match: one paragraph that continues the text around the match
+// (continueText), with no anchor mark of its own. The replace's reading by the rule
+// (inlineReplacement) and the base reader's, the edit fallback's second tier, are written alike.
+func inlineParagraph(inline []*pmdoc.Node, markdown string, edges textEdges) *pmdoc.Node {
 	paragraph := &pmdoc.Node{Type: "paragraph", Children: inline}
 	continueText(paragraph, markdown, edges)
-	return pmdoc.StripAnchorMarks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph}}), nil
+	return pmdoc.StripAnchorMarks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph}})
 }
 
 // blockReplacement writes the blocks a `with` names over the match, fitted by the rules
@@ -2529,19 +2597,20 @@ func holdsTextRun(node *pmdoc.Node) bool {
 // writes blocks runs (the insert arm, an accepted suggestion), and answers the tree the write
 // stores. `with` reaches the document through the parse an insert's markdown reaches it through,
 // so it can name a typed block's id, and it lands blocks beside blocks they are rendered and read
-// back with.
+// back with. written is the same replace of the base reader's reading of the `with`, the edit
+// fallback's second tier (pmdoc.FallBackMisreadWrite).
 //
 // A `with` that rewrites the typed block it lands in under that block's own id names one block of
 // the document still, so it passes both, as the fit and the third refusal of blockReplacement
 // leave it standing.
-func refuseWrittenBlocks(before, next, fragment *pmdoc.Node) (*pmdoc.Node, error) {
+func refuseWrittenBlocks(before, next, fragment *pmdoc.Node, written func() (*pmdoc.Node, error)) (*pmdoc.Node, error) {
 	if err := pmdoc.RepeatedBlockID(before, next, fragment); err != nil {
 		return nil, &ErrInvalidOp{Field: "with", Reason: err.Error()}
 	}
 	// What is stored is the document's rendering, so a write that leaves it reading back
 	// otherwise would store another document than the one it wrote, unless the write path's
 	// fallback finds a tree it stores (pmdoc.FallBackMisreadWrite).
-	stored, err := pmdoc.FallBackMisreadWrite(before, next)
+	stored, err := pmdoc.FallBackMisreadWrite(before, next, written)
 	if err != nil {
 		return nil, invalidSchemaOp("with", err)
 	}
