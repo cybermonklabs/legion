@@ -342,8 +342,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // (`tree-drafts.ts`'s `addChecks`), so for an issue that holds none its answer adds no address
   // and the names read does not wait on it. Every other read here the issue page's landing
   // answers too (`api/queries.ts`, `seedIssuePage`), so on a cold load of such an issue the names
-  // read goes out with the page's first reads rather than after one of them has answered
-  // (dispatch://INFRA-6276/spec R9).
+  // read goes out with the page's first reads rather than after one of them has answered.
   const treeRead =
     !asks.isPending &&
     !comments.isPending &&

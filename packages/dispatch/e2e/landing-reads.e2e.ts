@@ -1,19 +1,16 @@
 /**
  * The dashboard's landing waterfall, measured on four cold pages and on the issue page of a
- * reader who turned the new issue page on (INFRA-1109, R3).
+ * reader who turned the new issue page on.
  *
- * Why this row exists. Opening a page of Dispatch before dispatch://INFRA-1109 cost a chain of
- * dependent round trips before anything the reader asked for was drawn: `AuthGate`
- * (`web/src/app.tsx`) held every read until `/auth/whoami` answered; the shell's reads and the
- * lazy chunk of the page then started together; the page's own first reads waited for that chunk;
- * the reads that named what those answered waited for them; and a last set waited again. A person
- * paid that chain on every page they opened, and so did every browser row of this suite, which is
- * why it cost twice - once as
- * a slow page and once as runner minutes. Nothing in the suite measured it, so nothing stopped
- * it growing. This row is that measurement. How long the chain is on the day you read this is in
- * the run's own output and not in this comment: the row prints every landing's whole waterfall,
- * passing or failing, so the work that flattens the chain has a red run to turn green and a
- * later change cannot quietly deepen it again.
+ * Why this row exists. A cold page is a chain of dependent round trips before anything the reader
+ * asked for is drawn, unless something holds it flat: the page's own first reads wait for its
+ * lazy chunk, the reads that name what those answered wait for them, and so on. A person pays
+ * that chain on every page they open, and so does every browser row of this suite, which is why
+ * it costs twice - once as a slow page and once as runner minutes. Nothing else in the suite
+ * measures it, so nothing else stops it growing. This row is that measurement. How long the chain
+ * is on the day you read this is in the run's own output and not in this comment: the row prints
+ * every landing's whole waterfall, passing or failing, so a later change cannot quietly deepen it
+ * again.
  *
  * What a READ is. A GET whose path begins `/api/` or `/auth/`, and nothing else. A write (POST,
  * PUT, PATCH, DELETE) is no read, because it is not what a landing waits for; the document, the
@@ -23,8 +20,8 @@
  * (`web/src/api/live-socket.ts`, `liveSocketUrl`), which is no GET of those two prefixes, and
  * Playwright reports it as a websocket rather than as a request.
  *
- * What a WAVE is. R3's words are "a group of reads of which none starts after the first response
- * of the next group arrives". Read over the recorded times that is one grouping and only one:
+ * What a WAVE is. A group of reads of which none starts after the first response of the next
+ * group arrives. Read over the recorded times that is one grouping and only one:
  * reads that were all in flight together - every one of them started before any of them was
  * answered - are one wave, and the next wave opens at the first read that starts once the
  * current wave's earliest response has come back, because that read could have been waiting for
@@ -55,13 +52,13 @@
  * own lands after that answer whatever the entry does, and the row would then hold the entry to
  * a race. A chunk is no read, so the waves alone would not see that start go.
  *
- * A reader who turned the new issue page on in Settings (dispatch://INFRA-1196) lands on the
- * issue page's own route and chunk: `/issues/<key>` renders that chunk for every reader, and the
- * chunk draws the new page or today's by the stored choice
- * (`web/src/features/issue-page/IssuePage.tsx`), so the entry's start serves that reader too. R3
- * bounds every issue page, that reader's included, so that landing is held to the bound of the
- * default issue page - at most `ISSUE_READ_BOUND` reads in at most `WAVE_BOUND` waves - as well
- * as to the shell's one wave and to the start of its route chunk.
+ * A reader who turned the new issue page on in Settings lands on the issue page's own route and
+ * chunk: `/issues/<key>` renders that chunk for every reader, and the chunk draws the new page or
+ * today's by the stored choice (`web/src/features/issue-page/IssuePage.tsx`), so the entry's
+ * start serves that reader too. The bound holds every issue page, that reader's included, so that
+ * landing is held to the bound of the default issue page - at most `ISSUE_READ_BOUND` reads in at
+ * most `WAVE_BOUND` waves - as well as to the shell's one wave and to the start of its route
+ * chunk.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -87,11 +84,11 @@ import {
 } from "./test";
 import { asUser } from "./users";
 
-/** R3's bound on one issue landing: at most this many reads, in at most `WAVE_BOUND` waves. */
+/** The bound on one issue landing: at most this many reads, in at most `WAVE_BOUND` waves. */
 const ISSUE_READ_BOUND = 12;
 const WAVE_BOUND = 2;
 
-/** R3's bound on every one of the landings: the reads the shell sends before the page's own
+/** The bound on every one of the landings: the reads the shell sends before the page's own
  *  data can start are one wave, never a chain of them. */
 const SHELL_WAVE_BOUND = 1;
 
@@ -168,8 +165,9 @@ interface Landing {
    *  turned the new issue page on stores that choice here (`withIssuePage`), since each landing
    *  is a context of its own. */
   readonly prepare?: (context: BrowserContext) => Promise<void>;
-  /** R3's bound on the whole landing, where it sets one. It sets one for each issue page: the
-   *  default one and the outline reader's. */
+  /** The bound on the whole landing - at most `ISSUE_READ_BOUND` reads in at most `WAVE_BOUND`
+   *  waves - where there is one. Each issue page has one: the default one and the outline
+   *  reader's. */
   readonly bounds?: { readonly reads: number; readonly waves: number };
 }
 
@@ -184,14 +182,14 @@ interface World {
 }
 
 /**
- * Groups `reads` into waves, which is R3's definition and nothing more.
+ * Groups `reads` into waves - what a WAVE is, at the top of this file - and nothing more.
  *
  * Walking the reads in start order, a wave collects reads while each of them started before the
  * earliest response the wave has seen so far; the first read that starts at or after that
  * response opens the next wave, since it is the first one that could have been sent because of an
  * answer. The earliest response of a wave only ever falls as the wave grows, and a read is only
  * ever added while it starts before the earliest response so far, so every read of a wave did
- * start before the wave's own first response - which is the property R3 states.
+ * start before the wave's own first response - which is the property a wave is defined by.
  *
  * It is pure, and it is the only place the definition lives, so a reader can take the waterfall
  * this row prints and redo the grouping with a pencil.

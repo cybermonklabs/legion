@@ -619,12 +619,10 @@ test("live: a fresh page load opens the socket at the current head and stays wit
   // of what this row measures, and the shell arms pollers that refetch on cadences of their own
   // - the agent registry every `AGENT_REGISTRY_POLL_MS`, the Inbox's credential list on the same
   // 15 s. On the wall clock those ticks land while a slow machine is still settling the load,
-  // and a request the load never made joins the set: that is how this row failed on a loaded CI
-  // runner after passing on three quieter ones (dispatch://INFRA-1109). A poll fifteen seconds
-  // after a load is the poller doing its job and no part of what the load asked for. On a paused
-  // clock no cadence is ever reached, because the page's own time stops at `pageTimeWindow`
-  // below, a third of the shortest of them - so the set holds the requests of the load however
-  // slowly the machine runs.
+  // and a request the load never made joins the set. A poll fifteen seconds after a load is the
+  // poller doing its job and no part of what the load asked for. On a paused clock no cadence is
+  // ever reached, because the page's own time stops at `pageTimeWindow` below, a third of the
+  // shortest of them - so the set holds the requests of the load however slowly the machine runs.
   //
   // Paused, the page runs nothing that waits on a timer, so every wait of this row spends its
   // clock rather than the machine's: a step at a time, since a timer armed between two steps
@@ -892,8 +890,7 @@ test("live: an event during a project list's first load fetches it again once th
     const newTitle = "NEWTITLE";
     await patchIssue(issue.key, { title: newTitle }, bob);
     // The pinned row shows the rename while the list's first load is still held: the feed is
-    // open and the event was handled while that load was in flight. The wait is 2 s, and R10 of
-    // dispatch://INFRA-6276/spec holds this row to no longer wait for one rename than that.
+    // open and the event was handled while that load was in flight, within 2 s.
     await expect(pinnedRow).toContainText(newTitle, { timeout: 2_000 });
     // The event did not start a second request beside the held one.
     expect(listRequests).toBe(1);

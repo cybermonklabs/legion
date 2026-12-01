@@ -589,12 +589,12 @@ const specOnlyLanding: LandingResponse = {
   viewer: { event_head: "0", kind: "user", login: "alice" },
 };
 
-// The outline reader's cold issue page (dispatch://INFRA-6276/spec R9): the landing answers every
-// read the tree waits on before its names, and the issue holds no Verification document, so the
-// one batched names read goes out with the page's first reads - here while the results read,
-// which the landing does not carry, is still out - and never after one of them has answered. A
-// names read that waited on the messages read or on the results read was the third wave of that
-// page (`e2e/landing-reads.e2e.ts`). Every read but the landing and the names is held unanswered.
+// The outline reader's cold issue page: the landing answers every read the tree waits on before
+// its names, and the issue holds no Verification document, so the one batched names read goes out
+// with the page's first reads - here while the results read, which the landing does not carry, is
+// still out - and never after one of them has answered. A names read that waited on the messages
+// read or on the results read was the third wave of that page (`e2e/landing-reads.e2e.ts`). Every
+// read but the landing and the names is held unanswered.
 test("on a cold landing of an issue with no Verification document, the names are read with the page's first reads", async () => {
   const asked: string[][] = [];
   const held = () => new Promise<never>(() => undefined);

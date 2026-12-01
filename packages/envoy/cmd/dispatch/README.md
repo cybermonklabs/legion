@@ -224,7 +224,7 @@ the reference index (Reference graph, below), `rebuild-refs`, the document servi
 Each of them reads one list of the server's origins, which `text.ServerOrigins` builds.
 The link's scheme and host are compared without regard to case, with the scheme's default port dropped, as the web page compares them.
 So a link written at an address keeps its target after the address moves to the former list.
-The web page reads the list from `GET /auth/whoami` when it starts (`web/src/api/origins.ts`), and opens such a link at the page's own origin.
+The web page reads the list from `GET /api/v1/landing` when it starts, or from `GET /auth/whoami` on a server without that route (`web/src/api/origins.ts`), and opens such a link at the page's own origin.
 The `dispatch` command reads the same list from `GET /api/v1/whoami` (Routes, below).
 
 Each entry of the two lists is an absolute `http` or `https` URL with no path, user, query or fragment, written as a browser writes an origin: a lowercase scheme and host, and no default port (`parseOriginList`, `weborigin.Parse`).

@@ -67,13 +67,13 @@ function held(): Promise<never> {
   return new Promise(() => undefined);
 }
 
-// The outline reader's cold issue page (dispatch://INFRA-6276/spec R9): Dashboard is the view the
-// new page opens on, and it reads each unread thread it lists by the thread's own route
-// (`threadQuery`). The landing carries the reader's unread threads of the issue, so Dashboard asks
-// for that read as it mounts, beside its own first reads, and never after one of them has
-// answered: a thread read that waited on the unread threads' own route was the third wave of that
-// page (`e2e/landing-reads.e2e.ts`). Every read here but the landing is held unanswered, so the
-// thread's read goes out only if it waits on no answer but the landing's.
+// The outline reader's cold issue page: Dashboard is the view the new page opens on, and it reads
+// each unread thread it lists by the thread's own route (`threadQuery`). The landing carries the
+// reader's unread threads of the issue, so Dashboard asks for that read as it mounts, beside its
+// own first reads, and never after one of them has answered: a thread read that waited on the
+// unread threads' own route was the third wave of that page (`e2e/landing-reads.e2e.ts`). Every
+// read here but the landing is held unanswered, so the thread's read goes out only if it waits on
+// no answer but the landing's.
 test("a cold landing has Dashboard ask for an unread thread's own read before any other read answers", async () => {
   const getLanding = spyOn(api, "getLanding").mockResolvedValue(LANDING);
   const reads = {
