@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -626,7 +627,8 @@ const (
 // its own rather than the run's, so a stop that comes while the durable is deleted does not leave
 // it so.
 // Every step is safe to try again: a delete of a durable already gone succeeds, and a create of
-// a durable that a timed-out try did create, with this same config, returns that durable.
+// a durable that a timed-out try did create, with this same config, returns that durable (made
+// again when it has delivered already, below).
 //
 // A create that fails after the delete is therefore tried again inside the one consumer lease, so
 // among builds that take holds such a create loses neither the durable nor its start. The lease is
@@ -640,6 +642,26 @@ const (
 // absent, it creates it at its own default start, the stream's first message for the events
 // durable and the next new message for the jobs durable
 // (TestATakeOverWhoseCreateFailsCreatesTheDurableBeforeAPreviousBuildReconciles).
+//
+// A create whose answer reports a delivery made a durable with state this take-over did not give
+// it, and the create step makes that durable again. nats-server v2.15.1 takes the answer of a
+// durable it makes afresh before the durable's delivery loop starts (consumer.go:1910, :1921), so
+// that answer reports nothing delivered. But a delete takes the consumer out of the stream under
+// the stream's lock (consumer.go:6852) and removes its store directory only later, outside that
+// lock (consumer.go:6887, filestore.go:14609); the server answers the delete once the directory is
+// gone (jetstream_api.go:5835-5841). A create of the same name in between reuses the directory
+// (filestore.go:13523), loads the deleted consumer's state from it (filestore.go:13625) and applies
+// it (consumer.go:1350-1353): the durable resumes the deleted one's delivered and ack-floor
+// sequences, ignores create's start (OptStartSeq), and holds each message the deleted one had
+// pending until its ack wait. The delete step lets a create into that gap when a try gives up
+// waiting for its delete's answer and the next try answers ErrConsumerNotFound while the first
+// delete still runs. So the create step deletes a durable whose answer reports a delivery
+// (Delivered.Consumer), waits for that delete's answer within the try, and fails, naming what the
+// durable resumed, and retryHeld's next try creates it again. The one edge: a durable that an
+// earlier try of this same take-over made, whose answer that try did not get, and that has
+// delivered since, is made again too, and redelivers from create's start what it had delivered:
+// at least once, as every take-over is
+// (TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain).
 func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
 	js := d.nats.JS()
 	// nats.go is shown a deadline it can read: a fake's is its own (clock.WithShownTimeout).
@@ -662,8 +684,22 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 		return
 	}
 	if d.retryHeld(finish, "create NATS consumer", func(call context.Context) error {
-		_, err := d.tuning.createDurable(js, &create, natsgo.Context(call))
-		return err
+		created, err := d.tuning.createDurable(js, &create, natsgo.Context(call))
+		if err != nil || created.Delivered.Consumer == 0 {
+			return err
+		}
+		resumed := fmt.Sprintf("the NATS consumer created resumed state the take-over did not give it: delivered %d (stream sequence %d), ack floor %d (stream sequence %d), ack pending %d",
+			created.Delivered.Consumer, created.Delivered.Stream, created.AckFloor.Consumer, created.AckFloor.Stream, created.NumAckPending)
+		// The next try's create is read here again. A delete that fails leaves the durable, which
+		// that create answers as it stands (nats.go's AddConsumer returns a durable of the same
+		// config). One that answers ErrConsumerNotFound found the durable already out of the stream,
+		// which a delete under way does before it removes the directory (consumer.go:6852, :6887),
+		// so that create can resume the same state again. Either way a durable that create resumes
+		// answers its delivery, and is deleted again.
+		if err := js.DeleteConsumer(bus.Stream, d.name, natsgo.Context(call)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			return fmt.Errorf("%s; its delete failed: %w", resumed, err)
+		}
+		return errors.New(resumed + "; it was deleted to be created again")
 	}, "subject", create.FilterSubject, "start_seq", create.OptStartSeq) != nil {
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return

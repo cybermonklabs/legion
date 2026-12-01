@@ -65,7 +65,8 @@ type intakeTuning struct {
 	// hand-back's redelivery sets it short, where no verdict of the row reads its length.
 	headWriteRedeliverAfter time.Duration
 	// createDurable creates the durable a take-over configured on the notification stream
-	// (heldDurable.finishTakeOver): addDurable, unless a test fails the create after its delete.
+	// (heldDurable.finishTakeOver): addDurable, unless a test fails the create after its delete, or
+	// answers a durable that resumed a deleted one's state (resumeFirstCreate).
 	createDurable func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
 	// callWait is how long callNATS waits for a call's answer, in nanoseconds, on the tuning's
 	// callClock: bus.ConnLockWait. The tests' tuning holds it at no bound (math.MaxInt64), so each
