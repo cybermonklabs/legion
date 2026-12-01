@@ -689,6 +689,26 @@ wait_for_topic_count() {
   return 1
 }
 
+# A summary and its progress are published separately. Wait for the progress of every settled
+# snapshot before posting the next check change, so this run observes each required projection
+# without assuming that the summary loop never publishes an intermediate snapshot.
+wait_for_check_progress() {
+  local deadline=$((SECONDS + 20))
+  while ((SECONDS < deadline)); do
+    if jq -es '
+      [.[] | select(.topic == "notifications.github.example-org.example-repo.pr.42.checks") | .payload | fromjson] as $checks
+      | [.[] | select(.topic == "notifications.github.example-org.example-repo.pr.42.checks-progress") | .payload | fromjson] as $progress
+      | ($checks | length) > 0
+        and all($checks[]; . as $check | any($progress[]; .sha == $check.sha and .snapshot == $check.snapshot))
+    ' "$envelopes_file" >/dev/null; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  printf 'ERR: not every settled check snapshot has progress within 20 seconds.\n' >&2
+  return 1
+}
+
 # wait_for_consumer_frame_count returns once a session has taken at least expected frames of its
 # consumer: one line of its frames file per frame it took. The stand-in writes that line when the
 # frame arrives and answers done after it, so this wait says the frames reached the session and
@@ -1281,14 +1301,17 @@ post_github pull_request "${fixture_dir}/pull-request-opened.json"
 post_github check_suite "${fixture_dir}/check-suite-first.json"
 post_github check_run "${fixture_dir}/check-run-first.json"
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 1
+wait_for_check_progress
 
 post_github pull_request "${fixture_dir}/pull-request-synchronize.json"
 post_github check_suite "${fixture_dir}/check-suite-second.json"
 post_github check_run "${fixture_dir}/check-run-second.json"
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 2
+wait_for_check_progress
 
 post_github check_run "${fixture_dir}/check-run-cancelled.json"
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 3
+wait_for_check_progress
 
 # The pass-6 trace. Before: build 2002 completed 03:17 (the head's latest
 # completion) and integration 2005 cancelled 03:16 (the head's highest run id).
@@ -1299,6 +1322,7 @@ wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks
 # maxima would drop it forever.
 post_github check_run "${fixture_dir}/check-run-superseding.json"
 wait_for_topic_count "notifications.github.example-org.example-repo.pr.42.checks" 4
+wait_for_check_progress
 
 post_github pull_request "${fixture_dir}/pull-request-closed-merged.json"
 post_github workflow_run "${fixture_dir}/workflow-run-with-pr.json"
@@ -1311,11 +1335,15 @@ post_github workflow_run "${fixture_dir}/e2e-workflow-run-other-branch-dispatch.
 post_github check_run "${fixture_dir}/check-run-actions-job-without-pr.json"
 post_github check_run "${fixture_dir}/check-run-actions-job-merge-queue.json"
 post_github push "${fixture_dir}/push.json"
-# Twenty-four frames: the five before window (ii) (three direct messages, two reviewer-role
-# forwards), the escalation role's kept copy its claim was handed after the relaunch, and the
-# eighteen GitHub frames the tally below names - one for each of sixteen deliveries, and one more
-# for each of the two default-branch runs, whose default-branch copy is a message of its own.
-wait_for_consumer_frame_count 24
+# The push follows all the check observations. Capture it before counting progress: the capture
+# contains each settled projection (waited for above) and may also contain intermediate ones.
+wait_for_topic_count "notifications.github.example-org.example-repo.push.branch.main" 1
+progress_topic="notifications.github.example-org.example-repo.pr.42.checks-progress"
+progress_event_ids="$(jq -cs --arg topic "$progress_topic" '[.[] | select(.topic == $topic) | .event_id] | sort' "$envelopes_file")"
+progress_count="$(jq 'length' <<<"$progress_event_ids")"
+# Twenty-four other frames: the five before window (ii), the escalation role's kept copy,
+# and the eighteen non-progress GitHub frames named below. Every captured progress is owed too.
+wait_for_consumer_frame_count "$((24 + progress_count))"
 
 # The keep-false control, read now the consumer's frame count has settled: its claim went in
 # before the lapsed window, so a drain of the unkept role would have run by now. The session was
@@ -1346,16 +1374,19 @@ jq -r '.topic' "$session_frames_file" | sort | uniq -c
 jq -es --arg session_id "$session_id" --arg role_topic "notifications.role.${role}" \
   --arg lapsed_role_topic "notifications.role.${lapsed_role}" \
   --arg unkept_role_topic "notifications.role.${keep_false_role}" --arg message "$direct_message" \
-  --arg no_reply_false "$no_reply_false_message" --arg no_reply_none "$no_reply_none_message" '
+  --arg no_reply_false "$no_reply_false_message" --arg no_reply_none "$no_reply_none_message" \
+  --arg progress_topic "$progress_topic" --argjson progress_event_ids "$progress_event_ids" '
   (map(select(.topic == "notifications.agent." + $session_id)) | length == 3 and .[0].payload == $message)
   and ([.[] | select(.payload_summary == $no_reply_false or .payload_summary == $no_reply_none)]
        | length == 2 and all(.expects_reply == false))
   and (map(select(.topic == $role_topic)) | length) == 2
   and (map(select(.topic == $lapsed_role_topic)) | length) == 1
   and (map(select(.topic == $unkept_role_topic)) | length) == 0
-  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 18
+  and length == (24 + ($progress_event_ids | length))
+  and (map(select((.topic | startswith("notifications.github.example-org.example-repo.")) and .topic != $progress_topic)) | length) == 18
+  and ([.[] | select(.topic == $progress_topic) | .event_id] | sort) == $progress_event_ids
 ' "$session_frames_file" >/dev/null || {
-  printf 'ERR: the session did not take its GitHub deliveries, its three direct messages carrying one expects_reply vocabulary, its two reviewer-role forwards and the one copy kept for the lapsed role from its consumer, with nothing for the unkept one.\n' >&2
+  printf 'ERR: the session did not take every captured checks-progress exactly once, its other GitHub deliveries, its three direct messages carrying one expects_reply vocabulary, its two reviewer-role forwards and the one copy kept for the lapsed role from its consumer, with nothing for the unkept one.\n' >&2
   exit 1
 }
 
@@ -1517,6 +1548,21 @@ E2E_ENVELOPES_FILE="$envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
     const secondSHA = "2222222222222222222222222222222222222222";
     require(checksBySHA.get(firstSHA)?.length === 1, "first head must settle exactly once");
     require(checksBySHA.get(secondSHA)?.length === 3, "second head must settle once then re-settle twice");
+    const progress = withTopic(topic("pr.42.checks-progress"));
+    require(progress.length >= checks.length, `checks-progress count = ${progress.length}, want at least ${checks.length}`);
+    require(new Set(progress.map((item) => item.event_id)).size === progress.length, "checks-progress event ids repeat");
+    const progressPayloads = progress.map(payload);
+    for (const data of progressPayloads) {
+      require(data.kind === "checks_progress" && data.version === 1, "checks-progress envelope has wrong payload kind or version");
+      require(data.repo === "example-org/example-repo" && data.number === "42", "checks-progress loses pull request identity");
+      require(data.sha === firstSHA || data.sha === secondSHA, "checks-progress has an unknown head");
+      require(Array.isArray(data.check_runs) && data.check_runs.every((run) => typeof run.name === "string" && Number.isInteger(run.id) && run.id > 0 && typeof run.failed === "boolean"), "checks-progress lacks structured check runs");
+      require(typeof data.snapshot === "string" && data.snapshot.length > 0, "checks-progress lacks a snapshot");
+    }
+    for (const item of checks) {
+      const settled = payload(item);
+      require(progressPayloads.some((data) => data.sha === settled.sha && data.snapshot === settled.snapshot), `checks-progress is missing settled snapshot ${settled.snapshot}`);
+    }
     // Consumers order settlements of one commit by the attempt set: per-name ids
     // never decrease, and at an equal set the generation must not decrease.
     const compareSets = (previous, next) => {

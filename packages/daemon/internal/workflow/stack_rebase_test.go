@@ -73,10 +73,11 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				if got := phaseRowOf(t, pool, claim.RoleImplementer); got.Pass != 0 {
 					t.Fatalf("after the rebase the implementer's row counts %d passes, want none", got.Pass)
 				}
-				// The rebase and the read queue nothing at all: no message to a role or to the
-				// architect, no worker start, no write to Dispatch.
-				if got := outboxKinds(t, pool); len(got) != 0 {
-					t.Fatalf("after the rebase the outbox holds %v, want nothing", got)
+				// The rebase and the read queue no message to a role or to the architect, no worker
+				// start and no write to Dispatch: only the rebased head's check-start read
+				// (armCheckStart), which any new head arms.
+				if got := outboxKinds(t, pool); !slices.Equal(got, []string{string(record.OutboxKindStallRead)}) {
+					t.Fatalf("after the rebase the outbox holds %v, want the rebased head's check-start read alone", got)
 				}
 				if at.phase != phase.Merging {
 					return

@@ -96,6 +96,14 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
+	// The failures the settlement standing for the head names are held for the phase owner as a
+	// progress holds them (applyCheckObservations), before the report, which leaves out of that
+	// owner's copy what a held stall tells it (tellChecks): one failure is told to that owner once.
+	if pr.CheckedHead == pr.HeadSHA {
+		if err := e.applyCheckObservations(ctx, tx, pr.Repo, pr.Number, pr.HeadSHA, settlementObservations(*pr), false); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken)
 }
 
@@ -358,6 +366,11 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		if err := e.tellConfirmedConflict(ctx, tx, *issue, pr); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	// Every phase owner is told of a merge state that stays stuck (mergeStall); the approved round
+	// below keeps its own review-stuck notice to the architect.
+	if err := e.mergeStallAfterRead(ctx, tx, *issue, pr, !fact.ReadAt.IsZero()); err != nil {
+		return intake.Result{}, err
 	}
 	if issue.Phase != phase.Reviewing {
 		return intake.Result{}, nil
@@ -753,13 +766,69 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("Pull request #%d: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", pr.Number, settled)
+	// A failure a stall notice holds for a recipient (heldFailures) is that notice's to tell, once:
+	// the recipient's report leaves it out and says how many it left out, and a report that would
+	// name nothing else is not sent to it (dispatch://INFRA-6565 R4). The row is read again, since
+	// the settlement held its failures after pr was read (checks).
+	held := map[claim.Token]map[string]bool{}
+	if pr.CheckedHead == pr.HeadSHA {
+		row, err := e.store.PullRequestRow(ctx, tx, pr.Issue)
+		if err != nil {
+			return err
+		}
+		if row != nil {
+			held = heldFailures(row)
+		}
+	}
 	for _, to := range addressed {
+		line := settled
+		if owned := held[to.token]; len(owned) > 0 {
+			line = now.lineWithout(*pr, owned)
+			if line == "" {
+				continue
+			}
+		}
+		body := fmt.Sprintf("Pull request #%d: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", pr.Number, line)
 		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// lineWithout is the view's line (line) without the failed checks and statuses owned names
+// (heldFailures' keys: check:<name>, status:<context>), with how many it left out; "" where it
+// would name nothing else, no check and no status.
+func (v settledView) lineWithout(pr record.PullRequest, owned map[string]bool) string {
+	shown := make(map[string]string, len(v.shown))
+	left := 0
+	for name, word := range v.shown {
+		if owned["check:"+name] && slices.Contains(pr.Failing, name) {
+			left++
+			continue
+		}
+		shown[name] = word
+	}
+	var statuses []record.CommitStatus
+	for _, status := range keptStatuses(pr, v.head) {
+		if owned["status:"+status.Context] && status.Failed() {
+			left++
+			continue
+		}
+		statuses = append(statuses, status)
+	}
+	if left == 0 {
+		return v.line()
+	}
+	if len(shown) == 0 && len(statuses) == 0 {
+		return ""
+	}
+	checks := " reporting no other check"
+	if len(shown) > 0 {
+		checks = ": " + namedConclusions(shown)
+	}
+	return fmt.Sprintf("CI settled at %s%s%s%s; %d failed checks or statuses left out, each told in a notice of its own",
+		v.head, checks, namedStatuses(statuses), skippedClause(shown), left)
 }
 
 // owningArchitect is the key of the issue whose architect owns issue now: the end of the owner
@@ -1218,9 +1287,11 @@ const (
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
 )
 
-// mergeStateUnread rechecks an approved round's merge-state deadline after a failed GitHub
-// read. The failure gives no merge decision and does not release a technical handoff's
-// deferred notice. Ignore failed reads of a closed pull request or a different head.
+// mergeStateUnread records a failed read of the head's merge state (mergeStallAfterFailure: the
+// unread interval, told to the phase owner at its bound, dispatch://INFRA-6565 R4 gap 4) and, while
+// the record holds a run of null reads, rechecks an approved round's merge-state deadline. The
+// failure gives no merge decision and does not release a technical handoff's deferred notice.
+// Ignore failed reads of a closed pull request or a different head.
 func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeStateUnread) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.HeadSHA {
@@ -1229,6 +1300,12 @@ func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
+	}
+	if err := e.mergeStallAfterFailure(ctx, tx, *issue, pr, fact.Error); err != nil {
+		return intake.Result{}, err
+	}
+	if !classify.NullMergeableStanding(*pr) {
+		return intake.Result{}, nil
 	}
 	return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, *pr, byMergeStateUnread)
 }

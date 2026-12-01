@@ -105,6 +105,10 @@ const (
 	// OutboxKindRetroBound is the bound of a retro Legion runs after an issue's close, due
 	// RetroAfterCloseBound after the retro's start (RetroBound): it ends a retro nobody reported.
 	OutboxKindRetroBound OutboxKind = "retro_bound"
+	// OutboxKindStallRead is a read of GitHub a stall of the issue's pull request waits on, due at
+	// a time the workflow set (StallRead): the read of a head's required checks once the
+	// check-start deadline after the head was seen has passed (dispatch://INFRA-6565 R4).
+	OutboxKindStallRead OutboxKind = "stall_read"
 )
 
 // OutboxLane is which executor of an issue runs a kind. An issue's rows run on six lanes side by
@@ -150,6 +154,12 @@ const (
 // their own, so a Dispatch that is slow to take a record, or one that backs a record off until it
 // has the route, delays no status write, notice or start of that issue: a record is history, and
 // the work it records never waits for it.
+// The stall lane runs the reads of GitHub a stall of the issue's pull request waits on
+// (stall_read: the read of a head's required checks at the check-start deadline) on a lane of its
+// own: on the board lane a read would hold the issue's status writes and notices behind GitHub
+// calls, on the lifecycle lane it would hold every start and stop, and on the role-message lane
+// it would hold the issue's pod for as long as the read waits to come due, up to the deadline after
+// each head, though the stall notice its fact queues wakes a released role itself.
 //
 // The state lane (LaneState) runs the daemon's state events (state_change, state_admission,
 // state_boot), and it is a project's lane, not an issue's: every state row carries the bare
@@ -171,6 +181,7 @@ const (
 	LaneDocuments   OutboxLane = "documents"
 	LaneRecord      OutboxLane = "record"
 	LaneState       OutboxLane = "state"
+	LaneStall       OutboxLane = "stall"
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
@@ -185,6 +196,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneDocuments:   {OutboxKindDesignChanges},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneStall:       {OutboxKindStallRead},
 }
 
 // LaneOf is the lane that runs kind.
@@ -477,8 +489,8 @@ type Notice struct {
 	// reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held copy
 	// is judged the same way.
 	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
-	// Resends counts the times the notice was queued again after the listener could not forward
-	// it to its architect's session (the daemon's rehold), which stops at a cap.
+	// Resends counts re-holds after an unconfirmed forward. Ordinary notices stop at a cap;
+	// historical close/acquisition stall notices remain owed and use the last delay thereafter.
 	Resends int `json:"resends,omitempty"`
 	// PacedAt is the moment the daemon's wake pacing let out a catch-up it held to its turn: the
 	// catch-up the outbox writes in place of a launch when a start row finds an architect already
@@ -1961,10 +1973,14 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
 // for the recipient's session, wakes a released role, and is checked against the current issue,
 // pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
+// A stall notice (Stall set) is held the same way for a stall other than a conflict that still
+// stands, checked against its entry on the record (PullRequest.StallNotices). A row carries one
+// of the two at most.
 type RoleMessage struct {
 	Role     string            `json:"role"`
 	Body     string            `json:"body"`
 	Conflict *ConflictDelivery `json:"conflict,omitempty"`
+	Stall    *StallDelivery    `json:"stall,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
@@ -1981,6 +1997,24 @@ type ConflictDelivery struct {
 	Repo       string      `json:"repo"`
 	Number     int         `json:"number"`
 	Head       string      `json:"head"`
+	SentLaunch uint64      `json:"sentLaunch,omitempty"`
+}
+
+// StallDelivery identifies the stall and phase a stall notice's row still applies to, as
+// ConflictDelivery does a conflict's: the issue generation, the phase the issue stood at when the
+// entry was assigned, the pull request and head, the cause and detail of the stall, and the
+// episode it is of (StallNoticeState.Since). SentLaunch is the launch the workflow sent the row
+// again at (workflow's tellStallAgain), 0 for the first row. A queued row is matched by these
+// fields by name, SentLaunch aside (Store.QueuedStallNotice).
+type StallDelivery struct {
+	Generation uint64      `json:"generation"`
+	Phase      phase.Phase `json:"phase"`
+	Repo       string      `json:"repo"`
+	Number     int         `json:"number"`
+	Head       string      `json:"head"`
+	Cause      StallCause  `json:"cause"`
+	Detail     string      `json:"detail,omitempty"`
+	Since      time.Time   `json:"since"`
 	SentLaunch uint64      `json:"sentLaunch,omitempty"`
 }
 
@@ -2548,6 +2582,55 @@ type MergeQueueRead struct {
 }
 
 func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead }
+
+// StallReadWhat is what a stall read reads (StallRead.What).
+type StallReadWhat string
+
+// StallReadCheckStart reads the head's required checks, check runs and commit statuses once the
+// check-start deadline after the head was seen has passed, for the required checks no run or
+// status names (workflow's armCheckStart, dispatch://INFRA-6565 R4 gap 1).
+const StallReadCheckStart StallReadWhat = "check_start"
+
+// StallReadCheckRecheck reads the head's required checks again as StallReadCheckStart does, due at
+// once, where an observation named a missing required check held to a GitHub App - a progress or
+// settlement's run of its name, which names no App, or a run the read did not see - so the
+// workflow cannot tell whether the App it is held to started it (workflow's queueCheckRecheck). Its
+// answer is final: a recheck queues no recheck. Since is the life of the head it reads, as the
+// check-start read's.
+const StallReadCheckRecheck StallReadWhat = "check_recheck"
+
+// StallReadAcquire reads the issue's pull request as the per-issue read does, after a start or
+// handoff read of it failed with no open pull request recorded, so no head is known (the daemon's
+// oweAcquisition, dispatch://INFRA-6565 R4 gap 11, INFRA-3164's handoff ladder). Number and Head
+// are 0 and "", and Since is the first failure of this acquisition.
+const StallReadAcquire StallReadWhat = "acquire"
+
+// StallReadMergeBound reads nothing of GitHub: due at the bound of a merge-state stall of Head
+// (classify.NullMergeableTellAfter after its first null read, MergeStallBound after its first
+// failed or incomplete read), it applies intake.MergeStateBound, so the workflow decides the stall
+// at its bound though no read and no other fact comes then (workflow's mergeStateBound,
+// dispatch://INFRA-6565 R4 gaps 3 to 5). Since is that bound.
+const StallReadMergeBound StallReadWhat = "merge_bound"
+
+// StallRead is a read of GitHub that a stall of the issue's pull request waits on: what it reads,
+// the pull request and the head it reads at, and Since: for a check-start read, when the record
+// took that head in the life the read is armed for (PullRequest.CheckStart); for a merge bound, the
+// bound; for an acquisition, when its first read failed. The row is due at the time the workflow or
+// the last attempt set (its next_at), so a restart neither loses it nor moves it later, and its
+// executor fences it against the record at each attempt: a head the record no longer holds, an
+// earlier life of the head, a pull request not open and an issue out of the workflow end a
+// check-start read unread, and a pull request the record has come to hold open ends an acquisition.
+type StallRead struct {
+	What   StallReadWhat `json:"what"`
+	Number int           `json:"number"`
+	Head   string        `json:"head"`
+	Since  time.Time     `json:"since"`
+	// Basis identifies the run evidence that owes a check recheck, independently of another
+	// recheck that may already be in flight for this head/open life.
+	Basis string `json:"basis,omitempty"`
+}
+
+func (StallRead) OutboxKind() OutboxKind { return OutboxKindStallRead }
 
 // MergeQueueRemoval tells the issue's merger, on the merger's own role topic, that the pull request
 // left the merge queue at Head. The fact the merge-queue read applies writes it when GitHub did not
@@ -3192,6 +3275,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindStallRead:
+		value := StallRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindMergeQueueRemoval:
 		value := MergeQueueRemoval{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3545,6 +3634,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("conflict notice requires a role token, generation, phase, repository, pull request and head")
 			}
 		}
+		if s := value.Stall; s != nil {
+			if value.Conflict != nil {
+				return fmt.Errorf("a role message carries a conflict notice or a stall notice, not both")
+			}
+			if _, valid := claim.Token(value.Role).Role(); !valid || s.Generation == 0 || s.Phase == "" || s.Repo == "" ||
+				s.Number <= 0 || s.Head == "" || s.Cause == "" || s.Since.IsZero() {
+				return fmt.Errorf("stall notice requires a role token, generation, phase, repository, pull request, head, cause and episode")
+			}
+		}
 	case GatedStepsPublish:
 		if value.Project == "" {
 			return fmt.Errorf("a gated-steps publish requires the project whose row it writes")
@@ -3660,6 +3758,19 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case MergeQueueRead:
 		if value.Number < 1 || value.Head == "" {
 			return fmt.Errorf("a merge-queue read names the pull request it reads and the head that left the queue; it names #%d at %q", value.Number, value.Head)
+		}
+	case StallRead:
+		switch value.What {
+		case StallReadCheckStart, StallReadCheckRecheck, StallReadMergeBound:
+			if value.Number < 1 || value.Head == "" || value.Since.IsZero() {
+				return fmt.Errorf("a stall read names the pull request, the head and when the head was seen; it names #%d at %q seen %s", value.Number, value.Head, value.Since)
+			}
+		case StallReadAcquire:
+			if value.Number != 0 || value.Head != "" || value.Since.IsZero() {
+				return fmt.Errorf("an acquisition names when its first read failed and no pull request or head; it names #%d at %q since %s", value.Number, value.Head, value.Since)
+			}
+		default:
+			return fmt.Errorf("a stall read reads %q, which is no read the daemon makes", value.What)
 		}
 	case MergeQueueRemoval:
 		if value.Number < 1 || value.Head == "" {
@@ -3939,9 +4050,16 @@ func designReview(decision DecisionKind) bool {
 // no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
 // rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back below the release
 // whose owner does a step").
+//
+// `pull-request-read-unavailable` is an acquisition of the issue's pull request whose reads of
+// GitHub have all failed for its bound since a start or handoff read failed with no open pull
+// request recorded (internal/daemon's acquire, dispatch://INFRA-6565 R4 gap 11): no head is known,
+// so the owning architect is told once for that acquisition (workflow's pullRequestReadUnavailable),
+// with the time of the first failure, its age and the last failure, and no head. It is history: a
+// later read that finds the pull request takes nothing back.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
-	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
+	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "pull-request-read-unavailable", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",

@@ -1167,6 +1167,97 @@ type PullRequestChecks struct {
 
 func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 
+// PullRequestChecksProgress is Envoy's partial checks observation of one commit of a pull request:
+// the listener's checks_progress payload on pr.<n>.checks-progress (dispatch://INFRA-6565 R4,
+// packages/contracts/README.md), published each time the newest observation of a check run or a
+// commit status changes, whether or not the other checks have completed. It is no settlement: it
+// checks no head, ends no round, wakes nobody and moves nothing. The workflow reads it for the
+// stalls it owes the phase owner (workflow's checksProgress): a check or status that failed is
+// told, and a newer observation of it that did not fail resolves it. A check or status the payload
+// leaves out is neither green nor missing, and a payload naming none says nothing.
+//
+// Checks and Statuses are in name and context order. Each check's Failed and each status's Failed
+// is the listener's rule (its classify, statusFailed), passed on so the daemon does not keep a
+// second copy of it.
+type PullRequestChecksProgress struct {
+	Repo     string
+	Number   int
+	HeadSHA  string
+	Snapshot string
+	Checks   []ProgressCheck
+	Statuses []ProgressStatus
+}
+
+func (PullRequestChecksProgress) namedIssue() (string, bool) { return "", false }
+
+// ProgressCheck is the newest observation of one check run in a progress payload: its name, its
+// run id (0 for a run the listener keeps no id of), GitHub's status and conclusion words (the
+// conclusion "" until the run completes), when GitHub observed it, its link, and whether it failed.
+type ProgressCheck struct {
+	Name       string
+	ID         int64
+	Status     string
+	Conclusion string
+	ObservedAt time.Time
+	URL        string
+	Failed     bool
+}
+
+// ProgressStatus is one commit status: its context, state, source clock, listener's accepted
+// observation order at an equal source clock (zero from an earlier listener), and failure.
+type ProgressStatus struct {
+	Context    string
+	State      string
+	CreatedAt  time.Time
+	ObservedAt int64
+	Failed     bool
+}
+
+// CheckStartRead is the outbox's read of a head's required checks once the check-start deadline
+// after the head was seen has passed (record.StallRead, record.StallReadCheckStart), or again where
+// an observation named a missing check the workflow could not match to the App the base holds it to
+// (Recheck, record.StallReadCheckRecheck): never decoded from an event. Since is when the record
+// took the head in the life the read was armed for (record.PullRequest.CheckStart), so a read of an
+// earlier life of the same head - one the branch left and came back to, or a pull request closed
+// and reopened at it - changes nothing. Required is every context the base's rules require, and
+// Missing each required check no check run (of the App a rule names, where it names one) and no
+// commit status of the head names, both read whole: every page of every list. Checks and Statuses
+// are what the read found of each check run and commit status of the head, as a progress names them
+// (the newest run of each name, the newest terminal status of each context), so a failure whose
+// progress never reached the daemon - the head recorded after it, a daemon of an earlier release, a
+// payload past its bound - is told at the read. Unread is why no attempt of the read succeeded, ""
+// for a read that did, and then the rest is empty: a read that failed says nothing of which check
+// started (workflow's checkStartRead).
+// RowID names the read being completed; only a newer row can satisfy its successor obligation.
+// RetryAt is the earliest successor read after an unresolved recheck, using the executor's
+// ordinary read backoff. These are internal facts, not fields of a GitHub payload.
+type CheckStartRead struct {
+	Issue    string
+	Number   int
+	Head     string
+	Since    time.Time
+	Recheck  bool
+	RowID    int64
+	RetryAt  time.Time
+	Required []string
+	Missing  []MissingCheck
+	Checks   []ProgressCheck
+	Statuses []ProgressStatus
+	Unread   string
+}
+
+// MissingCheck is one required check a check-start read found no start of: its context, the App
+// the base holds it to (0 for any App), and the id of each check run of its name the read saw, all
+// of another App. A run of its name the read did not see is one that may have started since the
+// read, of an App the workflow cannot tell (workflow's checkStartRead).
+type MissingCheck struct {
+	Context string
+	App     int64
+	Runs    []int64
+}
+
+func (f CheckStartRead) namedIssue() (string, bool) { return f.Issue, true }
+
 // PullRequestMergeability is GitHub's lazily computed verdict for whether a pull request's head
 // can be merged into Base without a conflict, decoded from GitHub's nullable `mergeable` field on
 // readPullRequest's own /pulls/{number} read, which also names the base branch: never
@@ -1241,7 +1332,35 @@ type PullRequestMergeStateUnread struct {
 	Repo    string
 	Number  int
 	HeadSHA string
+	// Error is the read's failure, which the stall of a head no read answers names
+	// (record.StallMergeStateUnread).
+	Error string
 }
+
+// MergeStateBound is the outbox's bound of a merge-state stall of the pull request's head
+// (record.StallReadMergeBound): never decoded from an event. It carries no answer; the workflow
+// decides each merge-state stall of Head at the moment it is applied (workflow's mergeStateBound).
+type MergeStateBound struct {
+	Issue  string
+	Number int
+	Head   string
+}
+
+func (f MergeStateBound) namedIssue() (string, bool) { return f.Issue, true }
+
+// MergeQueueRemovalUndelivered is the outbox's merge-queue removal message (record.MergeQueueRemoval)
+// ended undelivered because the merger's claim failed or retired: never decoded from an event. Row
+// is the message's row, Body its text. The workflow keeps it owed to the next merger as a held stall
+// notice (workflow's mergeQueueRemovalUndelivered, dispatch://INFRA-6565 R4 gap 9).
+type MergeQueueRemovalUndelivered struct {
+	Issue  string
+	Number int
+	Head   string
+	Row    int64
+	Body   string
+}
+
+func (f MergeQueueRemovalUndelivered) namedIssue() (string, bool) { return f.Issue, true }
 
 func (PullRequestMergeStateUnread) namedIssue() (string, bool) { return "", false }
 
@@ -1327,6 +1446,19 @@ type ConflictConfirmDone struct {
 }
 
 func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true }
+
+// PullRequestReadUnavailable is the outbox's acquisition of an issue's pull request still failing
+// at its bound (record.StallReadAcquire): no read of GitHub has found the pull request since Since,
+// and the record holds none open, so no head is known. Error is the last read's failure. Never
+// decoded from an event; the acquisition applies it once per episode, under an event id naming
+// the issue and Since (workflow's pullRequestReadUnavailable).
+type PullRequestReadUnavailable struct {
+	Issue string
+	Since time.Time
+	Error string
+}
+
+func (f PullRequestReadUnavailable) namedIssue() (string, bool) { return f.Issue, true }
 
 // PullRequestMissing is the daemon's per-issue read of GitHub finding no open pull request on
 // Branch, the branch of Issue, whose implementer recorded its handoff at HandoffCommit while Issue

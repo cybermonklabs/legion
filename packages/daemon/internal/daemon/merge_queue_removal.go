@@ -154,10 +154,27 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", left)...)
 		return nil
 	}
+	message := payload.Message(row.Issue, pr.Repo)
 	return r.deliverHeld(ctx, row, heldMessage{issue: issue, token: token, role: claim.RoleMerger,
-		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
+		what: "the merge-queue removal of " + row.Issue, message: message, attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
-		delivered:  "outbox merge-queue removal delivered to the merger"})
+		delivered:  "outbox merge-queue removal delivered to the merger",
+		end: func(ctx context.Context, delivered bool, _ uint64) error {
+			if !delivered {
+				// No launch heard it, and the merger's claim will not hold its role again: the removal
+				// stays owed as a held stall notice of the merger, which the next launch of a merger is
+				// sent (workflow's mergeQueueRemovalUndelivered, dispatch://INFRA-6565 R4 gap 9). The
+				// fact is applied before the row is finished, under an id naming the row, so a retry
+				// after a lost finish owes it once.
+				fact := intake.MergeQueueRemovalUndelivered{Issue: row.Issue, Number: payload.Number, Head: payload.Head, Row: row.ID, Body: message}
+				if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-queue-removal-undelivered:%s:%d", row.Issue, row.ID), fact, r.handlers...); err != nil {
+					return fmt.Errorf("keep the undelivered merge-queue removal of %s owed: %w", row.Issue, err)
+				}
+			}
+			return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+			})
+		}})
 }
 
 // heldMessage is one message a row delivers to a role of its issue and holds until a session of

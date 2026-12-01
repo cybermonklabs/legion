@@ -2524,10 +2524,14 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.supervisor.store, w.tokens, w.handlers, supervision.cfg.Gates.Steps(),
 		w.projectID, w.dispatchProject, w.stateDir, w.githubAPI,
 		w.repositories, supervision.plan.tools, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon, w.log)
+	if id, err := strconv.ParseInt(strings.TrimSpace(supervision.cfg.GitHubApps.Review.AppID), 10, 64); err == nil {
+		w.outbox.reviewAppID = id
+	}
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
+	w.outbox.readIssue = w.readIssuePullRequest
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
@@ -2859,6 +2863,34 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 		return nil
 	}); err != nil {
 		return fmt.Errorf("repair the open production checks of %s: %w", w.dispatchProject, err)
+	}
+	return nil
+}
+
+// armCheckStarts runs the boot's arming of the check-start reads (workflow.Engine.ArmCheckStarts,
+// dispatch://INFRA-6565 R4 gap 1) in one transaction of its own under the lock every fact applies
+// under: each open head of an issue in the workflow that no read is armed for - one a release
+// before this one recorded, or one whose arming a way back dropped - gets its read, due the
+// check-start deadline after this boot. A head armed already is left as it is, so a restart moves
+// no read later and reads no head twice. It logs how many heads it armed when it armed any, once
+// its transaction has committed.
+func (w *workflowRuntime) armCheckStarts(ctx context.Context) error {
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("serialize the arming of the check-start reads with every fact: %w", err)
+		}
+		armed, err := w.engine.ArmCheckStarts(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if armed != 0 {
+			store.OnCommit(ctx, func() {
+				w.log.Info("armed the check-start read of each open head no read was armed for", "count", armed)
+			})
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("arm the check-start reads of %s: %w", w.dispatchProject, err)
 	}
 	return nil
 }

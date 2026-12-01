@@ -49,6 +49,7 @@ notifications.github.<owner>.<repo>.pr.<n>.comment    comments
 notifications.github.<owner>.<repo>.pr.<n>.review     reviews
 notifications.github.<owner>.<repo>.pr.<n>.mention    comments that mention the trigger (@legion)
 notifications.github.<owner>.<repo>.pr.<n>.checks     a commit's checks have all finished
+notifications.github.<owner>.<repo>.pr.<n>.checks-progress  a commit's newest check and status observations, each time they change
 notifications.github.<owner>.<repo>.merge_group      queue group checks requested or destroyed
 notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request

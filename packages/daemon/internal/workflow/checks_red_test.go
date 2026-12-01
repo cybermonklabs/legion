@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -67,11 +68,24 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 			if pass := implementerPass(t, pool); pass != 0 {
 				t.Fatalf("pass = %d, want none counted: nothing went back", pass)
 			}
+			// The phase's owner holds the failure as a stall notice of its own (applyCheckObservations),
+			// so its report leaves the failed check out; the others read the whole settlement.
+			owner := RoleFor(tc.from)
+			if owner == "" {
+				owner = claim.RoleArchitect
+			}
 			want := make([]record.RoleMessage, 0, len(tc.roles))
 			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
+				body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
+				if role == owner {
+					body = toldBody(heldOut("CI settled at head: \"build\" succeeded", 1))
+				}
+				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: body})
 			}
 			assertRoleMessages(t, pool, "LEGION-208", want)
+			if stalls := stallRows(t, pool); len(stalls) != 1 || stalls[0].Role != roleToken(t, owner) || stalls[0].Stall.Detail != "unit" {
+				t.Fatalf("stall notices = %+v, want the failed unit held for the %s", stalls, owner)
+			}
 		})
 	}
 }
@@ -95,18 +109,23 @@ func TestASettlementThatSaysNothingNewTellsNobodyAgain(t *testing.T) {
 	messages := []record.RoleMessage{}
 	for i, step := range []struct {
 		fact intake.Fact
-		// settled is the line the roles are told, "" when the settlement says nothing new.
-		settled string
+		// settled is the line the roles are told, "" when the settlement says nothing new, and
+		// held the line the tester is told, whose stall notice holds the red unit (tellChecks).
+		settled, held string
 	}{
-		{settledAt("head", 1, "unit"), "CI settled at head: \"build\" succeeded, \"unit\" failed"},
-		{settledAt("head", 2, "unit"), ""},
-		{settledAt("head", 3), "CI settled at head: \"build\" succeeded, \"unit\" succeeded"},
-		{settledAt("head", 4, "unit"), "CI settled at head: \"build\" succeeded, \"unit\" failed"},
+		{settledAt("head", 1, "unit"), "CI settled at head: \"build\" succeeded, \"unit\" failed", heldOut("CI settled at head: \"build\" succeeded", 1)},
+		{settledAt("head", 2, "unit"), "", ""},
+		{settledAt("head", 3), "CI settled at head: \"build\" succeeded, \"unit\" succeeded", "CI settled at head: \"build\" succeeded, \"unit\" succeeded"},
+		{settledAt("head", 4, "unit"), "CI settled at head: \"build\" succeeded, \"unit\" failed", heldOut("CI settled at head: \"build\" succeeded", 1)},
 	} {
 		applyRefusingNothing(t, pool, engine, step.fact)
 		if step.settled != "" {
 			for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-				messages = append(messages, record.RoleMessage{Role: roleToken(t, role), Body: toldBody(step.settled)})
+				body := toldBody(step.settled)
+				if role == claim.RoleTester {
+					body = toldBody(step.held)
+				}
+				messages = append(messages, record.RoleMessage{Role: roleToken(t, role), Body: body})
 			}
 		}
 		if got := issuePhase(t, pool); got != phase.Testing {
@@ -194,7 +213,12 @@ func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
 	assertOutboxCount(t, pool, "supervise", 0)
 	want := []record.RoleMessage{}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"pr-checks-result\" failed, \"unit\" succeeded")})
+		body := toldBody("CI settled at head: \"pr-checks-result\" failed, \"unit\" succeeded")
+		if role == claim.RoleTester {
+			// The tester's stall notice holds the failure (applyCheckObservations).
+			body = toldBody(heldOut("CI settled at head: \"unit\" succeeded", 1))
+		}
+		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: body})
 	}
 	assertRoleMessages(t, pool, "LEGION-208", want)
 }
@@ -311,10 +335,16 @@ func TestAReopenStartsTheCheckSettlementAfreshAndTellsItAgain(t *testing.T) {
 			UpdatedAt: time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC), Reopened: true},
 		settledAt("head", 2, "unit"))
 
+	// The tester's stall notice holds the red unit each time (applyCheckObservations), and the
+	// reopen ends the first, so each settlement's report leaves unit out of the tester's copy.
 	want := []record.RoleMessage{}
 	for range 2 {
 		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-			want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
+			body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
+			if role == claim.RoleTester {
+				body = toldBody(heldOut("CI settled at head: \"build\" succeeded", 1))
+			}
+			want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: body})
 		}
 	}
 	assertRoleMessages(t, pool, "LEGION-208", want)
@@ -469,6 +499,12 @@ func toldBody(settled string) string {
 	return "Pull request #42: " + settled + ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
 }
 
+// heldOut is a settled line as the report tells it to a role whose stall notices hold left of its
+// failures (tellChecks' lineWithout): the line without them, and how many it left out.
+func heldOut(line string, left int) string {
+	return fmt.Sprintf("%s; %d failed checks or statuses left out, each told in a notice of its own", line, left)
+}
+
 // roleToken is the Envoy role token of LEGION-208's role, the address a role message carries.
 func roleToken(t *testing.T, role claim.Role) string {
 	t.Helper()
@@ -479,10 +515,12 @@ func roleToken(t *testing.T, role claim.Role) string {
 	return string(token)
 }
 
-// assertRoleMessages holds the role messages the outbox has queued for issue, in order, to want.
+// assertRoleMessages holds the ordinary role messages the outbox has queued for issue, in order, to
+// want. A stall notice (record.RoleMessage.Stall) is a held message of its own, which stallRows
+// reads and each stall test asserts, so it is no row of this list.
 func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []record.RoleMessage) {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), "select payload->>'role', payload->>'body' from outbox where kind = 'role_message' and issue = $1 order by id", issue)
+	rows, err := pool.Query(t.Context(), "select payload->>'role', payload->>'body' from outbox where kind = 'role_message' and issue = $1 and not payload ? 'stall' order by id", issue)
 	if err != nil {
 		t.Fatalf("read the role messages: %v", err)
 	}
@@ -623,9 +661,14 @@ func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
 
+			// The held phase's worker holds the red unit as its stall notice, so its copy leaves it out.
 			want := make([]record.RoleMessage, 0, len(tc.roles))
 			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
+				body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
+				if role == RoleFor(tc.from) {
+					body = toldBody(heldOut("CI settled at head: \"build\" succeeded", 1))
+				}
+				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: body})
 			}
 			assertRoleMessages(t, pool, "LEGION-208", want)
 			if issue := storedIssue(t, pool, "LEGION-208"); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != tc.from {

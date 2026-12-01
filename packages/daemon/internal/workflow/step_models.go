@@ -112,6 +112,8 @@ func pullRequestOf(fact intake.Fact) (string, int, bool) {
 		return fact.Repo, fact.Number, true
 	case intake.PullRequestChecks:
 		return fact.Repo, fact.Number, true
+	case intake.PullRequestChecksProgress:
+		return fact.Repo, fact.Number, true
 	case intake.PullRequestMergeability:
 		return fact.Repo, fact.Number, true
 	case intake.PullRequestMerged:

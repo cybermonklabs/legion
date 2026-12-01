@@ -147,6 +147,15 @@ type outbox struct {
 	applyMergeability     func(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error)
 	mergeStateWait        func() time.Duration
 	queueMergeStateFollow func(issue string, follow *record.PullRequest)
+	// readIssue is the runtime's per-issue read of an issue's pull request (readIssuePullRequest),
+	// which an acquisition reads with (stallRead, record.StallReadAcquire): it answers whether
+	// GitHub is still computing the head's merge state, and the read's failure.
+	readIssue func(ctx context.Context, issue string) (bool, error)
+	// reviewAppID is the review App's id (config.GitHubApps.Review.AppID, which a configuration
+	// must give), whose `tester` and `architect` check runs alone are Legion's verdicts, as Envoy's
+	// listener counts them under ENVOY_REVIEWER_APP_ID: a check-start read takes a run of either name
+	// from that App alone (headObservations). Zero takes neither.
+	reviewAppID int64
 	// podEnded is what the end of an issue's pod runs, for the issues whose pod ended: the drop of
 	// a repository kept for each (workflowRuntime.dropLaunchedRepository) and this release's
 	// one-time rename pass over them (workflowRuntime.podEndsOn, renamePass). It runs at three
@@ -1156,6 +1165,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.updateAsk(ctx, row, value)
 	case record.MergeQueueRead:
 		return r.mergeQueueRead(ctx, row, value)
+	case record.StallRead:
+		return r.stallRead(ctx, row, value)
 	case record.MergeQueueRemoval:
 		return r.mergeQueueRemoval(ctx, row, value)
 	case record.DesignNewsReconcile:
@@ -2246,7 +2257,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 	}
 	notice, key := payload.Published(row.ID)
-	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
+	held := r.supervisedClaim(architect)
+	if historicalStallNotice(payload) && (!holdsRole(held) || tree.root.Lingers()) {
+		return fmt.Errorf("%w: historical %s notice row %d waits for the next eligible claim of architect %s",
+			errNoticeWaits, payload.Kind, row.ID, architect)
+	}
+	if stoppedWithTree(tree.root.Lingers(), held) {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
@@ -2363,13 +2379,17 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // woken. A row whose debt has ended takes the path above unchanged.
 //
 // A conflict notice instead waits for the assigned owner's session and can wake its released
-// claim while the conflict still applies (conflictRoleMessage and deliverHeld).
+// claim while the conflict still applies (conflictRoleMessage and deliverHeld), and so does a
+// stall notice while its stall stands (stallRoleMessage).
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.notices == nil {
 		return errors.New("role message executor has no Envoy publisher")
 	}
 	if payload.Conflict != nil {
 		return r.conflictRoleMessage(ctx, row, payload)
+	}
+	if payload.Stall != nil {
+		return r.stallRoleMessage(ctx, row, payload)
 	}
 	// stopped is the pause of the stop under which the row is owed to its role, and 0 for a row
 	// not owed.

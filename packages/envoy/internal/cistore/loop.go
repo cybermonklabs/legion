@@ -409,6 +409,9 @@ type summarizer struct {
 	// test shortens.
 	verifyTimeout time.Duration
 	verifyMaxAsks int
+	// progressRetry holds the keys whose progress a pass could not read or publish (reportProgress):
+	// the next pass looks at each again, and the pass is due a second after one fails.
+	progressRetry map[string]struct{}
 }
 
 // heldMark is what a held line was owed for (oweHeldLocked): the record's snapshot (State.Hash)
@@ -436,6 +439,7 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 		verifying:     map[string]verifyWait{},
 		verifyTimeout: verifyTimeout,
 		verifyMaxAsks: verifyMaxAsks,
+		progressRetry: map[string]struct{}{},
 	}
 }
 
@@ -459,6 +463,19 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 		z.held = map[string]struct{}{}
 		z.heldLogged = map[string]heldMark{}
 		z.verifying = map[string]verifyWait{}
+		z.progressRetry = map[string]struct{}{}
+	}
+	var progress []string
+	if z.store.progress {
+		for key := range keys {
+			progress = append(progress, key)
+		}
+		for key := range z.progressRetry {
+			if _, changed := keys[key]; !changed {
+				progress = append(progress, key)
+			}
+		}
+		z.progressRetry = map[string]struct{}{}
 	}
 	var waits []string
 	for key, wait := range z.verifying {
@@ -502,9 +519,22 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 		z.mu.Unlock()
 	}
 
+	// Each record whose snapshot changed has its progress published, after the settlements, so a
+	// head that settles in this pass is published settled first (progress.go).
+	sort.Strings(progress)
+	var retry []string
+	for _, key := range progress {
+		if z.reportProgress(pub, logger, key, now) {
+			retry = append(retry, key)
+		}
+	}
+
 	z.logOwed(logger)
 	z.mu.Lock()
 	defer z.mu.Unlock()
+	for _, key := range retry {
+		z.progressRetry[key] = struct{}{}
+	}
 	if z.queue.Len() > 0 {
 		next, ok = z.queue.entries[0].at, true
 	}
@@ -512,6 +542,9 @@ func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (hel
 		if at := wait.dueAt(z.verifyTimeout); !ok || at < next {
 			next, ok = at, true
 		}
+	}
+	if len(z.progressRetry) > 0 && (!ok || now+time.Second.Milliseconds() < next) {
+		next, ok = now+time.Second.Milliseconds(), true
 	}
 	return len(z.held), next, ok
 }

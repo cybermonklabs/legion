@@ -28,9 +28,12 @@ import (
 // are what write a message, so each holds the pod as its message does: the read that comes before
 // a merge-queue removal's message (record.MergeQueueRead), and the second read of a head a first
 // read found conflicting, whose confirmation writes a merge forward's messages
-// (record.ConflictConfirm). The issue's board writes — its Dispatch status, its messages on the
-// Dispatch issue — reach no session and hold no pod. The same set is what the release's boundary
-// is read over (IssueRelease), so the rule that holds a pod and the rule that cancels its release
+// (record.ConflictConfirm). A stall read (record.StallRead) holds no pod and rides a lane of its
+// own: it waits up to the check-start deadline after each head to come due, and the stall notice
+// its answer writes wakes a released role itself. The issue's board writes — its Dispatch status,
+// its messages on the Dispatch issue — reach no session and hold no pod. The same set is what the
+// release's boundary is read over (IssueRelease), so the rule that holds a pod and the rule that
+// cancels its release
 // never disagree about which row speaks to a role. Every kind of the role-message lane belongs
 // here: one left out lets the daemon release the issue's pod out from under the row that was just
 // written for one of its roles, and that role never reads it. An update ask holds the pod only

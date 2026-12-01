@@ -74,6 +74,13 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
+	// A head the record takes for the first time in the pull request's open life arms the read of
+	// its required checks at the check-start deadline (armCheckStart, dispatch://INFRA-6565 R4).
+	if pr.State == record.PullRequestOpen && (recorded == nil || recorded.HeadSHA != pr.HeadSHA || recorded.State != record.PullRequestOpen) {
+		if err := e.armCheckStart(ctx, tx, pr); err != nil {
+			return err
+		}
+	}
 	if recorded != nil && !pullRequestNews(*recorded, pr) {
 		return nil
 	}
@@ -700,6 +707,26 @@ func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.
 	return intake.Result{}, nil
 }
 
+// mergeQueueRemovalUndelivered keeps a merge-queue removal message no launch heard owed to the
+// merger (intake.MergeQueueRemovalUndelivered: the merger's claim failed or retired before it was
+// told, dispatch://INFRA-6565 R4 gap 9): it becomes a held stall notice of the merger
+// (record.StallDequeued, one per message row), which the next launch of a merger in merging is
+// sent (heldNoticesAtLaunch), through the same design-gate waits as the message (the daemon's
+// deliverHeld). An issue that left merging at that head since is told nothing, as the message's
+// own rule says (MergingAt).
+func (e *Engine) mergeQueueRemovalUndelivered(ctx context.Context, tx pgx.Tx, fact intake.MergeQueueRemovalUndelivered) (intake.Result, error) {
+	issue, _, why, err := MergingAt(ctx, e.store, tx, fact.Issue, fact.Number, fact.Head)
+	if err != nil || issue == nil {
+		return intake.Result{}, err
+	}
+	if why != "" {
+		e.logOnCommit(ctx, "workflow: an undelivered merge-queue removal is owed to nobody: the issue left merging at that head",
+			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.Head, "why", why)
+		return intake.Result{}, nil
+	}
+	return intake.Result{}, e.tellStall(ctx, tx, *issue, record.StallDequeued, fmt.Sprintf("row-%d", fact.Row), fact.Body)
+}
+
 // MergingAt reads in tx what the merging rule judges issue key by: the issue, whether its tree
 // lingers (record.TreeLingers) and the pull request the record holds for it. It returns the issue
 // and that pull request, with why the workflow no longer works the issue's merging phase at head
@@ -727,18 +754,18 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, n
 }
 
 // leftMergingAt says why the workflow no longer works issue's merging phase at head of pull
-// request number, or "" while it does: the issue stands in merging itself, not held from it; it
-// is in the workflow; its tree does not linger (lingers, record.TreeLingers); and the pull request
-// the record holds for it (pr, nil for none) is number, open, at head. In each other state no
-// merger is told of a removal from the merge queue at head: the workflow no longer works that
-// phase at that head, and the merger of a lingering tree is suspended by its close and would
-// never hold its role to hear it. The facts that write the read and the merger's message
-// (dequeued, mergeQueueReadDone) and the daemon's outbox rows that read the pull request and
-// deliver the message all judge by this one rule, through MergingAt, so no two of them disagree
-// about an issue that left merging.
+// request number, or "" while it does: the issue stands at merging (record.StandsAt: in merging,
+// or held from it, since a merge hold keeps the merger and its pull request, dispatch://INFRA-6565
+// R4 gap 9), it is in the workflow, its tree does not linger, and the pull request the record
+// holds for it (pr, nil for none) is number, open, at head. In each other state no merger is told
+// of a removal from the merge queue at head: the workflow no longer works that phase at that head,
+// and the merger of a lingering tree is suspended by its close and would never hold its role to
+// hear it. The facts that write the read and the merger's message (dequeued, mergeQueueReadDone)
+// and the daemon's outbox rows that read the pull request and deliver the message all judge by
+// this one rule, through MergingAt, so no two of them disagree about an issue that left merging.
 func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, number int, head string) string {
 	switch {
-	case issue.Phase != phase.Merging:
+	case record.StandsAt(issue) != phase.Merging:
 		return fmt.Sprintf("the issue stands in %s, not merging", issue.Phase)
 	case record.OutOfWorkflow(issue.Status):
 		return fmt.Sprintf("the issue is out of the workflow at status %s", issue.Status)
@@ -783,4 +810,26 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 			"Tell its implementer (envoy_publish to its role topic) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
 			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, fact.Branch, issue.Key, issue.Key)})
+}
+
+// pullRequestReadUnavailable tells the owning architect that no read of GitHub has found the issue's
+// pull request since fact.Since (intake.PullRequestReadUnavailable, the daemon's acquisition after a
+// start or handoff read failed with no open pull request recorded, dispatch://INFRA-6565 R4 gap 11).
+// It names no head, since none is known, and is history: a later read that finds the pull request
+// takes nothing back. It tells nothing for an issue out of the workflow or whose record has come to
+// hold an open pull request.
+func (e *Engine) pullRequestReadUnavailable(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReadUnavailable) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || !record.InWorkflow(*issue) {
+		return intake.Result{}, err
+	}
+	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	if err != nil || (pr != nil && pr.State == record.PullRequestOpen) {
+		return intake.Result{}, err
+	}
+	age := e.now().Sub(fact.Since).Round(time.Minute)
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-read-unavailable", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("The daemon has not read %s's pull request from GitHub for %s (since %s): every read of %s's branch failed, the last with: %s. "+
+			"It knows no head of it, so nobody else is told. The daemon goes on reading; check GitHub's status and the implement App's access to %s.",
+			issue.Key, age, fact.Since.UTC().Format(time.RFC3339), issue.Key, fact.Error, issue.GitHubRepo)})
 }

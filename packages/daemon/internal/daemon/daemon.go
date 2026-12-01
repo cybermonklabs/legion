@@ -829,6 +829,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = workflow.repairOpenChecks(repairing)
 			cancelRepairing()
 		}
+		// The arming of the check-start reads (armCheckStarts, which runs
+		// workflow.Engine.ArmCheckStarts) gives each open head no read is armed for - one an
+		// earlier release recorded - its read, due the check-start deadline after this boot, before
+		// any fact. It is one Postgres transaction with a bound of its own, and a failure of it stops
+		// the boot as the reconcile's own transaction's does.
+		if err == nil {
+			arming, cancelArming := context.WithTimeout(probing, bootTimeout)
+			err = workflow.armCheckStarts(arming)
+			cancelArming()
+		}
 		if err == nil {
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
