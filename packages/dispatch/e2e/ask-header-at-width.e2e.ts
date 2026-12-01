@@ -5,7 +5,16 @@
 import { devices, expect, type Locator, test } from "@playwright/test";
 
 import { type FakeSession, setLiveSessions } from "./agents";
-import { createAsk, createComment, createIssue, createProject, getAsk, patchIssue } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  getAsk,
+  patchIssue,
+  requestApproval,
+  withOpenedAsk,
+} from "./api";
 import { drawnField, firstLine, lastLine, readAtHostWidth } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
@@ -17,7 +26,7 @@ import {
   seedAnsweredBlock,
 } from "./ask-header-rows";
 import { documentEditor, marginCard } from "./editor";
-import { askCard, inboxPane } from "./inbox-pane";
+import { askCard, headControls, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
@@ -344,10 +353,10 @@ test("the margin card's copy control is on the label's line, under the question'
   }
 });
 
-/** The answer box of `card` as it is drawn before it holds anything: its content box's height,
- *  read from its border box, and its line height, both in px. */
-async function answerBox(card: Locator): Promise<{ content: number; line: number }> {
-  return card.locator("[data-ask-answer]").evaluate((box) => {
+/** The text box `field` as it is drawn before it holds anything: its content box's height, read
+ *  from its border box, and its line height, both in px. */
+async function textBox(field: Locator): Promise<{ content: number; line: number }> {
+  return field.evaluate((box) => {
     const style = getComputedStyle(box);
     const edges = ["borderTopWidth", "borderBottomWidth", "paddingTop", "paddingBottom"] as const;
     const around = edges.reduce((sum, edge) => sum + Number.parseFloat(style[edge]), 0);
@@ -391,12 +400,52 @@ test("on a phone the Inbox card's copy control is on the label's line under the 
     // The answer box draws two of its lines, its placeholder's two at a phone's width: the touch
     // floor's 44 px (`web/src/styles.css`) is one line, which cut the placeholder mid-line.
     for (const { ask, turn } of turns) {
-      const box = await answerBox(await askCard(page, ask.id));
+      const box = await textBox((await askCard(page, ask.id)).locator("[data-ask-answer]"));
       expect(box.line, `${turn}: the answer box has no line height in px`).toBeGreaterThan(0);
       expect(
         box.content,
         `${turn}: the answer box is under two of its lines tall`
       ).toBeGreaterThanOrEqual(2 * box.line - 0.5);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// The two boxes that grow with their text (`growingField`) are two of their lines tall when empty
+// on a phone, in Chromium and in WebKit: the touch floor and `field-sizing: content` would draw the
+// reason box, which has no placeholder, one line tall.
+test("on a phone the empty Request changes reason box and the empty answer box are each two of their lines tall @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+  const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, asker));
+  const question = await createAsk(
+    issue.key,
+    { question: "Does a cold start replay the ledger?" },
+    asker
+  );
+  const alice = await asUser(browser, "alice", devices["iPhone 13"]);
+  try {
+    const page = await alice.newPage();
+    await page.goto("/");
+    const answer = await textBox((await askCard(page, question.id)).locator("[data-ask-answer]"));
+    await selectRow(page, requested.ask.id);
+    await (await headControls(page))
+      .getByRole("button", { exact: true, name: "Request changes" })
+      .click();
+    const reason = await textBox(
+      page.getByRole("dialog", { name: "Request changes" }).getByLabel("Reason")
+    );
+    for (const [name, box] of [
+      ["the answer box", answer],
+      ["the reason box", reason],
+    ] as const) {
+      expect(box.line, `${name} has no line height in px`).toBeGreaterThan(0);
+      expect(box.content, `${name} is under two of its lines tall`).toBeGreaterThanOrEqual(
+        2 * box.line - 0.5
+      );
     }
   } finally {
     await alice.close();

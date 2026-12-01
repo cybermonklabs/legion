@@ -698,10 +698,16 @@ export function inputClasses(recessed: boolean): string {
     : "border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400";
 }
 
-/** A text field that grows with its text up to half the height of the window (`field-sizing`).
- *  Past that, the field scrolls. It is the reason of Request changes, in the dialog of the
- *  document header and on the card of an ask. Each field sets its own height for an empty field. */
-export const growingField = "field-sizing-content max-h-[50vh]";
+/** A text box that grows with its text up to half the height of the window (`field-sizing`), and
+ *  past that scrolls. Under 1280 px it is no less than two of its lines tall: there the touch
+ *  floor's `min-height: 44px` (`styles.css`) replaces the box's own `min-h-24` and is one line,
+ *  and `field-sizing: content` reads no `rows`, so an empty box, and in WebKit an empty box even
+ *  with a placeholder, is drawn one line tall. The `max-[1280px]` query is the floor's own
+ *  (`max-width: 1279px`), the minimum is `!important` because the floor is in no cascade layer,
+ *  and `1rem + 2px` is `MentionField`'s `py-2` and `border`, so it fits a `MentionField` box. Its
+ *  users are the ask's answer box and the reason box of Request changes. */
+export const growingField =
+  "field-sizing-content max-h-[50vh] max-[1280px]:min-h-[calc(2lh+1rem+2px)]!";
 
 /** The compact secondary button the Architecture lists, the component picker and the broadcast
  *  Sends strip share: a 44 px tap target through phone widths, 28 px from `sm`. */

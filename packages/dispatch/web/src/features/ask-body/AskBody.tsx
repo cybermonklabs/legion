@@ -438,13 +438,8 @@ export function AskBody({
    *  the box by its `data-ask-answer` (`askAnswer`), as its 1 to 9 find an option by
    *  `data-ask-option` (`Inbox.tsx`). The box grows with its text up to half the window
    *  (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and Answer
-   *  stays on the screen. Under 1280 px it is no less than two of its lines tall, the area's
-   *  `rows` as the reply box draws them: there the touch floor's `min-height: 44px` (`styles.css`)
-   *  replaces the box's own `min-h-24` and is one line, `field-sizing: content` reads no `rows`,
-   *  and WebKit sizes an empty box without its placeholder, so a phone's Safari drew one line and
-   *  cut the placeholder. The `max-[1280px]` query is the floor's own (`max-width: 1279px`), and
-   *  the minimum is important because the floor is in no cascade layer; `1rem + 2px` is the
-   *  box's `py-2` and `border` (`MentionField`). */
+   *  stays on the screen. Under 1280 px it is two of its lines tall at least, the area's `rows` as
+   *  the reply box draws them, which `growingField` gives it. */
   const answerArea = (
     <AskAnswerArea
       actions={answerActions}
@@ -453,7 +448,7 @@ export function AskBody({
         <MentionField
           {...props}
           askAnswer={true}
-          className={`font-normal ${growingField} max-[1280px]:min-h-[calc(2lh+1rem+2px)]!`}
+          className={`font-normal ${growingField}`}
           disabled={disabledWhileOut}
           fieldRef={answerFieldRef}
           issueKey={displayedAsk.issue_key ?? undefined}

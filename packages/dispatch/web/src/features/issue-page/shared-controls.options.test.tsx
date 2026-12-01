@@ -2023,7 +2023,7 @@ test("the default shapes keep their recorded class strings", async () => {
     // the label around the box, then its own classes and the dialog's text size.
     "ApprovalChip request label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "ApprovalChip request reason box":
-      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 text-sm field-sizing-content max-h-[50vh]",
+      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 text-sm field-sizing-content max-h-[50vh] max-[1280px]:min-h-[calc(2lh+1rem+2px)]!",
     "ApprovalChip request refused": "text-sm text-rose-700 dark:text-rose-400",
     "ApprovalChip request Cancel":
       "rounded-lg border px-3 py-1.5 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
@@ -2282,8 +2282,8 @@ test("the default shapes keep their recorded class strings", async () => {
     // The answer box is the shared field (features/conversation/MentionField.tsx): the label
     // around the box, whose name is its `aria-label` while it draws no words, then the box with
     // the field's own classes and the card's weight. Under 1280 px it is two of its lines tall at
-    // least, which the touch floor and WebKit's sizing of an empty box took from it (`AskBody`'s
-    // `answerArea`).
+    // least, which the touch floor and WebKit's sizing of an empty box took from it
+    // (`growingField`).
     "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard answer box":
       "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh] max-[1280px]:min-h-[calc(2lh+1rem+2px)]!",

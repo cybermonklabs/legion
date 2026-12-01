@@ -302,7 +302,8 @@ function RequestChangesDialog({
               `disabled` would drop to the body, and Tab stays in the dialog. The text box is
               read-only inside `NoTooltips` and `disabled` outside, as on `main`. It grows with its
               text up to half the window (`growingField`), so the reason that Dispatch wrote after a
-              form refusal shows whole, not in two lines. */}
+              form refusal shows whole, not in two lines. Under 1280 px it is two of its lines tall
+              at least (`growingField`). */}
           <MentionField
             className={`text-sm ${growingField}`}
             body={reason}

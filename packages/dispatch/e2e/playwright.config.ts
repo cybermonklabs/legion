@@ -437,8 +437,10 @@ const parallelProjects = [
   // pill's ellipsis (the two engines lay out a flex child's min-width differently), the
   // header's model and thinking pickers on a phone, what the Conversation's floating pills
   // cover on a phone, and the one-socket invariant also run in WebKit, the engine iOS Safari
-  // uses; only those rows, since the rest of each spec is engine-agnostic.
-  // This project keeps its file `testMatch` and its title `grep` rather than an engine tag: 13
+  // uses; only those rows, since the rest of each spec is engine-agnostic. So does an empty box
+  // that grows with its text, which WebKit sizes without its placeholder and the touch floor
+  // holds to one line: `ask-header-at-width`'s row on the empty reason box and answer box.
+  // This project keeps its file `testMatch` and its title `grep` rather than an engine tag: 18
   // rows is already as narrow as a tag would make it, and Playwright reads an array of regexes
   // as OR (`createTitleMatcher` answers on the first that matches), so a tag beside the titles
   // below would widen the project rather than narrow it. That OR is what lets the `grep` below
@@ -449,9 +451,9 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch:
-      /(agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket)\.e2e\.ts/,
+      /(agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|ask-header-at-width)\.e2e\.ts/,
     grep: [
-      /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view/,
+      /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view|the empty Request changes reason box/,
       webkitPhoneDeliveryRow,
     ],
     use: { ...devices["iPhone 13"] },
