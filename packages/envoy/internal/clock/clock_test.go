@@ -3,6 +3,7 @@ package clock_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
@@ -45,9 +46,12 @@ func TestWithShownDeadlineShowsADeadlineOnlyWhereTheContextReportsNone(t *testin
 
 // A shown context ends at the moment the test moves the fake past its deadline, as the fake's own
 // deadline context does, so a test that reads it right after the move sees it ended: both the
-// view WithShownDeadline gives a fake's context and WithShownTimeout's context on a fake.
+// view WithShownDeadline gives a fake's context and WithShownTimeout's context on a fake. The move
+// and the read run with one P (runtime.GOMAXPROCS(1)) and nothing between them blocks, so no other
+// goroutine runs between the two: a shown context that ends later, on a goroutine of the context
+// package that watches the fake's Done, is still live at the read on every run. The test is not
+// parallel, so no other test of the package runs while it holds one P.
 func TestAShownContextEndsAtTheMoveOfTheFake(t *testing.T) {
-	t.Parallel()
 	for _, form := range []struct {
 		name string
 		show func(fake *clocktest.Fake) (context.Context, context.CancelFunc)
@@ -62,7 +66,6 @@ func TestAShownContextEndsAtTheMoveOfTheFake(t *testing.T) {
 		}},
 	} {
 		t.Run(form.name, func(t *testing.T) {
-			t.Parallel()
 			epoch := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
 			fake := clocktest.New(epoch)
 			shown, cancel := form.show(fake)
@@ -73,13 +76,20 @@ func TestAShownContextEndsAtTheMoveOfTheFake(t *testing.T) {
 			if err := shown.Err(); err != nil {
 				t.Fatalf("control: the shown context ended before the fake moved: %v", err)
 			}
+			procs := runtime.GOMAXPROCS(1)
 			fake.Set(epoch.Add(time.Minute))
-			if err := shown.Err(); !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("right after the fake reached the deadline the shown context's error is %v, want context.DeadlineExceeded", err)
-			}
+			err := shown.Err()
+			var done bool
 			select {
 			case <-shown.Done():
+				done = true
 			default:
+			}
+			runtime.GOMAXPROCS(procs)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("right after the fake reached the deadline the shown context's error is %v, want context.DeadlineExceeded", err)
+			}
+			if !done {
 				t.Fatal("right after the fake reached the deadline the shown context's Done is open")
 			}
 		})
