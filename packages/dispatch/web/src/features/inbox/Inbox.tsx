@@ -1,4 +1,8 @@
-import { awaitsDecision, INBOX_DISMISSED_PAGE, INBOX_THREAD_KINDS } from "@legion/contracts";
+import {
+  awaitsDecision,
+  INBOX_DISMISSED_PAGE,
+  INBOX_THREAD_KINDS,
+} from "@legion/contracts/dispatch-api-constants";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,

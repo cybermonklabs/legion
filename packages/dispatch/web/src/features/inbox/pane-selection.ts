@@ -7,6 +7,7 @@ import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 import type { InboxSection } from "./sections";
+
 /** A row as the reader last saw it: the band it was drawn under and the turn band it sat in,
  *  whatever the server says now. */
 export interface PlacedRow {

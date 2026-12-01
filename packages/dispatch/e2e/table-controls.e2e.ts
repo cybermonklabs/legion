@@ -2613,8 +2613,8 @@ function classTokens(text: string): string[] {
  *  (`shrink-0 md:order-last`), and `web/src/features/inbox/BlockedOnYou.tsx:120`, which adds the
  *  pill's own shape and its three colour roles. Its colours are written by the three roles that
  *  base's `BlockedOnYou.tsx` drew them with, because no file here may write a colour utility of
- *  its own (`web/src/theme/no-raw-colors.test.ts`); `theme/classes.ts` gives each the value the
- *  base read. */
+ *  its own (`web/src/theme/no-raw-colors.test.ts`); `theme/classes.ts` and, since main's #6313,
+ *  `theme/shell-classes.ts` give each the value the base read. */
 const PILL_CLASSES_AT_THE_BASE = classTokens(
   [
     "shrink-0 md:order-last inline-flex min-h-11 items-center rounded-full px-3 text-xs",
