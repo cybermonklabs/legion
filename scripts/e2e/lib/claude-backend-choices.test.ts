@@ -86,9 +86,15 @@ const globals = [
 ].join("\n");
 
 // What main's docker branch runs: the pgvector image, and the NATS image lib/nats-image.sh reads
-// from testnats.HubImage.
-const pgvectorImage =
-  "mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11";
+// from testnats.HubImage. The pgvector image is read from the script's own docker run, so no
+// registry name is written here (.github/scripts/check-ci-images.sh refuses one outside CI's
+// images), and the docker row holds it to main's digest, the one .github/ci-images.yaml copies.
+const pgvectorDigest = "sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11";
+function pgvectorImage(): string {
+  const image = /-p "127\.0\.0\.1::5432" (\S+)/.exec(fn("start_postgres"))?.[1];
+  if (image === undefined) throw new Error("start_postgres runs no Postgres container on 5432");
+  return image;
+}
 function natsImage(): string {
   const go = readFileSync(
     join(root, "packages", "envoy", "internal", "testnats", "nats.go"),
@@ -570,10 +576,13 @@ stop_rig_services`,
       const nats = r.facts.get("nats_container") ?? "";
       expect(pg).toMatch(/^legion-e2ecc-pg-\d+$/);
       expect(nats).toMatch(/^legion-e2ecc-nats-\d+$/);
+      // main's pgvector image, by its digest.
+      const pgImage = pgvectorImage();
+      expect(pgImage.endsWith(`/pgvector/pgvector@${pgvectorDigest}`)).toBe(true);
       expect(records(r, "docker")).toEqual([
         `run -d --name ${pg} --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql ` +
           `-e POSTGRES_USER=legion -e POSTGRES_PASSWORD=${secret} -e POSTGRES_DB=dispatch ` +
-          `-p 127.0.0.1::5432 ${pgvectorImage}`,
+          `-p 127.0.0.1::5432 ${pgImage}`,
         `port ${pg} 5432/tcp`,
         `exec ${pg} pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch`,
         `exec ${pg} createdb -U legion legion`,
