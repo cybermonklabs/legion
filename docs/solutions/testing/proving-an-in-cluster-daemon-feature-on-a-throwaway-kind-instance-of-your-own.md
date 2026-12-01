@@ -30,7 +30,7 @@ symptoms:
   - "your rig's daemon grows trees for LEGSMOKE issues you never created"
 applies_when:
   - Proving a `runtime: kubernetes` daemon change before READY (spec acceptance that names a kind check)
-  - Deciding what a worker may stand up on the shared dev box after the 2026-09-13 order and its 2026-09-14 correction
+  - Deciding what a worker may stand up on the shared dev box after the order and its correction
   - Building the worker image for an unmerged branch
 ---
 
