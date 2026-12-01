@@ -16,9 +16,10 @@ import { ThreadPane } from "./ThreadPane";
 
 /**
  * The reading pane over a comment on document text whose anchor it cannot place
- * (the in-document pane, R3): it draws the thread with its quote and reads no
- * document. Only an orphaned anchor gets the document page's changed-text sentence.
- * A live anchor across top-level blocks names no block but still has its text.
+ * (the in-document pane, R3): it draws the thread with its quote, and reads no
+ * document. Only an orphaned anchor's text is gone, so only it also gets the
+ * document page's sentence that the text changed; an anchor across top-level
+ * blocks names no block of its own, and its text still exists.
  */
 
 // The thread's subject draws through the shared renderer, whose Markdown engine loads lazily,
@@ -48,9 +49,10 @@ afterEach(() => {
   listComments.mockRestore();
 });
 
+/** The document page's words for text that changed, as the pane draws them. */
 const CHANGED_TEXT = "Text changed. The selected range no longer exists in this document.";
 
-/** A comment on issue CORE-1's spec whose anchor names no block of it. */
+/** A comment on issue CORE-1's spec whose anchor names no block of it, orphaned or not. */
 function threadNamingNoBlock(orphaned: boolean): MyReplyThreadRow {
   return {
     anchor: {
@@ -82,11 +84,14 @@ function threadNamingNoBlock(orphaned: boolean): MyReplyThreadRow {
   };
 }
 
-async function checkFallback(
+/** Draws the pane over `thread`, hands `check` the document body's fall-back once it has drawn
+ *  the quote, as a card draws it, and holds that nothing read the document or opened it. */
+async function drawFallback(
   thread: MyReplyThreadRow,
-  checkSentence: (body: HTMLElement) => void
+  check: (body: HTMLElement) => void
 ): Promise<void> {
-  // Start the clock before rendering so a document read cannot sit behind the settle timer.
+  // On the fake clock from before the first render, so the settle the pane would wait out
+  // before a document read is a timer this row moves the clock past.
   jest.useFakeTimers();
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const client = new QueryClient({
@@ -110,9 +115,8 @@ async function checkFallback(
     const body = pane.querySelector<HTMLElement>('[data-inbox-pane-body="document"]');
     if (body === null) throw new Error("the pane drew no document body");
     expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
-    // The quote, as a card draws it, in both cases.
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
-    checkSentence(body);
+    check(body);
     // Nothing read the document, and nothing opened it.
     expect(getArtifact).not.toHaveBeenCalled();
     expect(fake.connections).toHaveLength(0);
@@ -123,13 +127,14 @@ async function checkFallback(
 }
 
 test("an orphaned anchor draws the quote and the changed-text sentence", async () => {
-  await checkFallback(threadNamingNoBlock(true), (body) => {
+  await drawFallback(threadNamingNoBlock(true), (body) => {
     expect(body).toHaveTextContent(CHANGED_TEXT);
   });
 });
 
-test("a cross-block anchor draws the quote without the changed-text sentence", async () => {
-  await checkFallback(threadNamingNoBlock(false), (body) => {
+test("an anchor across top-level blocks draws the quote and no changed-text sentence", async () => {
+  // Not orphaned: the selection still exists, though no one block holds it.
+  await drawFallback(threadNamingNoBlock(false), (body) => {
     expect(body).not.toHaveTextContent(CHANGED_TEXT);
   });
 });

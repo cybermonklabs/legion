@@ -28,6 +28,7 @@ import {
 import { bodyOf } from "./bodies";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
 import { askControls, inboxRow } from "./inbox-pane";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertWhole } from "./unclipped";
@@ -663,7 +664,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
     // the column shows the document under review, whose Approve is one press with no draft to
     // hold. The drawer keeps today's card at every width.
     const answering = await alice.newPage();
-    await answering.routeWebSocket(/\/ws\/live$/u, (route) =>
+    await answering.routeWebSocket(isLiveSocketUrl, (route) =>
       route.close({ code: 1011, reason: "test network drop" })
     );
     await answering.goto("/agents");

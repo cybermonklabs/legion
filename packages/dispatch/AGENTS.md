@@ -24,7 +24,9 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 - Search, sort and filter controls: a page draws these.
   `components/one-definition.test.ts` refuses a page's own search box, `<table>`, panel, hand-written control mark and value import of the table library, but not a `<select>`.
   It also refuses a page's own list filter: an `<input>` with `role="combobox"` or `aria-autocomplete`, or a text-taking `<input>` with `aria-controls`.
-  It reads an `<input>`'s opening tag as text up to its first `<` or `>` outside a quoted string or a template literal, other than the `>` of an arrow (`=>`), so an attribute written after such a `<` or `>` inside a JSX expression is not seen.
+  It also refuses a page's own chip, a `<button>` whose opening tag holds `rounded-full` and `aria-pressed`: a page draws `components/Chip.tsx`.
+  The chip mark's one exception is the contents panel's Focus branch switch in `features/issue-page/IssueContents.tsx`, a switch with a knob and not a chip, excepted as that one element (`CHIP_EXCEPTIONS`).
+  It reads an `<input>`'s or a `<button>`'s opening tag as text up to its first `<` or `>` outside a quoted string or a template literal, other than the `>` of an arrow (`=>`), so an attribute written after such a `<` or `>` inside a JSX expression is not seen.
   In the seven features it names in `ADDRESS_FEATURES`, it also refuses every read or write of the address that goes round `lib/page-address.ts`.
 
   - `components/ControlRow.tsx`: the one control bar a page's controls sit in, one line that never wraps and never grows.
@@ -59,6 +61,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
   - `components/Pager.tsx`: a table's pager.
 
   - `components/Chip.tsx`: the interactive chip the controls draw: a toggle, a removable value, or the control row's `+N more`, which opens a panel.
+    Inside `NoTooltips` it draws one of the new issue page's own chips, which its host picks (`pageShape`): the page's chip, or the composer's kind chip.
 
 - `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the seven features in `ADDRESS_FEATURES`; `features/architecture/` still reads the router itself.
 

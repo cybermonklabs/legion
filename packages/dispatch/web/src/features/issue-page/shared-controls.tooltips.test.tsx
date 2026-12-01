@@ -20,6 +20,7 @@ import type {
   Priorities,
   Subscriber,
 } from "../../api/types";
+import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill, Pill, StatusPill } from "../../components/Pill";
@@ -1395,6 +1396,26 @@ const searchBoxes: Mount = {
   ),
 };
 
+const chips: Mount = {
+  name: "Chip, at rest and selected",
+  node: () => (
+    <>
+      <Chip onClick={() => undefined} selected={false} title="Mine">
+        Mine
+      </Chip>
+      <Chip onClick={() => undefined} selected title="All">
+        All
+      </Chip>
+    </>
+  ),
+  // Two chips draw at once, with no read to wait for.
+  settle: () => Promise.resolve(),
+};
+
+/** Every mount the inside cases for titles and colours read: each of `EVERY_MOUNT`, both search
+ *  boxes and the chips. */
+const INSIDE_READS: readonly Mount[] = [...EVERY_MOUNT, searchBoxes, chips];
+
 /** The mount of `MOUNTS` named `name`. */
 function mountNamed(name: string): Mount {
   const mount = MOUNTS.find((candidate) => candidate.name === name);
@@ -1634,6 +1655,8 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Subscribed only via notifications.dispatch.>, which also covers other issues and documents — cannot unsubscribe just this one",
     ],
   ],
+  // Outside `NoTooltips` a chip passes the whole of its words as `title`, as its host asks.
+  [chips, ["Mine", "All"]],
 ]);
 
 /** The mounts of `MOUNTS` whose instants move with the clock, which `MAIN_TITLES` reads through
@@ -2497,7 +2520,7 @@ function registeredAsText(text: string, ground: string): boolean {
 // Outside `NoTooltips` each shared control carries every `title` `main` gives it, in each state
 // that sets one, and no other.
 test("outside NoTooltips each shared control sets the title that main sets", async () => {
-  for (const mount of EVERY_MOUNT) {
+  for (const mount of [...EVERY_MOUNT, chips]) {
     if (MOVING_INSTANTS.includes(mount)) continue;
     const titles = MAIN_TITLES.get(mount);
     if (titles === undefined) throw new Error(`no titles of main recorded for ${mount.name}`);
@@ -2513,8 +2536,8 @@ test("outside NoTooltips each shared control sets the title that main sets", asy
 // Inside `NoTooltips` no shared control sets a `title` it sets on `main`,
 // the two the source kept (the stale chip and `AgentUnresponsiveNote`), an open
 // `MultiSelect`'s options, a repository row's "None" and its repository's text in Details among
-// them. This case also reads both search boxes, and reads `AskCard`'s own elements but not its
-// children from other files (`askCardChildren`).
+// them. This case also reads both search boxes and chips. It reads `AskCard`'s own elements
+// but not its children from other files (`askCardChildren`).
 test("inside NoTooltips no shared control sets a title", async () => {
   const scope = (view: RenderResult) => within(view.baseElement);
   const named = new Map<Mount, (view: RenderResult) => readonly Element[]>([
@@ -2560,10 +2583,17 @@ test("inside NoTooltips no shared control sets a title", async () => {
         scope(view).getByRole("searchbox", { name: "Search holding a query" }),
       ],
     ],
+    [
+      chips,
+      (view) => [
+        scope(view).getByRole("button", { name: "Mine", pressed: false }),
+        scope(view).getByRole("button", { name: "All", pressed: true }),
+      ],
+    ],
   ]);
   const titled: string[] = [];
   const unread: string[] = [];
-  for (const mount of [...EVERY_MOUNT, searchBoxes]) {
+  for (const mount of INSIDE_READS) {
     await readDrawn(mount, "inside", (view, elements) => {
       for (const element of elements) {
         const title = element.getAttribute("title");
@@ -3221,11 +3251,11 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
 });
 
 // Inside `NoTooltips` every colour a shared control draws is one of the page's colours in
-// `PAGE_COLORS`, the focus indicator excepted.
+// `PAGE_COLORS`, the focus indicator and a system colour under forced colours excepted.
 test("inside NoTooltips every colour is one of the page's colours", async () => {
   const offenders: string[] = [];
   const colourless: string[] = [];
-  for (const mount of [...EVERY_MOUNT, searchBoxes]) {
+  for (const mount of INSIDE_READS) {
     await readDrawn(mount, "inside", (_view, elements) => {
       const read = offPageColours(mount.name, elements);
       offenders.push(...read.offenders);
@@ -3235,6 +3265,28 @@ test("inside NoTooltips every colour is one of the page's colours", async () => 
   expect(offenders).toEqual([]);
   // A mount that drew nothing would pass the walk above with nothing read.
   expect(colourless).toEqual([]);
+});
+
+// Under forced colours the system draws every colour, so the judge above passes over a
+// `forced-colors:` utility whose value is a CSS system colour, and over no other: a raw colour
+// there is refused as anywhere else, and a system colour outside `forced-colors:` is too.
+test("the colour judge passes a system colour under forced colours, and refuses any other colour there", () => {
+  const drawn = (className: string) => {
+    const element = document.createElement("span");
+    element.className = className;
+    return offPageColours("probe", [element]).offenders;
+  };
+  expect(drawn("forced-colors:outline-[CanvasText]")).toEqual([]);
+  expect(drawn("forced-colors:aria-pressed:outline-[CanvasText]")).toEqual([]);
+  expect(drawn("forced-colors:outline-[#000]")).toEqual([
+    "probe: <span> forced-colors:outline-[#000]: a raw colour",
+  ]);
+  expect(drawn("forced-colors:outline-sky-500")).toEqual([
+    "probe: <span> forced-colors:outline-sky-500: a raw colour",
+  ]);
+  expect(drawn("outline-[CanvasText]")).toEqual([
+    "probe: <span> outline-[CanvasText]: a raw colour",
+  ]);
 });
 
 // The page's typeface holds only the characters of `subset.sh`'s UNICODES, which the face's

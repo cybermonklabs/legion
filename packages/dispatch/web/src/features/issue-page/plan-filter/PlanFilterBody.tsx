@@ -15,12 +15,10 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { artifactBlocksQuery } from "../../../api/queries";
+import { Chip } from "../../../components/Chip";
 
 import {
-  focusVisibleRing,
   pageHairBorder,
-  pageInkBorder,
-  pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -229,12 +227,6 @@ export function PlanFilterBody({
     setTaken(revealed);
     setSteps(next);
   };
-  const view = (pressed: boolean): string =>
-    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${
-      pressed
-        ? `${pageInkFill} ${pageInkBorder}`
-        : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
-    }`;
   // A view with no task to draw - none in the view, or the reads not yet answered - draws no
   // switch, having nothing to switch between, and draws its own tree (below), with the line the
   // slot hands on (`emptyLine`) once the reads have answered.
@@ -308,26 +300,12 @@ export function PlanFilterBody({
           data-plan-switch=""
           role="group"
         >
-          <button
-            aria-pressed={!steps}
-            className={view(!steps)}
-            data-plan-view="chart"
-            onClick={() => show(false)}
-            type="button"
-            {...pageChrome}
-          >
-            {PLAN_WORDS.chart}
-          </button>
-          <button
-            aria-pressed={steps}
-            className={view(steps)}
-            data-plan-view="steps"
-            onClick={() => show(true)}
-            type="button"
-            {...pageChrome}
-          >
-            {PLAN_WORDS.steps}
-          </button>
+          <Chip hooks={{ "data-plan-view": "chart" }} onClick={() => show(false)} selected={!steps}>
+            <span {...pageChrome}>{PLAN_WORDS.chart}</span>
+          </Chip>
+          <Chip hooks={{ "data-plan-view": "steps" }} onClick={() => show(true)} selected={steps}>
+            <span {...pageChrome}>{PLAN_WORDS.steps}</span>
+          </Chip>
         </div>
       )}
       {empty ? (

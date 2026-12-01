@@ -18,8 +18,9 @@ import { flexRender } from "./DataTable";
  * This is the test that refuses it. In every file under `features/` it refuses a search box of
  * the page's own (`type="search"`, `role="searchbox"`, or a raw input marked as a list filter),
  * a `<table>`, a panel opened through `AnchoredPanel` rather than through `PanelTrigger`,
- * `DisplayMenu` or `MultiSelect`, a `data-control` written by hand, and a value import of the table
- * library (`SHARED_MARKS`, `tableImportRefusals`). Every feature also builds query parameters
+ * `DisplayMenu` or `MultiSelect`, a `data-control` written by hand, a chip of the page's own (a
+ * `<button>` drawn `rounded-full` with `aria-pressed`), and a value import of the table library
+ * (`SHARED_MARKS`, `tableImportRefusals`). Every feature also builds query parameters
  * through `URLSearchParams` or `URL`, not by joining strings (`HAND_JOINED_QUERY`); exact API
  * request URLs are outside that rule. In the seven features whose address that module owns
  * (`ADDRESS_FEATURES`) it refuses every read and write of the address that goes round it - the
@@ -27,9 +28,13 @@ import { flexRender } from "./DataTable";
  * `<Link>` to a query of the page's own, the browser's own location and history - and the
  * router's own `<Navigate>` redirect (`ADDRESS_MARKS`).
  *
- * Its control and page-address scans carry no allow-list and name no exception, deliberately: a
- * mark they find is a mark to take out, and a control a page genuinely lacks is a control to add
- * here, where every page gets it. The query check names the exact API request URLs it leaves alone
+ * Its control and page-address scans carry no allow-list of files, deliberately: a mark they
+ * find is a mark to take out, and a control a page genuinely lacks is a control to add here,
+ * where every page gets it. They name one exception, one element, by the architect's ruling
+ * (dispatch://INFRA-3135/comment/06c0119c-871f-4266-a620-01e192f4f249): the chip mark leaves the
+ * contents panel's Focus branch switch alone (`features/issue-page/IssueContents.tsx`), a switch
+ * with a knob and not a chip, by the exact text that singles that element out
+ * (`CHIP_EXCEPTIONS`). The query check names the exact API request URLs it leaves alone
  * (`API_QUERY_EXCEPTIONS`). Comments are stripped first (`__tests__/strip-comments.ts`, which
  * leaves a `/*` or a `//` inside a string, a template or a regular expression where it is) so this
  * file and the pages it scans can both describe the marks in prose without being refused for it.
@@ -40,6 +45,13 @@ import { flexRender } from "./DataTable";
 
 const FEATURES_ROOT = join(import.meta.dir, "..", "features");
 
+/** One element a mark leaves alone: its file, the exact text that singles it out, and why. */
+interface MarkException {
+  readonly file: string;
+  readonly text: string;
+  readonly reason: string;
+}
+
 /** One mark: what it matches, and what the failure says. */
 interface Mark {
   /** What was found, and what to draw instead. */
@@ -47,12 +59,39 @@ interface Mark {
   /** Matched against the whole stripped file, so a `\s` in it spans the formatter's line breaks;
    *  each match is reported at the line it starts on. */
   readonly pattern: RegExp;
+  /** The elements the mark leaves alone (`markScan`). */
+  readonly exceptions?: readonly MarkException[];
 }
 
-// Stop at the end of the input's opening tag, but not at an arrow in a callback or a `>` in
-// a quoted prop. The mark must not read an ARIA attribute on the next element as the input's.
-const INPUT_ATTRIBUTES = String.raw`(?:[^<>"'\x60]|=>|"[^"]*"|'[^']*'|\x60[^\x60]*\x60)*?`;
+// Stop at the end of the element's opening tag, but not at an arrow in a callback or a `>` in
+// a quoted prop. The mark must not read an attribute on the next element as the element's.
+const TAG_ATTRIBUTES = String.raw`(?:[^<>"'\x60]|=>|"[^"]*"|'[^']*'|\x60[^\x60]*\x60)*?`;
 const NON_TEXT_TYPE = String.raw`\s+type\s*=\s*(?:\{\s*)?["'\x60](?:button|checkbox|color|file|hidden|image|radio|range|reset|submit)["'\x60]`;
+
+// `rounded-full` as a class of the tag: inside a quoted string or a template literal, or where a
+// template literal nested in another's `${…}` leaves it between two of the template literals
+// `TAG_ATTRIBUTES` reads them as.
+const PILL_CLASS = String.raw`(?:"[^"]*?(?<![\w-])rounded-full(?![\w-])[^"]*"|'[^']*?(?<![\w-])rounded-full(?![\w-])[^']*'|\x60[^\x60]*?(?<![\w-])rounded-full(?![\w-])[^\x60]*\x60|(?<![\w-])rounded-full(?![\w-]))`;
+
+/** The elements the chip mark leaves alone, by the architect's ruling
+ *  (dispatch://INFRA-3135/comment/06c0119c-871f-4266-a620-01e192f4f249). */
+const CHIP_EXCEPTIONS = [
+  {
+    file: "features/issue-page/IssueContents.tsx",
+    text: "aria-pressed={focusBranch}",
+    reason: "The contents panel's Focus branch switch is a switch with a knob, not a chip.",
+  },
+] as const;
+
+/** A chip a page builds for itself: a `<button>` whose opening tag, read as the list filter's
+ *  `<input>`'s is (`TAG_ATTRIBUTES`), holds `rounded-full` and `aria-pressed`. */
+const HAND_BUILT_CHIP: Mark = {
+  what: "writes a chip of its own (a `<button>` with `rounded-full` and `aria-pressed`) — draw `components/Chip.tsx`",
+  pattern: new RegExp(
+    String.raw`<button(?=\s|/?>)(?=${TAG_ATTRIBUTES}\saria-pressed(?![\w-]))(?=${TAG_ATTRIBUTES}${PILL_CLASS})`
+  ),
+  exceptions: CHIP_EXCEPTIONS,
+};
 
 /** The marks no page under `features/` may carry, whatever it is. */
 const SHARED_MARKS: readonly Mark[] = [
@@ -65,9 +104,10 @@ const SHARED_MARKS: readonly Mark[] = [
     // Treat aria-controls on a text-taking input as a filter mark even if another component
     // renders the list. A checkbox or another non-text input can control something else.
     pattern: new RegExp(
-      String.raw`<input(?=\s|/?>)(?:${INPUT_ATTRIBUTES}\s+(?:role\s*=\s*(?:\{\s*)?["'\x60]combobox["'\x60]|aria-autocomplete\s*=)|(?!${INPUT_ATTRIBUTES}${NON_TEXT_TYPE})${INPUT_ATTRIBUTES}\s+aria-controls\s*=)`
+      String.raw`<input(?=\s|/?>)(?:${TAG_ATTRIBUTES}\s+(?:role\s*=\s*(?:\{\s*)?["'\x60]combobox["'\x60]|aria-autocomplete\s*=)|(?!${TAG_ATTRIBUTES}${NON_TEXT_TYPE})${TAG_ATTRIBUTES}\s+aria-controls\s*=)`
     ),
   },
+  HAND_BUILT_CHIP,
   {
     what: "writes a `<table>` of its own — draw `components/TableShell.tsx` or `components/DataTable.tsx`",
     pattern:
@@ -82,15 +122,6 @@ const SHARED_MARKS: readonly Mark[] = [
     pattern: /components\/AnchoredPanel(?:\.js)?["']/,
   },
 ];
-
-const HAND_JOINED_QUERY: Mark = {
-  what: "writes a query parameter by hand — use `lib/page-address.ts`'s `copyAddress` and `addressPath`, or `URL`",
-  // A query separator can start a string, follow a path literal, or follow a template
-  // interpolation with or without a path suffix. The separator and the parameter name can
-  // each be supplied by an interpolation.
-  pattern:
-    /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]*)=/,
-};
 
 /** The exact request URL expressions the mark sees that do not build app addresses. */
 const API_QUERY_EXCEPTIONS = [
@@ -111,6 +142,16 @@ const API_QUERY_EXCEPTIONS = [
   },
 ] as const;
 
+const HAND_JOINED_QUERY: Mark = {
+  what: "writes a query parameter by hand — use `lib/page-address.ts`'s `copyAddress` and `addressPath`, or `URL`",
+  // A query separator can start a string, follow a path literal, or follow a template
+  // interpolation with or without a path suffix. The separator and the parameter name can
+  // each be supplied by an interpolation.
+  pattern:
+    /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]*)=/,
+  exceptions: API_QUERY_EXCEPTIONS,
+};
+
 /** The line, counted from 1, where each match starts in the stripped source. */
 function matchingLines(code: string, pattern: RegExp): number[] {
   return Array.from(
@@ -119,23 +160,34 @@ function matchingLines(code: string, pattern: RegExp): number[] {
   );
 }
 
-function handJoinedQueryRefusals(relativePath: string, code: string): string[] {
-  const refused: string[] = [];
-  for (const { file, text, reason } of API_QUERY_EXCEPTIONS) {
+/** The lines `mark` matches in `code` of `relativePath`, each of the mark's exceptions in that
+ *  file blanked out first, every character but a line break a space, so the matches that remain
+ *  keep their lines; and a refusal of each exception whose text is gone, or whose element the
+ *  mark no longer finds, with its reason. */
+function markScan(
+  relativePath: string,
+  code: string,
+  mark: Mark
+): { readonly lines: readonly number[]; readonly stale: readonly string[] } {
+  const stale: string[] = [];
+  let lines = matchingLines(code, mark.pattern);
+  for (const { file, text, reason } of mark.exceptions ?? []) {
     if (file !== relativePath) continue;
-    if (!code.includes(text) || !HAND_JOINED_QUERY.pattern.test(text)) {
-      refused.push(`${file} no longer needs the API query exception for ${text}. ${reason}`);
+    const blanked = code.replace(text, text.replace(/[^\n]/g, " "));
+    const remaining = matchingLines(blanked, mark.pattern);
+    if (remaining.length === lines.length) {
+      stale.push(`${file} no longer needs the exception for ${text}. ${reason}`);
       continue;
     }
-    // Exempt one occurrence without shifting the lines for any remaining matches.
-    code = code.replace(text, text.replace(/[^\n]/g, " "));
+    code = blanked;
+    lines = remaining;
   }
-  return [
-    ...refused,
-    ...matchingLines(code, HAND_JOINED_QUERY.pattern).map(
-      (line) => `${relativePath}:${line} ${HAND_JOINED_QUERY.what}`
-    ),
-  ];
+  return { lines, stale };
+}
+
+function handJoinedQueryRefusals(relativePath: string, code: string): string[] {
+  const { lines, stale } = markScan(relativePath, code, HAND_JOINED_QUERY);
+  return [...stale, ...lines.map((line) => `${relativePath}:${line} ${HAND_JOINED_QUERY.what}`)];
 }
 
 /** The feature directories whose whole address is `lib/page-address.ts`'s: the pages this change
@@ -345,11 +397,16 @@ function codeRefusals(relativePath: string, code: string): string[] {
   const marks = ADDRESS_FEATURES.some((feature) => relativePath.startsWith(`features/${feature}/`))
     ? [...SHARED_MARKS, ...ADDRESS_MARKS]
     : SHARED_MARKS;
-  const found = marks
-    .flatMap(({ pattern, what }) => matchingLines(code, pattern).map((line) => ({ line, what })))
+  const scans = marks.map((mark) => ({ mark, ...markScan(relativePath, code, mark) }));
+  const found = scans
+    .flatMap(({ lines, mark: { what } }) => lines.map((line) => ({ line, what })))
     .sort((left, right) => left.line - right.line)
     .map(({ line, what }) => `${relativePath}:${line} ${what}`);
-  return [...found, ...tableImportRefusals(relativePath, code)];
+  return [
+    ...scans.flatMap(({ stale }) => stale),
+    ...found,
+    ...tableImportRefusals(relativePath, code),
+  ];
 }
 
 describe("no page builds a control or an address of its own", () => {
@@ -392,11 +449,16 @@ describe("no page builds a control or an address of its own", () => {
     const refused = FEATURE_FILES.flatMap(([relativePath, file]) =>
       handJoinedQueryRefusals(relativePath, codeOf(relativePath, file))
     );
-    const missingFiles = API_QUERY_EXCEPTIONS.filter(
-      (entry) => !FEATURE_FILES.some(([relativePath]) => relativePath === entry.file)
-    );
-    expect(missingFiles).toEqual([]);
     expect(refused).toEqual([]);
+  });
+
+  // Each exception names a file the walk scans, so a stale one there is refused.
+  test("every mark's exceptions name files the walk scans", () => {
+    const walked = new Set(FEATURE_FILES.map(([relativePath]) => relativePath));
+    const missing = [HAND_JOINED_QUERY, ...SHARED_MARKS, ...ADDRESS_MARKS]
+      .flatMap((mark) => mark.exceptions ?? [])
+      .filter((exception) => !walked.has(exception.file));
+    expect(missing).toEqual([]);
   });
 
   test("a page of the seven that redirects with `<Navigate>` is sent to `AddressRedirect`", () => {
@@ -450,6 +512,93 @@ describe("no page builds a control or an address of its own", () => {
   <div id={listId} role="listbox" />
 </>;`;
     expect(refusals("features/issue-page/Probe.tsx", source)).toEqual([]);
+  });
+
+  // A chip a page builds for itself, its tag read as the list filter's is: `rounded-full` sits in
+  // a class string, which may be a template literal holding another, and the tag ends at its
+  // first `>`, so an arrow in a prop before the class is read past.
+  test.each([
+    ["a quoted string", 'className="inline-flex rounded-full border px-2"'],
+    ["a template literal", `className={\`inline-flex rounded-full border \${tone}\`}`],
+    [
+      "a template literal nested in another",
+      `className={\`inline-flex border \${on ? \`rounded-full \${tone}\` : ""}\`}`,
+    ],
+    [
+      "a template literal after one nested in it",
+      `className={\`\${on ? \`px-2\` : \`px-3\`} rounded-full border\`}`,
+    ],
+  ])(
+    "a `<button>` with `aria-pressed` and `rounded-full` in %s is refused",
+    (_where, className) => {
+      const source = [
+        "export const Probe = ({ on, tone }: { on: boolean; tone: string }) => (",
+        "  <button",
+        "    aria-pressed={on}",
+        "    onClick={() => toggle(!on)}",
+        `    ${className}`,
+        '    type="button"',
+        "  >",
+        "    Mine",
+        "  </button>",
+        ");",
+      ].join("\n");
+      expect(refusals("features/issue-page/Probe.tsx", source)).toEqual([
+        `features/issue-page/Probe.tsx:2 ${HAND_BUILT_CHIP.what}`,
+      ]);
+    }
+  );
+
+  test("a pill with no `aria-pressed`, a toggle with no `rounded-full`, and a toggle holding a round knob are left alone", () => {
+    const source = [
+      "export const Probe = ({ on }: { on: boolean }) => (",
+      "  <>",
+      '    <button className="inline-flex rounded-full border" onClick={close} type="button">',
+      "      Close",
+      "    </button>",
+      '    <button aria-pressed={on} className="rounded-md border px-2" onClick={toggle} type="button">',
+      '      <span className="size-3 rounded-full" />',
+      "      Mine",
+      "    </button>",
+      "  </>",
+      ");",
+    ].join("\n");
+    expect(refusals("features/issue-page/Probe.tsx", source)).toEqual([]);
+  });
+
+  test("an `aria-pressed` on the next element is not read as the pill's", () => {
+    const source = [
+      "export const Probe = ({ on }: { on: boolean }) => (",
+      "  <>",
+      '    <button className="rounded-full border" onClick={() => close()} type="button">',
+      "      Close",
+      "    </button>",
+      "    <span aria-pressed={on} />",
+      "  </>",
+      ");",
+    ].join("\n");
+    expect(refusals("features/issue-page/Probe.tsx", source)).toEqual([]);
+  });
+
+  test("the chip mark excepts the Focus branch switch alone, and refuses the exception once stale", () => {
+    const [focusBranch] = CHIP_EXCEPTIONS;
+    const stale = `${focusBranch.file} no longer needs the exception for ${focusBranch.text}. ${focusBranch.reason}`;
+    // The switch gone, or drawn as no pill, leaves the exception nothing to except.
+    expect(refusals(focusBranch.file, "export const Contents = () => null;")).toEqual([stale]);
+    expect(
+      refusals(
+        focusBranch.file,
+        `<button ${focusBranch.text} className="rounded-md" type="button" />`
+      )
+    ).toEqual([stale]);
+    // The exception is the switch's element, not its file: a second pill toggle there is refused.
+    const second = [
+      `<button ${focusBranch.text} className="rounded-full" type="button" />`,
+      '<button aria-pressed={on} className="rounded-full" type="button" />',
+    ].join("\n");
+    expect(refusals(focusBranch.file, second)).toEqual([
+      `${focusBranch.file}:2 ${HAND_BUILT_CHIP.what}`,
+    ]);
   });
 
   test("a `<table` the formatter leaves alone at the end of its line is refused", () => {
