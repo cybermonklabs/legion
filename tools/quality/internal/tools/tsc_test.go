@@ -86,6 +86,63 @@ func TestTscErrorThatTwoProgramsPrintCountsOnce(t *testing.T) {
 	}
 }
 
+func TestTscFindingThatNamesItsSidesRootIsUnchanged(t *testing.T) {
+	// A message that names a type by its module's absolute path holds a root: the side's own for
+	// a module of the side's tree, and the head's on either side for a file of the head's
+	// compiler, which both sides run. The head's root is a symlink: tsc prints one module through
+	// its resolved form and the other through the link.
+	dir := t.TempDir()
+	base, head, link := filepath.Join(dir, "base"), filepath.Join(dir, "head"), filepath.Join(dir, "link")
+	for _, d := range []string{base, head} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(head, link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := func(b, c string) []byte {
+		return []byte(`p/src/a.ts(3,7): error TS2322: Type 'import("` + b + `/p/src/b").B' is not assignable to type 'number'.` + "\n" +
+			`p/src/a.ts(4,7): error TS2322: Type 'import("` + c + `/p/src/c").C' is not assignable to type 'string'.` + "\n" +
+			`p/src/a.ts(5,7): error TS2322: Type 'import("` + resolved + `/node_modules/typescript/lib/lib.es5").D' is not assignable to type 'string'.` + "\n")
+	}
+	findings := func(out []byte) []diag.Finding {
+		t.Helper()
+		diagnostics, err := tscParse(output{Stdout: out, Exit: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := [][]tscDiagnostic{diagnostics}
+		if err := tscUnroot(found, base, link); err != nil {
+			t.Fatal(err)
+		}
+		return tscUnique(found)
+	}
+	before := findings(stdout(base, base))
+	after := findings(stdout(resolved, link))
+	if delta := diag.Compare(before, after, nil); len(delta.New) != 0 || len(delta.Fixed) != 0 || len(delta.Unchanged) != 3 {
+		t.Errorf("Compare = %d new, %d fixed, %d unchanged, want 0, 0 and 3: the same findings on both sides\nbase %#v\nhead %#v",
+			len(delta.New), len(delta.Fixed), len(delta.Unchanged), before, after)
+	}
+	want := []diag.Finding{
+		{Tool: census.Tsc, Rule: "TS2322", Path: "p/src/a.ts", Line: 3, Message: `Type 'import("<root>/p/src/b").B' is not assignable to type 'number'.`},
+		{Tool: census.Tsc, Rule: "TS2322", Path: "p/src/a.ts", Line: 4, Message: `Type 'import("<root>/p/src/c").C' is not assignable to type 'string'.`},
+		{Tool: census.Tsc, Rule: "TS2322", Path: "p/src/a.ts", Line: 5, Message: `Type 'import("<root>/node_modules/typescript/lib/lib.es5").D' is not assignable to type 'string'.`},
+	}
+	for _, side := range []struct {
+		name     string
+		findings []diag.Finding
+	}{{"base", before}, {"head", after}} {
+		if !reflect.DeepEqual(side.findings, want) {
+			t.Errorf("%s findings =\n%#v\nwant\n%#v", side.name, side.findings, want)
+		}
+	}
+}
+
 func TestTscTS2307IsUnreadable(t *testing.T) {
 	// ts2307.out: program q/tsconfig.json over q/src/a.ts, which imports ./missing; exit 2.
 	_, err := tscParse(output{Stdout: tscCaptured(t, "ts2307.out"), Exit: 2})

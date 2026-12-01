@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -123,7 +124,7 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 
 // Run type-checks each program of the plan that exists on this side, in the side's root, with the
 // head's tsc. A side that holds none of them, such as an empty base, reads nothing and installs
-// nothing.
+// nothing. In each message the base's root and the head's read as tscRootToken (tscUnroot).
 func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	var programs []string
 	for _, p := range plan.Units {
@@ -162,6 +163,9 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 	if err != nil {
 		return run.Result{}, err
 	}
+	if err := tscUnroot(found, env.BaseRoot, env.HeadRoot); err != nil {
+		return run.Result{}, err
+	}
 	return run.Result{Version: strings.TrimPrefix(version, "Version "), Inputs: len(programs), Findings: tscUnique(found)}, nil
 }
 
@@ -169,6 +173,44 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 type tscDiagnostic struct {
 	diag.Finding
 	Column int
+}
+
+// tscRootToken stands for a root in a message. A message that names a type by its module's
+// absolute path, as `import("/home/runner/work/legion/legion/packages/a/src/x").X`, holds a root:
+// the base worktree's or the head checkout's for a module of the side tsc ran in, and the head's
+// on either side for a file of the head's compiler (tscCompiler), which both sides run. A
+// finding's Key holds its message, so with a root in it the same finding reads as new on the head
+// and fixed on the base.
+const tscRootToken = "<root>/"
+
+// tscUnroot replaces, in each diagnostic's message, each form tsc prints of each root, the root as
+// given and its filepath.EvalSymlinks form, each followed by a slash, with tscRootToken. An empty
+// root, the base of a run with no base worktree, is skipped. The longer forms are tried first, so
+// where one form starts with another the longer is replaced whole.
+func tscUnroot(perProgram [][]tscDiagnostic, roots ...string) error {
+	var forms []string
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return err
+		}
+		forms = append(forms, filepath.ToSlash(root)+"/", filepath.ToSlash(real)+"/")
+	}
+	slices.SortFunc(forms, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b)) })
+	pairs := make([]string, 0, 2*len(forms))
+	for _, form := range slices.Compact(forms) {
+		pairs = append(pairs, form, tscRootToken)
+	}
+	unroot := strings.NewReplacer(pairs...)
+	for _, diagnostics := range perProgram {
+		for i := range diagnostics {
+			diagnostics[i].Message = unroot.Replace(diagnostics[i].Message)
+		}
+	}
+	return nil
 }
 
 // tscUnique is the findings of every program, each diagnostic once: two programs whose file lists
