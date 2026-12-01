@@ -64,10 +64,11 @@
 # `run <scenario> <arm> <n>: <outcome> in <s>s, <c> model calls`. PASS and FAIL are runs that
 # reached the verdict. SETUP is a run that stopped before it, such as one whose step records
 # Dispatch did not show passed, or a merger that took no turn in the run's bound, and also a run
-# that did not pass and whose session the model gateway refused a turn of (an HTTP 429 or 5xx),
-# which says nothing of the prompt. The driver makes such a refused run again under its number, up
-# to three attempts in all, and prints `again <scenario> <arm> <n>: …` before each new attempt;
-# this script reads the last line of each number. HARNESS is a fault
+# that did not pass and whose session the model gateway refused a turn of (an HTTP 429 or 5xx)
+# before the merger made any act the check forbids, which says nothing of the prompt. A run that
+# made such an act before the first refused turn keeps its FAIL. The driver makes a refused SETUP
+# run again under its number, up to three attempts in all, and prints `again <scenario> <arm> <n>:
+# …` before each new attempt; this script reads the last line of each number. HARNESS is a fault
 # of the harness, or a session whose `legion` tool could not read the daemon, and it ends the proof
 # in either arm. A head run that fails ends nothing: every planned run runs, and the driver fails at
 # its end. This script counts PASS and FAIL alone for each scenario and arm, names each run it did

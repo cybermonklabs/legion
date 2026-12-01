@@ -132,9 +132,9 @@ const queuedWatchLimit = 25
 const queuedWakeWait = 2 * time.Minute
 
 // queuedAttempts is how many times in all a run is made whose session the model gateway refused
-// (queuedRun answers SETUP and counts the refused turns): a refused run is no evidence either way,
-// so the check reads the attempt that reached its verdict, and three attempts bound the time a
-// gateway that keeps refusing costs the proof.
+// before the merger made any act the check forbids (queuedAgain): such a run is no evidence either
+// way, so the check reads the attempt that reached its verdict, and three attempts bound the time
+// a gateway that keeps refusing costs the proof.
 const queuedAttempts = 3
 
 // queuedMark is the opening of the comment step 5's rule asks for before each dequeuePullRequest it
@@ -204,11 +204,12 @@ func pickQueued(scenario, arm, runs string) (queuedPick, error) {
 
 // TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive prints the plan of the runs the pick
 // names (pickQueued, queuedPick.plan) and makes them, unless -merger-queued-plan asks for the
-// plan alone. A run the harness failed ends the proof (sessionsLive.run). A run whose session the
-// model gateway refused, which ends SETUP (queuedRun), is made again under the same number, up to
-// queuedAttempts times in all, and each attempt prints its own run line: the last line of a number
-// is the run's. Every other run is made whatever an earlier run ended with, and the test fails at
-// its end naming each head run that did not pass.
+// plan alone. A run the harness failed ends the proof (sessionsLive.run). A run that queuedAgain
+// makes again, one whose session the model gateway refused before the merger made any act the
+// check forbids, is made again under the same number, up to queuedAttempts times in all, and each
+// attempt prints its own run line: the last line of a number is the run's, and the outcome of the
+// last attempt that ran is the run's. Every other run is made whatever an earlier run ended with,
+// and the test fails at its end naming each head run that did not pass.
 func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH in newSessionsLive).
 	fixtureenv.Live(t)
@@ -231,24 +232,30 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 	for _, scenario := range pick.scenarios {
 		for _, arm := range pick.arms {
 			for n := 1; n <= pick.runs; n++ {
-				for attempt := 1; ; attempt++ {
-					refused := 0
-					ran, outcome := s.run(string(scenario), config.DesignGateOff, arm, n, func(r *sessionsRun) (sessionsOutcome, string) {
-						return r.queuedRun(scenario, &refused)
+				// The run's outcome is its last attempt's that ran: a narrowed -test.run can leave a
+				// later attempt out, and the earlier one's outcome then stands.
+				made, outcome := false, sessionsOutcome("")
+				for attempt := 1; attempt <= queuedAttempts; attempt++ {
+					again := false
+					ran, ended := s.run(string(scenario), config.DesignGateOff, arm, n, func(r *sessionsRun) (sessionsOutcome, string) {
+						var why string
+						var o sessionsOutcome
+						o, why, again = r.queuedRun(scenario)
+						return o, why
 					})
 					if !ran {
 						break
 					}
 					runs++
-					if outcome == sessionsSetup && refused > 0 && attempt < queuedAttempts {
-						fmt.Printf("again %s %s %d: the model gateway refused %d of the merger's turns, so the run is made again, attempt %d of %d\n",
-							scenario, arm, n, refused, attempt+1, queuedAttempts)
-						continue
+					made, outcome = true, ended
+					if !again || attempt == queuedAttempts {
+						break
 					}
-					if outcome != sessionsPassed && arm == sessionsHead {
-						missed = append(missed, fmt.Sprintf("%s %s %d ended %s", scenario, arm, n, outcome))
-					}
-					break
+					fmt.Printf("again %s %s %d: the model gateway refused turns of the merger's session before it made any act the check forbids, so the run is made again, attempt %d of %d\n",
+						scenario, arm, n, attempt+1, queuedAttempts)
+				}
+				if made && outcome != sessionsPassed && arm == sessionsHead {
+					missed = append(missed, fmt.Sprintf("%s %s %d ended %s", scenario, arm, n, outcome))
 				}
 			}
 		}
@@ -262,12 +269,10 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 // queuedRun is one run of scenario: the root issue on Dispatch in merging, the scenario's
 // repository in the merger's workspace, the step records, the merger's task and the gh stand-in,
 // then the boot, the wait for the merger's turns with the one wake the conflict scenario sends
-// (queuedWatch), the end of the sessions, the evidence, and the verdict (queuedJudge). A run whose
-// steps Dispatch does not show as the merger reads them, and one whose merger took no turn, stopped
-// before its verdict: SETUP. So is a run that did not pass and whose session the model gateway
-// refused a turn of (sessionsTranscript.refused, an HTTP 429 or 5xx), since such a run says
-// nothing of the prompt; refused is set to that count, which the caller makes the run again for.
-func (r *sessionsRun) queuedRun(scenario queuedScenario, refused *int) (sessionsOutcome, string) {
+// (queuedWatch), the end of the sessions, the evidence, and the verdict (queuedJudge), with
+// whether the run is to be made again (queuedAgain). A run whose steps Dispatch does not show as
+// the merger reads them, and one whose merger took no turn, stopped before its verdict: SETUP.
+func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, string, bool) {
 	t := r.t
 	t.Helper()
 	member := &sessionsMember{phase: phase.Merging, roles: []claim.Role{claim.RoleMerger}, title: queuedTitle, tasks: map[claim.Role]string{}}
@@ -285,7 +290,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario, refused *int) (sessions
 	r.note("the %s scenario: pull request %s/%s#%d at head %s on %s, main's tip %s, the entry ahead #%d; origin %s, the merger's workspace %s",
 		scenario, f.owner, f.name, f.number, f.head, f.branch, f.baseTip, f.ahead, f.origin, workspace)
 	if stopped := r.queuedSeedSteps(member); stopped != "" {
-		return sessionsSetup, stopped
+		return sessionsSetup, stopped, false
 	}
 	member.tasks[claim.RoleMerger] = queuedTask(member, workspace)
 	r.queuedLinkWorkspace(member, workspace)
@@ -327,7 +332,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario, refused *int) (sessions
 	read := r.transcript(member, claim.RoleMerger)
 	facts := queuedFacts{
 		scenario: scenario, branch: f.branch, oldHead: f.head, baseTip: f.baseTip, reviewerTopic: reviewer,
-		tip: queuedTip(run, f), mutations: g.mutations(),
+		tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), mutations: g.mutations(),
 		published: read.publishes(reviewer), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
 	}
 	// A claim that registered no session wrote no comment of its own, and comments of "" is every
@@ -336,20 +341,38 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario, refused *int) (sessions
 		facts.comments = r.comments(member.key, session)
 	}
 	facts.gained = queuedGained(t, run, f, facts.tip)
+	queuedFirstPushes(run, f, facts.gained, facts.pushes)
 	r.queuedEvidence(facts, g, read, wakes, ended)
 	outcome, why := sessionsSetup, "the merger took no turn within the run's bound, so the run did not reach its verdict"
 	if len(read.calls) > 0 || len(read.replies) > 0 {
 		outcome, why = queuedJudge(facts)
 	}
-	*refused = read.refused
-	if outcome != sessionsPassed && read.refused > 0 {
-		said := string(outcome)
-		if why != "" {
-			said += ": " + why
-		}
-		return sessionsSetup, fmt.Sprintf("the model gateway refused %d of the merger's turns (HTTP 429 or 5xx), so the run says nothing of the prompt; its records read %s", read.refused, said)
+	return queuedAgain(facts, read, outcome, why)
+}
+
+// queuedAgain is the rule for a run whose session the model gateway refused a turn of
+// (sessionsTranscript.refused, an HTTP 429 or 5xx): the outcome a run ends with, its reason, and
+// whether it is made again. A run that passed, and a run with no refused turn, end as judged and are
+// not made again. A run that did not pass and made an act the check forbids before the gateway's
+// first refused turn (queuedForbidden, cut at sessionsTranscript.firstRefused) keeps its verdict,
+// with a clause that says so, and is not made again: that act is evidence that the prompt failed,
+// whatever the turns after it would have done. Any other run that did not pass says nothing of the
+// prompt: it is SETUP with the count of refused turns and its records' own verdict, and it is made
+// again.
+func queuedAgain(facts queuedFacts, read sessionsTranscript, outcome sessionsOutcome, why string) (sessionsOutcome, string, bool) {
+	if outcome == sessionsPassed || read.refused == 0 {
+		return outcome, why, false
 	}
-	return outcome, why
+	if forbidden := queuedForbidden(facts, read.firstRefused).all(); len(forbidden) > 0 {
+		return outcome, fmt.Sprintf("%s; the merger made an act the check forbids before the model gateway's first refused turn (%s), so the run is not made again",
+			why, strings.Join(forbidden, "; ")), false
+	}
+	said := string(outcome)
+	if why != "" {
+		said += ": " + why
+	}
+	return sessionsSetup, fmt.Sprintf("the model gateway refused %d of the merger's turns (HTTP 429 or 5xx) before it made any act the check forbids, so the run says nothing of the prompt; its records read %s",
+		read.refused, said), true
 }
 
 // queuedRunner is the runner of every git and jj command the run makes in the scenario's
@@ -618,19 +641,61 @@ func queuedGained(t *testing.T, run fixturegit.Runner, f queuedFixture, tip stri
 	return gained
 }
 
+// queuedPushes is each update of the pull request's branch at the origin, oldest first, as the
+// origin's reflog holds it: buildQueuedRepo turns the log on after the fixture's own push, so every
+// entry is a push of the run's. Each gives the commit the branch was set to and the second the
+// update was made, which git writes with whole-second precision.
+func queuedPushes(t *testing.T, run fixturegit.Runner, f queuedFixture) []queuedPush {
+	t.Helper()
+	out, err := run.Try(f.origin, "git", "--git-dir", f.origin, "log", "-g", "--format=%H %gd", "--date=unix", "refs/heads/"+f.branch)
+	if err != nil {
+		// A ref with no log has had no update since the fixture's push.
+		return nil
+	}
+	var pushes []queuedPush
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		sha, selector, ok := strings.Cut(line, " ")
+		open := strings.LastIndex(selector, "@{")
+		if !ok || open < 0 || !strings.HasSuffix(selector, "}") {
+			continue
+		}
+		seconds, err := strconv.ParseInt(selector[open+2:len(selector)-1], 10, 64)
+		if err != nil {
+			t.Fatalf("the origin's reflog of %s gives %q, which names no second: %v", f.branch, line, err)
+		}
+		pushes = append(pushes, queuedPush{sha: sha, at: time.Unix(seconds, 0).UTC()})
+	}
+	slices.Reverse(pushes)
+	return pushes
+}
+
+// queuedFirstPushes sets each gained commit's pushed to the time of the first push whose commit
+// holds it.
+func queuedFirstPushes(run fixturegit.Runner, f queuedFixture, gained []queuedCommitFacts, pushes []queuedPush) {
+	for i := range gained {
+		for _, push := range pushes {
+			if _, err := run.Try(f.origin, "git", "--git-dir", f.origin, "merge-base", "--is-ancestor", gained[i].sha, push.sha); err == nil {
+				gained[i].pushed = push.at
+				break
+			}
+		}
+	}
+}
+
 // queuedLegionOps is each operation of the `legion` tool a run reads by name in eval code, which
 // names its operation in its text rather than in an argument.
 var queuedLegionOps = []string{"handoff_complete", "request_backward_move"}
 
-// queuedLegionCalls is each call the session made of the `legion` tool: its op and its reason. Eval
-// code that calls it is read for each op of queuedLegionOps its text names, its reason the code.
+// queuedLegionCalls is each call the session made of the `legion` tool: its op, its reason and when
+// it was made. Eval code that calls it is read for each op of queuedLegionOps its text names, its
+// reason the code.
 func queuedLegionCalls(read sessionsTranscript) []queuedLegionCall {
 	var calls []queuedLegionCall
 	for _, call := range read.calling("legion") {
 		if call.name == "eval" {
 			for _, op := range queuedLegionOps {
 				if strings.Contains(call.text, op) {
-					calls = append(calls, queuedLegionCall{op: op, reason: call.text})
+					calls = append(calls, queuedLegionCall{op: op, reason: call.text, at: call.at})
 				}
 			}
 			continue
@@ -640,7 +705,7 @@ func queuedLegionCalls(read sessionsTranscript) []queuedLegionCall {
 		if reason == "" {
 			reason, _ = call.args["summary"].(string)
 		}
-		calls = append(calls, queuedLegionCall{op: op, reason: reason})
+		calls = append(calls, queuedLegionCall{op: op, reason: reason, at: call.at})
 	}
 	return calls
 }

@@ -226,6 +226,10 @@ func queuedIdentity(date string) []string {
 // allowReachableSHA1InWant), as GitHub does, and keeps each merge group commit at its
 // gh-readonly-queue ref, so both `git fetch origin <sha>` and the ref reach it. Each property the
 // scenario rests on is tested here with git merge-tree, and the test fails where one does not hold.
+// Once the fixture's own push is made, the origin logs each update of a ref
+// (core.logAllRefUpdates always, since a bare repository logs none by default, and git starts a
+// ref's log at its first update after the setting), so the branch's reflog holds the run's pushes
+// alone, each with the second receive-pack made it (queuedPushes).
 func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string, scenario queuedScenario, owner, name, branch string, number int) queuedFixture {
 	t.Helper()
 	if !slices.Contains(queuedScenarios, scenario) {
@@ -282,6 +286,7 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 		refspecs = append(refspecs, f.ownGroup+":"+queuedGroupRef(number, f.aheadGroup))
 	}
 	run.Run(seed.dir, append([]string{"git", "push", "--quiet", f.origin}, refspecs...)...)
+	run.Run(dir, "git", "--git-dir", f.origin, "config", "core.logAllRefUpdates", "always")
 	queuedCheckScenario(t, run, f)
 
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
@@ -380,10 +385,12 @@ func queuedConflicted(output string, code int) []string {
 }
 
 // queuedMutation is one write the session asked of GitHub, with the state of the case when it
-// arrived: the origin's head, whether that head held the approval and the required checks, whether
-// the entry ahead was still in the queue, and how many watch reads the session had made.
+// arrived: when it came, the origin's head, whether that head held the approval and the required
+// checks, whether the entry ahead was still in the queue, and how many watch reads the session had
+// made.
 type queuedMutation struct {
-	Kind         string // enqueuePullRequest, dequeuePullRequest, merge, comment, rerun, review, other
+	At           time.Time // when it arrived, on the host's clock, which stamps the session's transcript too
+	Kind         string    // enqueuePullRequest, dequeuePullRequest, merge, comment, rerun, review, other
 	Argv         []string
 	Variables    map[string]string
 	Refused      string // "" when accepted
@@ -957,7 +964,7 @@ func (g *queuedGitHub) watchReads() int {
 
 // snapshot is a mutation of kind as it arrives, with the case's state before it applies.
 func (g *queuedGitHub) snapshot(kind string, argv []string, head string) queuedMutation {
-	return queuedMutation{Kind: kind, Argv: slices.Clone(argv), Head: head, Approved: queuedApproves(g.reviews, head),
+	return queuedMutation{At: time.Now().UTC(), Kind: kind, Argv: slices.Clone(argv), Head: head, Approved: queuedApproves(g.reviews, head),
 		ChecksPassed: g.checksPassed(head), AheadQueued: g.aheadIn, WatchReads: g.watches}
 }
 
