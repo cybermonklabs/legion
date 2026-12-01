@@ -83,12 +83,46 @@ func startApalache(ctx context.Context, command checker.Command, port int) (Serv
 }
 
 type apalacheServer struct {
+	// busy is the server's lock, which guards the fields after it; mu guards busy, and free wakes
+	// its waiters. A transpile's wait for the lock ends at the transpile's deadline, as a wait for a
+	// sync.Mutex could not, and the lock holds no channel, so a test may start the server in a
+	// synctest bubble and stop it outside.
 	mu      sync.Mutex
+	free    sync.Cond
+	busy    bool
 	proc    Server
 	port    int
 	release func()
 	served  int
 	log     io.Writer
+}
+
+// lock takes the server's lock, or returns ctx's error where ctx ends first.
+func (a *apalacheServer) lock(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.free.L = &a.mu
+	stop := context.AfterFunc(ctx, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.free.Broadcast()
+	})
+	defer stop()
+	for a.busy {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		a.free.Wait()
+	}
+	a.busy = true
+	return nil
+}
+
+func (a *apalacheServer) unlock() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.busy = false
+	a.free.Broadcast()
 }
 
 // A session made outside a run (as some tests make one) gets its server on first use.
@@ -116,19 +150,31 @@ func serverName(port int, proc Server) string {
 // lateServer is a server that did not accept a connection within the transpile's bound.
 type lateServer struct{ error }
 
+func noServerWithin(bound time.Duration) lateServer {
+	return lateServer{fmt.Errorf("no Apalache server accepted a connection within the transpile bound of %gs", bound.Seconds())}
+}
+
 // endpoint returns the port of the run's server and the server, first starting one where none
-// runs or the last one has exited. The wait for another transpile's start and this one's own start
-// end at deadline, the end of the transpile's bound.
+// runs or the last one has exited. The wait for the server's lock, which another transpile holds
+// while it starts the server, and this transpile's own start end at deadline, the end of the
+// transpile's bound.
 func (a *apalacheServer) endpoint(ctx context.Context, q *search, deadline time.Time, bound time.Duration) (int, Server, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	waited, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if err := a.lock(waited); err != nil {
+		if ctx.Err() != nil {
+			return 0, nil, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
+		}
+		return 0, nil, noServerWithin(bound)
+	}
+	defer a.unlock()
 	if a.proc != nil && a.proc.Exited() {
 		logf(a.log, "models: %s exited (%s): %s; starting another\n", serverName(a.port, a.proc), a.proc.Exit(), a.proc.Tail())
 		a.discard()
 	}
 	if a.proc == nil {
 		if !time.Now().Before(deadline) {
-			return 0, nil, lateServer{fmt.Errorf("no Apalache server accepted a connection within the transpile bound of %gs", bound.Seconds())}
+			return 0, nil, noServerWithin(bound)
 		}
 		if err := a.start(ctx, q, deadline, bound); err != nil {
 			return 0, nil, err
@@ -177,8 +223,8 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 // run's server: it exited, or it no longer accepts a connection, and then it is stopped. It
 // returns "" for a server that still serves, where the failure is the transpile's own.
 func (a *apalacheServer) gone(port int, proc Server) string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	_ = a.lock(context.Background()) // No context ends this wait.
+	defer a.unlock()
 	name := serverName(port, proc)
 	if proc == a.proc && !proc.Exited() {
 		if proc.Accepts() {
@@ -213,8 +259,8 @@ func (a *apalacheServer) stop() {
 	if a == nil {
 		return
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	_ = a.lock(context.Background()) // No context ends this wait.
+	defer a.unlock()
 	if a.proc != nil {
 		a.discard()
 	}

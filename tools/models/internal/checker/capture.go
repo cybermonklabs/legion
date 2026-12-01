@@ -40,10 +40,14 @@ func TimedOutAfter(timeout time.Duration) string {
 func (o Output) TimedOut() bool { return o.Timeout > 0 }
 
 type Command struct {
-	Args        []string
-	Dir         string
-	Env         Env
-	Timeout     time.Duration // zero uses Timeout
+	Args    []string
+	Dir     string
+	Env     Env
+	Timeout time.Duration // zero uses Timeout
+	// Deadline, when set, stops the command then, in place of Timeout after its start: the end of a
+	// bound that began before the command did. Timeout is then that bound, which a stopped command
+	// reports; a command whose deadline has passed does not start.
+	Deadline    time.Time
 	SplitStderr bool
 }
 
@@ -121,7 +125,13 @@ func Capture(ctx context.Context, command Command) Output {
 	if timeout == 0 {
 		timeout = Timeout
 	}
-	deadline, cancel := context.WithTimeout(ctx, timeout)
+	end := command.Deadline
+	if end.IsZero() {
+		end = time.Now().Add(timeout)
+	} else if !time.Now().Before(end) {
+		return Output{Code: -1, Problem: TimedOutAfter(timeout), Timeout: timeout}
+	}
+	deadline, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 	cmd := exec.CommandContext(deadline, path, command.Args[1:]...)
 	cmd.Args[0], cmd.Dir = command.Args[0], command.Dir

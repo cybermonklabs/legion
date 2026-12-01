@@ -78,7 +78,8 @@ After a combined violation, TLC reruns alone each invariant it left undecided, a
 A rerun with no time left, or one that reaches its share, returns `NORESULT` saying that it followed a combined violation.
 A run that reaches its bound returns `NORESULT`.
 The `transpile` bound is the bound of the entry's one transpile to TLA+, not of the check that happens to run it, so the order the checks reach it in decides no verdict; each check's own bound then covers its TLC run alone.
-It is one deadline from the transpile's start: where the transpile waits for the run's Apalache server to start (the first transpile of a run, and the first after the server exits), that wait counts in the bound and `quint compile` gets what is left, so each transpile takes at most one `transpile` bound, as the `deep` budget and the Job deadline count it.
+It is one deadline, from when the transpile holds its slot of the `--jobs` pool: the wait for the run's Apalache server (another transpile's start of it, or its own, for the first transpile of a run and the first after the server exits) counts in the bound, and `quint compile` ends at the deadline, so each transpile takes at most one `transpile` bound, as the `deep` budget and the Job deadline count it.
+The wait for the slot does not count: it is time other checks spend inside their own bounds, so counting it would make a verdict depend on the machine's load without making the budget any tighter. While a checker waits for slots another holds them, and every holder is bounded, so the sum of the bounds still bounds the run.
 The transpile's time counts once, in the row of the check that ran it.
 A transpile that reaches the `transpile` bound gives every check of that entry `NORESULT` naming the bound and the field that raises it, and the entry is not transpiled again.
 

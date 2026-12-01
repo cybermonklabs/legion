@@ -237,11 +237,12 @@ func TestTranspileThatFailsOnALiveServerKeepsQuintsError(t *testing.T) {
 	}
 }
 
-// One deadline covers a transpile: the start of the run's server and the command, which gets what
-// the start left, so the run's first transpile takes one `transpile` bound, as the deep budget and
-// the Job deadline count it, and the next, on the running server, gets the whole bound. A command
-// that reaches what the start left reports the transpile's bound, and a start that takes the whole
-// bound leaves the command no time. The fake clock runs the server's start.
+// One deadline covers a transpile once it holds its slot: the start of the run's server and the
+// command, which ends at that deadline, so the run's first transpile takes one `transpile` bound, as
+// the deep budget and the Job deadline count it, and the next, on the running server, gets the whole
+// bound. A start and a command that pass the bound inside the slot report the transpile's bound,
+// and a start that takes the whole bound leaves the command no time. The fake clock runs the
+// server's start, and a command that times out runs to its deadline.
 func TestTranspileBoundCoversTheServersStart(t *testing.T) {
 	const detail = "quint compile --target=tlaplus main: timed out after 1s; raise depths.ci.exhaustive.timeouts.transpile"
 	for _, tc := range []struct {
@@ -266,17 +267,21 @@ func TestTranspileBoundCoversTheServersStart(t *testing.T) {
 				return servers.start(ctx, c, port)
 			}
 			var mu sync.Mutex
-			var bounds []time.Duration
+			var bounds []time.Duration // The time each command had left, to its deadline.
 			synctest.Test(t, func(t *testing.T) {
 				s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 					switch {
 					case c.Args[0] == "git":
 						return checker.Capture(ctx, c)
 					case isTranspile(c):
+						if c.Timeout != time.Second {
+							t.Errorf("command reports a bound of %v, want the transpile's 1s", c.Timeout)
+						}
 						mu.Lock()
-						bounds = append(bounds, c.Timeout)
+						bounds = append(bounds, time.Until(c.Deadline))
 						mu.Unlock()
 						if tc.timesOut {
+							time.Sleep(time.Until(c.Deadline))
 							return timedOut(c)
 						}
 						return transpiledFrom(t, c)
@@ -300,6 +305,88 @@ func TestTranspileBoundCoversTheServersStart(t *testing.T) {
 			}
 		})
 	}
+}
+
+// transpileFixture is a session with a search of the fixture's exhaustive entry, a --jobs pool of
+// jobs slots, and fake servers whose start takes start, for tests that call a transpile directly.
+func transpileFixture(t *testing.T, jobs int, start time.Duration) (*session, *search) {
+	t.Helper()
+	s, m := searchFixture(t)
+	servers := withFakeServers(t, s)
+	s.slots = newSlots(jobs)
+	s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
+		time.Sleep(start) // Whatever its context says, as a start that hangs.
+		return servers.start(ctx, c, port)
+	}
+	q, err := s.newSearch(t.Context(), *m, "exhaustive", *m.Depths["ci"].Exhaustive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file(t, s.work, "tree/model.qnt", "baseline\n")
+	return s, q
+}
+
+// A transpile's bound starts once it holds its slot of the --jobs pool: the wait for the slot is
+// time another check spends inside its own bound, so a transpile that waits long for it still has
+// its whole bound for the server's start and the command. On the fake clock another check holds
+// the one slot for 5s.
+func TestTranspileBoundStartsOnceItHoldsItsSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, q := transpileFixture(t, 1, 600*time.Millisecond)
+		began := time.Now()
+		var startAt, left time.Duration
+		start := s.StartServer
+		s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
+			startAt = time.Since(began)
+			return start(ctx, c, port)
+		}
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			left = time.Until(c.Deadline)
+			time.Sleep(300 * time.Millisecond)
+			return transpiledFrom(t, c)
+		}
+		if err := s.slots.acquire(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			time.Sleep(5 * time.Second) // The other check's run, inside its own bound.
+			s.slots.release(1)
+		}()
+		dir := filepath.Join(s.work, "tree")
+		_, out, err := q.transpile(t.Context(), dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+		if err != nil || startAt != 5*time.Second || left != 400*time.Millisecond {
+			t.Fatalf("transpile: %v (%+v); server start at +%v, command had %v left; want the start at +5s, once the slot is free, and 400ms left of the 1s bound",
+				err, out, startAt, left)
+		}
+	})
+}
+
+// A transpile that waits for the server's lock, while another transpile's start holds it past this
+// one's bound, stops waiting at its deadline and gives the bound and the field that raises it.
+func TestTranspileStopsWaitingForTheServerAtItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, q := transpileFixture(t, 2, 3*time.Second)
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output { return transpiledFrom(t, c) }
+		dir := filepath.Join(s.work, "tree")
+		first := make(chan error, 1)
+		go func() {
+			_, _, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Minute)
+			first <- err
+		}()
+		synctest.Wait() // The first transpile holds the server's lock, in its 3s start.
+		file(t, s.work, "other/model.qnt", "other\n")
+		other := filepath.Join(s.work, "other")
+		began := time.Now()
+		_, ran, err := s.transpiled(t.Context(), q, other, filepath.Join(other, "model.qnt"), "main", time.Second)
+		waited := time.Since(began)
+		const want = "quint compile --target=tlaplus main: no Apalache server accepted a connection within the transpile bound of 1s; raise depths.ci.exhaustive.timeouts.transpile"
+		if err == nil || err.Error() != want || !ran.TimedOut() || waited != time.Second {
+			t.Fatalf("second transpile after %v: %v (%+v); want %q after 1s", waited, err, ran, want)
+		}
+		if err := <-first; err != nil {
+			t.Fatalf("first transpile: %v", err)
+		}
+	})
 }
 
 // launcherFixture puts script where the run looks for the Apalache launcher, and uses the real

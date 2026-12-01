@@ -87,16 +87,32 @@ func (s *session) capture(ctx context.Context, command checker.Command) checker.
 
 // captureSlots runs a checker once the model's --jobs pool has n slots for it.
 func (s *session) captureSlots(ctx context.Context, command checker.Command, n int) checker.Output {
+	release, out := s.holdSlots(ctx, n)
+	if release == nil {
+		return out
+	}
+	defer release()
+	return s.captureHeld(ctx, command)
+}
+
+// holdSlots waits for n slots of the model's --jobs pool and returns what frees them; where ctx
+// ends first it returns nil and the output of a checker that never started.
+func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output) {
 	if ctx.Err() != nil {
-		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
 	}
-	if s.slots != nil {
-		n = s.slots.weight(n)
-		if err := s.slots.acquire(ctx, n); err != nil {
-			return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
-		}
-		defer s.slots.release(n)
+	if s.slots == nil {
+		return func() {}, checker.Output{}
 	}
+	n = s.slots.weight(n)
+	if err := s.slots.acquire(ctx, n); err != nil {
+		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+	}
+	return func() { s.slots.release(n) }, checker.Output{}
+}
+
+// captureHeld runs a checker in slots its caller holds.
+func (s *session) captureHeld(ctx context.Context, command checker.Command) checker.Output {
 	out := s.Capture(ctx, command)
 	addCPU(ctx, out.CPU)
 	if out.Incomplete() {

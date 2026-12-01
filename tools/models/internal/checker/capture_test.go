@@ -26,6 +26,23 @@ func TestCaptureMeasuresStartedProcesses(t *testing.T) {
 	}
 }
 
+// A command with a Deadline stops then, and reports its Timeout, the bound the deadline closes; one
+// whose deadline has passed does not start. The bound here is an hour, so only the deadline can
+// stop the command before the test's own timeout.
+func TestCaptureStopsACommandAtItsDeadline(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	script := []string{"sh", "-c", "touch '" + marker + "'; exec sleep 600"}
+	out := Capture(t.Context(), Command{Args: script, Timeout: time.Hour, Deadline: time.Now().Add(-time.Second)})
+	if _, err := os.Stat(marker); err == nil || out.Code != -1 || out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.Started.IsZero() {
+		t.Fatalf("a passed deadline: %+v (ran: %t)", out, err == nil)
+	}
+	out = Capture(t.Context(), Command{Args: script, Timeout: time.Hour, Deadline: time.Now().Add(200 * time.Millisecond)})
+	if out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.TimedOut() || out.Started.IsZero() {
+		t.Fatalf("a deadline ahead: %+v", out)
+	}
+}
+
 // waitedFor is a shell that runs its first argument as a child, waits for it, and prints from /proc
 // the clock ticks of CPU the kernel charged to the shell itself and to the children it waited for.
 const waitedFor = `sh -c "$1"; read -r s < /proc/$$/stat; set -- $s; echo $((${14} + ${15})) $((${16} + ${17}))`

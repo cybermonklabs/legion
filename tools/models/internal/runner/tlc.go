@@ -147,15 +147,25 @@ func (s *session) removeTree(tree string) {
 }
 
 // transpile runs `quint compile --target=tlaplus` against the run's one Apalache server, which it
-// starts first where none runs. One deadline, limit from the transpile's start, covers the wait for
-// the server, its start and the command, which gets what the start left; so a transpile takes one
-// `transpile` bound, also the first of a run and the first after a restart, as the deep budget and
-// the Job deadline count it. The TLA+ is stdout, which begins with its `---- MODULE` line; `--out`
-// would write quint's JSON.
+// starts first where none runs. The transpile holds one slot of the --jobs pool throughout, and its
+// one deadline, limit from when it holds that slot, covers all that follows: the wait for the
+// server's lock, the server's start, and the command, which ends at the deadline. So a transpile
+// takes at most one `transpile` bound, also the first of a run and the first after a restart, as
+// the deep budget and the Job deadline count it; a deadline passed gives that bound and its field.
+// The wait for the slot is outside the bound: it is time other checks spend inside their own
+// bounds, so counting it would make a verdict depend on the machine's load without making the
+// budget any tighter. While a checker waits for slots another holds them, and every holder is
+// bounded, so the sum of the bounds still bounds the run. The TLA+ is stdout, which begins with its
+// `---- MODULE` line; `--out` would write quint's JSON.
 func (q *search) transpile(ctx context.Context, dir, file, module string, limit time.Duration) (string, checker.Output, error) {
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
 	}
+	release, out := q.session.holdSlots(ctx, 1)
+	if release == nil {
+		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
+	}
+	defer release()
 	deadline := time.Now().Add(limit)
 	server := q.session.apalacheServer()
 	port, proc, err := server.endpoint(ctx, q, deadline, limit)
@@ -166,17 +176,13 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 		}
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
-	left := time.Until(deadline)
-	if left <= 0 { // The wait for the server took the whole bound.
+	if !time.Now().Before(deadline) { // The wait for the server took the whole bound.
 		out := checker.Output{Code: -1, Problem: checker.TimedOutAfter(limit), Timeout: limit}
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
 	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module,
 		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", file}
-	out := q.session.capture(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: left, SplitStderr: true})
-	if out.TimedOut() { // The command reached what the start left; the bound it reached is the transpile's.
-		out.Problem, out.Timeout = checker.TimedOutAfter(limit), limit
-	}
+	out = q.session.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, Deadline: deadline, SplitStderr: true})
 	// Quint writes this notice to stdout at any verbosity, before the TLA+.
 	if tool := verdict.Fetched(out); tool != "" {
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: Quint tried to fetch %s", module, tool)
