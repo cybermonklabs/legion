@@ -743,14 +743,14 @@ func claimGoingRun(ctx context.Context, tx pgx.Tx, run, instance string) (*agent
 	}
 	// The history's last agentwire.WholeTurns model turns go whole: every step from the
 	// WholeTurns-th newest model step on, which is every step of a run that made fewer model
-	// calls (agentwire.WholeFrom). A step goes without the whole answer of a read it keeps for a
-	// block to be drawn from (its member whole), which no model call is given, so the history and
-	// its bound hold only what the model was told.
+	// calls (agentwire.WholeFrom). A step's body holds what the model was told, and the whole
+	// answer of a read that the step keeps for a block to be drawn from is in its column whole,
+	// which this read does not name, so the history and its bound hold only what the model was
+	// told and Postgres reads none of the whole answers.
 	rows, err := tx.Query(ctx, `
 		select step, kind, note, case when step >= coalesce((
 		    select m.step from going_run_steps m where m.run_id = $1::uuid and m.kind = $2
-		    order by m.step desc offset $3 - 1 limit 1), 0)
-		  then `+goingStepTold("body")+` end
+		    order by m.step desc offset $3 - 1 limit 1), 0) then body end
 		from going_run_steps where run_id = $1::uuid
 		order by step
 	`, run, agentwire.StepModel, agentwire.WholeTurns)
@@ -825,13 +825,6 @@ func claimGoingRun(ctx context.Context, tx pgx.Tx, run, instance string) (*agent
 		}
 	}
 	return &claimed, nil
-}
-
-// goingStepTold is the expression that reads a saved step's body, body a column of the statement
-// it is put in, as the model was told it: without the whole answer of a read that the step keeps
-// for a block to be drawn from (its member whole).
-func goingStepTold(body string) string {
-	return `(case when jsonb_typeof(` + body + `) = 'object' then ` + body + ` - 'whole' else ` + body + ` end)`
 }
 
 // admitGoingRun takes login's run lock (goingPersonLock) in tx, the transaction of the request
@@ -1050,11 +1043,16 @@ func stopGoingRunIn(ctx context.Context, tx pgx.Tx, run, reason string, offers [
 // step saves one step of a run and appends its frames to the run's events, in sequence, in one
 // transaction that holds the run's row for share and checks, under it, that the request's lease
 // token is the run's and the run works: a stale owner's step is refused and nothing of it is
-// written. The text of a reply frame that answers is appended with each bare issue key a tool
-// result of the run holds written as its link, and so the words the model gave a link to an item
-// stand beside the item's chip (goingKeepLinkWords), each item and the run's tool results read in
-// the same transaction. A second try of a step already saved saves nothing again, and answers the
-// events' sequence as they stand. A new step of a suspect run ends its suspicion (settleSuspect).
+// written. The whole answer of a read that a tool step keeps for a block, its body's member whole,
+// is saved in the step's column whole and left out of its body, which holds what the model was
+// told: a claim's history and a web read's address check read the body alone, and only a block's
+// draw reads the column (goingRunResults). A body that is no JSON object, or holds no whole, is
+// saved as it came, with whole null. The text of a reply frame that answers is appended with each
+// bare issue key a tool result of the run holds written as its link, and so the words the model
+// gave a link to an item stand beside the item's chip (goingKeepLinkWords), each item and the
+// run's tool results read in the same transaction. A second try of a step already saved saves
+// nothing again, and answers the events' sequence as they stand. A new step of a suspect run ends
+// its suspicion (settleSuspect).
 func (a *AgentListener) step(ctx context.Context, request agentwire.StepRequest) (agentwire.StepAnswer, *agentwire.Error) {
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return agentwire.StepAnswer{}, refusal
@@ -1076,7 +1074,12 @@ func (a *AgentListener) step(ctx context.Context, request agentwire.StepRequest)
 		return agentwire.StepAnswer{}, goingStaleLease(request.Run)
 	}
 	tag, err := tx.Exec(ctx, `
-		insert into going_run_steps (run_id, step, kind, body, note) values ($1::uuid, $2, $3, $4::jsonb, $5)
+		with sent as materialized (select $4::jsonb as body)
+		insert into going_run_steps (run_id, step, kind, body, note, whole)
+		select $1::uuid, $2::integer, $3::text,
+		  case when jsonb_typeof(sent.body) = 'object' then sent.body - 'whole' else sent.body end,
+		  $5::text, sent.body->'whole'
+		from sent
 		on conflict (run_id, step) do nothing
 	`, request.Run, request.Step, request.Kind, string(request.Body), request.Note)
 	if err != nil {

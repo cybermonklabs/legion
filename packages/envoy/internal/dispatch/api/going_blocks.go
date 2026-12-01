@@ -65,12 +65,12 @@ func (g *goingReadRun) block(ctx context.Context, final *going.Final, words stri
 // blockCall draws the block a run's model asked for (agentwire.KindBlock) from the run's saved
 // tool results and from nothing else: the server parses the spec, which holds no number of the
 // model's (going.ParseRunBlock), reads the saved tool steps it names, each with the whole answer
-// its call was given where the step keeps it, though the model was given only its first bytes
-// (goingRunResults), and runs its chain over their rows (going.RunBlock.Draw). It answers the
-// block it drew, which the agent shows as the step's block frame, so every number the block shows
-// is the server's. A spec it refuses, or results that are not whole or hold no rows - a result
-// the server cut, which names a narrower read of its tool whose answer fits, a step that keeps
-// only the first bytes the model was given, a list whose last page no named step read - are
+// its call was given where the step keeps it in its column whole, though the model was given only
+// its first bytes (goingRunResults), and runs its chain over their rows (going.RunBlock.Draw). It
+// answers the block it drew, which the agent shows as the step's block frame, so every number the
+// block shows is the server's. A spec it refuses, or results that are not whole or hold no rows -
+// a result the server cut, which names a narrower read of its tool whose answer fits, a step that
+// keeps only the first bytes the model was given, a list whose last page no named step read - are
 // refused BLOCK_REFUSED with what to read or write instead.
 func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	block, err := going.ParseRunBlock(request.Block)
@@ -94,13 +94,16 @@ func (a *AgentListener) blockCall(ctx context.Context, request agentwire.CallReq
 
 // goingRunResults is the saved tool result of each of steps of run, as the agent saved it
 // (agent.ReadSavedResult): the whole answer of its call where the step keeps it, and otherwise
-// what the model was told of it. A result the server cut is not whole, and names the narrower
-// read of its tool whose answer fits (agent.NarrowerRead); nor is one whose step keeps only the
-// first bytes the model was given. A step that holds no call's answer is a result saying why, and
-// a step the run did not save is none.
+// what the model was told of it. A step keeps that whole answer in its column whole, which no
+// other read names, and its body without it, so the read puts it back in the body as the agent
+// sent it, its member whole. A result the server cut is not whole, and names the narrower read of
+// its tool whose answer fits (agent.NarrowerRead); nor is one whose step keeps only the first
+// bytes the model was given. A step that holds no call's answer is a result saying why, and a
+// step the run did not save is none.
 func (s *server) goingRunResults(ctx context.Context, run string, steps []int) ([]going.Result, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select step, body from going_run_steps where run_id = $1::uuid and kind = $2 and step = any($3::int[]) order by step
+		select step, case when whole is null then body else body || jsonb_build_object('whole', whole) end
+		from going_run_steps where run_id = $1::uuid and kind = $2 and step = any($3::int[]) order by step
 	`, run, agentwire.StepTool, steps)
 	if err != nil {
 		return nil, fmt.Errorf("read the saved tool steps of run %s: %w", run, err)

@@ -605,16 +605,25 @@ func TestTheAgentWireCalls(t *testing.T) {
 	})
 }
 
-// TestAClaimsHistoryHoldsNoWholeAnswer: a run's three saved tool steps each keep the whole answer
-// of a read the model was given only the first bytes of, 2.4 MiB of them in all, past the history's
-// bound of 2 MiB. The claim answers each step without its whole answer, which no model call is
-// given, and counts only what the model was told against the bound: the run is claimed, not
-// failed, and its steps still keep their whole answers for a block to be drawn from.
+// TestAClaimsHistoryHoldsNoWholeAnswer: a run's three tool steps, each saved through the step
+// call with the whole answer of a read the model was given only the first bytes of, carry 2.4 MiB
+// of whole answers in all, past the history's bound of 2 MiB. The server keeps each whole answer
+// in its step's column whole, which the claim does not read: a later claim of the run answers
+// each step without it, as the model was told it, and counts only that against the bound, so the
+// run is claimed, not failed, and its steps still keep their whole answers in the column, for a
+// block to be drawn from.
 func TestAClaimsHistoryHoldsNoWholeAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newGoingAgentRig(t, nil)
 	rig.settleQueue(t)
-	run := rig.queued(t, "alice", goingRunShape, "count the issues of DEMO's three long lists")
+	run, token := rig.working(t, "alice", "count the issues of DEMO's three long lists")
+	save := func(step int, kind string, body []byte, note string) {
+		t.Helper()
+		if _, err := rig.client.Step(t.Context(), agentwire.StepRequest{Run: run, LeaseToken: token, Step: step, Kind: kind,
+			Body: body, Note: note}); err != nil {
+			t.Fatalf("save step %d: %v", step, err)
+		}
+	}
 	whole, _ := goingIssueListOf(800 << 10)
 	read := json.RawMessage(`{"tool":"dispatch_issues","arguments":{"project":"DEMO"}}`)
 	calls := make([]map[string]any, 0, 3)
@@ -625,17 +634,17 @@ func TestAClaimsHistoryHoldsNoWholeAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.exec(t, `insert into going_run_steps (run_id, step, kind, body, note) values ($1::uuid, 1, $2, $3::jsonb, 'read three lists')`,
-		run, agentwire.StepModel, string(model))
+	save(1, agentwire.StepModel, model, "read three lists")
 	for step := 2; step <= 4; step++ {
 		body, err := json.Marshal(map[string]any{"call": calls[step-2], "error": false, "whole": json.RawMessage(whole),
 			"result": fmt.Sprintf("step %d, call 1: status 200\n%s", step, whole[:32<<10])})
 		if err != nil {
 			t.Fatal(err)
 		}
-		rig.exec(t, `insert into going_run_steps (run_id, step, kind, body, note) values ($1::uuid, $2, $3, $4::jsonb, 'read a long list')`,
-			run, step, agentwire.StepTool, string(body))
+		save(step, agentwire.StepTool, body, "read a long list")
 	}
+	// The agent that saved the steps is gone: the run's lease runs out, and a later claim takes it.
+	rig.exec(t, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1::uuid`, run)
 	claimed := rig.claim(t, "i-whole")
 	if claimed == nil || claimed.ID != run {
 		t.Fatalf("the claim took %+v, want run %s, whose history without its whole answers is within the bound", claimed, run)
@@ -655,8 +664,55 @@ func TestAClaimsHistoryHoldsNoWholeAnswer(t *testing.T) {
 			t.Errorf("the claim gives step %d without what the model was told of it: %s", step.Step, step.Body)
 		}
 	}
-	if kept := rig.count(t, `select count(*) from going_run_steps where run_id = $1::uuid and body ? 'whole'`, run); kept != 3 {
-		t.Errorf("the run's steps keep %d whole answers after the claim, want the 3 saved", kept)
+	if kept := rig.count(t, `
+		select count(*) from going_run_steps where run_id = $1::uuid and whole = $2::jsonb and not body ? 'whole'
+	`, run, string(whole)); kept != 3 {
+		t.Errorf("the run's steps keep %d whole answers in their column whole after the claim, want the 3 saved", kept)
+	}
+}
+
+// TestAStepSavesTheWholeAnswerOfAReadInAColumnOfItsOwn: a tool step sent with the whole answer of
+// a read, its body's member whole, is saved with that member in the step's column whole and the
+// rest of its body in body. A body that holds no whole, and a body that is no JSON object, even
+// one that holds the string "whole", are saved as they came, with whole null.
+func TestAStepSavesTheWholeAnswerOfAReadInAColumnOfItsOwn(t *testing.T) {
+	t.Parallel()
+	rig := newGoingAgentRig(t, nil)
+	run, token := rig.working(t, "alice", "read DEMO's long list")
+	// told is a tool step's body as the model was told of its read, and kept the read's whole answer.
+	const told = `{"call": {"id": "call_1", "tool": "call_tool"}, "error": false, "result": "step 1, call 1: status 200\n[{\"key\""}`
+	const kept = `[{"key": "DEMO-1"}, {"key": "DEMO-2"}]`
+	for i, row := range []struct {
+		name, body, saved string
+		// whole is what the step's column whole holds: its JSON, or nil for null.
+		whole any
+	}{
+		{"a body with the whole answer of a read", strings.TrimSuffix(told, "}") + `, "whole": ` + kept + `}`, told, kept},
+		{"a body with no whole answer", told, told, nil},
+		{"a list that holds the string whole", `["whole", "a list"]`, `["whole", "a list"]`, nil},
+		{"a string", `"whole"`, `"whole"`, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			step := i + 1
+			if _, err := rig.client.Step(t.Context(), agentwire.StepRequest{Run: run, LeaseToken: token, Step: step, Kind: agentwire.StepTool,
+				Body: json.RawMessage(row.body), Note: row.name}); err != nil {
+				t.Fatalf("save the step: %v", err)
+			}
+			var body, whole string
+			var bodySaved, wholeSaved bool
+			if err := rig.database.Pool.QueryRow(context.Background(), `
+				select body::text, coalesce(whole::text, 'null'), body = $3::jsonb, whole is not distinct from $4::jsonb
+				from going_run_steps where run_id = $1::uuid and step = $2
+			`, run, step, row.saved, row.whole).Scan(&body, &whole, &bodySaved, &wholeSaved); err != nil {
+				t.Fatalf("read the saved step: %v", err)
+			}
+			if !bodySaved {
+				t.Errorf("the step's body is %s, want %s", body, row.saved)
+			}
+			if !wholeSaved {
+				t.Errorf("the step's column whole holds %s, want %v", whole, row.whole)
+			}
+		})
 	}
 }
 

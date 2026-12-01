@@ -151,9 +151,9 @@ func (a *AgentListener) webRead(ctx context.Context, request agentwire.CallReque
 }
 
 // goingAddressSeen reports whether address is in the person's words - those of run and of the
-// runs of its conversation before it - or in a tool result of run: what a saved tool step's body
-// told the model, without the whole answer of a read it keeps for a block (its member whole), or
-// the answer a request of the run's calls landed with.
+// runs of its conversation before it - or in a tool result of run: a saved tool step's body, which
+// holds what the model was told and not the whole answer of a read that the step keeps for a
+// block in its column whole, or the answer a request of the run's calls landed with.
 func (s *server) goingAddressSeen(ctx context.Context, run, address string) (bool, error) {
 	var seen bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -164,8 +164,7 @@ func (s *server) goingAddressSeen(ctx context.Context, run, address string) (boo
 				or exists (select 1 from going_runs c
 				           where c.conversation_id = coalesce(r.conversation_id, r.id) and c.created_at <= r.created_at
 				             and strpos(c.words, $2) > 0)
-				or exists (select 1 from going_run_steps st where st.run_id = r.id and st.kind = $3
-				           and strpos(`+goingStepTold("st.body")+`::text, $2) > 0)
+				or exists (select 1 from going_run_steps st where st.run_id = r.id and st.kind = $3 and strpos(st.body::text, $2) > 0)
 				or exists (select 1 from going_landings l where l.run_id = r.id and strpos(l.answer::text, $2) > 0)
 			)
 		)

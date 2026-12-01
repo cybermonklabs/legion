@@ -1,0 +1,22 @@
+-- 20261201155911_going_run_steps_whole.up.sql
+--
+-- The whole answer of a read that a tool step of a command-bar run keeps for a block, in a column
+-- of its own.
+--
+--   going_run_steps.whole  the whole answer the server gave a read whose model was given only its
+--                          first bytes: the member whole of the step's body as the agent sent it,
+--                          which the server saves here and leaves out of body. Null on a step
+--                          that keeps none, and on every row stored before this migration.
+--
+-- body holds what the model was told of the step. A claim reads the bodies of the steps of its
+-- run's last model turns, and a web read's address check the bodies of every tool step of its run.
+-- Postgres reads a stored jsonb value whole wherever a statement reads its column, and reads a
+-- value in a column of its own only where a statement names that column. So only the draw of a
+-- block reads whole, and neither the claim nor the check reads the whole answers a run keeps.
+--
+-- No stored row can fail the statement: the column is nullable with no default, so the statement
+-- writes the catalog alone, and the census answers 0. going_run_steps is new on the branch that
+-- adds this column, so the release before this migration reads and writes none of its rows; and
+-- a build that knows the table but not this column reads and writes it as before, since none of
+-- its statements names the column. Rolling back past this migration is an image rollback alone.
+alter table going_run_steps add column whole jsonb;

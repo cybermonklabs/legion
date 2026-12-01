@@ -787,11 +787,12 @@ func (rig goingAgentRig) blockFrames(t *testing.T, run string) []going.BlockData
 // TestARunsBlockIsDrawnFromTheWholeAnswerOfARead: a run's model reads DEMO's issues with
 // dispatch_issues and asks for a block that counts them. An answer past the 32 KiB the model is
 // given and within the 1 MiB the server carries: the model is told its first 32 KiB with the note
-// that names the rest, the step keeps the whole answer beside it, and the server draws the block
-// from the whole answer, every issue counted. The same step without the whole answer, as a build
-// before it saved every step, is refused as not whole, in the words it was refused with before. An
-// answer the server cut at 1 MiB is refused as not whole, and the refusal names a narrower read of
-// dispatch_issues that fits: the tool filtered by its filters, or in pages.
+// that names the rest, the step keeps the whole answer in its column whole and a body that holds
+// none, and the server draws the block from the whole answer, every issue counted. The same step
+// without the whole answer, as a build before it saved every step, is refused as not whole, in
+// the words it was refused with before. An answer the server cut at 1 MiB is refused as not
+// whole, and the refusal names a narrower read of dispatch_issues that fits: the tool filtered by
+// its filters, or in pages.
 func TestARunsBlockIsDrawnFromTheWholeAnswerOfARead(t *testing.T) {
 	t.Parallel()
 	rig := newGoingAgentRig(t, nil)
@@ -838,8 +839,10 @@ func TestARunsBlockIsDrawnFromTheWholeAnswerOfARead(t *testing.T) {
 			strings.Contains(results[0], fmt.Sprintf(`"DEMO-%d"`, issues)) {
 			t.Errorf("the model was told of the read %.300q…, want its first 32 KiB with the note that names its %d bytes", results[0], len(list))
 		}
-		if kept := rig.count(t, `select count(*) from going_run_steps where run_id = $1::uuid and step = 2 and jsonb_array_length(body->'whole') = $2`, run, issues); kept != 1 {
-			t.Errorf("the read's step keeps no whole answer of %d issues", issues)
+		if kept := rig.count(t, `
+			select count(*) from going_run_steps where run_id = $1::uuid and step = 2 and jsonb_array_length(whole) = $2 and not body ? 'whole'
+		`, run, issues); kept != 1 {
+			t.Errorf("the read's step keeps no whole answer of %d issues in its column whole beside a body that holds none", issues)
 		}
 		if strings.Contains(results[1], agentwire.CodeBlockRefused) {
 			t.Fatalf("the draw was told %q, want the block drawn", results[1])
@@ -856,8 +859,8 @@ func TestARunsBlockIsDrawnFromTheWholeAnswerOfARead(t *testing.T) {
 		list, _ := goingIssueListOf(40 << 10)
 		_, results, blocks := work(t, words, list, func() {
 			if _, err := rig.database.Pool.Exec(context.Background(), `
-				update going_run_steps s set body = s.body - 'whole' from going_runs r
-				where r.id = s.run_id and r.words = $1 and s.step = 2 and s.body ? 'whole'
+				update going_run_steps s set whole = null from going_runs r
+				where r.id = s.run_id and r.words = $1 and s.step = 2 and s.whole is not null
 			`, words); err != nil {
 				t.Errorf("take the whole answer out of the read's step: %v", err)
 			}
@@ -874,7 +877,7 @@ func TestARunsBlockIsDrawnFromTheWholeAnswerOfARead(t *testing.T) {
 	t.Run("an answer the server cut is refused, naming a narrower read of its tool", func(t *testing.T) {
 		list, _ := goingIssueListOf(3 << 20)
 		run, results, blocks := work(t, "count the issues of DEMO's longest list", list, func() {})
-		if kept := rig.count(t, `select count(*) from going_run_steps where run_id = $1::uuid and body ? 'whole'`, run); kept != 0 {
+		if kept := rig.count(t, `select count(*) from going_run_steps where run_id = $1::uuid and whole is not null`, run); kept != 0 {
 			t.Errorf("%d steps keep a whole answer of the cut read, want none", kept)
 		}
 		for _, want := range []string{agentwire.CodeBlockRefused, "the data was not whole", "cut by the server at 1048576 bytes",

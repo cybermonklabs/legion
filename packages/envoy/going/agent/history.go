@@ -102,8 +102,8 @@ func (w *worker) unknownTool() string {
 // row; and for a read whose answer the model was given only the first bytes of, the whole answer
 // the server gave (keepWhole), which a block is drawn from (ReadSavedResult). No model call is
 // given the whole answer, and the history's bound does not count it: the step is sent to the
-// server with it, and the run's history keeps the step without it (saveTool), as the server's
-// claim answers it.
+// server with it, the server saves it apart from the rest of the body, in a column of its own,
+// and the run's history keeps the step without it (saveTool), as the server's claim answers it.
 type toolBody struct {
 	Call   toolCall           `json:"call"`
 	Result string             `json:"result"`

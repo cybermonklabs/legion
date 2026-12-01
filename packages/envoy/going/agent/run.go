@@ -1074,10 +1074,10 @@ func (w *worker) save(request agentwire.StepRequest, body any) {
 }
 
 // saveTool saves body, a tool step, as save does. A step that holds a read's whole answer
-// (toolBody.Whole) is sent with it, and kept for the history of the next step without it, as the
-// server's claim answers the step. One whose request would pass the step's size limit with it,
-// which the client refuses before it sends any of it, is saved without it, as a step that holds
-// none.
+// (toolBody.Whole) is sent with it, which the server saves apart from the rest of the step's body,
+// and is kept for the history of the next step without it, as the server's claim answers the
+// step. One whose request would pass the step's size limit with it, which the client refuses
+// before it sends any of it, is saved without it, as a step that holds none.
 func (w *worker) saveTool(request agentwire.StepRequest, body toolBody) {
 	if body.Whole == nil {
 		w.save(request, body)

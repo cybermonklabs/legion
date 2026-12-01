@@ -428,8 +428,9 @@ type ClaimedRun struct {
 	LeaseToken  string    `json:"lease_token"`
 	LeaseEndsAt time.Time `json:"lease_ends_at"`
 	// History is the run's saved steps in order: the steps of its last WholeTurns model turns
-	// whole (WholeFrom), each as the model was told it, without the whole answer of a read the
-	// step keeps beside it, and each older one as its note alone, with no body.
+	// whole (WholeFrom), each as the model was told it, without the whole answer of a read that
+	// the server keeps apart from the step's body, and each older one as its note alone, with no
+	// body.
 	History []SavedStep `json:"history"`
 	// Rows are the rows of the run's plan that the person approved, or Auto-review let through,
 	// and that no saved step of the run answers yet, in order: the agent runs each before the

@@ -3,12 +3,15 @@ body: |-
   A command-bar run's `draw_block` draws from the whole answer of a read whose answer passed the
   32 KiB the model is given, up to the server's 1 MiB bound for one read. The saved tool step of
   such a read, one that succeeded, that the server did not cut and whose body is JSON, keeps the
-  whole answer in its member `whole`, beside what the model was told. No model call is given it:
-  the agent keeps the step in its history without it, and the server's claim strips it before it
-  counts the history's bound and sends the history, so a run's history holds what the model read.
-  A step whose request would pass the step's size limit with it is saved without it. A step saved
-  before this release, which holds no `whole`, is refused as before. A block over a read the
-  server cut at 1 MiB is still refused, and the refusal names a narrower read of the same tool
-  whose answer fits: the tool filtered by the arguments of its spec that filter, or in pages with
-  those that page, such as `dispatch_issues` filtered by priority. A web read's address must
-  still be one the model was told: an address only the kept whole answer holds is refused.
+  whole answer in a column of its own, `going_run_steps.whole` (migration
+  `20261201155911_going_run_steps_whole`), apart from its body, which holds what the model was
+  told. No model call is given it: the agent keeps the step in its history without it, and the
+  server's claim, which counts the history's bound and sends the history, and a web read's
+  address check read the body alone, so a run's history holds what the model read and neither
+  reads a whole answer. A step whose request would pass the step's size limit with it is saved
+  without it. A step saved before this release, which holds no `whole`, is refused as before. A
+  block over a read the server cut at 1 MiB is still refused, and the refusal names a narrower
+  read of the same tool whose answer fits: the tool filtered by the arguments of its spec that
+  filter, or in pages with those that page, such as `dispatch_issues` filtered by priority. A web
+  read's address must still be one the model was told: an address only the kept whole answer
+  holds is refused.
