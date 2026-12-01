@@ -24,9 +24,8 @@ async function agentGet<T>(route: string): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** `POST route` as the agent bearer, with `input` as its JSON body; a refusal names the route and
- * Dispatch's answer. */
-export async function agentPost(route: string, input: unknown): Promise<void> {
+/** Send a JSON body to the scratch Dispatch and return its successful response. */
+export async function agentPost(route: string, input: unknown): Promise<Response> {
   const response = await fetch(new URL(route, baseUrl), {
     method: "POST",
     headers: {
@@ -37,6 +36,7 @@ export async function agentPost(route: string, input: unknown): Promise<void> {
   });
   if (!response.ok)
     throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
+  return response;
 }
 
 /** Every handoff record of `issue`, newest first as `GET /api/v1/issues/{key}/handoffs` lists

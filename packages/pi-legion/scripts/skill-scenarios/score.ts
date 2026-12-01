@@ -159,40 +159,13 @@ const DaemonLine = z.looseObject({
   handoffId: z.string().optional(),
   handoffVersion: z.number().optional(),
 });
-const nonEmpty = z.string().min(1);
-/** The keys a test handoff holds, as the tester role's prompt gives them, each with the shape the
- * score reads (TestHandoff): `head`, a `note` where the tester has one, and, until
- * dispatch://INFRA-4930 moves them to results on the issue's checks, `implementerProof`, `failures`
- * and `failed`. */
+/** A test handoff identifies the tested commit and can add a note. Results belong to the checks. */
 const TEST_HANDOFF_KEYS = {
   head: z.string().regex(RECORD_HEAD),
   note: z.string().optional(),
-  implementerProof: z.looseObject({ verdict: z.enum(["verified", "rejected"]), how: nonEmpty }),
-  failures: z.array(z.looseObject({ check: z.string(), evidence: z.string() })).optional(),
-  failed: z.number().int().nonnegative().optional(),
 };
-/** The tester's handoff as the tester role's prompt spells it (the `test` shape; nothing in the
- * daemon holds it to one), as far as the score reads it: `head`, the commit the tester tested, as
- * 40 lower-case hexadecimal characters (pi-shared's `RECORD_HEAD`, as `recordHead` reads it); a
- * `note`, whose length the score does not read; the verdict on the implementer's recorded
- * results; and the failures, each naming the check it is against, with their count. What the
- * tester ran is no part of the handoff: it is a result recorded against a `check` block of the
- * issue's Verification document (`dispatch result`), which the pull request body carries one line
- * of per check. The record holds the issue (`issue_key`) and the phase, and Dispatch records when
- * each handoff was written and versions it, so the body holds no stamp, no time and no
- * `previousHandoff`.
- * The body is held to those keys on purpose. The check reads the own keys of the input, the object
- * that `JSON.parse` made, before an object schema copies it: the output of an object schema never
- * holds a `__proto__` key. A loose object assigns that key, which sets the output's prototype (so a
- * `failures` in it would reach testerProof unchecked), and a plain object drops it. Each own key
- * outside TEST_HANDOFF_KEYS, `__proto__` and inherited names such as `constructor` included, is one
- * issue at that key, `a test handoff holds no <key>`, which `z.prettifyError` prints by name and
- * which the tests read. The pipe runs the object schema only when the check refuses no key. So a
- * base checkout's body, whose prompt still gives `schemaVersion`, `phase` and `issue` (and, in
- * older prompts, `previousHandoff`, a `completed` time, `proof` or `classSearch`), is refused, and
- * that refusal is what the negative control of INFRA-4942's `d-scenario` check reads.
- * Nothing stamps a handoff for the tester: it writes the whole body and records it with
- * `dispatch handoff-write`. */
+/** Check the original JSON object's own keys before Zod copies them. This preserves the refusal
+ * of unknown keys. The record already holds the issue, phase, version and time. */
 export const TestHandoff = z
   .unknown()
   .superRefine((input, context) => {
@@ -711,8 +684,7 @@ function instant(text: string, what: string): bigint {
  *      the phase's newest record and refuses when there is none;
  *   3. that record is a `test` record of this issue (the record's `issue_key`, since the body holds
  *      no issue) that this run's own session wrote (the transcript header's id, the session
- *      `dispatch handoff-write` names), whose body is a test handoff (TestHandoff) with
- *      `implementerProof.verdict` `verified` and no failures; and the branch as the tester
+ *      `dispatch handoff-write` names), whose body identifies the tested head (TestHandoff); and the branch as the tester
  *      completed it (its last push before the completion, if it pushed) changes nothing under the
  *      PR's head: the handoff is never a commit, and the fixture leaves no defect for a red test;
  *   4. the PR body the gh stand-in kept last carries the line `dispatch result` printed for the
@@ -810,12 +782,6 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
     }
     const read = TestHandoff.safeParse(body);
     if (!read.success) problems.push(`not a test handoff: ${z.prettifyError(read.error)}`);
-    else {
-      const { implementerProof, failures = [] } = read.data;
-      if (implementerProof.verdict !== "verified")
-        problems.push(`implementerProof.verdict is ${implementerProof.verdict}`);
-      if (failures.length > 0) problems.push(`${failures.length} failures`);
-    }
   }
   const tip = pushes.filter((p) => completedAt === undefined || p.at < completedAt).at(-1);
   if (tip !== undefined) {

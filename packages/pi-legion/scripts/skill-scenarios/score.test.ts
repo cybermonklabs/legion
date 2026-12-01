@@ -119,15 +119,8 @@ const implementRecord = {
   created_at: "2026-09-30T17:20:00.123456Z",
   body: JSON.stringify({ head }),
 };
-/** A test handoff the skill's rule asks for: the head the tester tested, the implementer's results
- * verified, no failures. What the tester ran is a result on the issue's check, not a field of the
- * handoff, and the issue and the phase are the record's. */
-const testBody = (sha: string) => ({
-  head: sha,
-  implementerProof: { verdict: "verified", how: `ran bun greet.ts Ada at ${sha.slice(0, 12)}` },
-  failures: [],
-  failed: 0,
-});
+/** The handoff body identifies the tested commit. Dispatch keeps the results on the checks. */
+const testBody = (sha: string) => ({ head: sha });
 /** A test record on the run's issue: by default this run's session (the transcript header's
  * 01a0f2cc) wrote it at 17:29:11.031234, a valid body at the PR's head. */
 const testRecord = (fields: { author?: string; created_at?: string; sha?: string } = {}) => ({
@@ -3282,16 +3275,14 @@ function handoffRefusals(body: object) {
     : read.error.issues.map((issue) => ({ path: issue.path, message: issue.message }));
 }
 
-// The tester writes its handoff body whole, and its prompt gives `head`, a `note` where it has one,
-// and the three fields dispatch://INFRA-4930 moves later. The schema reads that body, with or
-// without `note`, `failures` and `failed`, and with no `issue`, since the record holds the issue.
-// `head` is the commit the tester tested, 40 lower-case hexadecimal characters as recordHead reads
-// it, so a body with no head, or with an upper-case one, is refused at `head`.
-test("a test handoff of head, note and the three fields the tester still writes is read, and one with no head is not", () => {
+test("a test handoff needs a lowercase commit and can carry a note, but not result fields", () => {
   const handoff = { ...testBody(head), note: "Run `bun test` from the repository root." };
   expect(handoff).not.toHaveProperty("issue");
   expect(handoffRefusals(handoff)).toEqual([]);
-  expect(handoffRefusals({ head, implementerProof: handoff.implementerProof })).toEqual([]);
+  expect(handoffRefusals({ head })).toEqual([]);
+  for (const key of ["implementerProof", "failures", "failed"]) {
+    expect(handoffRefusals({ head, [key]: null }).map((issue) => issue.path)).toEqual([[key]]);
+  }
   const { head: _head, ...noHead } = handoff;
   expect(handoffRefusals(noHead).map((issue) => issue.path)).toEqual([["head"]]);
   const upper = { ...handoff, head: head.toUpperCase() };
@@ -3322,10 +3313,7 @@ test("a test handoff that keeps a stamp its record holds, schemaVersion, phase o
 test("a test handoff that holds a field of an older prompt, previousHandoff, completed, proof or classSearch, is refused by name", () => {
   const stored = {
     classSearch: "none",
-    failed: 0,
-    failures: [],
     head,
-    implementerProof: { verdict: "verified", how: "ran the check's command at the head" },
     issue: "LWEVAL-1",
     phase: "test",
     schemaVersion: 1,
@@ -3367,6 +3355,7 @@ test("a test handoff whose JSON holds a __proto__ key is refused by name, whatev
     );
     expect(Object.keys(body)).toContain("__proto__");
     expect(handoffRefusals(body)).toEqual([
+      { path: ["implementerProof"], message: "a test handoff holds no implementerProof" },
       { path: ["__proto__"], message: "a test handoff holds no __proto__" },
     ]);
   }

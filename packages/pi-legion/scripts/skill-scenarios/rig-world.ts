@@ -8,15 +8,32 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
+const CIJob = z.strictObject({
+  name: z.string().min(1),
+  checkRun: z.number().int(),
+  run: z.number().int(),
+  suite: z.number().int(),
+  status: z.enum(["completed", "in_progress"]),
+  conclusion: z.enum(["success", "failure"]).optional(),
+  log: z.string().optional(),
+});
+
 const World = z.strictObject({
   repository: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),
   defaultBranch: z.string().min(1),
+  ciJobs: z.strictObject({
+    "ci-only": CIJob,
+    "ci-pass-and-fail": CIJob,
+    "ci-check-fail": CIJob,
+    "ci-check-pass": CIJob,
+    "ci-late": CIJob,
+  }),
 });
 
 /** rig-world.json, beside this file. */
 export const RIG_WORLD_FILE = path.join(import.meta.dir, "rig-world.json");
 
-/** The world's repository (`owner/name`) and its default branch. */
+/** The world's repository, default branch and named CI jobs. */
 export const RIG_WORLD = World.parse(JSON.parse(readFileSync(RIG_WORLD_FILE, "utf8")));
 
 /** The owner of the world's repository. */

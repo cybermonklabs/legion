@@ -118,6 +118,7 @@ import {
   putIssueRoleHolders,
 } from "../../../dispatch/e2e/api";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
+import { headsEvents, headsIssue, headsWorld } from "./heads-world";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
 import { APPROVE, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
@@ -959,7 +960,21 @@ async function main(argv: string[]): Promise<boolean> {
     await testerRole(file, second);
   else if (command === "capture-handoffs" && file !== undefined && second !== undefined && n === 3)
     await captureHandoffs(file, second);
-  else if (
+  else if (command === "heads-issue" && file !== undefined && second !== undefined && n <= 4) {
+    const world = headsWorld(second, third);
+    if (world === undefined) return false;
+    await headsIssue(file, world);
+  } else if (
+    command === "heads-events" &&
+    file !== undefined &&
+    second !== undefined &&
+    third !== undefined &&
+    n <= 5
+  ) {
+    const world = headsWorld(third, argv[4]);
+    if (world === undefined) return false;
+    await headsEvents(file, second, world);
+  } else if (
     command === "owner-walk" &&
     file !== undefined &&
     second !== undefined &&
@@ -983,7 +998,9 @@ if (import.meta.main) {
     }
   }
   if (!(await main(Bun.argv.slice(2)))) {
-    console.error(USAGE);
+    console.error(
+      `${USAGE} | heads-issue <file> <scenario> [<case>] | heads-events <file> <heads file> <scenario> [<case>]`
+    );
     process.exit(2);
   }
 }
