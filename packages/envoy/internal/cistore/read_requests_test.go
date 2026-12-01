@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // readLine is the summary loop's line for a read request it wrote.
@@ -162,10 +161,7 @@ func (r *heldRig) wantMarkedAndAsked(h head, now int64) {
 	if carried, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || !carried {
 		r.t.Fatalf("a record a webhook wrote, holding a run, carries its head %t (%v), want true", carried, err)
 	}
-	testwait.Until(r.t, "the store's copy to hold the record the webhook wrote", func() (State, bool) {
-		cached, ok := r.store.cachedState(h.key())
-		return cached, ok && cached.Webhook
-	})
+	waitCached(r.t, r.store, h.key(), func(st State) bool { return st.Webhook })
 	r.pass(now)
 	if _, held := readRequestOf(r.t, r.store, h); !held {
 		r.t.Fatalf("a held record a webhook wrote asked no read:\n%s", r.logs.String())
@@ -316,10 +312,7 @@ func TestASuiteWrittenAgainWithOnlyItsPullRequestListingChangedSettlesNothingAga
 		t.Fatalf("a write of the listing alone moved the record from generation %d, last event %d to %d, %d (settled %t)",
 			settled.Generation, settled.LastEventAt, again.Generation, again.LastEventAt, again.SettledEmitted)
 	}
-	testwait.Until(t, "the store's copy to hold the suite written again", func() (State, bool) {
-		st, ok := s.cachedState(h.key())
-		return st, ok && st.Suites[suiteID].NoPullRequest
-	})
+	waitCached(t, s, h.key(), func(st State) bool { return st.Suites[suiteID].NoPullRequest })
 	runSummaryTick(s, pub, 0, logger)
 	if published := pub.count(); published != 1 {
 		t.Fatalf("a write of the listing alone published %d settlements in all, want the one before it", published)

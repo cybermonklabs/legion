@@ -398,7 +398,7 @@ type Store struct {
 	watcher *kvwatch.Watcher
 
 	// kv is the one seam a store reaches its bucket through: every record read and write takes
-	// its handle from it (write, ClaimStillHeld, HasRecord), and casState takes the same handle
+	// its handle from it (write, ClaimStillHeld, CarriesHead), and casState takes the same handle
 	// with the epoch it fences on from the watcher itself (kvwatch.Watcher.Handle). The
 	// listener's store (Open) takes the cache watcher's handle, which Rewatch moves to the new
 	// connection on every reconnect, so each attempt takes the handle installed last; a writer
@@ -439,10 +439,10 @@ type Store struct {
 	// ClaimedAt (ClaimSettlement, refreshClaim) among them, so a test drives the summary loop,
 	// which is passed the same clock's time, through the verify timeouts and backoffs without
 	// waiting them out. What nats.go waits for itself (the JetStream MaxWait) is not on it, nor
-	// is the bound of each verify request's read or write (verify.go, ClaimStillHeld) or of a held
-	// line's read of its record (storedAt), a context.WithTimeout of RecordWait on the real clock,
-	// nor the bucket's expiry (expired, keepExpiry, and the stored time a write gives its row),
-	// which the server keeps by the wall clock.
+	// is the bound of each verify or read request's read or write (verify.go, read_requests.go,
+	// ClaimStillHeld) or of a held line's read of its record (storedAt), a context.WithTimeout of
+	// RecordWait on the real clock, nor the bucket's expiry (expired, keepExpiry, and the stored
+	// time a write gives its row), which the server keeps by the wall clock.
 	clock clock.Clock
 	// verify says the summary loop asks Dispatch's CI reconcile for a GitHub read of a head
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
