@@ -122,53 +122,60 @@ func IsConversationNode(ctx context.Context, q Queryer, kind, id string, at time
 	return passing[itemID], nil
 }
 
-// ConversationNodes is the conversation of issue issueKey as it stood at `at`, for who: each of
-// the issue's asks, comments and messages that stood at `at` and that R2's test passes at `at`,
-// in the order they were written (created_at, then kind and id), each followed by its current
-// blocks in their order, every node loaded as nodeRegistry's loaders load it (loadAskNodes,
-// loadCommentNodes, loadMessageNodes and the item block loaders), with the parent its loader
-// names and the excerpt an edge at it shows, as ExcerptedNodes answers each, cut around the
-// dashboard URLs of the deployment at serverURL (excerptOf). A node who may not see is left out,
-// as every loader leaves it out, and so are the blocks of an item left out, and every item that
-// stands under a node left out, with its blocks (leftOutThreads).
-func ConversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, at time.Time, serverURL string) ([]ExcerptedNode, error) {
-	return conversationNodes(ctx, q, who, issueKey, at, nil, serverURL)
+// ConversationNodes is the conversation of issue issueKey as it stood at cut, for who: each of
+// the issue's asks, comments and messages that stood at the cut's time (TreeCut.At) and that R2's
+// test passes at that time, in the order they were written (created_at, then kind and id), each
+// followed by its current blocks in their order, each ask with its place as the cut's tuples hold
+// it (conversationItemsStatement), every node loaded as nodeRegistry's loaders load it
+// (loadAskNodes, loadCommentNodes, loadMessageNodes and the item block loaders), with the parent
+// its loader names and the excerpt an edge at it shows, as ExcerptedNodes answers each, cut around
+// the dashboard URLs of the deployment at serverURL (excerptOf). A node who may not see is left
+// out, as every loader leaves it out, and so are the blocks of an item left out, and every item
+// that stands under a node left out, with its blocks (leftOutThreads).
+func ConversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, serverURL string) ([]ExcerptedNode, error) {
+	return conversationNodes(ctx, q, who, issueKey, cut, nil, serverURL)
 }
 
 // ConversationPageNodes is ConversationNodes with the comments of page alone, which R2's test
 // passed as page was read (ReadCommentPage): the asks and the messages of the issue, and those
 // comments.
-func ConversationPageNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, at time.Time, page CommentPage, serverURL string) ([]ExcerptedNode, error) {
-	return conversationNodes(ctx, q, who, issueKey, at, &page, serverURL)
+func ConversationPageNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, page CommentPage, serverURL string) ([]ExcerptedNode, error) {
+	return conversationNodes(ctx, q, who, issueKey, cut, &page, serverURL)
 }
 
-// conversationItemsStatement lists an issue's items, its comments those comments selects, as c,
-// each ask with the kind its row holds (asks.kind), which is empty for a comment and a message,
-// and its place among the issue's documents and in the document that holds its block
-// (DocumentPlace), as of $2. The place climbs from the block node the ask stood on at $2: the far
-// end of its asked_on as of $2 (asOfRelation over graphstore.TupleAskedOn), so a write that moves
-// the ask since - the decisions restore, the conversion of its issue into its room
-// (graphstore.AskClaims) - leaves the place a read at an earlier cut answers as it stood then.
-// Only where no asked_on stood at $2 - an ask whose node holds none, as one an earlier release
-// marked before the census states its block pointer (graphcensus' backfillAskedOn) - is it the
-// block its row names, `<ref_key>#<block_id>` (graphstore.AskPlaces.On). It climbs up the block's
-// text_parent chain (up), one block a step, reading at each step the block's text_rank and its
-// text_parent, until the chain reaches a document's node, at most authoredChainDepth steps: the
-// place is that document's band (DocumentBandSQL), when it was created and its ref_key, read off
-// its artifacts row by that ref_key in one join, and the text_ranks of the chain, the top level's
-// first, joined by spaces. All four are null for an ask on no block, whose chain holds no
-// text_rank at some step, reaches no document or reaches a document the store holds no row of,
-// and for a comment and a message. The asked_on and each step read the tuples out of their node as
-// the walk reads a node's value and its placement (asOfValue, asOfRelation), through
-// graph_tuples_as_of_out - or graph_tuples_current for the text_parent, keyed on the block and the
-// kind as well, where the planner costs it lower - and the block's document by artifacts' key, all
-// in this one statement.
+// conversationItemsStatement lists an issue's items written by $2, its comments those comments
+// selects, as c, each ask with the kind its row holds (asks.kind), which is empty for a comment
+// and a message, and its place among the issue's documents and in the document that holds its
+// block (DocumentPlace), at the cut whose seq and time bounds are $3 and $4 (TreeCut.bounds):
+// each tuple the place reads meets cutBound, as every other tuple read of the walk does, so a
+// record's cut takes the tuples at or below its seq and a render's those dated at or before its
+// time. A write that dates its tuples at its transaction's start, as the decisions restore and the
+// conversion of an issue into its room date graphstore.AskClaims, and that began before a record's
+// cut was read and committed after it, holds tuples dated before the cut's time that the record
+// did not read, and that a later read at that cut leaves out by their seq. The place
+// climbs from the block node the ask stood on at the cut: the far end of its asked_on
+// (asOfRelation over graphstore.TupleAskedOn), so a write that moves the ask since leaves the
+// place a read at an earlier cut answers as it stood then. Only where no asked_on stood at the
+// cut - an ask whose node holds none, as one an earlier release marked before the census states
+// its block pointer (graphcensus' backfillAskedOn) - is it the block its row names,
+// `<ref_key>#<block_id>` (graphstore.AskPlaces.On). It climbs up the block's text_parent chain
+// (up), one block a step, reading at each step the block's text_rank and its text_parent, until
+// the chain reaches a document's node, at most authoredChainDepth steps: the place is that
+// document's band (DocumentBandSQL), when it was created and its ref_key, read off its artifacts
+// row by that ref_key in one join, and the text_ranks of the chain, the top level's first, joined
+// by spaces. All four are null for an ask on no block, whose chain holds no text_rank at some
+// step, reaches no document or reaches a document the store holds no row of, and for a comment
+// and a message. The asked_on and each step read the tuples out of their node as the walk reads a
+// node's value and its placement (asOfValue, asOfRelation), each keyed on the node and the kind,
+// through graph_tuples_as_of_out, graph_tuples_current or, for the text_rank, graph_tuples_values,
+// whichever the planner costs lower, and the block's document by artifacts' key, all in this one
+// statement.
 func conversationItemsStatement(comments string) string {
 	return `
 		with recursive asked (id, created_at, ask_kind, address) as (
 			select k.id, k.created_at, k.kind, coalesce(stood.to_id, block.ref_key || '#' || k.block_id)
 			from asks k
-			left join lateral (` + asOfRelation(`'`+graphstore.KindAsk+`'`, `k.id::text`, graphstore.TupleAskedOn, `t.at <= $2`) + `) stood on true
+			left join lateral (` + asOfRelation(`'`+graphstore.KindAsk+`'`, `k.id::text`, graphstore.TupleAskedOn, cutBound(`$3`, `$4`)) + `) stood on true
 			left join lateral (select a.ref_key from artifacts a where a.id = k.block_artifact_id and k.block_id is not null) block on true
 			where k.issue_key = $1 and k.created_at <= $2
 		), up (ask, kind, id, depth, path) as (
@@ -176,8 +183,8 @@ func conversationItemsStatement(comments string) string {
 			union all
 			select up.ask, parent.to_kind, parent.to_id, up.depth + 1, rank.held || coalesce(' ' || up.path, '')
 			from up
-			cross join lateral (` + asOfValue(`up.kind`, `up.id`, AttributeTextRank, `t.at <= $2`, false) + `) rank
-			cross join lateral (` + asOfRelation(`up.kind`, `up.id`, TupleTextParent, `t.at <= $2`) + `) parent
+			cross join lateral (` + asOfValue(`up.kind`, `up.id`, AttributeTextRank, cutBound(`$3`, `$4`), false) + `) rank
+			cross join lateral (` + asOfRelation(`up.kind`, `up.id`, TupleTextParent, cutBound(`$3`, `$4`)) + `) parent
 			where up.kind = '` + BlockNodeKind + `' and rank.held is not null and up.depth < ` + strconv.Itoa(authoredChainDepth) + `
 		)
 		select kind, id, ask_kind, place_band, place_created, place_document, place_path from (
@@ -197,20 +204,21 @@ func conversationItemsStatement(comments string) string {
 }
 
 // conversationItems lists every item of the issue $1 written by $2, and conversationPageItems its
-// asks and messages and the comments of the page $3, each comment read by its key: read as a
+// asks and messages and the comments of the page $5, each comment read by its key: read as a
 // filter over the issue's range of comments_issue_created, a page of 200 read all 9,252 comments
 // of its issue.
 var (
 	conversationItems     = conversationItemsStatement(`comments c where c.issue_key = $1 and c.created_at <= $2`)
-	conversationPageItems = conversationItemsStatement(`unnest($3::uuid[]) page(id)
+	conversationPageItems = conversationItemsStatement(`unnest($5::uuid[]) page(id)
 			cross join lateral (
 				select c.id, c.created_at from comments c where c.id = page.id and c.issue_key = $1 and c.created_at <= $2
 				offset 0) c`)
 )
 
 // conversationNodes is ConversationNodes, its comments those of page where it is set.
-func conversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, at time.Time, page *CommentPage, serverURL string) ([]ExcerptedNode, error) {
-	statement, args := conversationItems, []any{issueKey, at}
+func conversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, page *CommentPage, serverURL string) ([]ExcerptedNode, error) {
+	seq, at := cut.bounds()
+	statement, args := conversationItems, []any{issueKey, cut.At, seq, at}
 	if page != nil {
 		statement, args = conversationPageItems, append(args, page.IDs)
 	}
@@ -236,7 +244,7 @@ func conversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey
 			}
 			continue
 		}
-		if passing[kind], err = conversationItemIDs(ctx, q, kind, of, at); err != nil {
+		if passing[kind], err = conversationItemIDs(ctx, q, kind, of, cut.At); err != nil {
 			return nil, err
 		}
 	}

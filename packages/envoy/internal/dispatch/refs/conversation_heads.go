@@ -11,9 +11,9 @@ import (
 )
 
 // conversationHeadPageItems lists the items of the issue $1 written by $2 as conversationPageItems
-// lists them, its comments those of the page given as their ids $3 and the times each was written
-// $4, read off their head rows rather than probed in comments by key.
-var conversationHeadPageItems = conversationItemsStatement(`unnest($3::text[], $4::timestamptz[]) c (id, created_at)`)
+// lists them, its comments those of the page given as their ids $5 and the times each was written
+// $6, read off their head rows rather than probed in comments by key.
+var conversationHeadPageItems = conversationItemsStatement(`unnest($5::text[], $6::timestamptz[]) c (id, created_at)`)
 
 // headItemOwner is what a conversation item's node reads of an issue or a document its row names, as
 // headDocumentsStatement reads it: an issue's project, or a document's slug, issue, project,
@@ -35,7 +35,7 @@ type headItemOwner struct {
 // holds reserved for its author, whom the loaders' predicate compares with who and the rows do not:
 // the caller reads ConversationPageNodes then. serverURL is the deployment whose dashboard URLs
 // each excerpt is cut around, as ConversationNodes cuts them.
-func ConversationPageNodesOfHeads(ctx context.Context, q Queryer, who model.Actor, issueKey string, at time.Time, page CommentPage, heads *HeadTree, serverURL string) ([]ExcerptedNode, bool, error) {
+func ConversationPageNodesOfHeads(ctx context.Context, q Queryer, who model.Actor, issueKey string, cut TreeCut, page CommentPage, heads *HeadTree, serverURL string) ([]ExcerptedNode, bool, error) {
 	blocksOf := headCommentBlocks(heads)
 	ids := make([]string, 0, len(page.IDs))
 	written := make([]time.Time, 0, len(page.IDs))
@@ -49,13 +49,14 @@ func ConversationPageNodesOfHeads(ctx context.Context, q Queryer, who model.Acto
 				return nil, false, nil
 			}
 		}
-		// The comments arm of the items read keeps a comment of the issue written by `at` alone.
-		if head.Item.IssueKey == nil || *head.Item.IssueKey != issueKey || head.Item.MadeAt.After(at) {
+		// The comments arm of the items read keeps a comment of the issue written by the cut's time alone.
+		if head.Item.IssueKey == nil || *head.Item.IssueKey != issueKey || head.Item.MadeAt.After(cut.At) {
 			continue
 		}
 		ids, written = append(ids, id), append(written, *head.Item.MadeAt)
 	}
-	rows, err := q.Query(ctx, conversationHeadPageItems, issueKey, at, ids, written)
+	seq, at := cut.bounds()
+	rows, err := q.Query(ctx, conversationHeadPageItems, issueKey, cut.At, seq, at, ids, written)
 	if err != nil {
 		return nil, false, fmt.Errorf("list the items of %s: %w", issueKey, err)
 	}
@@ -74,7 +75,7 @@ func ConversationPageNodesOfHeads(ctx context.Context, q Queryer, who model.Acto
 		passing[ItemComment][id] = true
 	}
 	for kind, of := range others {
-		if passing[kind], err = conversationItemIDs(ctx, q, kind, of, at); err != nil {
+		if passing[kind], err = conversationItemIDs(ctx, q, kind, of, cut.At); err != nil {
 			return nil, false, err
 		}
 	}

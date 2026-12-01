@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Two asks made at one time now keep one order in every read at one version of an issue's tree:
+  the version's record, a later page of the tree read at that version (`?v=`), and the digest
+  fill. The place of an ask that breaks their tie, the block it stands on and that block's rank and
+  parent in its document, is read at the version's cut by the cut's seq, as the rest of the tree is.
+  Before, it was read by time alone, so a write that began before the version's cut was read and
+  committed after it, such as a decisions restore or the conversion of the issue into its room,
+  could change that place, and with it the order of the two asks, in a later read at that version.
+time: 2026-12-01T16:41:47Z
+custom:
+    Issue: INFRA-1253

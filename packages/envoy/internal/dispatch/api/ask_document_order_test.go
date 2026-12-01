@@ -89,7 +89,9 @@ const (
 // The issue created unconverted is then read again at a cut read after the newest version of its
 // spec and before its conversion into its room moves its asks
 // (requireTheAsksOfAVersionWhereTheyStoodThen): the walk and the decisions record at that cut
-// answer each pair's first block's ask first, as the blocks stood in the spec at that version.
+// answer each pair's first block's ask first, as the blocks stood in the spec at that version, and
+// answer so again once a transaction begun before that cut was read has committed tuples of the
+// asks' places dated before the cut's time, which a read by time alone would take.
 //
 // A third case holds three asks of three documents of one issue, the spec's, the Verification
 // document's and the plan's, made at one time by the one settlement of the issue's room
@@ -203,6 +205,24 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 // from the block each row names after the conversion, which held no text_rank at that cut, is no
 // place for either ask, and the read then orders the top-level pair by its ids and fails, naming
 // both asks.
+//
+// A transaction begun before the cut was read (late), as a restore or a conversion that dates its
+// tuples at its start may be, then writes three tuples of the asks' places, dated at its start: an
+// asked_on that moves the ask of the first top-level block onto the block q-four, a text_rank of
+// that first block after the second's, and a text_parent that puts q-three under the callout
+// box-two, where its own text_rank stands it after q-four. The first two each stand the first
+// top-level block's ask after the second's, and the third q-three's ask after q-four's, so a read
+// that takes any one of the three by its time alone answers a pair out of order. The test fails
+// unless the transaction began by the cut's time, unless each tuple took a seq above the cut's,
+// and unless at the cut the first's ask stood on its own block, the second block held a
+// text_rank, q-three stood under box-one and box-two held a text_rank: else the case proves
+// nothing. Once that transaction has committed, the walk and the decisions record read again at
+// the cut answer each pair as the first reads did, since a record's cut takes the tuples at or
+// below its seq alone. Else the test fails, printing `<read> read again of <key> answers the ask
+// <id> of the second block <block> before the ask <id> of the first block <block>, after a
+// transaction begun at <time>, by the cut's time <time>, committed tuples of their places above
+// the cut's seq <seq>: want the order the first read at that cut answered, by the tuples at or
+// below that seq alone`, for each pair and each read.
 func requireTheAsksOfAVersionWhereTheyStoodThen(t *testing.T, handler http.Handler, database *store.Store, deps Deps, key string, asked map[string]string, pairs [][2]string, madeAt time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -226,6 +246,15 @@ func requireTheAsksOfAVersionWhereTheyStoodThen(t *testing.T, handler http.Handl
 	settleIssue(t, documents, key)
 	reconcileUntilNothingOwed(t, handler, deps, key)
 	number := newestVersionOf(t, database, spec.id)
+	late, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin a transaction before the cut after version %d of %s of %s: %v", number, spec.refKey, key, err)
+	}
+	defer late.Rollback(ctx)
+	var began time.Time
+	if err := late.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
+		t.Fatalf("read when the transaction begun before the cut of %s began: %v", key, err)
+	}
 	cut, err := refs.HeadCut(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("read the head's cut after version %d of %s of %s: %v", number, spec.refKey, key, err)
@@ -233,6 +262,10 @@ func requireTheAsksOfAVersionWhereTheyStoodThen(t *testing.T, handler http.Handl
 	if cut.At.Before(madeAt) {
 		t.Fatalf("the cut after version %d of %s of %s was read at %s, before its asks were made at %s: this case proves nothing",
 			number, spec.refKey, key, cut.At.UTC().Format(time.RFC3339Nano), madeAt.UTC().Format(time.RFC3339Nano))
+	}
+	if cut.At.Before(began) {
+		t.Fatalf("the cut after version %d of %s of %s was read at %s, before the transaction begun before it began at %s: this case proves nothing",
+			number, spec.refKey, key, cut.At.UTC().Format(time.RFC3339Nano), began.UTC().Format(time.RFC3339Nano))
 	}
 
 	if converted, err := documents.ConvertIssue(ctx, key, docs.IssueRoomGate, false); err != nil || converted.Outcome != docs.IssueConverted {
@@ -266,6 +299,68 @@ func requireTheAsksOfAVersionWhereTheyStoodThen(t *testing.T, handler http.Handl
 			if at, after := askPositions(t, read, key, asked[pair[0]], asked[pair[1]]); after < at {
 				t.Errorf("%s of %s answers the ask %s of the second block %s before the ask %s of the first block %s, both made at %s by one edit and moved by the issue's conversion since: want them in the order their blocks stood in at that version, not of their ids",
 					read.name, key, asked[pair[1]], pair[1], asked[pair[0]], pair[0], madeAt.UTC().Format(time.RFC3339Nano))
+			}
+		}
+	}
+
+	// atCut is what the newest asserted tuple of the kind tuple out of the node kind/id at or
+	// below the cut's seq holds: its far end, or its value.
+	atCut := func(kind, id, tuple string) string {
+		t.Helper()
+		var held string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce((select t.to_id from graph_tuples t
+				where t.from_kind = $1 and t.from_id = $2 and t.kind = $3 and t.seq <= $4 and t.asserted
+				order by t.at desc, t.seq desc limit 1), '')`, kind, id, tuple, cut.ReadSeq).Scan(&held); err != nil {
+			t.Fatalf("read the %s of %s %s at the cut of %s: %v", tuple, kind, id, key, err)
+		}
+		return held
+	}
+	first, second := pairs[0][0], pairs[0][1]
+	box, callout := spec.address("box-one"), spec.address("box-two")
+	secondRank := atCut(refs.BlockNodeKind, before[second], refs.AttributeTextRank)
+	if on := atCut(graphstore.KindAsk, asked[first], graphstore.TupleAskedOn); on != before[first] || secondRank == "" {
+		t.Fatalf("at the cut of %s the ask %s of %s stood on %q and the block %s held the text_rank %q: want the ask on its own block %s and a text_rank of %s, without which this case proves nothing",
+			key, asked[first], first, on, before[second], secondRank, before[first], second)
+	}
+	if parent := atCut(refs.BlockNodeKind, before["q-three"], refs.TupleTextParent); parent != box || atCut(refs.BlockNodeKind, callout, refs.AttributeTextRank) == "" {
+		t.Fatalf("at the cut of %s the block %s stood under %q, and %s held the text_rank %q: want q-three under %s and a text_rank of box-two, without which this case proves nothing",
+			key, before["q-three"], parent, callout, atCut(refs.BlockNodeKind, callout, refs.AttributeTextRank), box)
+	}
+	for _, tuple := range []struct{ what, kind, id, relation, toKind, to string }{
+		{"the asked_on of the ask of " + first + " to the block q-four", graphstore.KindAsk, asked[first], graphstore.TupleAskedOn, refs.BlockNodeKind, before["q-four"]},
+		{"a text_rank of the block " + first + " after the block " + second + "'s", refs.BlockNodeKind, before[first], refs.AttributeTextRank, graphstore.KindValue, secondRank + "V"},
+		{"the text_parent of the block q-three to the callout box-two", refs.BlockNodeKind, before["q-three"], refs.TupleTextParent, refs.BlockNodeKind, callout},
+	} {
+		var seq int64
+		if err := late.QueryRow(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, $3, $4, $5, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)
+			returning seq`, tuple.kind, tuple.id, tuple.relation, tuple.toKind, tuple.to).Scan(&seq); err != nil {
+			t.Fatalf("state %s of %s in the transaction begun before the cut: %v", tuple.what, key, err)
+		}
+		if seq <= cut.ReadSeq {
+			t.Fatalf("%s of %s took the seq %d, at or below the cut's %d: this case proves nothing", tuple.what, key, seq, cut.ReadSeq)
+		}
+	}
+	if err := late.Commit(ctx); err != nil {
+		t.Fatalf("commit the transaction begun before the cut of %s: %v", key, err)
+	}
+
+	if walk, err = docs.WalkIssueTree(ctx, database.Pool, key, cut); err != nil {
+		t.Fatalf("walk the tree of %s again at version %d of %s (%s): %v", key, number, spec.refKey, cut, err)
+	}
+	if record, err = docs.ReadQueryRecord(ctx, database.Pool, key, graphstore.QueryDecisions, cut); err != nil {
+		t.Fatalf("read the decisions record of %s again at version %d of %s (%s): %v", key, number, spec.refKey, cut, err)
+	}
+	for _, read := range []askOrderRead{
+		{"the walk of the tree " + version, walkAddresses(walk.Nodes)},
+		{"the decisions record " + version, walkAddresses(record.Nodes)},
+	} {
+		for _, pair := range pairs {
+			if at, after := askPositions(t, read, key, asked[pair[0]], asked[pair[1]]); after < at {
+				t.Errorf("%s read again of %s answers the ask %s of the second block %s before the ask %s of the first block %s, after a transaction begun at %s, by the cut's time %s, committed tuples of their places above the cut's seq %d: want the order the first read at that cut answered, by the tuples at or below that seq alone",
+					read.name, key, asked[pair[1]], pair[1], asked[pair[0]], pair[0], began.UTC().Format(time.RFC3339Nano), cut.At.UTC().Format(time.RFC3339Nano), cut.ReadSeq)
 			}
 		}
 	}

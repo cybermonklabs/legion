@@ -593,14 +593,14 @@ func (w *treeWalk) readConversation(ctx context.Context, q Queryer) error {
 	var err error
 	held := false
 	if w.skeleton != nil && w.heads != nil {
-		conversation, held, err = refs.ConversationPageNodesOfHeads(ctx, q, model.Actor{}, w.issue.ID, w.cut.At, w.skeleton.Comments, w.heads, "")
+		conversation, held, err = refs.ConversationPageNodesOfHeads(ctx, q, model.Actor{}, w.issue.ID, w.cut, w.skeleton.Comments, w.heads, "")
 	}
 	switch {
 	case err != nil || held:
 	case w.skeleton != nil:
-		conversation, err = refs.ConversationPageNodes(ctx, q, model.Actor{}, w.issue.ID, w.cut.At, w.skeleton.Comments, "")
+		conversation, err = refs.ConversationPageNodes(ctx, q, model.Actor{}, w.issue.ID, w.cut, w.skeleton.Comments, "")
 	default:
-		conversation, err = refs.ConversationNodes(ctx, q, model.Actor{}, w.issue.ID, w.cut.At, "")
+		conversation, err = refs.ConversationNodes(ctx, q, model.Actor{}, w.issue.ID, w.cut, "")
 	}
 	if err != nil {
 		return fmt.Errorf("read the conversation of %s: %w", w.issue.ID, err)

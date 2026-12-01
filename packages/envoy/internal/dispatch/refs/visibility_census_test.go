@@ -605,7 +605,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 	})
 	conversed := seedConversation(t, ctx, database)
 	record("ConversationNodes", "ConversationNodes of "+conversed, func() error {
-		nodes, err := ConversationNodes(ctx, recorder, who, conversed, time.Now(), "")
+		nodes, err := ConversationNodes(ctx, recorder, who, conversed, TreeCut{At: time.Now(), Dated: true}, "")
 		if err == nil && len(nodes) == 0 {
 			err = fmt.Errorf("the conversation of %s lists no node: with no item that passes R2's test the read never reaches the loaders that bind their predicates", conversed)
 		}
@@ -618,7 +618,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 		if err != nil {
 			return err
 		}
-		nodes, err := ConversationPageNodes(ctx, recorder, who, conversed, time.Now(), page, "")
+		nodes, err := ConversationPageNodes(ctx, recorder, who, conversed, TreeCut{At: time.Now(), Dated: true}, page, "")
 		if err == nil && len(nodes) == 0 {
 			err = fmt.Errorf("the conversation page of %s lists no node: with no item that passes R2's test the read never reaches the loaders that bind their predicates", conversed)
 		}
@@ -632,7 +632,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 		if err != nil {
 			return err
 		}
-		nodes, held, err := ConversationPageNodesOfHeads(ctx, recorder, who, conversed, time.Now(), page, newHeadTree(map[Target]*HeadRow{}, nil), "")
+		nodes, held, err := ConversationPageNodesOfHeads(ctx, recorder, who, conversed, TreeCut{At: time.Now(), Dated: true}, page, newHeadTree(map[Target]*HeadRow{}, nil), "")
 		switch {
 		case err != nil:
 		case !held:

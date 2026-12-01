@@ -82,7 +82,7 @@ func TestAnAskWhoseRowDoesNotDecodeIsLeftOutWithItsPartsAndItsThread(t *testing.
 		}
 	}
 
-	nodes, err := ConversationNodes(ctx, tx, model.Actor{}, "CORE-1", second(30), "")
+	nodes, err := ConversationNodes(ctx, tx, model.Actor{}, "CORE-1", TreeCut{At: second(30), Dated: true}, "")
 	if err != nil {
 		t.Fatalf("ConversationNodes(CORE-1) = %v", err)
 	}
