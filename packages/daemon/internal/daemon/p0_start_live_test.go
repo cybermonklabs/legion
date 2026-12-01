@@ -139,10 +139,10 @@ func newP0StartLive(t *testing.T) *p0StartLive {
 
 // handOver is a person handing root number n, a new root of the project, to Legion in Dispatch:
 // the board shows it todo with Legion's label under parent ("" for none) at priority, and
-// Dispatch's issue.updated event of that move is published for the daemon's consumer, which reads
-// it as it reads any issue event. The event's issue has the keys of the hand-written events of
-// internal/intake/testdata/dispatch-resolved, with the title and the repository a real event
-// carries too. It answers the root's key.
+// Dispatch's issue.updated event of that move is stored on the board and published for the
+// daemon's consumer (publishDispatch), which reads it as it reads any issue event. The event's
+// issue has the keys of the hand-written events of internal/intake/testdata/dispatch-resolved,
+// with the title and the repository a real event carries too. It answers the root's key.
 func (r *p0StartLive) handOver(n int, parent string, priority liveDispatchPriority) string {
 	t := r.t
 	t.Helper()
@@ -162,14 +162,10 @@ func (r *p0StartLive) handOver(n int, parent string, priority liveDispatchPriori
 		"created_at": at, "updated_at": at,
 	}
 	maps.Copy(issue, priority.fields())
-	payload, err := json.Marshal(map[string]any{
-		"id": n, "issue_key": key, "artifact_id": nil, "project": r.cfg.Project, "seq": 2, "type": "issue.updated",
+	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "artifact_id": nil, "project": r.cfg.Project, "seq": 2, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "human"}, "notify": true, "created_at": at, "payload": issue,
 	})
-	if err != nil {
-		t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", key+"-handed-over", string(payload))
 	r.roots = append(r.roots, key)
 	fields, err := json.Marshal(priority.fields())
 	if err != nil {

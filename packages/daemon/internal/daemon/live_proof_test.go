@@ -193,10 +193,30 @@ func (p *liveProof) subjectRepo() string {
 
 // publish puts one Envoy envelope from source on the stream the daemon consumes, and returns its
 // event id. The event id carries the run's own project, since a processed event is deduplicated by
-// its id across the shared database, and a proof's runs share one.
+// its id across the shared database, and a proof's runs share one. A Dispatch event goes through
+// publishDispatch, which numbers it as Dispatch does.
 func (p *liveProof) publish(subject, source, eventID, payload string) string {
 	p.t.Helper()
 	eventID = p.cfg.Project + "-" + eventID
+	p.publishEnvelope(subject, source, eventID, payload)
+	return eventID
+}
+
+// publishDispatch puts Dispatch's event on the stream the daemon consumes as Dispatch's publisher
+// does, once the run's board stores it (liveDispatch.storeNext): under the board's next event id,
+// which the event takes as its id, and the event id dispatch-<id>, which the daemon reads it back
+// by. It returns that event id.
+func (p *liveProof) publishDispatch(subject string, event map[string]any) string {
+	p.t.Helper()
+	stored, eventID := p.board.storeNext(event)
+	p.publishEnvelope(subject, "dispatch", eventID, string(stored))
+	return eventID
+}
+
+// publishEnvelope puts the Envoy envelope of payload from source on the stream the daemon
+// consumes, under eventID as it is.
+func (p *liveProof) publishEnvelope(subject, source, eventID, payload string) {
+	p.t.Helper()
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": payload, "trace_id": eventID,
@@ -209,7 +229,6 @@ func (p *liveProof) publish(subject, source, eventID, payload string) string {
 	if _, err := p.js.Publish(ctx, subject, envelope); err != nil {
 		p.t.Fatalf("publish %s: %v", subject, err)
 	}
-	return eventID
 }
 
 // publishMergeOf publishes GitHub's merge of the pull request numbered number, issue's, at head

@@ -21,16 +21,17 @@ type inventoryEnvelope struct {
 	fact     string
 }
 
-// dispatchEventEnvelope is the Envoy envelope of Dispatch's event eventType on CAPTURE-3, with
-// payload as the event's own.
-func dispatchEventEnvelope(t *testing.T, id int, eventType string, payload map[string]any) []byte {
+// dispatchEventEnvelope is the Envoy envelope of Dispatch's event id, of type eventType on
+// CAPTURE-3, with payload as the event's own, under the event id dispatch-<id>, once feed stores
+// the event.
+func dispatchEventEnvelope(t *testing.T, feed *dispatchFeed, id int, eventType string, payload map[string]any) []byte {
 	t.Helper()
 	event, err := json.Marshal(map[string]any{"id": id, "issue_key": "CAPTURE-3", "project": "CAPTURE", "seq": id, "type": eventType,
 		"actor": map[string]string{"kind": "user", "id": "someone"}, "notify": true, "created_at": "2026-11-20T00:00:00Z", "payload": payload})
 	if err != nil {
 		t.Fatalf("marshal the Dispatch event: %v", err)
 	}
-	return envelopeJSON(t, fmt.Sprintf("dispatch-inventory-%d", id), "dispatch", string(event))
+	return feed.published(t, string(event))
 }
 
 // githubEventEnvelope is the Envoy envelope of a GitHub event of sjawhar/legion as the listener
@@ -72,23 +73,26 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The fake Dispatch the Dispatch facts are read back from (ConsumerSpec.ReadDispatchEvent): each
+	// Dispatch row's event is stored there before the row delivers it.
+	feed := newDispatchFeed()
 	envelopes := []inventoryEnvelope{
-		{dispatch, issue + "issue.updated", dispatchEventEnvelope(t, 1, "issue.updated", map[string]any{
+		{dispatch, issue + "issue.updated", dispatchEventEnvelope(t, feed, 1, "issue.updated", map[string]any{
 			"key": "CAPTURE-3", "status": "todo", "title": "widgets", "rank": "A", "labels": []string{}, "resolved_repo": "sjawhar/legion",
 			"blocked_by": []string{}, "claim": nil}), "intake.DispatchIssue"},
-		{dispatch, issue + "artifact.approved", dispatchEventEnvelope(t, 2, "artifact.approved", map[string]any{"artifact_id": "plan-md", "version": 2}),
+		{dispatch, issue + "artifact.approved", dispatchEventEnvelope(t, feed, 2, "artifact.approved", map[string]any{"artifact_id": "plan-md", "version": 2}),
 			"intake.DispatchArtifact"},
-		{dispatch, issue + "ask.opened", dispatchEventEnvelope(t, 3, "ask.opened", map[string]any{"id": "ask-1", "kind": "question", "restored": true}),
+		{dispatch, issue + "ask.opened", dispatchEventEnvelope(t, feed, 3, "ask.opened", map[string]any{"id": "ask-1", "kind": "question", "restored": true}),
 			"intake.DispatchAskRestored"},
-		{dispatch, issue + "ask.opened", dispatchEventEnvelope(t, 4, "ask.opened", map[string]any{"id": "ask-2", "kind": "question",
+		{dispatch, issue + "ask.opened", dispatchEventEnvelope(t, feed, 4, "ask.opened", map[string]any{"id": "ask-2", "kind": "question",
 			"author": map[string]string{"kind": "user", "id": "someone"}}), "intake.DispatchAskOpened"},
-		{dispatch, issue + "ask.answered", dispatchEventEnvelope(t, 5, "ask.answered", map[string]any{"id": "ask-3", "kind": "question"}),
+		{dispatch, issue + "ask.answered", dispatchEventEnvelope(t, feed, 5, "ask.answered", map[string]any{"id": "ask-3", "kind": "question"}),
 			"intake.DispatchAskClosed"},
-		{dispatch, issue + "comment.created", dispatchEventEnvelope(t, 6, "comment.created", map[string]any{"id": "comment-1", "ask_id": "ask-4",
+		{dispatch, issue + "comment.created", dispatchEventEnvelope(t, feed, 6, "comment.created", map[string]any{"id": "comment-1", "ask_id": "ask-4",
 			"ask_state": "open", "ask_waiting_on": "human"}), "intake.DispatchAskReply"},
-		{dispatch, issue + "ask.edited", dispatchEventEnvelope(t, 7, "ask.edited", map[string]any{"id": "ask-5", "kind": "approval",
+		{dispatch, issue + "ask.edited", dispatchEventEnvelope(t, feed, 7, "ask.edited", map[string]any{"id": "ask-5", "kind": "approval",
 			"approval": map[string]any{"artifact_id": "plan-md", "version": 3, "requested_version": 2}}), "intake.DispatchApprovalMoved"},
-		{dispatch, issue + "issue.claimed", dispatchEventEnvelope(t, 8, "issue.claimed", map[string]any{
+		{dispatch, issue + "issue.claimed", dispatchEventEnvelope(t, feed, 8, "issue.claimed", map[string]any{
 			"claim": map[string]any{"actor": map[string]string{"kind": "session", "id": "ses-1"}}}), "intake.DispatchClaim"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "opened", pr("opened", nil)), "intake.PullRequestOpened"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "synchronize", pr("synchronize", map[string]any{"before": "head-1"})), "intake.PullRequestSynchronized"},
@@ -112,8 +116,6 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	}
 
 	logs := &lockedBuffer{}
-	// The fake Dispatch the Dispatch facts are read back from (ConsumerSpec.ReadDispatchEvent).
-	feed := newDispatchFeed()
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: feed.read})
 	if err != nil {

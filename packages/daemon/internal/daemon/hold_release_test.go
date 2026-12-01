@@ -81,6 +81,16 @@ func (s *shelvedEvents) read(_ context.Context, key string, id int64) (json.RawM
 	return event, ok, nil
 }
 
+// readOr is read, and for an event the row did not shelve, unshelved's answer: the read-back of
+// the stand-in the shelf is part of, which fails its test (dispatchtest.NoStoredEvents), so any
+// read but of an event the row stored fails the row.
+func (s *shelvedEvents) readOr(ctx context.Context, key string, id int64, unshelved func(context.Context, string, int64) (json.RawMessage, bool, error)) (json.RawMessage, bool, error) {
+	if event, ok, _ := s.read(ctx, key, id); ok {
+		return event, true, nil
+	}
+	return unshelved(ctx, key, id)
+}
+
 // pollHoldRelease is a boot-owned ticker, not a per-delivery hook, precisely because a
 // per-delivery hook depends on a message arriving to trigger its own re-check — and Ack() does not
 // wait for the server, so a check taken immediately after a delivery's own ack can still see the

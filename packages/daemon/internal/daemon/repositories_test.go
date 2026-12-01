@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -132,7 +133,8 @@ func (i *installations) asks() []string {
 // without case, and installed for every other (the embedded Dispatch's answer). webhookAsked is
 // each repository it was asked the check for: the name each preparation read a repository under,
 // in GitHub's spelling (prepareName), and each repository a read of the live records added
-// (refreshLive).
+// (refreshLive). It answers the read-back of each event a test shelved before it published it
+// (events), and fails the test for any other, as the embedded Dispatch does.
 type repositoryDispatch struct {
 	outboxDispatch
 	mu             sync.Mutex
@@ -148,6 +150,11 @@ type repositoryDispatch struct {
 	// (holdListing), and heldListings is how many listings waited on a hold.
 	hold         chan struct{}
 	heldListings int
+	events       shelvedEvents
+}
+
+func (d *repositoryDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
 }
 
 func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string) (bool, error) {

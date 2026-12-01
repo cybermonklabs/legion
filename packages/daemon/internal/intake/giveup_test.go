@@ -205,6 +205,8 @@ func TestTheGiveUpRule(t *testing.T) {
 	consumer := dispatchConsumerName("CAPTURE")
 	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 	captured := capturedIssueUpdatedEnvelope(t)
+	// The fake Dispatch each row's fact is read back from.
+	feed := capturedFeed(t)
 	retained := notificationStreamMaxAge - 30*time.Second
 	for i, row := range []struct {
 		name      string
@@ -246,8 +248,9 @@ func TestTheGiveUpRule(t *testing.T) {
 			stored := now.Add(-row.storedAgo)
 			// Each row's fact is an event of its own, so the one that applies is no duplicate of
 			// another row's.
-			eventID := fmt.Sprintf("dispatch-rule-%d", i)
-			data := envelopeWithID(t, captured, eventID)
+			id := int64(4100 + i)
+			eventID := fmt.Sprintf("dispatch-%d", id)
+			data := feed.renumbered(t, captured, id)
 			message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: seq, StoredAt: stored,
 				Payload: data, EventSource: "dispatch", EventID: eventID}
 			if row.seeded {
@@ -270,7 +273,9 @@ func TestTheGiveUpRule(t *testing.T) {
 				return Result{}, errors.New("the handler fails")
 			})
 			delivery := newDelivery(t, consumer, subject, data, seq, stored).deliveredAgain(row.delivered)
-			consumeDelivery(ctx, delivery, productionRun(t, pool, &lockedBuffer{}, func() time.Time { return now }), handler)
+			run := productionRun(t, pool, &lockedBuffer{}, func() time.Time { return now })
+			run.spec.ReadDispatchEvent = feed.read
+			consumeDelivery(ctx, delivery, run, handler)
 
 			if handled := calls == 1; handled != row.handled {
 				t.Errorf("the handler ran %d times, want it run: %t", calls, row.handled)
@@ -399,6 +404,8 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
+	// The fake Dispatch each row's fact is read back from.
+	feed := capturedFeed(t)
 	for i, row := range []struct {
 		name      string
 		delivered uint64
@@ -411,9 +418,11 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logs := &lockedBuffer{}
-			data := envelopeWithID(t, captured, fmt.Sprintf("dispatch-wait-%d", i))
+			data := feed.renumbered(t, captured, int64(4200+i))
 			delivery := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", data, uint64(200+i), now).deliveredAgain(row.delivered)
-			consumeDelivery(context.Background(), delivery, productionRun(t, pool, logs, func() time.Time { return now }),
+			run := productionRun(t, pool, logs, func() time.Time { return now })
+			run.spec.ReadDispatchEvent = feed.read
+			consumeDelivery(context.Background(), delivery, run,
 				handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 					return Result{}, &RetryLater{After: row.wait, Err: errors.New("GitHub's rate limit")}
 				}))
@@ -434,6 +443,8 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
+	// The fake Dispatch each row's fact is read back from.
+	feed := capturedFeed(t)
 	for i, row := range []struct {
 		name string
 		data []byte
@@ -454,13 +465,14 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 			seq := uint64(300 + i)
 			data := row.data
 			if data == nil {
-				data = envelopeWithID(t, captured, fmt.Sprintf("dispatch-term-%d", i))
+				data = feed.renumbered(t, captured, int64(4300+i))
 			}
 			clock := func() time.Time { return now }
 			run := boundRun(t, pool, &lockedBuffer{}, clock)
 			if row.production {
 				run = productionRun(t, pool, &lockedBuffer{}, clock)
 			}
+			run.spec.ReadDispatchEvent = feed.read
 			first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", data, seq, now.Add(-row.storedAgo))
 			delivery := first
 			if row.stopFirst {

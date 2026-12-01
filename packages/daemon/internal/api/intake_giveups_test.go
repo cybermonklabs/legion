@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,28 +56,36 @@ func serveGiveUps(h *harness, giveUps GiveUps) {
 // workflowGiveUps is the real replay and discard of the test project's give-ups on h's database,
 // applying with the daemon's own handler chain (daemon/workflow.go: the mirror, the engine,
 // admission) and a stand-in for the preparation of an issue's repository, which a live delivery
-// of a Dispatch issue event runs and which counts its calls in prepared.
-func workflowGiveUps(t *testing.T, h *harness) (giveUps *intake.GiveUps, prepared *atomic.Int32) {
+// of a Dispatch issue event runs, and which counts its calls and the replays' read-backs of
+// Dispatch events in calls.
+func workflowGiveUps(t *testing.T, h *harness) (giveUps *intake.GiveUps, calls *giveUpCalls) {
 	t.Helper()
 	records := record.NewStore()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet)
-	prepared = &atomic.Int32{}
+	calls = &giveUpCalls{}
 	prepare := func(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
-		prepared.Add(1)
+		calls.prepared.Add(1)
 		return issue, nil
 	}
-	return giveUpsApplying(t, h, prepare, blockers.NewMirror(records, testDispatchProject), engine,
-		admit.New(records, engine, 2, testDispatchProject, quiet)), prepared
+	return giveUpsApplying(t, h, prepare, &calls.reads, blockers.NewMirror(records, testDispatchProject), engine,
+		admit.New(records, engine, 2, testDispatchProject, quiet)), calls
 }
+
+// giveUpCalls is what workflowGiveUps counts: each preparation of an issue's repository, and each
+// read-back of a Dispatch event.
+type giveUpCalls struct{ prepared, reads atomic.Int32 }
 
 // giveUpsApplying is the real replay and discard of the test project's give-ups on h's database at
 // giveUpsNow, applying with handlers. Dispatch stores the event each give-up carries
-// (giveUpEnvelope), which a replay reads back.
+// (giveUpEnvelope), which a replay reads back, counting each read in reads where it is not nil.
 func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error),
-	handlers ...intake.Handler) *intake.GiveUps {
+	reads *atomic.Int32, handlers ...intake.Handler) *intake.GiveUps {
 	t.Helper()
 	readBack := func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+		if reads != nil {
+			reads.Add(1)
+		}
 		var envelope struct {
 			Payload string `json:"payload"`
 		}
@@ -104,24 +113,38 @@ func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, int
 	return giveUps
 }
 
-// giveUpEnvelope is a Dispatch issue event of key in backlog, under the event id dispatch-<key>,
-// as Envoy stores it on the stream.
+// giveUpEnvelope is a Dispatch issue event of key in backlog, Dispatch's event giveUpEventID(key),
+// under the event id dispatch-<id>, as Envoy stores it on the stream.
 func giveUpEnvelope(t *testing.T, key string) []byte {
 	t.Helper()
-	event, err := json.Marshal(map[string]any{"id": 30, "issue_key": key, "seq": 3, "type": "issue.updated", "notify": true,
+	id := giveUpEventID(t, key)
+	event, err := json.Marshal(map[string]any{"id": id, "issue_key": key, "seq": 3, "type": "issue.updated", "notify": true,
 		"actor": map[string]string{"kind": "user", "id": "a-person"},
 		"payload": map[string]any{"key": key, "status": "backlog", "title": "an event given up", "rank": "A", "parent": nil,
 			"labels": []string{}, "resolved_repo": "acme/widgets"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope, err := json.Marshal(map[string]any{"event_id": "dispatch-" + key, "source": "dispatch", "source_event_id": "30",
-		"topic": "issue", "dedupe_key": "dispatch-" + key, "issued_at": 1, "payload_summary": key + " issue updated",
-		"payload": string(event), "trace_id": "dispatch-" + key})
+	eventID := fmt.Sprintf("dispatch-%d", id)
+	envelope, err := json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": fmt.Sprint(id),
+		"topic": "issue", "dedupe_key": eventID, "issued_at": 1, "payload_summary": key + " issue updated",
+		"payload": string(event), "trace_id": eventID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return envelope
+}
+
+// giveUpEventID is the id Dispatch stores key's event under (giveUpEnvelope): 3000 and key's
+// number, so each issue a test gives an event of up has an event of its own, and no event's id is
+// its issue's sequence (3).
+func giveUpEventID(t *testing.T, key string) int64 {
+	t.Helper()
+	number, err := strconv.ParseInt(key[strings.LastIndexByte(key, '-')+1:], 10, 64)
+	if err != nil {
+		t.Fatalf("read the number of issue %s: %v", key, err)
+	}
+	return 3000 + number
 }
 
 // giveUpMessage is the Dispatch durable's message of key's issue event at stream sequence seq, as
@@ -130,7 +153,7 @@ func giveUpMessage(t *testing.T, project, key string, seq uint64) record.IntakeM
 	t.Helper()
 	return record.IntakeMessage{Project: project, Consumer: "legion-go-" + project + "-dispatch",
 		Subject: "notifications.dispatch.issue." + key + ".issue.updated", StreamSeq: seq, StoredAt: giveUpsNow.Add(-3 * time.Hour),
-		Payload: giveUpEnvelope(t, key), EventSource: "dispatch", EventID: "dispatch-" + key}
+		Payload: giveUpEnvelope(t, key), EventSource: "dispatch", EventID: fmt.Sprintf("dispatch-%d", giveUpEventID(t, key))}
 }
 
 // givenUp records message as the intake records a decoded message it gives up at its bound
@@ -280,7 +303,7 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 	for _, name := range giveUpDoorNames {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			giveUps, prepared := workflowGiveUps(t, h)
+			giveUps, calls := workflowGiveUps(t, h)
 			serveGiveUps(h, giveUps)
 			door := giveUpDoorOf(t, h, name)
 			applied := givenUp(t, h, giveUpMessage(t, testDispatchProject, "LEGION-501", 11))
@@ -299,7 +322,13 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 				{"no fact", noFact, intake.ReplayNoFact, 0},
 				{"failed", failed, intake.ReplayFailed, 1},
 			} {
+				read := calls.reads.Load()
 				answer := replayAnswer(t, door.replay(IntakeSelection{GiveUp: row.given.ID}))
+				// A second record of a fact applied already is a duplicate, which makes no read of
+				// Dispatch and no preparation (D-2 of dispatch://INFRA-6845).
+				if reads := calls.reads.Load() - read; row.outcome == intake.ReplayAlreadyApplied && reads != 0 {
+					t.Errorf("%s: the replay read Dispatch %d times, want none", row.name, reads)
+				}
 				if len(answer.Replayed) != 1 || answer.Remaining != row.remaining {
 					t.Fatalf("%s: the replay answered %+v, want one record and %d remaining", row.name, answer, row.remaining)
 				}
@@ -322,11 +351,11 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 			if count := processedEvents(t, h, applied.EventID); count != 1 {
 				t.Errorf("processed_events holds %s %d times, want once", applied.EventID, count)
 			}
-			// The decoded event is prepared for each of its two records, as a live delivery of
-			// each would be: the duplicate is found in the fact's transaction, after the
-			// preparation.
-			if calls := prepared.Load(); calls != 2 {
-				t.Errorf("the replays prepared an issue %d times, want twice, once for each record of the decoded event", calls)
+			// The decoded event is prepared once, by the replay of its first record, as a live
+			// delivery would prepare it: its second record is a duplicate, found applied before any
+			// read or preparation (D-2 of dispatch://INFRA-6845).
+			if prepared := calls.prepared.Load(); prepared != 1 {
+				t.Errorf("the replays prepared an issue %d times, want once, by the replay of the decoded event's first record", prepared)
 			}
 		})
 	}
@@ -395,7 +424,7 @@ func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
 		}
 		return intake.Result{}, nil
 	})
-	serveGiveUps(h, giveUpsApplying(t, h, nil, handler))
+	serveGiveUps(h, giveUpsApplying(t, h, nil, nil, handler))
 	server := httptest.NewServer(h.handler)
 	t.Cleanup(server.Close)
 	var ids []int64

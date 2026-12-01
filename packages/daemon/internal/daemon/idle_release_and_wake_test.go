@@ -1263,7 +1263,7 @@ func (r *idleWakeRig) markRunStarted(issue idleRigIssue) {
 
 // person is a person's move of issue to status on the Dispatch dashboard, as Dispatch's event of
 // it reaches the daemon (child_adoption_live_test.go's publishIssueBy): the board shows the
-// status first, and the event carries the issue's next sequence.
+// status first and stores the event, which carries the issue's next sequence.
 func (r *idleWakeRig) person(issue idleRigIssue, status string) {
 	r.t.Helper()
 	var seq int64
@@ -1280,18 +1280,14 @@ func (r *idleWakeRig) person(issue idleRigIssue, status string) {
 	if issue.tree != issue.key {
 		parent = issue.tree
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": seq, "issue_key": issue.key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
+	r.publishDispatch("notifications.dispatch.issue."+issue.key+".issue.updated", map[string]any{
+		"issue_key": issue.key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"key": issue.key, "status": status, "title": "An idle pod", "parent": parent, "rank": "U",
 			"labels": liveDispatchLabels(parent == nil), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 		},
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch event: %v", err)
-	}
-	r.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", issue.key, status, seq), string(payload))
 }
 
 // startArchitect starts the root architect of issue, a tree root of the rig, as admission's

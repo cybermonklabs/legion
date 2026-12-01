@@ -1759,6 +1759,22 @@ func readCapturedEvent(_ context.Context, key string, id int64) (json.RawMessage
 	return bytes.Clone(event), ok, nil
 }
 
+// capturedFeed is a fake Dispatch's feed (dispatchFeed) that stores every captured event
+// (capturedEvents), as consumerSpec's reader serves them, for a row that stores events of its own
+// beside them.
+func capturedFeed(t *testing.T) *dispatchFeed {
+	t.Helper()
+	events, err := capturedEvents()
+	if err != nil {
+		t.Fatalf("read the captured Dispatch events: %v", err)
+	}
+	feed := newDispatchFeed()
+	for read, event := range events {
+		feed.store(read.key, read.id, event)
+	}
+	return feed
+}
+
 // noDispatchEvents is the reader of Dispatch's events of a spec whose test delivers no Dispatch
 // fact, named rig: a read-back fails t (dispatchtest.NoStoredEvents) and answers a failed read.
 func noDispatchEvents(t testing.TB, rig string) func(context.Context, string, int64) (json.RawMessage, bool, error) {

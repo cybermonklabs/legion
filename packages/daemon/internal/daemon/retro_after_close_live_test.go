@@ -1499,8 +1499,9 @@ func (r *retroLive) token(issue string, role claim.Role) claim.Token {
 
 // publishIssue publishes Dispatch's issue.updated event of key at status under parent ("" for
 // none), blocked_by blockers, on the next sequence, as actor's move makes one, and answers its event
-// id. The event stands for a write already on Dispatch's board, so the board shows it first, and
-// Dispatch's reads of key answer its links (linkedDispatch). A root carries the Legion label.
+// id, dispatch-<id>. The event stands for a write already on Dispatch's board, so the board shows
+// it first and stores the event (publishDispatch), and Dispatch's reads of key answer its links
+// (linkedDispatch). A root carries the Legion label.
 func (r *retroLive) publishIssue(actor map[string]string, key, status, parent string, blockers []string, handed bool) string {
 	r.t.Helper()
 	r.board.place(key, status, parent, handed)
@@ -1520,14 +1521,10 @@ func (r *retroLive) publishIssue(actor map[string]string, key, status, parent st
 	if len(blockers) > 0 {
 		issue["blocked_by"] = blockers
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": seq, "issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
+	return r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": issue,
 	})
-	if err != nil {
-		r.fail("encode the Dispatch event: %v", err)
-	}
-	return r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, seq), string(payload))
 }
 
 // person is a person's move of key to status from the Dispatch dashboard.

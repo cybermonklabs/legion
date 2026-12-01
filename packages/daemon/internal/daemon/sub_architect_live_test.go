@@ -814,8 +814,8 @@ func (r *subArchitectLive) publishIssue(key, status, parent string, blockers []s
 // publishIssueBy is publishIssue with the event's actor given: a session's own write carries
 // {"kind": "session", "id": <its session>}. No issue it publishes carries the Legion label: a child
 // needs none, and the blocker is one Legion does not work. The event stands for a write already on
-// Dispatch's board, so the board shows it first, and Dispatch's reads of key answer its links
-// (linkedDispatch).
+// Dispatch's board, so the board shows it first and stores the event (publishDispatch), and
+// Dispatch's reads of key answer its links (linkedDispatch).
 func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, parent string, blockers []string) string {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
@@ -832,14 +832,10 @@ func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, 
 	if len(blockers) > 0 {
 		issue["blocked_by"] = blockers
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": r.seq, "issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
+	return r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": issue,
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch event: %v", err)
-	}
-	return r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, r.seq), string(payload))
 }
 
 // register brings the launched claim of role on issue to ready, as its pane's shim and its agent

@@ -68,10 +68,12 @@ type liveDispatch struct {
 	// approvals is the approval of each document a test showed (shownApprovals.approve).
 	approvals shownApprovals
 	// events is each event the board stores, by its issue and then its id, as Dispatch's event
-	// feed answers GET /api/v1/issues/{key}/events?ids=<id> (storeEvent, readEvent), and idReads
-	// is each such read the daemon made, oldest first.
-	events  map[string]map[int64]json.RawMessage
-	idReads []liveDispatchIDRead
+	// feed answers GET /api/v1/issues/{key}/events?ids=<id> (storeEvent, storeNext, readEvent),
+	// and idReads is each such read the daemon made, oldest first. numbered is the id storeNext
+	// gave the last event it numbered, 0 for none.
+	events   map[string]map[int64]json.RawMessage
+	idReads  []liveDispatchIDRead
+	numbered int64
 	// held is each document whose reads (GET /api/v1/artifacts/{id}) wait until the test releases
 	// them (holdDocument), and heldWrites, while it is set, holds every status write the same way
 	// (holdWrites), so a row the outbox queued stays in the outbox until the test lets it go.
@@ -98,7 +100,7 @@ type liveDispatch struct {
 	documents string
 }
 
-// approve shows Dispatch's approval of version approved of artifact at its latest version latest.
+// approve shows a person's approval of version approved of artifact at its latest version latest.
 func (b *liveDispatch) approve(artifact string, approved, latest int) {
 	b.approvals.approve(artifact, approved, latest)
 }
@@ -113,16 +115,21 @@ type shownApprovals struct {
 	bodies map[string]string
 }
 
-// approve shows the approval of version approved of artifact at its latest version latest: it
-// stands only where approved is latest (dispatch.Approval.Stands).
+// approve shows a person's approval of version approved of artifact at its latest version latest
+// (liveApprover): it stands only where approved is latest (dispatch.Approval.Stands), and it opens
+// a gate, since an approval that names nobody, or no person, opens nothing.
 func (s *shownApprovals) approve(artifact string, approved, latest int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.bodies == nil {
 		s.bodies = map[string]string{}
 	}
-	s.bodies[artifact] = fmt.Sprintf(`{"approval":{"state":"approved","version":%d,"latest_version":%d}}`, approved, latest)
+	s.bodies[artifact] = fmt.Sprintf(`{"approval":{"state":"approved","version":%d,"latest_version":%d,"by":{"kind":"user","id":%q}}}`,
+		approved, latest, liveApprover)
 }
+
+// liveApprover is the person whose approval shownApprovals.approve shows.
+const liveApprover = "a-person"
 
 // body is the GET body of artifact the test showed, "" for none.
 func (s *shownApprovals) body(artifact string) string {
@@ -702,6 +709,11 @@ type liveDispatchIDRead struct {
 func (b *liveDispatch) storeEvent(key string, id int64, event json.RawMessage) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.putEvent(key, id, event)
+}
+
+// putEvent is storeEvent, with b.mu held.
+func (b *liveDispatch) putEvent(key string, id int64, event json.RawMessage) {
 	if b.events == nil {
 		b.events = map[string]map[int64]json.RawMessage{}
 	}
@@ -709,6 +721,47 @@ func (b *liveDispatch) storeEvent(key string, id int64, event json.RawMessage) {
 		b.events[key] = map[int64]json.RawMessage{}
 	}
 	b.events[key][id] = event
+}
+
+// liveEventIDs is the first id storeNext gives an event: above every sequence an issue of a test
+// reaches, so no event the board numbers has its issue's sequence for its id.
+const liveEventIDs = 1_000_001
+
+// storeNext stores event, a Dispatch event of the issue its issue_key names, as Dispatch stores an
+// event before it publishes it: under the board's next event id, which no other event the board
+// stores has and which it sets as the event's id. It answers the event as stored (readEvent) and
+// the event_id Dispatch's publisher names it by on the bus, dispatch-<id>.
+func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, eventID string) {
+	b.t.Helper()
+	key, _ := event["issue_key"].(string)
+	if key == "" {
+		b.t.Fatalf("store a Dispatch event that names no issue: %v", event)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	id := max(b.numbered+1, liveEventIDs)
+	for b.holdsEventID(id) {
+		id++
+	}
+	b.numbered = id
+	numbered := maps.Clone(event)
+	numbered["id"] = id
+	stored, err := json.Marshal(numbered)
+	if err != nil {
+		b.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
+	}
+	b.putEvent(key, id, stored)
+	return stored, fmt.Sprintf("dispatch-%d", id)
+}
+
+// holdsEventID says whether the board stores an event of id, of any issue, with b.mu held.
+func (b *liveDispatch) holdsEventID(id int64) bool {
+	for _, events := range b.events {
+		if _, held := events[id]; held {
+			return true
+		}
+	}
+	return false
 }
 
 // readEvent answers GET /api/v1/issues/<key>/events?ids=<id> as Dispatch's feed does, which

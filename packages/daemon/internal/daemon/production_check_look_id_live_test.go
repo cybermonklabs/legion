@@ -835,8 +835,8 @@ func (f *lookIDFixture) awaitLogged(what string, from int, role claim.Role, pref
 
 // move publishes Dispatch's own issue.updated event of a person moving key to status, under its
 // parent as the fixture seeded it (lookIDIssue), as Dispatch publishes one, the board moving with
-// it, and answers the event's id, which awaitMoved waits on. Each move of an issue is the next
-// event of its sequence.
+// it and storing the event (publishDispatch), and answers the event's id, dispatch-<id>, which
+// awaitMoved waits on. Each move of an issue is the next event of its sequence.
 func (f *lookIDFixture) move(key, status string) string {
 	f.t.Helper()
 	issue := f.issues[key]
@@ -852,24 +852,21 @@ func (f *lookIDFixture) move(key, status string) string {
 	if issue.parent != "" {
 		fields["parent"] = issue.parent
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": issue.seq, "issue_key": key, "project": f.cfg.Project, "seq": issue.seq, "type": "issue.updated",
+	return f.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": f.cfg.Project, "seq": issue.seq, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": fields,
 	})
-	if err != nil {
-		f.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	return f.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, issue.seq), string(payload))
 }
 
-// awaitMoved waits for the daemon to have applied the Dispatch event eventID (move): the intake
-// writes its processed_events row in the transaction that applies it.
+// awaitMoved waits for the daemon to have applied the Dispatch event eventID, dispatch-<id>
+// (move): the intake writes its processed_events row of source dispatch in the transaction that
+// applies it.
 func (f *lookIDFixture) awaitMoved(eventID string) {
 	f.t.Helper()
 	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the daemon to apply the Dispatch event "+eventID, func() bool {
 		var applied bool
-		if err := f.st.Pool().QueryRow(context.Background(), "select exists (select 1 from processed_events where event_id = $1)", eventID).Scan(&applied); err != nil {
+		if err := f.st.Pool().QueryRow(context.Background(), "select exists (select 1 from processed_events where source = 'dispatch' and event_id = $1)", eventID).Scan(&applied); err != nil {
 			f.t.Fatalf("read the processed event %s: %v", eventID, err)
 		}
 		return applied

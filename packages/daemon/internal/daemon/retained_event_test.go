@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,7 +29,8 @@ import (
 // detailDispatch answers GetIssue with each issue's detail as Dispatch shows it: in todo, handed
 // to Legion, at sequence seq, on its resolved repository, or, once withdrawn, moved to backlog with
 // the label off at the next sequence. It refuses the first failures reads with Dispatch's trouble,
-// and counts the reads.
+// and counts the reads. It answers the read-back of each event a row shelved before it published
+// it (events), and fails the test for any other, as outboxDispatch does.
 type detailDispatch struct {
 	outboxDispatch
 	mu        sync.Mutex
@@ -37,6 +39,7 @@ type detailDispatch struct {
 	failures  int
 	reads     int
 	withdrawn atomic.Bool
+	events    shelvedEvents
 }
 
 func (d *detailDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
@@ -53,14 +56,21 @@ func (d *detailDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue
 	return dispatch.Issue{Key: key, Status: "todo", Title: key, Rank: "A", HandedOver: true, ResolvedRepo: d.resolved[key], LastSeq: d.seq}, nil
 }
 
+func (d *detailDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
+}
+
 func (d *detailDispatch) readCount() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.reads
 }
 
-// retainedIssueEnvelope is a Dispatch issue event as JetStream retains it: written before Dispatch
-// resolved repositories (resolvedRepo nil omits the field) or after it (the field set).
+// retainedIssueEnvelope is Dispatch's issue event id of key at seq as JetStream retains it, under
+// the event id dispatch-<id>: written before Dispatch resolved repositories (resolvedRepo nil omits
+// the field) or after it (the field set). A row shelves its event in its fake Dispatch
+// (shelvedEvents.shelve) before it publishes it, as Dispatch stores an event before it publishes
+// it.
 func retainedIssueEnvelope(t *testing.T, key string, id, seq int64, status string, actor map[string]string, resolvedRepo *string) []byte {
 	t.Helper()
 	issue := map[string]any{"key": key, "status": status, "title": key, "rank": "A", "parent": nil, "labels": []string{"legion"}}
@@ -71,8 +81,9 @@ func retainedIssueEnvelope(t *testing.T, key string, id, seq int64, status strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope, err := json.Marshal(map[string]any{"event_id": "dispatch-retained-" + key, "source": "dispatch", "source_event_id": "retained", "topic": "issue",
-		"dedupe_key": "dispatch-retained-" + key, "issued_at": 1, "payload_summary": "retained event", "payload": string(event), "trace_id": "retained"})
+	eventID := fmt.Sprintf("dispatch-%d", id)
+	envelope, err := json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": fmt.Sprint(id), "topic": "issue",
+		"dedupe_key": eventID, "issued_at": 1, "payload_summary": "retained event", "payload": string(event), "trace_id": "retained"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +133,8 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The consumers below prepare through the fake, so a read-back of it fails t.
+			// The consumers below read the event back from the fake, which serves the event the row
+			// shelves before it publishes it and fails t for any other.
 			client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{root.Key: "acme/gadgets"}}
 			// AckWait is a hang guard, not the subject: the daemon's preparation reads the
 			// issue's record from the store (prepareRepository, recordOf), and AckWait bounds that
@@ -145,7 +157,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				resolved = &repo
 			}
 			ack, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-300.issue.updated",
-				retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved))
+				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +218,8 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The consumers below prepare through the fake, so a read-back of it fails t.
+	// The consumers below read the event back from the fake, which serves the event the row shelves
+	// before it publishes it and fails t for any other.
 	client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{"LEGION-301": "acme/widgets"}, seq: 4, failures: 1}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@release/v7.1"})
 	repos := newRepositories("LEGION", ghrepo.Renames{})
@@ -227,7 +240,7 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 		t.Fatal(err)
 	}
 	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-301.issue.updated",
-		retainedIssueEnvelope(t, "LEGION-301", 103, 4, "todo", map[string]string{"kind": "user", "id": "a-person"}, nil)); err != nil {
+		client.events.shelve(t, retainedIssueEnvelope(t, "LEGION-301", 103, 4, "todo", map[string]string{"kind": "user", "id": "a-person"}, nil))); err != nil {
 		t.Fatal(err)
 	}
 	run, cancel := context.WithCancel(ctx)
@@ -272,7 +285,8 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The consumers below prepare through the fake, so a read-back of it fails t.
+	// The consumers below read the event back from the fake, which serves the event the row shelves
+	// before it publishes it and fails t for any other.
 	client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{"LEGION-310": "acme/widgets"}, seq: 5}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main"})
 	repos := newRepositories("LEGION", ghrepo.Renames{})
@@ -308,7 +322,7 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	}
 	resolved := "acme/widgets"
 	if _, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-310.issue.updated",
-		retainedIssueEnvelope(t, "LEGION-310", 110, 5, "todo", map[string]string{"kind": "user", "id": "a-person"}, &resolved)); err != nil {
+		client.events.shelve(t, retainedIssueEnvelope(t, "LEGION-310", 110, 5, "todo", map[string]string{"kind": "user", "id": "a-person"}, &resolved))); err != nil {
 		t.Fatal(err)
 	}
 	run, cancel := context.WithCancel(ctx)

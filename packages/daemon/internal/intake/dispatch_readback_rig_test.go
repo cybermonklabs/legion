@@ -99,6 +99,36 @@ func (f *dispatchFeed) store(key string, id int64, event []byte) {
 	f.events[feedRead{key, id}] = json.RawMessage(bytes.Clone(event))
 }
 
+// published is the Envoy envelope of event, a Dispatch event as Dispatch's feed answers it, under
+// the id Dispatch's publisher names it by (dispatch-<id>), once the feed stores event under its
+// issue key and id: Dispatch publishes an event only after it stores it.
+func (f *dispatchFeed) published(t *testing.T, event string) []byte {
+	t.Helper()
+	pair := pairOf(t, []byte(event), nil)
+	f.store(pair.key, pair.id, pair.event)
+	return envelopeJSON(t, pair.eventID(), "dispatch", event)
+}
+
+// renumbered is envelope, the Envoy envelope of a Dispatch event, made the envelope of another
+// event of the feed: its event takes id, and its event_id and dedupe key dispatch-<id>, once the
+// feed stores that event under its issue key and id.
+func (f *dispatchFeed) renumbered(t *testing.T, envelope []byte, id int64) []byte {
+	t.Helper()
+	eventID := fmt.Sprintf("dispatch-%d", id)
+	var event []byte
+	renumbered := editedJSON(t, envelope, func(fields map[string]any) {
+		payload, ok := fields["payload"].(string)
+		if !ok {
+			t.Fatalf("the envelope %s carries no payload string", envelope)
+		}
+		event = editedJSON(t, []byte(payload), func(event map[string]any) { event["id"] = id })
+		fields["payload"], fields["event_id"], fields["dedupe_key"] = string(event), eventID, eventID
+	})
+	pair := pairOf(t, event, renumbered)
+	f.store(pair.key, pair.id, pair.event)
+	return renumbered
+}
+
 // fail makes each read until answer fails with err.
 func (f *dispatchFeed) fail(err error) {
 	f.mu.Lock()
