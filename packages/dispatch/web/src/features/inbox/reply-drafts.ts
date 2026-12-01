@@ -1,6 +1,5 @@
 import { type Dispatch, type SetStateAction, useCallback } from "react";
 
-import { type Shape, shape } from "../writes/tab-storage";
 import { type DraftKind, draftStore } from "./draft-store";
 
 /** A reply draft: the text, a mention picked in it included (a mention is a reference written in
@@ -13,31 +12,22 @@ export interface ReplyDraft {
 
 const EMPTY_REPLY_DRAFT: ReplyDraft = { text: "", writtenSettled: false };
 
-/** A reply draft as the tab keeps it for a reload (`ReplyDraft`). */
-const keptReplyDraft = shape.record({
-  text: shape.string,
-  writtenSettled: shape.boolean,
-}) satisfies Shape<ReplyDraft>;
-
 /**
- * Reply drafts, to their store (`draftStore`): the tab keeps each as its JSON and reads it back by
- * `keptReplyDraft`, so text an older release kept in another shape, or that does not parse, is no
- * draft, and the load drops it. Only the text is compared, so a write that changes no text is no
- * write, and the `writtenSettled` a draft carries stays what the last write that changed the text
- * recorded; a draft with no text is empty.
+ * Reply drafts, to their store (`draftStore`): the tab keeps each reply's own words as its
+ * entry's text, as a store of text keeps them, and `writtenSettled` as a field of the entry
+ * beside them. A build whose reply store keeps text alone reads the words of an entry this one
+ * kept and leaves the field, and an entry that build kept, which has no field, reads as a reply
+ * written while the ask was open. Only the text is compared, so a write that changes no text is
+ * no write, and the `writtenSettled` a draft carries stays what the last write that changed the
+ * text recorded; a draft with no text is empty. Exported for the store's own rows, which make it
+ * over a tab of their own.
  */
-const REPLY_DRAFTS: DraftKind<ReplyDraft> = {
+export const REPLY_DRAFTS: DraftKind<ReplyDraft> = {
   empty: EMPTY_REPLY_DRAFT,
+  fields: (draft) => ({ writtenSettled: draft.writtenSettled }),
   isEmpty: (draft) => draft.text === "",
-  kept: (draft) => JSON.stringify(draft),
-  parse: (text) => {
-    try {
-      const draft: unknown = JSON.parse(text);
-      return keptReplyDraft(draft) ? draft : undefined;
-    } catch {
-      return undefined;
-    }
-  },
+  kept: (draft) => draft.text,
+  parse: (text, entry) => ({ text, writtenSettled: entry.writtenSettled === true }),
   same: (left, right) => left.text === right.text,
 };
 

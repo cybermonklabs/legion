@@ -476,8 +476,7 @@ test("the hosted card offers the options as the shared choice rows, plus Other, 
     expect(card.footer.getByRole("radio", { name: "Hold" })).toBeDefined();
     expect(card.footer.getByRole("radio", { name: "Other" })).toBeDefined();
     // Nothing chosen: nothing to submit yet. Answer stands in place under the box and refuses
-    // with its reason, focusable rather than disabled (dispatch://INFRA-341 R3,
-    // dispatch://INFRA-341/comment/4f455df5-2d9d-45de-8a62-e4b070f41be9).
+    // with its reason, focusable rather than disabled.
     const refused = card.footer.getByRole("button", { name: "Answer" }) as HTMLButtonElement;
     expect(refused.disabled).toBe(false);
     expect(refused.getAttribute("aria-disabled")).toBe("true");
@@ -517,7 +516,7 @@ test("Other opens the composer; the words are the answer and no option is record
     const field = card.footer.getByLabelText("Your answer");
     const submit = card.footer.getByRole("button", { name: "Answer" });
     // A refused Answer keeps its place in the tab order and says why (`RefusableButton`), so it
-    // carries `aria-disabled` rather than `disabled` (INFRA-341, R3).
+    // carries `aria-disabled` rather than `disabled`.
     expect(submit).toHaveAttribute("aria-disabled", "true");
     await card.user.click(field);
     await card.user.paste("Neither, actually.");

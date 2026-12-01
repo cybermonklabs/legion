@@ -1,5 +1,5 @@
-// What the rows of `ask-header-sweep.e2e.ts` and `ask-header-at-width.e2e.ts` share
-// (dispatch://INFRA-341, R1): the session every ask is asked by and the start every row takes
+// What the rows of `ask-header-sweep.e2e.ts` and `ask-header-at-width.e2e.ts` share:
+// the session every ask is asked by and the start every row takes
 // from it, the widths `web/src/styles.css` names a header's layouts by, what a card's header and
 // a closed issue's answered block draw (`Drawn`), and the answered decision block both files
 // seed. A helper one of those files needs stays in that file.
@@ -59,7 +59,7 @@ const ASK_BLOCK_LINE = containerWidth("ask-block-line");
 /** From this width of the ask body the end of its first line - the kind, who asked and when,
  *  the state label and the copy control - stands beside the question's words, on one line; below
  *  it, under them (`@container/ask-body` and `@max-[32rem]/ask-body` in
- *  `web/src/features/ask-body/AskHeader.tsx`, dispatch://INFRA-5702 R15). */
+ *  `web/src/features/ask-body/AskHeader.tsx`). */
 export const ASK_BODY_BESIDE = 32 * DEFAULT_FONT;
 /** Under this width of the ask body, where something leads the end of its first line (the kind),
  *  who asked and when stand beside the kind where every part fits on the line with the asker's

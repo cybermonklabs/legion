@@ -81,9 +81,9 @@ export function RefusableButton({
   readonly refusal: string | null;
   /** The id of the line on screen that already says `refusal`. */
   readonly refusalShownBy?: string;
-  /** Inside `NoTooltips` (`components/tooltips.tsx`), the host's own write is out, or the read
-   *  after it: the button keeps its focus and its label, `aria-disabled` as `busy` holds it, and
-   *  a press of it does nothing. Only a host inside `NoTooltips` passes it. */
+  /** A write of the host's form is out, another send's included, or inside `NoTooltips`
+   *  (`components/tooltips.tsx`) the read after it: the button keeps its focus and its label,
+   *  `aria-disabled` as `busy` holds it, and a press of it does nothing. */
   readonly refusedWhileOut?: boolean;
   readonly type?: "button" | "submit";
   /** The mark of the words the button holds, where its host divides its own words from an

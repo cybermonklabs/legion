@@ -1631,7 +1631,7 @@ test("opening the picker refetches the live agents", async () => {
   }
 });
 
-// INFRA-341 (R2). Escape belongs to the picker while it is open: it closes that and nothing
+// Escape belongs to the picker while it is open: it closes that and nothing
 // else - no Discard prompt, and no card or dialog around the field - and leaves the words.
 test("Escape closes the mention picker and leaves the typed text", async () => {
   const user = userEvent.setup();

@@ -23,7 +23,7 @@ import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
 
 /**
- * INFRA-341, R1: ask headers read at the one width a reader meets each at, beside
+ * Ask headers read at the one width a reader meets each at, beside
  * `e2e/ask-header-sweep.e2e.ts`, which sweeps each header through its own widths. These rows read
  * through the same reader (`readHeader`, `e2e/ask-header-reader.ts`, which holds what every row
  * of both files reads with and no row) a sweep reads each of its widths with: the Inbox card at
@@ -100,8 +100,8 @@ const BLOCK_HEADER_ROWS = {
 
 /**
  * The read-only block's header at each width this row reads it at, for this seed. The heights
- * and rows at 1280, 1024 and 768 px are `main`'s at c69be928, before the header drew a state
- * label: this seed, its page clock pinned as this row pins it, counted as this row counts rows,
+ * and rows at 1280, 1024 and 768 px are those of the header with no state label, measured on
+ * `main`: this seed, its page clock pinned as this row pins it, counted as this row counts rows,
  * on a build of that tree served by its own harness. There it was 80 px in three rows in the
  * 491 px column 1280 px leaves beside the margin (the urgency and `Decision`; who asked, when
  * and the copy control; who answered), 44 px in one row in the 939 px column at 1024, and 68

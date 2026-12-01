@@ -895,7 +895,7 @@ for (const surface of ["inline", "collapsed"] as const) {
   });
 }
 
-// INFRA-341, testing round 17. The Inbox reading pane's approval request keeps its reply box under
+// The Inbox reading pane's approval request keeps its reply box under
 // the open ask (`ApprovalExchange`'s `repliesWhileOpen`), the card the same request is drawn as
 // below the pane's width draws none while the ask is open, and every thread of one ask shares one
 // draft (`reply-drafts.ts`). Neither may read a draft the other is still writing as a reply whose

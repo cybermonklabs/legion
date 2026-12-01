@@ -704,7 +704,7 @@ test("AskCard submits the selected single option with the revision the human rev
     );
     const submit = view.getByRole("button", { name: "Answer" });
     // A refused Answer stays in the tab order and says why (`RefusableButton`), so it is
-    // `aria-disabled` rather than `disabled` (INFRA-341, R3).
+    // `aria-disabled` rather than `disabled`.
     expect(submit.getAttribute("aria-disabled")).toBe("true");
     expect(submit.getAttribute("title")).toBe("Pick an option or write an answer.");
 
@@ -3150,7 +3150,7 @@ test("a document ask links its project and document page", async () => {
 
 // R1: the same copy-link target everywhere. In the Inbox and the reading pane the document is
 // the row's own and the host passes no owner, and the ask read the answer leaves behind carries
-// none either, so the answered card drew no copy control at all (dispatch://INFRA-341).
+// none either, so the answered card drew no copy control at all.
 test("an answered project-document ask keeps its copy-link control", async () => {
   const user = userEvent.setup();
   const input = ask({
@@ -3183,7 +3183,7 @@ test("an answered project-document ask keeps its copy-link control", async () =>
 
 // R2: the ask's `@` lists the same sessions the Conversation tab's composer lists, by the same
 // rules. It read no collaborators, so the issue's Legion roles nobody is running were missing
-// from it while the composer under it on the same tab offered them (dispatch://INFRA-341).
+// from it while the composer under it on the same tab offered them.
 test("the ask's @ picker offers the issue's Not running roles", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
@@ -3377,8 +3377,8 @@ test("AskCard compact variant renders long options as the same wrapping choice r
     expect(
       options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]')
     ).toHaveLength(0);
-    // The answer box and Answer stand in place, and Answer refuses with its reason until a pick
-    // (dispatch://INFRA-341 R3): it stays focusable and says why.
+    // The answer box and Answer stand in place, and Answer refuses with its reason until a pick:
+    // it stays focusable and says why.
     const refused = within(card).getByRole("button", { name: "Answer" });
     expect(refused).toHaveAttribute("aria-disabled", "true");
     expect(refused).not.toHaveAttribute("disabled");
@@ -3482,7 +3482,63 @@ test("AskCard compact variant keeps the focus on Answer while its answer is out"
   }
 });
 
-// The Answer a compact card draws under its box, which stands in place (dispatch://INFRA-5702 R15),
+// Outside `NoTooltips` a write of the form holds every send of it, not only the one pressed:
+// while Ask back's question is out Answer is held, and while the answer is out Ask back is, each
+// `aria-disabled` with its label kept, never `disabled`, and a press of it sends nothing.
+test("while one of the card's writes is out, its other sends are held and send nothing", async () => {
+  const user = userEvent.setup();
+  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const answers: AnswerAskInput[] = [];
+  const questions: string[] = [];
+  const answerOut = Promise.withResolvers<Ask>();
+  const questionOut = Promise.withResolvers<Comment>();
+  const { view } = renderCard(
+    <AskCard
+      answerAsk={(_id, submission) => {
+        answers.push(submission);
+        return answerOut.promise;
+      }}
+      ask={input}
+      createReply={(_issueKey, body) => {
+        questions.push(body.body ?? "");
+        return questionOut.promise;
+      }}
+      getAskThread={emptyThread(input)}
+    />
+  );
+
+  try {
+    const field = view.getByLabelText("Your answer");
+    await user.click(field);
+    await user.paste("Which release?");
+    await user.click(view.getByRole("button", { name: "Ask back" }));
+    await waitFor(() => expect(questions).toEqual(["Which release?"]));
+    const answer = view.getByRole("button", { name: "Answer" });
+    expect(answer.getAttribute("aria-disabled")).toBe("true");
+    expect(answer.hasAttribute("disabled")).toBe(false);
+    await user.click(answer);
+    expect(answers).toEqual([]);
+    questionOut.resolve(reply({ body: "Which release?" }));
+    await waitFor(() => expect(field).toHaveProperty("value", ""));
+
+    await user.click(await view.findByRole("radio", { name: "Ship" }));
+    await user.click(field);
+    await user.paste("Ship it on Friday.");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answers).toHaveLength(1));
+    const askBack = view.getByRole("button", { name: "Ask back" });
+    expect(askBack.getAttribute("aria-disabled")).toBe("true");
+    expect(askBack.hasAttribute("disabled")).toBe(false);
+    await user.click(askBack);
+    expect(questions).toEqual(["Which release?"]);
+    answerOut.resolve(answered(input, ["Ship"], "Ship it on Friday."));
+    await view.findByRole("img", { name: "Selected" });
+  } finally {
+    view.unmount();
+  }
+});
+
+// The Answer a compact card draws under its box, which stands in place,
 // is held by the picture that box is still taking: the upload is the ask's form's own, so a pick
 // made while the picture is out cannot leave that send ungated, and the card draws exactly one
 // Answer. The picture's link, once it lands, is words Answer sends, and Answer carries it.

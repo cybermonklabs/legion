@@ -4,7 +4,8 @@ import { createElement } from "react";
 
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { DraftsNotKept } from "./DraftsNotKept";
-import { createDraftStore, DRAFT_KEPT_UNITS, STORE_KEPT_UNITS } from "./draft-store";
+import { createDraftStore, DRAFT_KEPT_UNITS, draftStore, STORE_KEPT_UNITS } from "./draft-store";
+import { REPLY_DRAFTS } from "./reply-drafts";
 
 /** Where the store named `answer` keeps the draft of `key` in the tab. */
 const entry = (key: string) => `dispatch.draft:answer:${key}`;
@@ -94,6 +95,44 @@ test("the first load drops every entry of a store the app no longer has, and non
     known: storage.getItem("dispatch.draft:reply:ask-2"),
     retired: storage.getItem("dispatch.draft:retired:ask-1"),
   }).toEqual({ known: kept("bob", "Bob's reply"), retired: null });
+});
+
+// A rolling release runs two builds at once, and a reload can get the page from either, so each
+// reads the reply drafts the other kept: a build whose reply store keeps text alone keeps an
+// entry of the reply's words, and this build's store reads it as a reply written while the ask
+// was open.
+test("the reply store takes up a reply that a store of text kept, as one written while the ask was open", () => {
+  const { storage } = keptTab();
+  storage.setItem(
+    "dispatch.draft:reply:ask-1",
+    JSON.stringify({ login: "alice", text: "Ship it on Friday", version: 1 })
+  );
+  const replies = draftStore("reply", REPLY_DRAFTS, storage);
+  replies.signedIn("alice");
+  expect(replies.read("ask-1")).toEqual({ text: "Ship it on Friday", writtenSettled: false });
+});
+
+// The other way: the reply this build keeps is the reply's own words in the entry's text, which a
+// store of text reads as the draft, and whether it was written to a settled ask is a field of its
+// own beside them, which this build reads back.
+test("a reply the reply store keeps is its own words to a store of text, and keeps its settledness beside them", () => {
+  const { storage } = keptTab();
+  const replies = draftStore("reply", REPLY_DRAFTS, storage);
+  replies.signedIn("alice");
+  replies.set("ask-1", { text: "Ship it on Friday", writtenSettled: true });
+  const asText = createDraftStore("reply", storage);
+  asText.signedIn("alice");
+  const reloaded = draftStore("reply", REPLY_DRAFTS, storage);
+  reloaded.signedIn("alice");
+  expect({
+    entry: JSON.parse(storage.getItem("dispatch.draft:reply:ask-1") ?? "null"),
+    readAsText: asText.read("ask-1"),
+    reloaded: reloaded.read("ask-1"),
+  }).toEqual({
+    entry: { login: "alice", text: "Ship it on Friday", version: 1, writtenSettled: true },
+    readAsText: "Ship it on Friday",
+    reloaded: { text: "Ship it on Friday", writtenSettled: true },
+  });
 });
 
 // A sign-out that lands ends the person's session at this browser, so the next person to sign in

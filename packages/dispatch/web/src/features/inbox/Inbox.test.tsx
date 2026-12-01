@@ -1085,7 +1085,7 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
 
     // The reply lands in the card's thread and the card says whose turn it is; Ask back, its
     // text sent, refuses its emptied box and keeps the reader's focus, as a refused button does
-    // (`RefusableButton`, dispatch://INFRA-6239 R3), so the focus stays inside the row. The row
+    // (`RefusableButton`), so the focus stays inside the row. The row
     // does not leave from under the reader's hand, and the view is not dragged after it.
     await within(card).findByText("Ship what, exactly?");
     await waitFor(() =>

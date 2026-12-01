@@ -38,7 +38,7 @@ export const ASK_CARD_WORDS = Object.freeze({
 /** The body's first line and the line under it: the kind of every ask, the urgency word a
  *  caller that sets `urgencyWord` has drawn beside it, who asked, the label of where the ask
  *  stands, and whose turn it is. The header draws the same asker and label on a record and on a
- *  decision block's own header (`AskHeader.tsx`, dispatch://INFRA-341 R1). */
+ *  decision block's own header (`AskHeader.tsx`). */
 export const ASK_LINE_WORDS = Object.freeze({
   /** The asker of a block ask the server indexed with no author. */
   asked: "asked",
@@ -113,8 +113,8 @@ export const ASK_FORM_WORDS = Object.freeze({
   reason_hint: "Add a reason to send",
   question_shaped: "Your answer reads as a question",
   /** Why a send refuses the draft as it stands, as the button's description from the start and,
-   *  after the reader presses it or its Ctrl/Cmd+Enter, on a line under the box
-   *  (dispatch://INFRA-341 R3): Answer's where no option is picked and no words are written, and
+   *  after the reader presses it or its Ctrl/Cmd+Enter, on a line under the box:
+   *  Answer's where no option is picked and no words are written, and
    *  Ask back's where the box is empty, which every box that sends a draft refuses with
    *  (`inbox/draft-store.ts`'s `EMPTY_DRAFT_REFUSAL`). Being answers to a press, they are
    *  `ASK_BODY_ANSWERS`' (`issue-page/page-words-dashboard.ts`). */

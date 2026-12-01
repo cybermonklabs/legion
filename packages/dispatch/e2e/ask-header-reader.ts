@@ -1,5 +1,5 @@
 // The one reader of an ask header's geometry, which every row of `ask-header-sweep.e2e.ts` and
-// `ask-header-at-width.e2e.ts` reads its headers through (dispatch://INFRA-341, R1).
+// `ask-header-at-width.e2e.ts` reads its headers through.
 // `readHeader` reads, in the page, what a header draws at the width it has; a sweep is that
 // reading at every width from `NARROWEST` up - or from the width its host draws it, where a row
 // holds that host's widths alone - `STEP` px at a time, the way a host of that width would draw
@@ -14,7 +14,7 @@ import { expect, type Locator } from "@playwright/test";
 
 /** The width the sweep starts from: just under the narrowest header a host draws, which is the
  *  Inbox's reading pane at 1280 px dragged to its 30% - about 218 px of a card's header there,
- *  and 217 px of a decision block's, where round 10's fault was. */
+ *  and 217 px of a decision block's. */
 export const NARROWEST = 216;
 /** The width every header is swept to at least: past the widest layout switch (the block's
  *  `ASK_BLOCK_LINE`, `ask-header-rows.ts`), and the width of a tablet's widest header. A

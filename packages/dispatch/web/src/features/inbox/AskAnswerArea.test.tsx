@@ -17,7 +17,7 @@ import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
 import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
 
-/** INFRA-341: the ask's shared answer area stores a picked session as a reference in the text
+/** The ask's shared answer area stores a picked session as a reference in the text
  * that Ask back, Reply and Answer send. */
 
 const planner: Agent = {
@@ -293,7 +293,7 @@ test("the reply box under an answered ask posts the picked session as a mention"
     const send = view.getByRole("button", { name: "Reply" });
     // An empty box refuses, keeps its place in the tab order, and carries why as its description
     // from the start. The line under the box says it only once the reader presses Reply, or its
-    // Ctrl/Cmd+Enter (dispatch://INFRA-341/comment/203d516b-9d0b-4f0e-9a10-e429fbf00a40).
+    // Ctrl/Cmd+Enter.
     expect(send.getAttribute("aria-disabled")).toBe("true");
     expect(send.hasAttribute("disabled")).toBe(false);
     expect(send.getAttribute("title")).toBe(EMPTY_DRAFT_REFUSAL);

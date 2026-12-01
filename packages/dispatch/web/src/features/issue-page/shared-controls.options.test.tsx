@@ -1992,7 +1992,7 @@ test("the default shapes keep their recorded class strings", async () => {
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
     "ApprovalSteps Approve":
       "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
-    // The header's second action in `secondaryButton`'s look (dispatch://INFRA-341), as the
+    // The header's second action in `secondaryButton`'s look, as the
     // `RefusableButton` it was drew it.
     "ApprovalSteps Request changes":
       "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 md:min-h-8 md:py-1",
@@ -2026,7 +2026,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "ApprovalChip request refused": "text-sm text-rose-700 dark:text-rose-400",
     "ApprovalChip request Cancel":
       "rounded-lg border px-3 py-1.5 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
-    // A `RefusableButton` in its primary look (dispatch://INFRA-341).
+    // A `RefusableButton` in its primary look.
     "ApprovalChip request Request changes":
       "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
 
@@ -2171,7 +2171,7 @@ test("the default shapes keep their recorded class strings", async () => {
       "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 gap-1.5 font-semibold tracking-wide uppercase",
     "StatusPill dot": "size-1.5 rounded-full bg-slate-500 dark:bg-slate-400",
 
-    // Both boxes from `components/copy-button-classes.ts` (dispatch://INFRA-341): the same
+    // Both boxes from `components/copy-button-classes.ts`: the same
     // tokens as `main`'s, `shrink-0` written after the base box both forms share.
     "CopyButton, icon":
       "inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
@@ -2261,15 +2261,14 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard turn, an agent's": "min-w-0 truncate font-semibold text-slate-700 dark:text-slate-300",
     // The card's line of the session's copy handles, under the ask body, which the asker's
     // control opens. The ask's own reference is the header's, at the end of the first line
-    // (`ask-body/AskHeader.tsx`, dispatch://INFRA-341 R1).
+    // (`ask-body/AskHeader.tsx`).
     "AskCard handles line":
       "mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400",
     "AskCard asker":
       "flex min-w-0 items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300",
     // `main`'s features/inbox/AskCard.tsx: the asker's `AgentName`, its class after `main`'s
     // `AGENT_SPAN_CLASS` (features/refs/AgentName.tsx), as tall as the copy control's box
-    // (`--copy-box`) so its name stands on the baseline of the kind and the label beside it
-    // (dispatch://INFRA-6239/comment/12964d28-a736-462b-8606-8cdfb5f999bb).
+    // (`--copy-box`) so its name stands on the baseline of the kind and the label beside it.
     "AskCard asker's name":
       "min-w-0 [overflow-wrap:anywhere] flex min-h-(--copy-box) min-w-0 items-center whitespace-pre",
     "AskCard hand-on line":
@@ -2283,12 +2282,12 @@ test("the default shapes keep their recorded class strings", async () => {
     // around the box, whose name is its `aria-label` while it draws no words, then the box with
     // the field's own classes and the card's weight. Under 1280 px it is two of its lines tall at
     // least, which the touch floor and WebKit's sizing of an empty box took from it (`AskBody`'s
-    // `answerArea`, dispatch://INFRA-6239).
+    // `answerArea`).
     "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard answer box":
       "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh] max-[1280px]:min-h-[calc(2lh+1rem+2px)]!",
     // Answer, Ask back and Answer with it anyway are `RefusableButton`s, and Cancel wears the same
-    // `secondaryButton` (dispatch://INFRA-341).
+    // `secondaryButton`.
     "AskCard Answer":
       "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 min-h-11",
     "AskCard Ask back":
@@ -3197,7 +3196,7 @@ test("the default shapes keep their recorded class strings", async () => {
     if (end === null) throw new Error("the kind stands in no line");
     expect(parentOf(end)).toBe(parentOf(words));
     // Its lines are as tall as the copy control's box (`--copy-box`), so its words stand on one
-    // baseline beside it (dispatch://INFRA-6239/comment/12964d28-a736-462b-8606-8cdfb5f999bb).
+    // baseline beside it.
     expect(classOf(end)).toEqual(
       expect.arrayContaining([
         "text-xs",
@@ -4634,7 +4633,7 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
 // it closes the dialog as Escape does and leaves the write going. Once the new approval is read
 // the dialog closes and gives the focus back to the header's Request changes, which opened it and
 // is `aria-disabled` too while the write is out. Outside `NoTooltips` the dialog's Request
-// changes, a `RefusableButton` (dispatch://INFRA-341), is held by its `busy` while the write is
+// changes, a `RefusableButton`, is held by its `busy` while the write is
 // out, as `main` holds a press (`components/held-press.ts`): `aria-disabled`, never `disabled`, it
 // keeps the focus, and a press of it sends no second request. The text box, Cancel and the
 // header's Request changes are `disabled` then, and Escape closes the dialog, as on `main`.
@@ -4975,7 +4974,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
 // A change request Dispatch refuses while its dialog is open leaves the dialog open with its error
 // and the reason the reader wrote. On both sides of `NoTooltips` nothing in it was `disabled`:
 // inside the dialog refuses with `aria-disabled`, and outside its Request changes, a
-// `RefusableButton` (dispatch://INFRA-341), is held by its `busy` while the write is out, as
+// `RefusableButton`, is held by its `busy` while the write is out, as
 // `main` holds a press (`components/held-press.ts`). So the focus stays on its Request changes,
 // and the next press there sends the change request again. Once nothing is out Escape closes the
 // dialog and gives the focus back to the header's Request changes.
@@ -6088,7 +6087,7 @@ interface AskCardControl {
   /** The write the press sends. */
   readonly write: "answer" | "clarification";
   /** Whether the control is still drawn, and drawn refusing with its reason, once its write has
-   *  landed: a `RefusableButton` refused stays in the tab order (dispatch://INFRA-341), so it
+   *  landed: a `RefusableButton` refused stays in the tab order, so it
    *  keeps the focus the press gave it, on both sides of `NoTooltips`. */
   readonly keepsFocusOnLanding?: boolean;
   /** Outside `NoTooltips`, the send that holds the focus while the write is out, given the
@@ -6595,8 +6594,8 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
 // the press: refused with `aria-disabled`, and not refused for the text the landing took; it keeps
 // the focus, and a press of it sends nothing; the box stays read-only. Outside the landing ends
 // the write. Once the read is drawn Ask back, with no text to send, refuses and says why, as it
-// does on both sides: a `RefusableButton` that stays in the tab order, never `disabled`
-// (dispatch://INFRA-341). So it keeps the focus the press gave it, on both sides, and nothing
+// does on both sides: a `RefusableButton` that stays in the tab order, never `disabled`.
+// So it keeps the focus the press gave it, on both sides, and nothing
 // moves the focus at all.
 test("inside NoTooltips Ask back keeps the focus until the ask is read again", async () => {
   const user = userEvent.setup();
@@ -6638,7 +6637,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
         expectAnswerBoxReadOnly(scope);
       } else {
         // Outside the landing ends the write, and Ask back, with no text to send, refuses and
-        // says why at once, `aria-disabled` and not `disabled` (dispatch://INFRA-341); it keeps
+        // says why at once, `aria-disabled` and not `disabled`; it keeps
         // the focus.
         expect(askBack.hasAttribute("disabled")).toBe(false);
         expect(askBack.getAttribute("aria-disabled")).toBe("true");

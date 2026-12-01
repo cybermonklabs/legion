@@ -233,8 +233,7 @@ test("Ask back stands beside Answer, and a question-shaped answer offers Ask bac
   try {
     const body = within(bodyOf(view.container));
     // With nothing to send, Ask back and Answer each refuse with their reason and are not
-    // disabled: a press keeps the focus and sends nothing (dispatch://INFRA-341 R3, the
-    // architect's decision in dispatch://INFRA-341/comment/4f455df5-2d9d-45de-8a62-e4b070f41be9).
+    // disabled: a press keeps the focus and sends nothing.
     const askBack = await body.findByRole("button", { name: "Ask back" });
     const answer = body.getByRole("button", { name: "Answer" });
     for (const [send, reason] of [

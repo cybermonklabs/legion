@@ -149,8 +149,8 @@ export interface AskAnswerForm {
   readonly answerText: string;
   readonly askChanged: boolean;
   /** Why Answer (Save answer) refuses the draft as it stands, or null while it would take it:
-   *  an approval whose choice demands a reason says so, and the rest is a draft nothing can send
-   *  (dispatch://INFRA-341 R3). Read from the form as a refusal found it while the form refuses
+   *  an approval whose choice demands a reason says so, and the rest is a draft nothing can send.
+   *  Read from the form as a refusal found it while the form refuses
    *  (`refusedWhileOut`). */
   readonly answerRefusal: string | null;
   readonly canChangeAnswer: boolean;

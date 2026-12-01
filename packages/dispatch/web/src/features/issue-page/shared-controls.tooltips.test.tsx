@@ -1427,7 +1427,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    // The dialog's Request changes is a `RefusableButton` (dispatch://INFRA-341), which carries
+    // The dialog's Request changes is a `RefusableButton`, which carries
     // its refusal of an empty reason as its `title` outside `NoTooltips`.
     ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
   ],
@@ -1457,7 +1457,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       // session's handles open onto their own line under the ask body.
       "Copy reference dispatch://CORE-1/ask/ask-1",
       // Answer and Ask back are `RefusableButton`s, which carry a refusal as their `title`
-      // outside `NoTooltips` (dispatch://INFRA-341).
+      // outside `NoTooltips`.
       "Pick an option or write an answer.",
       "Write something first.",
       "Copy session ID session-live-0001",
@@ -1473,8 +1473,8 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
       "Copy reference dispatch://CORE-1/ask/ask-2",
-      // The compact card's box and its sends stand in place (dispatch://INFRA-5702 R15), and
-      // each refuses an empty draft with its reason (dispatch://INFRA-341 R3).
+      // The compact card's box and its sends stand in place, and
+      // each refuses an empty draft with its reason.
       "Pick an option or write an answer.",
       "Write something first.",
     ],
@@ -1485,10 +1485,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "alice",
       localTime("2026-10-08T00:00:00Z"),
       // The card's reference stands at the end of the ask body's first line, in its one header
-      // (`ask-body/AskHeader.tsx`, dispatch://INFRA-341 R1 on INFRA-5702 R15's line).
+      // (`ask-body/AskHeader.tsx`).
       "Copy reference dispatch://CORE-1/ask/ask-2",
       "Add a reason to send Request changes",
-      // Ask back's refusal of an empty box, its `RefusableButton`'s `title` (dispatch://INFRA-341).
+      // Ask back's refusal of an empty box, its `RefusableButton`'s `title`.
       "Write something first.",
     ],
   ],

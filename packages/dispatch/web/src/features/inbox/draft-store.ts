@@ -61,17 +61,22 @@ export interface DraftStore<D = string> {
 
 /** What a store's drafts are, to the store: the draft it reads for a key it holds nothing under,
  *  which is also what it forgets a key by, whether a draft holds nothing, whether two say the same
- *  thing, and the text the tab keeps one as and reads it back from. Text drafts are
- *  `TEXT_DRAFTS`; the reply drafts define their own (`reply-drafts.ts`). */
+ *  thing, and what the tab keeps one as and reads it back from. Text drafts are `TEXT_DRAFTS`;
+ *  the reply drafts define their own (`reply-drafts.ts`). */
 export interface DraftKind<D> {
   /** One value for every empty key, so a box whose draft was dropped reads the same object each
    *  time and re-renders for none of it. */
   readonly empty: D;
   readonly isEmpty: (draft: D) => boolean;
-  /** The text the tab keeps a draft as, which the bounds below count. */
+  /** The words the tab keeps a draft as, its entry's `text`, which the bounds below count. */
   readonly kept: (draft: D) => string;
-  /** The draft that kept text holds, or undefined for text that holds none, which a load drops. */
-  readonly parse: (text: string) => D | undefined;
+  /** What else the entry keeps beside the words, as fields of its own: a build that knows no
+   *  such field reads the entry's `text` as the draft and leaves the field, and an entry that
+   *  build kept has none, which `parse` reads as it reads a field's absence. */
+  readonly fields?: (draft: D) => Readonly<Record<string, boolean>>;
+  /** The draft an entry holds - its `text`, and the entry, which holds the fields `fields`
+   *  wrote - or undefined for an entry that holds none, which a load drops. */
+  readonly parse: (text: string, entry: Readonly<Record<string, unknown>>) => D | undefined;
   readonly same: (left: D, right: D) => boolean;
 }
 
@@ -87,13 +92,16 @@ const TEXT_DRAFTS: DraftKind<string> = {
 /**
  * Where every draft store keeps its drafts for a reload: the tab's `sessionStorage`, which a
  * reload keeps and closing the tab drops, as the held sends are kept (`write-storage.ts`). Each
- * draft is one entry, `dispatch.draft:<store>:<key>`, in one versioned format: the text the store
- * keeps the draft as (`DraftKind.kept`), and the login of the person who typed it. A store reads
- * its entries back only for that person, at the first sign-in it is told of, and drops each entry
- * of another person's, of another format, or whose text holds no draft; a sign-out drops every
- * entry that names the person who signed out, of whatever format. No store reads the entries of a
- * store name that is none of `STORE_NAMES`, so the first store to load over a tab's storage drops
- * those.
+ * draft is one entry, `dispatch.draft:<store>:<key>`, in one versioned format: the words the
+ * store keeps the draft as (`DraftKind.kept`), any fields its kind keeps beside them
+ * (`DraftKind.fields`), and the login of the person who typed it. The version stays 1 while a
+ * field is added, so two builds a rolling release runs at once each read what the other kept: a
+ * build reads the words of an entry the other kept, and a field it does not know is left. A store
+ * reads its entries back only for that person, at the first sign-in it is told of, and drops
+ * each entry of another person's, of another format, or that holds no draft; a sign-out drops
+ * every entry that names the person who signed out, of whatever format. No store reads the
+ * entries of a store name that is none of `STORE_NAMES`, so the first store to load over a tab's
+ * storage drops those.
  */
 const ENTRY_PREFIX = "dispatch.draft:";
 
@@ -117,10 +125,10 @@ const keptDraftShape = shape.record({
 }) satisfies Shape<{ readonly login: string; readonly text: string; readonly version: 1 }>;
 
 /**
- * The longest draft a store keeps for a reload, in UTF-16 code units of the text it keeps for a
- * key (`DraftKind.kept`): a composer's draft, an answer as it was typed, and a reply as its JSON.
- * It is twice the longest block Dispatch takes in a body (32,000 units). A longer draft stays in
- * the page while it is open, and the page says it is not kept (`DraftsNotKept`).
+ * The longest draft a store keeps for a reload, in UTF-16 code units of the words it keeps for a
+ * key (`DraftKind.kept`): a composer's draft, an answer and a reply as they were typed. It is
+ * twice the longest block Dispatch takes in a body (32,000 units). A longer draft stays in the
+ * page while it is open, and the page says it is not kept (`DraftsNotKept`).
  */
 export const DRAFT_KEPT_UNITS = 65_536;
 
@@ -232,8 +240,9 @@ export function draftStore<D>(
     for (const listener of listeners.get(key) ?? []) listener();
   };
 
-  /** Writes the key's entry, or says why the tab does not keep it. */
-  const write = (key: string, text: string): NotKeptReason | undefined => {
+  /** Writes the key's entry for `draft`, whose words are `text`, or says why the tab does not
+   *  keep it. The kind's own fields come first, so none of them can stand for the entry's own. */
+  const write = (key: string, draft: D, text: string): NotKeptReason | undefined => {
     const before = keptUnits.get(key) ?? 0;
     if (text.length > DRAFT_KEPT_UNITS) return "too long";
     if (keptTotal - before + text.length > STORE_KEPT_UNITS) return "store full";
@@ -241,7 +250,12 @@ export function draftStore<D>(
     try {
       storage.setItem(
         `${prefix}${key}`,
-        JSON.stringify({ login: owner, text, version: FORMAT_VERSION })
+        JSON.stringify({
+          ...kind.fields?.(draft),
+          login: owner,
+          text,
+          version: FORMAT_VERSION,
+        })
       );
     } catch {
       return "refused";
@@ -267,14 +281,15 @@ export function draftStore<D>(
     if (owner === undefined) return;
     const before = keptUnits.get(key) ?? 0;
     const text = keptText(draft);
-    const reason = text === "" ? undefined : write(key, text);
+    const reason = text === "" ? undefined : write(key, draft, text);
     if (text === "" || reason !== undefined) unkeep(key);
     noteNotKept(`${prefix}${key}`, reason);
     if (reason === "store full" || reason === "refused") waiting.add(key);
     else waiting.delete(key);
     if ((keptUnits.get(key) ?? 0) >= before) return;
     for (const other of [...waiting]) {
-      if (other === key || write(other, keptText(read(other))) !== undefined) continue;
+      const waited = read(other);
+      if (other === key || write(other, waited, keptText(waited)) !== undefined) continue;
       waiting.delete(other);
       noteNotKept(`${prefix}${other}`, undefined);
     }
@@ -309,7 +324,7 @@ export function draftStore<D>(
           removeEntry(storage, entry);
           continue;
         }
-        const draft = kind.parse(kept.text);
+        const draft = kind.parse(kept.text, kept);
         if (draft === undefined || kind.isEmpty(draft)) {
           removeEntry(storage, entry);
           continue;

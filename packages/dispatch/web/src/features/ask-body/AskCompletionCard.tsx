@@ -316,7 +316,7 @@ function AnsweredAsk({
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        {/* The one header every place draws an ask's fields through (dispatch://INFRA-341 R1):
+        {/* The one header every place draws an ask's fields through:
             its urgency, its anchor, and the record's line "Asked … · Answered by …", which the
             state label opens and the copy control ends. */}
         <AskHeader
@@ -444,7 +444,7 @@ function ResolvedAsk({
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        {/* The one header (dispatch://INFRA-341 R1): the record's line "Asked … · <how it
+        {/* The one header: the record's line "Asked … · <how it
             closed>", which the state label - the badge that names how it closed - opens. */}
         <AskHeader
           agentNames={agentNames}

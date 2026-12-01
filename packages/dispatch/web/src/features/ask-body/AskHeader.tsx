@@ -183,13 +183,15 @@ interface AskHeaderAsker {
 
 /**
  * One ask's header, wherever the ask is drawn: its urgency, who asked, when, the control that
- * copies its `dispatch://` reference, and the label naming where it stands, beside the anchor
- * the host draws above it (`AskAnchorHeader`, the same component at every place). Every place
- * reads those fields from the same ask, so the ask body's first line, the answered record, the
- * resolved record and a document's decision block cannot disagree about them.
+ * copies its `dispatch://` reference, and the label naming where it stands. Where the ask has an
+ * anchor, one component draws it at every place (`AskAnchorHeader`): the ask body draws it above
+ * its first line, a record's header draws it itself, and a decision block, which stands in the
+ * document it quotes, draws none. Every place reads those fields from the same ask, so the ask
+ * body's first line, the answered record, the resolved record and a document's decision block
+ * cannot disagree about them.
  *
- * Each place keeps its own layout. The ask body's first line is root R34's row
- * (dispatch://INFRA-5702/spec#b-r-ask-body): the question's words, which the host passes as
+ * Each place keeps its own layout. The ask body's first line is root R34's row:
+ * the question's words, which the host passes as
  * `children`, and at the right end of their first line the kind, who asked and when, then the
  * state label and the copy control; in a body narrower than 32rem that end stands under the
  * words. A record draws its anchor and the host's parts (`children`) above its one line,
@@ -395,8 +397,8 @@ function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefi
  *  and the copy control stays at the end of the first, rather than wrapping to a line of its
  *  own. The words of a line stand on one baseline, the urgency's 10 px, `Decision`'s and who
  *  asked's 14 px and the label's 12 px alike (`items-baseline`), and the words together are
- *  centred on the copy control beside them, as the line was before it read their baselines:
- *  centred one by one, words of three sizes stood up to 2 px apart. */
+ *  centred on the copy control beside them: centred one by one, words of three sizes would
+ *  stand up to 2 px apart. */
 function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: PlaceProps): ReactNode {
   const author = ask?.author;
   // A failed copy's words take the header's last row, under "Answered by" too.
@@ -461,17 +463,13 @@ const FAILURE_LINE = "text-xs whitespace-normal [overflow-wrap:anywhere] empty:h
  * copy's words on (`failureLine`), which the place puts on a line of its own under its first
  * line with `place`'s classes; both are nothing where the header draws no copy control. The
  * control draws the words in that line's element once it is on the page (`CopyButton`'s
- * `failureIn`). The words print the whole reference, which no first line has room for beside
- * the label and the copy control: drawn there they stood over the header's own parts and past
- * its edge, where `main`'s card, whose copy control stood on a row of its own under the body,
- * wrapped them on their own line (the architect's choice A,
- * dispatch://INFRA-6239/comment/8bfd6e24-d393-4c34-9ba0-27f61c7004d7). The line is empty, and
- * takes no room, until a copy fails; the reference in it stays selectable text (`CopyButton`'s
- * `select-all`). A copy that succeeds is confirmed in the control's own box (`copiedMark`: a
- * check mark, with "Copied" as its status for a screen reader), so a press changes no line of
- * the header and moves none of its parts: a word beside the control took width from who asked
- * and when, and the header reflowed for the 1.5 s it showed
- * (dispatch://INFRA-6239/comment/5046ef16-79ee-4f03-a2da-a20f9866b2cd).
+ * `failureIn`). The words print the whole reference, which does not fit on the first line beside
+ * the label and the copy control. The line is empty, and takes no room, until a copy fails; the
+ * reference in it stays selectable text (`CopyButton`'s `select-all`). A copy that succeeds is
+ * confirmed in the control's own box (`copiedMark`: a check mark, with "Copied" as its status for
+ * a screen reader), so a press changes no line of the header and moves none of its parts: a word
+ * beside the control would take width from who asked and when, and the header would change its
+ * lines while the word shows.
  */
 function useCopyControl(
   facts: AskHeaderFacts,
@@ -514,7 +512,7 @@ const WRAPPING_WORDS = "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]";
 /** What leads the end, on lines of its own text's height, the first of them centred on the copy
  *  control's height: the room above it is the half of that height its line leaves, and the
  *  room under it is not taken, so who asked and when, where they wrap under the kind, start
- *  beside the copy control's lower half, as they did when the kind's line was the text's own. */
+ *  beside the copy control's lower half. */
 const LEADING_WORDS = "leading-6 mt-[calc((var(--copy-box)_-_1.5rem)/2)]";
 
 /** The classes of the end's layouts under the words, where something leads (`narrow`), by the
@@ -537,7 +535,7 @@ const NARROW = {
 } as const;
 
 /**
- * The ask body's first line (root R34's row, dispatch://INFRA-5702/spec#b-r-ask-body): the
+ * The ask body's first line (root R34's row): the
  * question's words (`children`), and at the right end of their first line what the host leads
  * with (`leading`: an approval request's mark and the urgency word a caller asked for beside the
  * kind, the kind in its colour, `NodeRow.tsx`'s `RowMargin`), then who asked and when, then the

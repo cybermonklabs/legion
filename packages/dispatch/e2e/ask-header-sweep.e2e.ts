@@ -60,7 +60,7 @@ import { sql } from "./psql";
 import { asUser } from "./users";
 
 /**
- * INFRA-341, R1: one ask header, with the same fields, wherever an ask is drawn, and each place
+ * One ask header, with the same fields, wherever an ask is drawn, and each place
  * keeping its own layout. Each place below draws every state it draws, and each header is swept
  * through its own width, from 216 px to the widest it is drawn at, 4 px at a time, the way a host
  * of that width would draw it: the header reads its own width (`@container`) and nothing else,
@@ -80,11 +80,9 @@ import { asUser } from "./users";
  *   of every other;
  * - the words of the row's first line - the kind, who asked, the live link's arrow, the time,
  *   the label and the dots between them - stand on one baseline, within a pixel of the first
- *   one's, whatever the height of the boxes beside them
- *   (dispatch://INFRA-6239/comment/12964d28-a736-462b-8606-8cdfb5f999bb);
+ *   one's, whatever the height of the boxes beside them;
  * - no line of the row starts or ends on a dot, and no two dots stand side by side with nothing
- *   drawn between them, each line read from what is drawn on it, clipped where a box clips it
- *   (dispatch://INFRA-6239/comment/64fcc79e-b77a-45c4-b627-15c6fb2205ac).
+ *   drawn between them, each line read from what is drawn on it, clipped where a box clips it.
  *
  * Each project sweeps at its own size of control: the desktop's 32 px boxes, and the phone's
  * 44 px touch boxes, which every button is below `xl` (`web/src/styles.css`), 1280 px at the
@@ -115,12 +113,7 @@ import { asUser } from "./users";
  * both files share - the session that asks, the answered block they seed, the widths a layout
  * switches at and what a card's and that block's headers draw - is `e2e/ask-header-rows.ts`'s.
  *
- * Each row's failures name the widths they were read at. Three controls were run against these
- * rows and those of `e2e/ask-header-at-width.e2e.ts`, each from a build of its own: round 8's
- * copy control wrapping as one more item of its line, round 9's stacked layout at every width,
- * and round 10's one line that never wraps at every width. Each control's diff, and every row it
- * reddened with the widths and the failure messages, are recorded in
- * dispatch://INFRA-341/artifact/r16-header-controls-txt.
+ * Each row's failures name the widths they were read at.
  */
 
 test.beforeEach(resetToPlanner);
@@ -511,8 +504,7 @@ const WIDENED_MARGIN = 616;
 const LABEL_GAP = 4;
 
 /** The margin columns at which the narrowed margin's row reads the agent's long name wrapped
- *  inside its role control: where who asked takes its own line under the kind, as the tester
- *  measured at d2cc8c76. */
+ *  inside its role control: where who asked takes its own line under the kind. */
 const WRAPPED_NAME_COLUMNS: readonly number[] = [360, 280];
 
 /** Where each line of `header`'s asker name starts, from the left, in px: the text's own boxes,
@@ -540,8 +532,7 @@ async function nameLineStarts(header: Locator): Promise<number[]> {
  * from there up past the column whose body is 32rem, at a 1280 px window and the 16 px default
  * font, for a person asker (alice, asked 45 minutes ago) and an agent asker drawn as the card's
  * role control (˅) beside its live link (asked 23 hours ago). The app keeps the width a reader
- * sets as a preference, so each width is one the margin column draws the card at
- * (dispatch://INFRA-6239/comment/64fcc79e-b77a-45c4-b627-15c6fb2205ac).
+ * sets as a preference, so each width is one the margin column draws the card at.
  *
  * At each step the header holds every check of the sweep at the width the column draws it at,
  * and then its lines. From 20rem of body (`ASK_BODY_STACKED`) it is one line, the asker's name
@@ -677,8 +668,7 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
         if (reading.row === null) throw new Error(`${what}: the header draws no line's end`);
         // At these columns the agent's long name wraps inside its role control, and each of its
         // lines starts where its first does, as every other text of the header starts at the
-        // start of its line (dispatch://INFRA-6239/comment/5046ef16-79ee-4f03-a2da-a20f9866b2cd,
-        // point 3).
+        // start of its line.
         if (who === "an agent" && WRAPPED_NAME_COLUMNS.includes(column)) {
           const starts = await nameLineStarts(header);
           expect
@@ -743,9 +733,7 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
  * and moves no part off the kind's line. While it shows, the header holds every check of the
  * sweep at the width the column draws it at - the copy control on the line of the kind, no line
  * starting or ending on a dot - draws as many lines as it drew before the press, and keeps the
- * label and the copy control on its first line
- * (dispatch://INFRA-6239/comment/d9ce70c2-e95b-4aad-9f73-29a936567f7f, point 2, and
- * dispatch://INFRA-6239/comment/64fcc79e-b77a-45c4-b627-15c6fb2205ac).
+ * label and the copy control on its first line.
  */
 // SLOW(>=2s): two asks seeded and backdated, the issue page loaded once at 1280 px, and two
 // headers read before and after a copy at two widths of the margin column.
@@ -974,11 +962,11 @@ async function failCopies(page: Page): Promise<void> {
 const FAILED_COPY = '[data-copy-status="failed"]';
 
 /** Presses `header`'s copy control on a page whose copies fail (`failCopies`), and holds it at
- *  the narrowest and the widest width a sweep reads (dispatch://INFRA-6239/comment/8bfd6e24-d393-4c34-9ba0-27f61c7004d7,
- *  choice A): the failure's words stand on a line of their own under the copy control's line,
- *  inside the header and over no part of it (`Drawn.alone`, and the reader's own checks); the
- *  label and the copy control stand where they stood before the press; and the reference in the
- *  words is the header's own, as text a reader selects. */
+ *  the narrowest and the widest width a sweep reads: the failure's words stand on a line of
+ *  their own under the copy control's line, inside the header and over no part of it
+ *  (`Drawn.alone`, and the reader's own checks); the label and the copy control stand where they
+ *  stood before the press; and the reference in the words is the header's own, as text a reader
+ *  selects. */
 async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
@@ -1088,12 +1076,11 @@ const PERSON_CARD: Drawn = {
 };
 
 /** Presses `header`'s copy control on a page whose copies land, and holds the header to what it
- *  drew before the press while "Copied" shows (dispatch://INFRA-6239/comment/5046ef16-79ee-4f03-a2da-a20f9866b2cd,
- *  point 1): at the width its host draws it and at the narrowest and the widest width a sweep
- *  reads, the same lines and the same box, each field where it stood, and the reader's checks
- *  green, the copy control on the kind's line among them; the confirmation is the check mark in
- *  the control's own box, and "Copied" its status. The readings are taken in the 1.5 s the
- *  status shows, and the row says so if it had gone. */
+ *  drew before the press while "Copied" shows: at the width its host draws it and at the
+ *  narrowest and the widest width a sweep reads, the same lines and the same box, each field
+ *  where it stood, and the reader's checks green, the copy control on the kind's line among
+ *  them; the confirmation is the check mark in the control's own box, and "Copied" its status.
+ *  The readings are taken in the 1.5 s the status shows, and the row says so if it had gone. */
 async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
   const read = async (when: string) => {
@@ -1249,8 +1236,7 @@ test("in German the margin card's header, as the reader narrows its column to 28
   await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
   // The time follows the reader's locale, as `main`'s `Timestamp` does, and German's short form
   // ("vor 23 Std.") is wider than English's: where it does not fit beside the name it moves under
-  // it, as with "Answered", and the label and the copy control stay on the kind's line
-  // (dispatch://INFRA-6239/comment/5046ef16-79ee-4f03-a2da-a20f9866b2cd, point 2).
+  // it, as with "Answered", and the label and the copy control stay on the kind's line.
   const alice = await asUser(browser, "alice", { locale: "de-DE" });
   try {
     const page = await alice.newPage();
@@ -1305,7 +1291,7 @@ async function readsAtLargeFont(header: Locator, compact: boolean): Promise<void
 }
 
 /** The question's card under the Inbox's reading column at `LARGE_FONT`: the Inbox lists short
- *  rows there and reads the row a reader opens in place of the list (INFRA-5200), so this opens
+ *  rows there and reads the row a reader opens in place of the list, so this opens
  *  the row's reading view, from the list, and answers the card the view draws. `askCard` reads
  *  which of the two the page draws off the viewport's width against the 16 px default's
  *  1280 px (`READING_PANE_WIDTH`), where the column stands from `XL * LARGE_FONT` px here. */

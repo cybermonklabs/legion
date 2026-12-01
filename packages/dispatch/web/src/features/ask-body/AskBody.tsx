@@ -273,7 +273,7 @@ export function AskBody({
   // Ask back instead takes the focus as it is drawn, once: its callback is stable across renders,
   // as the form's callback ref (`useAnswerFormFocus`) is, so a re-render cannot take the focus
   // back from Answer with it anyway while its answer is out, or from another card of the same ask
-  // whose box edits the shared draft (dispatch://INFRA-341 R2). Inside `NoTooltips` the choice
+  // whose box edits the shared draft. Inside `NoTooltips` the choice
   // leaves the page, and the button with it, once the ask is read again after the clarification;
   // a focus the button still holds then goes where the form's own hand-off puts it, not to the
   // body.
@@ -298,9 +298,10 @@ export function AskBody({
       ? ASK_LINE_WORDS.urgency[urgency]
       : undefined;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
-  // A send this body draws keeps the focus while the body refuses, and an upload holds it by its
-  // label (`RefusableButton`'s `busy`).
-  const sendRefusedWhileOut = refusedWhileOut === true && !uploading;
+  // While a write of the form is out, and inside `NoTooltips` the read after it, every send this
+  // body draws is held: `aria-disabled`, its focus kept, and a press of it does nothing. An upload
+  // the draft is waiting on holds a send by its label instead (`RefusableButton`'s `busy`).
+  const sendsHeld = refusing && !uploading;
 
   // Inside `NoTooltips` the actions the body draws itself are the page's (`ON_PAGE`): Ask back
   // instead filled with the ink, and Cancel its header control's rule and muted words. Answer,
@@ -320,21 +321,23 @@ export function AskBody({
       ? answerLabel
       : undefined;
   // Each send refuses the draft as it stands with its reason, as its accessible description and,
-  // once the reader presses it or its Ctrl/Cmd+Enter, on a line under the box, and keeps the focus
-  // (dispatch://INFRA-341 R3, dispatch://INFRA-341/comment/203d516b-9d0b-4f0e-9a10-e429fbf00a40):
-  // only its own send, or an upload the draft is waiting on, disables it. Inside `NoTooltips` its
-  // own send, and the read after it, refuse it holding the focus (`sendRefusedWhileOut`).
+  // once the reader presses it or its Ctrl/Cmd+Enter, on a line under the box, and keeps the
+  // focus. A write of the form, whichever send it is, and an upload the draft is waiting on hold
+  // it the same way, never `disabled` (`sendsHeld`, `busy`); Ask back instead is the exception
+  // its own comment names.
   const answerActions = ({
     reasonId,
     refusedPress,
   }: AskAnswerActions<AnswerRefusalName>): ReactNode =>
     choiceShown ? (
-      // The pair a question-shaped answer offers is two more sends of this body, so a picture the
-      // draft is still taking holds them both, in the shape their siblings keep: the label stands
-      // and the press is taken away until the upload lands.
+      // The pair a question-shaped answer offers is two more sends of this body. Answer with it
+      // anyway is held as its siblings are: a write of the form, or a picture the draft is still
+      // taking, keeps its label standing and takes the press away. Ask back instead is the body's
+      // own button, which a picture still uploading disables, and outside `NoTooltips` a write of
+      // the form too, as on `main`; inside it a write of the form holds it with the focus kept.
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
         <button
-          aria-disabled={sendRefusedWhileOut || undefined}
+          aria-disabled={(refusedWhileOut === true && !uploading) || undefined}
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
           disabled={disabledWhileOut || uploading}
           onClick={() => {
@@ -359,7 +362,7 @@ export function AskBody({
           onRefusedPress={refusedPress.anyway}
           refusal={answerRefusal}
           refusalShownBy={reasonId.anyway}
-          refusedWhileOut={sendRefusedWhileOut}
+          refusedWhileOut={sendsHeld}
           wordsMark={marks?.pageChrome}
         >
           {ASK_FORM_WORDS.answer_anyway}
@@ -373,7 +376,7 @@ export function AskBody({
           onRefusedPress={refusedPress.answer}
           refusal={answerRefusal}
           refusalShownBy={reasonId.answer}
-          refusedWhileOut={sendRefusedWhileOut}
+          refusedWhileOut={sendsHeld}
           type="submit"
           wordsMark={marks?.pageChrome}
         >
@@ -410,7 +413,7 @@ export function AskBody({
             onRefusedPress={refusedPress.askBack}
             refusal={clarificationRefusal}
             refusalShownBy={reasonId.askBack}
-            refusedWhileOut={sendRefusedWhileOut}
+            refusedWhileOut={sendsHeld}
             wordsMark={marks?.pageChrome}
           >
             {ASK_FORM_WORDS.ask_back}
@@ -566,7 +569,7 @@ export function AskBody({
   );
   const rest = (
     <>
-      {/* The one header every place draws an ask's fields through (dispatch://INFRA-341 R1), on
+      {/* The one header every place draws an ask's fields through, on
           the first line of root R34's row (dispatch://INFRA-5702 R15): the question's words, and
           at the right end of their first line the kind, who asked and when, the state label and
           the copy control. */}
@@ -574,7 +577,6 @@ export function AskBody({
         agentNames={agentNames}
         ask={displayedAsk}
         control={askerControl}
-        inBlock={inBlock}
         leading={lead}
         marks={marks}
         owner={askOwner}

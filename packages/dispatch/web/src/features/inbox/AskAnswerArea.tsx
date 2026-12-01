@@ -61,9 +61,7 @@ const ON_PAGE = {
  * line goes as the draft's text changes, or as the host's own state takes the refusal away (an
  * option picked), so a refusal back again waits for a press of its own. A reason that answers
  * the reader's pick rather than a press - an approval's "Add a reason to send Request changes" -
- * the host names in `shownAtOnce`, and its line stands as long as it holds
- * (dispatch://INFRA-341/comment/203d516b-9d0b-4f0e-9a10-e429fbf00a40, dispatch://INFRA-1196's
- * rule for the page's own words).
+ * the host names in `shownAtOnce`, and its line stands as long as it holds.
  *
  * A picked session is a reference written in the draft's text. The comment that Ask back and
  * Reply post carries it to the server, and the server delivers the comment to that session. An

@@ -20,7 +20,7 @@ import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
 
 /**
- * INFRA-341: the ask card's answer box and the reply box under an answered ask share the
+ * The ask card's answer box and the reply box under an answered ask share the
  * Conversation tab's field and reference picker. Ask back and Reply send a picked session's
  * reference in the comment body, and the server delivers the comment to that session. An answer
  * keeps the reference as a link in its text. A refused button says why in place
@@ -379,7 +379,7 @@ test("a decision block's answer area picks a session the same way and asks back 
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
     const card = await expectHosted(block);
-    // The answer box stands in place under the options (dispatch://INFRA-5702 R15).
+    // The answer box stands in place under the options.
     const field = card.getByLabel("Your answer");
     await pickPlanner(field, "Ask ");
 
@@ -409,7 +409,7 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
     const conversation = page.locator("#issue-conversation-panel");
 
     // The open ask's own card in the timeline: the compact variant, whose answer area stands in
-    // place under its options (dispatch://INFRA-5702 R15).
+    // place under its options.
     const openCard = conversation.getByTestId(`ask-${ask.id}`);
     await pickPlanner(openCard.getByLabel("Your answer"), "Ask ");
     await openCard.getByRole("button", { exact: true, name: "Ask back" }).click();
@@ -504,8 +504,7 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
       await expect(button).toHaveAttribute("title", reason);
       await expect(button).toHaveAccessibleDescription(reason);
       // Before the press the reason is the button's description alone, drawn by nothing on the
-      // screen; the press is what the line under the box answers
-      // (dispatch://INFRA-341/comment/203d516b-9d0b-4f0e-9a10-e429fbf00a40).
+      // screen; the press is what the line under the box answers.
       await expect(card.getByText(reason, { exact: true })).toHaveClass(/\bsr-only\b/);
       await button.scrollIntoViewIfNeeded();
       await button.click({ force: true });
@@ -666,7 +665,7 @@ test("the open picker owns the arrows and Enter inside an Inbox ask card @phone"
     await expect(field).toBeFocused();
     // Nor did the arrows or the Enter move the Inbox: beside the reading column the question's
     // row is still on the screen and the one selected, and below the column's width, where the
-    // Inbox reads the open row in place of the list (INFRA-5200), the reading view still reads
+    // Inbox reads the open row in place of the list, the reading view still reads
     // this question.
     if (hasReadingPane(page)) {
       await expect(inboxRow(page, ask.id)).toBeVisible();

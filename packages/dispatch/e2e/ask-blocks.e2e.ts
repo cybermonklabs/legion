@@ -208,12 +208,10 @@ test("a reader asks back from a decision block: the question threads under the b
   }
 });
 
-// dispatch://INFRA-969 on the page it was reported on. On a decision block that takes several
-// answers, a tick of a real option once Other was ticked hid the box for the person's own words
-// with Other still ticked, and Answer refuses Other without its words, so the decision could not
-// be answered until the reader found the box again. The box stands in place on every card now
-// (dispatch://INFRA-5702 R15): it stays while Other is ticked, and the card draws no control that
-// hides it. Each absence below is read beside the option it ticked and the box it found.
+// On a decision block that takes several answers, the box for the person's own words stands in
+// place on every card: it stays while Other is ticked, a tick of a real option included, and the
+// card draws no control that hides it, since Answer refuses Other without its words. Each absence
+// below is read beside the option it ticked and the box it found.
 test("a decision block that takes several answers keeps the box for the reader's own words while Other is ticked, with no control that hides it, and answers with the option and the words", async ({
   browser,
 }) => {

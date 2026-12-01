@@ -24,8 +24,7 @@ import { asUser } from "./users";
  * requester's own words, rendered as markdown above the document inside the column's one
  * scroller, and drawn by the question's own card instead wherever the column cannot open that
  * document - so the question is on screen once either way. Under that question the column draws
- * the replies on the request's own ask and the box a reply is written in, as every ask card does
- * (dispatch://INFRA-341, R1).
+ * the replies on the request's own ask and the box a reply is written in, as every ask card does.
  *
  * Every document here is made up: this repository is public, so nothing names a real person, host
  * or project. The seed is built from `e2e/api.ts`, `e2e/seed.ts` and `e2e/users.ts` alone, so this
@@ -434,10 +433,9 @@ test("the reading-pane row for an approval request with replies on its ask: each
 // sent is a draft of a reply on an open ask. Wherever else the same request is drawn, no drawing
 // may read that draft as a reply typed under a settled ask that has since opened again: that note
 // says the reply "was not sent" and stands in the composer's place, though nothing settled and
-// nothing was refused (INFRA-341, testing round 17, at 1808df5f, where the Inbox drew the request
-// as a card below the reading column). Below the column the Inbox now reads the open row in place
-// of the list, in the column's own pane (INFRA-5200), and the request is drawn as a card in the
-// Inbox drawer, at every width: the row reads both.
+// nothing was refused. Below the reading column the Inbox reads the open row in place of the
+// list, in the column's own pane, and the request is drawn as a card in the Inbox drawer, at
+// every width: the row reads both.
 test("a reply typed in the approval pane and not sent is not read as a reply to a question that opened again", async ({
   browser,
 }) => {
