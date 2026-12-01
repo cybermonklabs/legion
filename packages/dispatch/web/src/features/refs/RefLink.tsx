@@ -209,13 +209,6 @@ export function RefLink({
     anchor.setAttribute("aria-label", issueName);
     return () => anchor.removeAttribute("aria-label");
   }, [anchor, issueName]);
-  const words = wordsKept ? null : named === undefined ? (
-    markedWords(text, marked)
-  ) : marked.length > 0 ? (
-    <SearchMark>{named}</SearchMark>
-  ) : (
-    named
-  );
   return (
     <>
       {picture === undefined || picture === failedPicture ? null : (
@@ -230,14 +223,21 @@ export function RefLink({
         </>
       )}
       {issueStatus === undefined ? (
-        words
+        wordsKept ? null : named === undefined ? (
+          markedWords(text, marked)
+        ) : marked.length > 0 ? (
+          <SearchMark>{named}</SearchMark>
+        ) : (
+          named
+        )
       ) : named === undefined ? (
         <>
-          <StatusGlyph status={issueStatus} /> {words}
+          <StatusGlyph status={issueStatus} /> {wordsKept ? null : markedWords(text, marked)}
         </>
       ) : (
         <span className="whitespace-nowrap">
-          <StatusGlyph status={issueStatus} /> {words}
+          <StatusGlyph status={issueStatus} />{" "}
+          {wordsKept ? null : marked.length > 0 ? <SearchMark>{named}</SearchMark> : named}
         </span>
       )}
     </>
