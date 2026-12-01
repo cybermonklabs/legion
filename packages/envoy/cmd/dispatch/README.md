@@ -1837,8 +1837,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll; a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
-  This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8) and `owner` (read from 8, created from 9).
-  It reads `plan_task`'s `merges` from version 11 and creates it from version 12, so it refuses a write that adds `merges` to a document that does not already hold it.
+  This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
+  It reads `decision`, `reading` and `ask`'s `shaped` from manifest version 12 and creates them from version 14, so it refuses a write that adds any of those three to a document not already holding that element.
+  It reads the typed block `plan_role` from version 13 and creates it from version 14, so it refuses a write that adds `plan_role` to a document not already holding it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -1962,7 +1963,7 @@ The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
-On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's block-index tick to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
+On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes (the block-index tick's object pass and the decisions step's phase 1) to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
@@ -2565,19 +2566,46 @@ A relation of that name that is no index at all is refused by name, with its rel
 An index of another name, INVALID or not, is neither dropped nor refused.
 The broker's all-in-one-transaction runner refuses a marked file before applying any migration.
 
-Every migration's lock waits are bounded at five seconds (`pgmigrate.LockTimeout`), set after the runner's advisory lock: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
+Every transactional migration's lock waits are bounded at five seconds (`pgmigrate.LockTimeout`), set transaction-local in `pgmigrate.Exec` after the runner's advisory lock.
+A non-transactional migration's concurrent build, and the drop of its leftover (below), wait up to five minutes for each lock (`pgmigrate.IndexBuildLockTimeout`), set session-local in `pgmigrate.ExecNonTransactional` after the runner's advisory lock and restored on return.
+Before a transactional migration's own statements, `pgmigrate.Exec` takes a first lock, `SHARE UPDATE EXCLUSIVE`, on each table whose autovacuum can hold up the migration's statements: each table that a statement other than an insert, an update or a delete names (`alter table`, `create index`, `create trigger`, `drop trigger`, `drop table`, `truncate`, `lock table`, a foreign key's `references`), the table of each index a `drop index` drops or an `alter index` alters, and each table that a foreign key of a dropped table references, which `drop table` locks `ACCESS EXCLUSIVE` as it drops the key.
+It takes them one by one in sorted order, partitions included, under a `lock_timeout` of two seconds (`pgmigrate.FirstLockTimeout`), then sets `lock_timeout` back to five seconds before the migration's statements run.
+It skips a table the migration creates, and a table on which the runner's login holds none of `UPDATE`, `DELETE` or `TRUNCATE`, which that lock needs; a runner that owns its tables never meets one.
+It also takes none on a table whose foreign key references a table that a `truncate … cascade` empties or a `drop table … cascade` drops, though Postgres locks that table `ACCESS EXCLUSIVE` too.
+An `alter index` locks its index alone, and `alter index … set (fastupdate = …)` locks it `ACCESS EXCLUSIVE`, which waits for the `ROW EXCLUSIVE` a vacuum of the table holds on each of the table's indexes, so the runner first-locks the table for every form of `alter index`; on a form no vacuum blocks, that costs what any first lock costs (below).
+Two seconds is longer than `deadlock_timeout` (1 s), so Postgres cancels a routine autovacuum that holds one of those tables, even where the migration's own statements wait 500 ms.
+`SHARE UPDATE EXCLUSIVE` conflicts with an autovacuum, `VACUUM`, `ANALYZE`, `CREATE INDEX`, `CREATE INDEX CONCURRENTLY`, some `ALTER TABLE` forms and another migration, and with no plain read or write (`ACCESS SHARE`, `ROW SHARE`, `ROW EXCLUSIVE`): a read or a write never waits for the first lock and can never be in a deadlock with it.
+Once the runner holds it, no autovacuum holds up the migration's own statements on those tables: a routine autovacuum skips a table whose lock it cannot take at once (`VACOPT_SKIP_LOCKED`), and an anti-wraparound one, which waits for that lock instead, waits behind the first lock, and Postgres queues the runner's stronger lock on the table ahead of a waiter whose request conflicts with a lock the runner holds.
+The cost: while the migration runs, the first lock holds up Dispatch's own `ANALYZE` (`internal/dispatch/graphcensus/backfill.go`), a manual `VACUUM` or `ANALYZE`, and another session's DDL or index build on those tables.
+Postgres cancels none of those holders, and no anti-wraparound autovacuum, so the first lock times out on one that outlasts its two seconds, as any wait does, and the census refuses the migration while an anti-wraparound autovacuum runs ("Pre-deploy census" below); what that wait costs a boot is below.
+Non-transactional migrations (`pgmigrate.ExecNonTransactional`, `create index concurrently`) take no first lock, because a concurrent index build cannot run inside a transaction that holds one.
+A concurrent build waits, as a `ShareLock` on a `virtualxid`, for every transaction in its database whose snapshot is older than its own, and a `DROP INDEX CONCURRENTLY` of its leftover waits the same way for every transaction that holds any lock on its table.
+Serving pods run search statements of up to 15 s all the time (`searchStatementBound` in `internal/dispatch/api/search.go`), so under five seconds every attempt of a build beside them gave up, and on 2026-11-29 a booting pod restarted on `20261120140004_events_message_state` for that reason.
+Five minutes is above the longest statement production records, 165.2 s (`max_exec_time` in `pg_stat_statements`, read on 2026-11-29).
+It does not bound a transaction: one that runs several statements, or one of the server's loops whose transactions no `statement_timeout` bounds, can outlast it, and the build then gives up as it did under five seconds.
+The longer wait blocks no read or write: while it waits, a concurrent build or drop holds only `SHARE UPDATE EXCLUSIVE` on its table, and the drop's last `ACCESS EXCLUSIVE` is on an index that no session can use any more.
+Its cost is that the build holds `SHARE UPDATE EXCLUSIVE` longer, which holds up an autovacuum, an `ANALYZE`, another index build or DDL on that table.
+It also delays the boot, and each wait is bounded, not the attempt: a build waits more than once (for the table's writers, then for older snapshots), and an attempt that follows a timed-out one first drops its leftover.
+Three attempts that each give up on their first wait take 15 min 6 s with the pauses; waits that each run close to five minutes can pass Dispatch's startup probe of 30 minutes (180 tries 10 s apart, `infra/gcp/dispatch_kube.go`), and the kubelet then restarts the pod, as it did under five seconds.
+The pre-deploy census judges a non-transactional migration's lock holders against the same five minutes ("Pre-deploy census" below).
 A migration queued behind a long transaction gives up instead of holding every read and write of its table behind its request.
-The runner then rolls the transaction back or closes the owned connection, holds nothing for two seconds (`pgmigrate.LockTimeoutRetryPause`) so queued requests run, and tries again, up to three attempts (`pgmigrate.LockTimeoutAttempts`, `pgmigrate.RetryLockTimeouts`).
-A build that failed, or one still running, may leave an INVALID index of the migration's own name, which the next attempt drops and builds again; each of the drop's lock waits is bounded at the same five seconds and watched the same way, so a drop queued behind a lock is a timed-out attempt like any other.
-An attempt is several lock waits, the drop's and the build's, so three attempts bound no total: five seconds bounds each wait, not the migration.
+The runner then rolls the transaction back or closes the owned connection, holds nothing for a doubling pause starting at two seconds (`pgmigrate.LockTimeoutRetryPause`: 2 s after the first attempt, 4 s after the second, `LockTimeoutRetryPause << (n-1)`) so queued requests run, and tries again, up to three attempts (`pgmigrate.LockTimeoutAttempts`, `pgmigrate.RetryLockTimeouts`).
+A build that failed, or one still running, may leave an INVALID index of the migration's own name, which the next attempt drops and builds again; each of the drop's lock waits is bounded at the build's five minutes and watched the same way, so a drop queued behind a lock is a timed-out attempt like any other.
+An attempt is several lock waits, the first lock's or the drop's and the migration's or build's, so three attempts bound no total: each timeout bounds each wait, not the migration.
 Each timed-out attempt is logged at WARN.
-A migration that times out on every attempt fails the boot; each of its lock waits lasted at most five seconds, so it has held its table's reads and writes for no single wait longer than that.
-The failure names the migration, the lock it wanted, the sessions it was queued behind with each one's diagnosis (as the census's refusals carry it, "Pre-deploy census" below), and a `pg_stat_activity` query for the sessions holding the lock;
+A migration that times out on every attempt fails the boot; each of its own statement lock waits lasted at most five seconds, and each first-lock wait at most two seconds, so it has held its table's reads and writes for no single wait longer than that.
+Each wait of a concurrent build or of its drop lasted at most five minutes, and held up no read or write.
+The failure names the migration, the bound that ran out (the first lock's two seconds, the index build's five minutes or the runner's five seconds), the lock it wanted, the sessions it was queued behind with each one's diagnosis (as the census's refusals carry it, "Pre-deploy census" below), and a `pg_stat_activity` query for the sessions holding the lock;
 end the holder or let it finish and start the server again.
 That query can come back empty: a prepared transaction's locks carry no pid, so the join to `pg_stat_activity` drops them (LEGION-432).
-A migration that needs another bound sets its own `SET LOCAL lock_timeout`, which each attempt sets again.
+A migration that needs another bound sets its own `SET LOCAL lock_timeout`, which each attempt sets again after the first lock.
+On a holder Postgres does not cancel (a manual `VACUUM`, an `ANALYZE`, another session's DDL or index build, an anti-wraparound autovacuum) of a table the runner first-locks, a boot now waits less than before the first lock.
+Before it, each attempt's statements waited five seconds on such a holder, or the migration's own bound, so at five seconds the runner waited in the windows 0-5 s, 7-12 s and 14-19 s and outwaited a holder that ended within about 19 s.
+The first lock waits two seconds an attempt, in the windows 0-2 s, 4-6 s and 10-12 s after the first attempt starts, so a holder that ends between 12 s and 19 s now fails the boot.
+A migration's own `SET LOCAL lock_timeout` no longer lengthens its wait on these holders, because it bounds the statements after the first lock and not the first lock.
 The secrets broker's runner applies every migration in one transaction, so it does not try again:
 rolling one attempt back would roll back the migrations before it too.
+On a holder Postgres does not cancel (above), its one attempt now waits two seconds, the first lock's, where it waited five.
 
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
 So Postgres reads a migration's text as the census reads it ("Pre-deploy census" below), whatever a session setting, a connection option or a database default says.
@@ -2645,7 +2673,7 @@ A comment write that goes on to write `asks` (accepting a suggestion, or an edit
 Postgres checks a waiter once, `deadlock_timeout` (1 s by default) after it starts to wait, so a write that closes the cycle within that second fails `0066` and one that closes it later is itself the victim, answered `500`.
 `0066` therefore sets its own `lock_timeout` of 500 ms, shorter than `deadlock_timeout`:
 it gives up first (`55P03`, nothing applied), the write finishes, and the runner's next attempt, or the next boot, applies it;
-the cost is that a comment write holding `comments` past half a second on every attempt fails that boot too, and so does an autovacuum of either table where `deadlock_timeout` is not shorter, which the census refuses (below).
+the cost is that a comment write holding `comments` past half a second on every attempt fails that boot too, and so does an autovacuum of either table that Postgres does not cancel for the runner's first lock: an anti-wraparound one, or a routine one where `deadlock_timeout` is not shorter than the first lock's two seconds, since the first lock then gives up before Postgres cancels the autovacuum; the census refuses both (below).
 Every census answers `0`: 0053's check guarantees every approval ask a `version` to backfill from, and the other two change no row.
 
 Migration `0067_user_agent_reply_read` creates the table of replies a human has read by id, which the broadcast page writes for the replies it shows and the unread count leaves out, beside the per-session read mark, and its `(login, session_id)` index, which the read mark's prune of one session's rows reads.
@@ -2973,6 +3001,12 @@ The release before it never reads or writes these tables, so it serves beside `0
 — and rolling Dispatch back past `0136` is an image rollback alone, with no schema to restore:
 the tables are left for the next release that carries them, whose boot prunes what no build still needs.
 
+Migration `20261130115613_dashboard_builds_last_live` adds `dashboard_builds.last_live_at`, when a server process of the build last left the registry, and a statement trigger on `server_processes` that stamps it for every build a delete takes a row of: a deregistration, or the prune of a process gone without one (`processes.PruneAge`, which stamps it ten minutes or more after the process left, never earlier).
+The live socket's retirement reads it to count its hour from when the fleet last served another build (`GET /ws/live`, below).
+The column is a plain nullable add, a catalog change that rewrites no row, and `create trigger` takes `SHARE ROW EXCLUSIVE` on `server_processes`, a few rows, for the migration's short transaction, so a heartbeat waits behind it;
+it refuses and rewrites no row, and its census answers `0`.
+The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
+
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.
 It is a new table that touches no row, which the release before it neither reads nor writes; its census answers `0`.
@@ -3291,7 +3325,7 @@ Its census answers `0`: a trigger runs only on later writes and rewrites no row 
 The risk `20261101182454` carries is its lock.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `artifact_versions`, the 5.2 GiB table every document save writes and every search page still reads for its snippet:
 a read is not held, since `ACCESS SHARE` does not conflict with it, but every version write waits for the commit, and the migration waits for every version write already in flight.
-Every migration runs with `lock_timeout` at `pgmigrate.LockTimeout`, five seconds, and the runner applies one whose lock wait outlasts it `pgmigrate.LockTimeoutAttempts` times, three, pausing two seconds between attempts and holding nothing meanwhile.
+Every migration runs with `lock_timeout` at `pgmigrate.LockTimeout`, five seconds, and the runner applies one whose lock wait outlasts it `pgmigrate.LockTimeoutAttempts` times, three, pausing with doubling pauses (two seconds then four seconds) between attempts and holding nothing meanwhile.
 A holder that outlives all three fails the migration and the boot with it:
 that pod never serves, the release before it keeps serving every request, and the deployment reports the new pod crash-looping.
 A retry is safe — the failed attempt's transaction rolled back, so nothing of it is in the database and no version record was written, and the next boot applies the migration again from the same state.
@@ -3411,8 +3445,8 @@ The four item tables are small (the census of 2026-10-30 gives `comments` 110 Mi
 The migration still holds each table's lock while it waits for the next, and a live writer that writes two of these tables in the other order closes a cycle with it:
 a comment write that goes on to write `asks`, as for `0066`, or a version write, whose insert takes `document_search` through `20261101182454`'s trigger and whose task-progress update then takes `issues`.
 So it sets its own `lock_timeout` of 500 ms, shorter than `deadlock_timeout` (1 s by default), as `0066` does:
-it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again, `pgmigrate.LockTimeoutAttempts` times, three, two seconds apart, then at the next boot.
-The cost is `0066`'s too: a holder that outlasts half a second on every attempt fails that boot, an autovacuum of `asks`, `comments`, `issues` or `messages` among them where `deadlock_timeout` is not shorter, which the census refuses (below);
+it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again, `pgmigrate.LockTimeoutAttempts` times, three, with doubling pauses (two seconds then four seconds), then at the next boot.
+The cost is `0066`'s too: a holder that outlasts half a second on every attempt fails that boot, and so does an autovacuum of `asks`, `comments`, `issues`, `messages` or `document_search` that Postgres does not cancel for the runner's first lock, as for `0066`;
 the release before keeps serving, and a retry is safe because the failed attempt's transaction rolled back.
 Its census answers `0`: a trigger runs only on later writes and rewrites no row already stored.
 The operator follow-up is the queue itself:
@@ -3677,7 +3711,7 @@ The head of the call's recovery point stays in `request_keys.recovery`, and a ro
 Each step adds one row, where the step would otherwise rewrite a growing value in the key's row.
 A new table: the foreign key holds `request_keys` in `SHARE ROW EXCLUSIVE` for the migration's transaction, so a keyed request's claim waits behind it while a read does not; otherwise nothing existing is read or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
 
-Migration `20261124122030_issue_role_holders_any_role` widens the `role` check of `issue_role_holders` from the six Legion roles to the role grammar, `^[a-z][a-z0-9-]{0,31}$` other than `controller`, the names `legionrole.IsRole` takes: a role a Legion deployment defines in its settings holds a role of an issue as the six do, and the route takes it (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
+Migration `20261124122030_issue_role_holders_any_role` widens the `role` check of `issue_role_holders` from the six Legion roles to the role grammar, `^[a-z][a-z0-9-]{0,31}$` other than `controller`, the names `legionclaim.IsRole` takes: a role a Legion deployment defines in its settings holds a role of an issue as the six do, and the route takes it (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
 The check is dropped without `cascade` and added back `not valid`, so no stored row is read: each was written under the narrower check.
 It narrows nothing, so it rolls: the release before it writes only the six, which the wider check takes, and reads a role as text.
 Both statements are catalog-only, so the census exempts it from the table size limit at any size, and its census answers `0`.
@@ -3949,10 +3983,10 @@ The functions, which lock no table, are created first, and the triggers then tab
 the order the server's own writes take them in (an issue's write, then its document's, then `0140`'s enqueue into `embeddings`), as `20261101182522` takes its five in one order.
 The migration still holds each table's lock while it waits for the next, and a writer that takes two of these tables in another order closes a cycle with it.
 So it sets its own `lock_timeout` of 500 ms, shorter than `deadlock_timeout` (1 s by default):
-against such a writer it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again, `pgmigrate.LockTimeoutAttempts` times, three, two seconds apart, then at the next boot.
+against such a writer it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again, `pgmigrate.LockTimeoutAttempts` times, three, with doubling pauses (two seconds then four seconds), then at the next boot.
 Production runs one replica under `Recreate` (`packages/envoy/infra/README.md`), so no writer of this server's own runs during the migration there;
 the rule holds where two builds serve at once, where several processes run, and against a writer outside the server.
-The cost is `20261101182522`'s: a holder that outlasts half a second on every attempt fails that boot, an autovacuum of one of the seven tables among them where `deadlock_timeout` is not shorter, which the census refuses (below), and a retry is safe because the failed attempt's transaction rolled back.
+The cost is `20261101182522`'s: a holder that outlasts half a second on every attempt fails that boot, and so does an autovacuum of one of the seven tables that Postgres does not cancel for the runner's first lock, as for `0066`, and a retry is safe because the failed attempt's transaction rolled back.
 Every statement is a `set`, a `create table` of a table that holds no row, a `create index` on such a table, a `create function` or a `create trigger`, which is what exempts the migration from the census's table-size limit (`internal/pgmigrate/exempt.go`) whatever the size of `embeddings` and `artifact_versions`;
 its census answers `0`.
 The release before it neither reads nor writes the new tables, and the triggers are the database's, so its writes keep the counts as well;
@@ -3967,7 +4001,7 @@ it takes `SHARE UPDATE EXCLUSIVE` on `embeddings`, which no read or write of the
 On a synthetic corpus of production's size, on the builds Job `scripts/coverage-scale.sh` runs (2026-11-18), the old indexes took 7.5 to 10.6 s (unembedded) and 3.9 to 5.8 s (embedded) to build, and the new ones store more in each entry, so their builds write more;
 under `Recreate` the old pod has stopped before the boot that builds them, so that time is downtime.
 Each drop takes `ACCESS EXCLUSIVE` on `embeddings` for the instant it unlinks its index, inside the runner's transaction, and reads no row of the table, so the census admits it whatever the size of `embeddings` (`catalogOnlyDrop`).
-Each sets `lock_timeout` to `120s` for its own transaction, for `20261120222733`'s reasons: a read of `embeddings` the stopped pod left can still run when the drop asks for its lock, and under the runner's 5 s bound a read that outlasts about 19 s would make the boot exit and start again.
+Each sets `lock_timeout` to `120s` for its own transaction, for `20261120222733`'s reasons: a read of `embeddings` the stopped pod left can still run when the drop asks for its lock, and under the runner's 5 s bound a read that outlasts about 21 s would make the boot exit and start again.
 So each drop waits up to 120 s on each of `store.Migrate`'s 3 tries, and where two builds serve at once its queued lock holds off the earlier build's reads and writes of `embeddings` for as long as it waits.
 The four censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
 A failed concurrent build leaves an INVALID index of the new name on `embeddings`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot;
@@ -4405,9 +4439,9 @@ It refuses:
   A session caught at a statement's start or end reads `active` with no `xact_start` and refuses too, spuriously and only at that instant, so the census taken again passes it;
 
 - an autovacuum worker holding a lock on a touched table, only when Postgres will not cancel it for the migration.
-  Postgres cancels an autovacuum that holds a lock another session waits for once that session has waited `deadlock_timeout`, so an autovacuum passes at any age, with the grant or without (to a role without it, autovacuum is the holder that runs as no role), except an anti-wraparound vacuum, which Postgres does not cancel, or one on a server whose `deadlock_timeout` is not shorter than a lock timeout the migration waits under:
-  the runner's five seconds, or the one its own `SET LOCAL lock_timeout` sets, which Postgres reads in a savepoint of the census's (a value it refuses there refuses the migration).
-  `0066` sets 500 ms, so an autovacuum on `asks` or `comments` refuses it at the default one second, `20261101182522_search_term_queue_triggers` sets the same, so an autovacuum on `asks`, `comments`, `issues` or `messages` refuses it, and `20261124011834_search_coverage_counts` sets the same, so an autovacuum on any of the seven tables it counts refuses it.
+  Postgres cancels an autovacuum that holds a lock another session waits for once that session has waited `deadlock_timeout`, so an autovacuum passes at any age, with the grant or without (to a role without it, autovacuum is the holder that runs as no role), except an anti-wraparound vacuum, which Postgres does not cancel, or one on a server whose `deadlock_timeout` is not shorter than the lock timeout that waits on that table:
+  for a transactional migration's first-locked tables (computed by the same function `pgmigrate.Exec` uses), the runner's `SHARE UPDATE EXCLUSIVE` first lock's bound (`pgmigrate.FirstLockTimeout`, two seconds), for a non-transactional migration, the five minutes its build and its drop wait under (`pgmigrate.IndexBuildLockTimeout`), and for tables the runner does not first-lock, the runner's five seconds or the migration's own `SET LOCAL lock_timeout`, each read in a savepoint of the census's (a value Postgres refuses there refuses the migration).
+  At the default one-second `deadlock_timeout`, a routine autovacuum on the first-locked tables of `0066` (`asks`, `comments`), `20261101182522_search_term_queue_triggers` (`asks`, `comments`, `issues`, `messages`, `document_search`) or `20261124011834_search_coverage_counts` (the seven tables it counts) is cancelled during the two-second first lock and does not refuse the deploy, nor does one on a non-transactional migration's table, which Postgres cancels within the build's five minutes, while an anti-wraparound autovacuum, a routine autovacuum on a table not first-locked, or a server with `deadlock_timeout` at or above two seconds refuses.
   Postgres marks a vacuum anti-wraparound when it launches it, in its activity, which only a role with `pg_read_all_stats` can read, and which Postgres records only with `track_activities` on;
   where the census cannot read it, it refuses every vacuum of a table past its freeze age (`age(relfrozenxid)` or the multixact age at its `autovacuum_freeze_max_age`), one launched before the table passed it included;
 
@@ -4546,7 +4580,7 @@ Where a write states facts beyond its node, each such fact is a term of its own,
 
 - `blocks-child`, the child that moves issues, their documents, a block's text and rank, results and components: the text and rank values of each block whose text a version wrote; an issue's `child_of` and `needs`; an artifact's `part_of` its issue and a document version's node; a result's node with its values and tuples, its screenshots and its retraction; a component's node with its `part_of`, `depends_on` and `affects`; and a criterion's `authored_by`.
 
-- `asks-child`, the child that moves decisions, readings, asks and their answers: an ask's `answer_state`, question, options, `authored_by`, `anchored_to` and `owned_by` that `ask.opened` states, and what its other `ask.*` events state, an edit, an answer, a resolution and a follower; a Keep; and an agent's decision and its reading.
+- `asks-child`, the child that moves decisions, readings, asks and their answers: an ask's `answer_state`, question, options, `authored_by`, `anchored_to` and `owned_by` that `ask.opened` states, and what its other `ask.*` events state, an edit, an answer, a resolution and a follower; a Keep; an ask block copy's `copied_from` (`ask_copy`), and an ask node's `invalid` reason and its retraction (`ask_invalid`, over `block.invalid`); and an agent's decision and its reading.
 
 - `lenses-child`, the child that moves interactions, lenses, lens kinds, constraints and risks: an interaction and its frames, a lens and its finding blocks, a lens kind, a constraint and a risk.
 
@@ -4687,6 +4721,15 @@ It requires `btree_gin` to be applied first, as `20261127114415` does.
 Migration `20261129030553` requires `20261128205540` to be applied first.
 It adds `plan_task`'s `merges` attribute node, read from version 11 and created from version 12, and moves every block type to version 11.
 This makes `owner` creatable without changing its node.
+Migration `20261129151022` requires `20261129030553` to be applied first.
+It also sorts above `20261129073743_pull_request_window_facts`, whose `create sequence` is off the census's keep-on list ([Pre-deploy census](#pre-deploy-census)) and takes the census's size exemptions from every later pending migration, so it needs a store where `20261129073743` is applied already: its release follows `legion-envoy-v35.69.0`, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes its census with the migrations through `20261129073743` applied first.
+It makes `decision` and `reading` block types and adds their attribute nodes and `ask`'s `shaped`, each read from version 12 and created from version 13, marks `ask`'s `invalid` `markdown: false`, and moves every block type to version 12 in the same bounded shape.
+The attribute nodes of `plan_task`'s `parent`, `owner` and `merges` stay as `20261127114415`, `20261128205540` and `20261129030553` wrote them, so this makes `merges` creatable without changing its node.
+Migration `20261201075933` requires `20261129151022` to be applied first.
+It adds the typed block `plan_role`, after `reading`, with its `type` and `model` attribute nodes, read from version 13 and created from version 14, and moves every block type from 12 to 13, writing on each type node the attributes `20261129151022` left on it but the version.
+It moves `creatable_since` from 13 to 14 on `decision` and `reading` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, which `20261129151022` wrote, and leaves their `since` at 12, so a build at version 13 creates none of them: a raise of the version by a change that is not an element's writer sets that element's `creatable_since` to the new version plus one.
+It also requires `20261129073743_pull_request_window_facts` to be applied first: that migration's `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is applied before this one, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261129073743` applied first.
+`TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it over a backfilled store of the release before (`releaseBeforePlanRole` in `supertag_nodes_test.go`), where it is the one pending type migration.
 
 ### The view over the store
 
@@ -4837,7 +4880,8 @@ for a document's block its changed version, for a comment's block its changed re
 for an ask or comment written on a document the version its anchor names, for a block ask the version that first held its block, for an approval request the version it named when it opened, else the version current when it was written).
 A reply that names a block is part of that block.
 A fact Dispatch never recorded is `[]` for an actor list and `null` otherwise:
-a session has none, a component's makers are never recorded and its times only from this release on, a document block's maker, and a block ask's version, are known only when the block is in the document's first version or Dispatch indexed the version before the one that first held it, and a comment block's making time is not known for a block found at the first indexing of a comment already edited by then (each kind's loader in `nodeLoaders`, `refs/graph.go`, reads its sources).
+a component's makers are never recorded and its times only from this release on, a document block's maker, and a block ask's version, are known only when the block is in the document's first version or Dispatch indexed the version before the one that first held it, and a comment block's making time is not known for a block found at the first indexing of a comment already edited by then (each kind's loader, which `nodeRegistry` in `refs/visibility.go` names, reads its sources).
+A session's facts are the ones its row in the node and tuple store records: its maker and its making time, with `changed_by` and `changed_at` equal to them, since the store records no later change, and no parent (`loadStoreNodes`, `refs/graph.go`).
 Migrations `0130`-`0134` (Database migrations above) add what the facts read:
 the version current when an unanchored comment or ask is written on a document, recorded at insert and filled for the rows already stored, and `component_facts`, which every import keeps.
 `dispatch read` prints the facts of the node it reads on a `Node:` line, before `Referenced by:`.
@@ -5216,12 +5260,12 @@ Each item below names a status and code, then its meaning.
 
   A repeat under a key whose first request finished, with the same method, route, path values, query, media type and body:
   the stored status, every header the first answer set and its body, and nothing runs again.
-  What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-limits.ts`.
+  What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
 - The first status with `ANSWER_NOT_KEPT`
 
   A repeat whose first answer Dispatch gives no copy of: one larger than the 1 MiB a key keeps, or one that holds a comment or a message that was deleted or a document version name a delete replaced.
-  What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-limits.ts`.
+  What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
 - `409 KEY_IN_FLIGHT`, `Retry-After: 1`
 
@@ -5421,14 +5465,22 @@ Each item below names a field of the line, then what it holds.
   `keyword` when a canceled meaning statement caused a bounded keyword read.
   `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
 
+- `web_build`
+
+  Only on a dashboard page's line: the build the page names, its entry chunk (`/assets/index-*.js`) or, under Vite's dev server, its build id.
+  A request carries it in `Dispatch-Web-Build` (`contracts.DispatchWebBuildHeader`), on every read, write, upload and builds check the page makes; the live socket's upgrade carries it as the query parameter `web_build` (`contracts.LiveSocketWebBuildParam`), since a browser sets no header on a websocket, and the header wins where a request carries both.
+  The line reads that parameter on the live socket's line alone, and parses no other route's query for it.
+  It grants nothing: authentication and permission never read it.
+  A line with none is an agent's, a CLI's, or a page loaded from a build before pages named theirs.
+
 - `aborted`
 
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
 The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
-The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query.
-The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address` and `user_agent`, is each cut to 256 bytes.
+The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
+The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 
 A websocket resolves its caller again on every heartbeat, and that resolution does not change the line: it names the caller the connection was admitted as.
 
@@ -5462,7 +5514,7 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
 - *Answers* (`asOfAnswers`): the route answers `as_of` and the cut of a read-only token.
   These are the routes that the list "The members an answer can leave out at a cut" names, below.
   Each declares `as_of` on its query struct (`internal/dispatch/api/routes_shapes.go`), but `GET /api/v1/search`.
-  A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-search.ts`).
+  A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-constants.ts`).
   `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds the committed OpenAPI document to these declarations.
 
 - *No history* (`asOfNoHistory`): each other GET row but whoami and `GET /api/v2/me`, every `/api/v2` row among them: `/api/v2` stands at main's freeze (R2 of dispatch://INFRA-4071/spec).
@@ -5495,6 +5547,8 @@ The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no c
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
+An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
+At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
 
 **The headers of an answer at a cut.**
@@ -6112,6 +6166,15 @@ Each item below names a path with its method and identity, then its purpose.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
 
+  - The page names its build in the query parameter `web_build`, the entry chunk its `index.html` loaded (`contracts.DashboardEntryChunkPattern`).
+    Its build is retired when the value is an entry chunk of at most 256 bytes, the live server processes serve exactly one dashboard build, that build's entry chunk is another, that build first started (`dashboard_builds.first_started_at`) more than an hour ago, and no other build has been served within the hour (`retiredBuild`, `api/dashboard_builds.go`).
+    A build was served at its last start (`last_started_at`, which a process's boot writes before it serves), when a process of it last left the registry (`last_live_at`, which every delete from `server_processes` stamps: a deregistration, or the prune of a process that died, which comes ten minutes or more after its last heartbeat), and at the last heartbeat of a row of it still in the registry but no longer live.
+    So the hour counts from when the fleet last served two builds: a rollout that kept two builds live for longer, a rollback to a build that first served days ago, and a rollout stopped halfway and undone, whose pages loaded the build it took back, each give the pages of the other build their hour from the moment its last process left.
+    The socket of a retired build is accepted and closed at once with 4002 (`contracts.LiveSocketBuildRetiredClose`, reason `build retired`), and the line `dispatch: live socket closed: its page's build is retired` names the live build's entry (`live_entry`); the upgrade's own request line names the page's (`web_build`).
+    It is accepted first so the page reads the code: a refused upgrade reaches a page only as 1006.
+    Every other socket is served as before: one naming the live build, a value that is no entry chunk or is longer than 256 bytes, no value (an agent's, a CLI's, a page from before pages named their build), and any socket while two builds are live, within the hour after the live build first started or after another build was last served, or when that read fails.
+    On 4002 the page stops reconnecting, every live view it holds fails with `BUILD_RETIRED` and draws its failed line, a view it opens after fails at once, and it offers Reload (`/api/v1/dashboard/builds`, below).
+
   - A page that receives an event whose type or payload it cannot read refreshes only what the ids in its JSON name (`unknownEventTargets` in `web/src/api/event-refresh.ts`): every read whose key names its issue or document, the backlink panels whose node is in either, the asks, ask threads, comments and documents whose cached answer belongs to that issue, and the question maps of the issue's documents, where a read the page holds lists that document.
     When the event names a document, they are instead the asks, ask threads, comments, documents and question maps in that document, whether or not a cached read lists it.
     An event naming only a project refreshes the reads keyed by that project alone and the project's own reads (`["project", key, …]`), not its issue lists or document summaries; one naming none refreshes nothing.
@@ -6244,13 +6307,6 @@ Each item below names a path with its method and identity, then its purpose.
   The answer is the project as `GET /api/v1/projects` lists it.
   `dispatch project-update --project <KEY> --proven-sessions on|off` sends the `PUT` or the `DELETE`.
   Only the project's roll-out issue turns it on, once the project's daemon and pods write with tokens of their own: turned on before that, it stops every architect write and every role-holder publication on the shared token until a person turns it off, which costs time and loses no data.
-
-- `/api/v1/settings/repo-projects` (GET; cookie, trusted header, or bearer)
-
-  Read only, and removed in the next release: the rows of `repo_projects` as the last release that wrote them left them, each with `default`, whether it was its project's default repository, and `renamed_to`, the `owner/name` the repository is called today, null for one that was never renamed.
-  Nothing writes the rows, and `PUT` and `DELETE` under this path answer the JSON `404 NOT_FOUND` of a route the process does not serve.
-  The route stays for the Legion daemons that read it at boot.
-  A default set through `PUT /api/v1/projects/{key}/default-repository` is not in it.
 
 - `/api/v1/projects/{key}/default-repository` (PUT; cookie, trusted header, or bearer)
 
@@ -6397,6 +6453,9 @@ Each item below names a path with its method and identity, then its purpose.
   An event whose type or payload the tab cannot read offers the same Reload notice immediately, without a build check.
   Dismissing the notice keeps later unknown events from opening it again in that page.
   The tab never reloads automatically for an unknown event and keeps unsent work.
+  A live socket closed with 4002, its build retired (`/ws/live`, above), offers the same notice even where the reader dismissed it before, since the page's live updates have stopped.
+  It reloads the page at once instead while the page is hidden, holds no write still out (the page would ask to confirm leaving), no open dialog and no text field or editable region with text in it, which no store keeps across a reload (the create-issue dialog's title and spec among them), and has one of the tab's three recovery reloads in five minutes left; a storage that refuses the record of that reload offers the notice instead.
+  A reload keeps kept writes and the composers' drafts, which the tab's storage holds across it.
   While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
@@ -6499,12 +6558,12 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/going/catalogue` (GET; cookie, trusted header, or bearer)
 
-  The catalogue of operations an agent may propose on Dispatch's graph: every tool spec that writes but two, of the specs agents already operate Dispatch with (`packages/contracts/src/dispatch-tools.ts`); the route's own description names no count, and the answer's rows (and `total` on `/api/v2`) are the count.
-  The two it leaves out are `dispatch_review` and `dispatch_project_update`, on purpose: a review records an approval or a changes request in a person's name, `dispatch_project_update` turns a check of a project on or off (its proven-sessions setting), and the loop that proposes operations on the graph must never propose either.
+  The catalogue of operations an agent may propose on Dispatch's graph: every tool spec that writes but the ones `goingToolsLeftOut` (`internal/dispatch/api/going_catalogue.go`) names, of the specs agents already operate Dispatch with (`packages/contracts/src/dispatch-tools.ts`); the route's own description names no count, and the answer's rows (and `total` on `/api/v2`) are the count, and it names each tool it leaves out with its reason, read from that list.
+  The loop that proposes operations on the graph must never propose any of those tools, so the catalogue leaves them out on purpose.
   Each action carries `action` (the tool's own name, such as `dispatch_issue`), its `description` (the tool spec's own, whole and unchanged, which is what a model chooses on), the `routes` it writes, each a `method` and a `pattern` of this table, the `relations` its verbs write (each a structural edge kind or a `block[]` attribute of a typed block), its `request` (the tool's own argument schema) and an `example` call that schema accepts.
   The catalogue is under the count where a model's choice falls apart, so it is read whole: it takes no query and serves no page.
   A tool naming a row this table does not hold, a row the table does not class as a write, a placeholder no argument of the tool fills, or a relation in neither edge family makes the server refuse to mount the table.
-  A write no catalogue action performs is named by the catalogue's own test instead: most are work still to do rather than an error, and the review route and the two routes of the proven-sessions setting are kept out on purpose.
+  A write no catalogue action performs is named by the catalogue's own test instead: most are work still to do rather than an error, and the writes of the tools `goingToolsLeftOut` names, with the document header's review route, are kept out on purpose.
 
 - `/api/v1/projects/{key}/related?title=&text=&exclude_issue=&exclude_issues=&keywords_only=` (GET, POST; cookie, trusted header, or bearer)
 
@@ -6793,6 +6852,17 @@ Each item below names a path with its method and identity, then its purpose.
   - `409 ISSUE_CLOSED`: `done` on an issue that is closed.
 
   - `404 NOT_FOUND`: no such issue.
+
+- `/api/v2/issues/{key}?exclude=artifacts` (GET; cookie, trusted header, or bearer)
+
+  One issue's own row, read without its documents: each field of the issue that `PATCH /api/v1/issues/{key}` answers, and no `artifacts` member.
+  The read runs two statements in one round trip, the issue's row and its external links, which that `PATCH` runs for its answer, and no statement on the issue's documents and their versions, asks, comments, events or children, so its time does not grow with them.
+  One exception, which every `/api/v2` read of an issue has: a request with `Dispatch-Trees: 1`, on an issue whose components attachment gives a reason for touching none, also reads that reason's stored display tree (`components_reason_tree`).
+  `include=` still adds the members it names, each read as on the default read.
+  The Legion daemon reads one issue this way (`IssueRow`, `packages/daemon/internal/dispatch/client.go`).
+  `404 ISSUE_NOT_FOUND` for no such issue.
+  It serves no read at a cut, as no `/api/v2` read does: a read-only token that carries a cut is `403 AS_OF_TOKEN_NOT_SERVED`.
+  A Dispatch from before the `exclude` key answers `400 QUERY_KEY_UNKNOWN` naming `exclude`, before any lookup, as every `/api/v2` route answers a query key it does not declare.
 
 - `/api/v1/issues/{key}/summary` (GET; cookie, trusted header, or bearer)
 
@@ -7412,7 +7482,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/{key}/role-holders` (PUT; cookie, trusted header, or bearer; with `DISPATCH_LEGION_STATUS_SCOPE` on, only a Legion daemon's own broker token; with it off, the actor must be a Legion daemon's session)
 
   Publish the session that holds each role of the issue: `{holders: [{role, session}], actor}`, each pair naming both its role and its session.
-  The role is one of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, or a role the Legion deployment defines in its settings: a name of `^[a-z][a-z0-9-]{0,31}$` other than `controller` (`legionrole.IsRole`).
+  The role is one of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, or a role the Legion deployment defines in its settings: a name of `^[a-z][a-z0-9-]{0,31}$` other than `controller` (`legionclaim.IsRole`).
   The session is a session id (`text.IsSessionID`) of at most 256 bytes: it holds no whitespace, no control character, no backtick and none of `/?#<>"'[]|`.
   The body is the whole set of the issue, and `[]` is an issue where no session holds a role.
   The write replaces the stored set, so a session that the body does not name holds no role of the issue.
@@ -7629,8 +7699,9 @@ Each item below names a path with its method and identity, then its purpose.
 
   - Every answer carries `coverage`, one line per requirement of the issue's spec with no check, or the single line `the spec marks no requirements` for a spec that marks none (`GET /api/v1/issues/{key}/coverage`), and no line at all for a covered spec;
     it is empty for a document that is not a spec.
-    It never names a missing plan task, since the plan comes after the approval;
-    a spec with gaps still opens the request, and a coverage read that failed answers `coverage_unread: true` with no lines.
+    It never names a missing plan task, even for an issue that already holds a plan.
+    A spec with gaps still opens the request.
+    A coverage read that failed answers `coverage_unread: true` with no lines.
 
   - The form of The Spec: `DISPATCH_SPEC_ROOTS` names the roots of The Spec, issue keys separated by commas.
     A document is covered when its issue has a root as its nearest named ancestor and the document is the issue's spec or Verification document.
@@ -8205,7 +8276,7 @@ What each node type weighs:
 | `table_header_row`, `table_row` | a row | 3 | block id |
 | `table_header`, `table_cell` | a cell and its paragraph | 4 | block id, alignment, spans |
 | `footnote_definition` | a footnote definition | 3, and 3 when empty | block id, label |
-| `callout`, `ask`, `requirement`, `plan_task`, `check` (typed blocks) | a `:::name{…}` block | 3, and 3 when empty | block id and the schema's attributes |
+| `callout`, `ask`, `requirement`, `plan_task`, `plan_role`, `check` (typed blocks) | a `:::name{…}` block | 3, and 3 when empty | block id and the schema's attributes |
 | `text` | a run of text; each mark a run carries is the inline syntax that opens it | 1 | none (marks) |
 | `hardbreak` | a hard line break | 3, beside its line's 1 | isInline |
 | `image` | an image; its alt text's nodes weigh 1 each | 3 | source, alt, title |

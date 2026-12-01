@@ -103,8 +103,10 @@ func servedFields(t *testing.T, body []byte) Issue {
 }
 
 // The client reads `resolved_priority` and `priority_from` from each body Dispatch serves for the
-// three reads the daemon takes an issue's priority from: a listing's row, the detail read and the
-// issue a status write's PATCH answers. An older Dispatch's body, which carries no
+// three reads the daemon takes an issue's priority from: a listing's row, the issue's own read
+// (IssueRow) and the issue a status write's PATCH answers. The issue's own read is served the
+// detail's body as the answer of the row read IssueRow makes first: the row read answers each
+// member of that body as the detail does. An older Dispatch's body, which carries no
 // `resolved_priority`, reads as nil; a present null as a present none; a level as that level, with
 // the issue it comes from. A level Dispatch never writes, 9, is kept as the read gave it
 // (resolvedPriority), for intake to read as none (its dispatchResolved); a value that is no integer
@@ -155,8 +157,11 @@ func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) 
 					issueBody = rows[0]
 				}
 				served := servedFields(t, issueBody)
-				path := "/api/v1/issues"
-				if read != "listing" {
+				path, query := "/api/v1/issues", ""
+				switch read {
+				case "detail":
+					path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts"
+				case "patch":
 					path += "/" + served.Key
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,8 +170,8 @@ func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) 
 					if read == "patch" {
 						method = http.MethodPatch
 					}
-					if r.Method != method || r.URL.Path != path {
-						t.Errorf("request = %s %s, want %s %s", r.Method, r.URL.Path, method, path)
+					if r.Method != method || r.URL.Path != path || query != "" && r.URL.RawQuery != query {
+						t.Errorf("request = %s %s?%s, want %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery, method, path, query)
 						http.NotFound(w, r)
 						return
 					}
@@ -189,7 +194,7 @@ func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) 
 						got = issues[0].Issue()
 					}
 				case "detail":
-					got, err = client.GetIssue(context.Background(), served.Key)
+					got, err = client.IssueRow(context.Background(), served.Key)
 				case "patch":
 					got, err = client.SetStatusAt(context.Background(), Issue{Key: served.Key, LastSeq: served.LastSeq - 1}, served.Status)
 				}

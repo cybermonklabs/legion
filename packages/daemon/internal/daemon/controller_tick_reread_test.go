@@ -226,7 +226,7 @@ type tickDispatch struct {
 	err       error
 }
 
-func (d *tickDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *tickDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.keys = append(d.keys, key)
@@ -274,11 +274,8 @@ func (d *tickDispatch) serve(issue dispatch.Issue) {
 	d.issues[issue.Key] = issue
 }
 
-func (d *tickDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
+func (d *tickDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
-}
-func (d *tickDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 func (d *tickDispatch) PostMessage(context.Context, string, string) error { return nil }
 func (d *tickDispatch) HandOver(context.Context, dispatch.Issue, string) error {

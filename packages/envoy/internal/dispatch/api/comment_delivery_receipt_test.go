@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// Each session a comment mentions replies to its own delivery the moment the comment has
+// answered, because the comment's creation pinned each attempt to the session its target resolved
+// to: only a lookup that answers inside mentionLookupTimeout on the server's clock pins one
+// (resolveMentionTarget), and an attempt left unpinned names nobody's delivery until the mention's
+// sender resolves it after the commit, so a reply before that is refused. Each case runs on a held
+// clock, on which that bound never runs out and every lookup counts as answered when the stand-in
+// answers it, and checks that the comment answered with each attempt pinned before any session
+// replies (requirePinnedAtCreation).
 func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	t.Parallel()
 	t.Run("different sessions", func(t *testing.T) {
@@ -46,6 +55,7 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			"body":     "Both reviewers need to answer.",
 			"mentions": []map[string]any{{"target": "session:s1"}, {"target": "session:s2"}},
 		}))
+		requirePinnedAtCreation(t, comment, map[string]string{"session:s1": "s1", "session:s2": "s2"})
 		for _, target := range []string{"session:s1", "session:s2"} {
 			sessionID := target[len("session:"):]
 			response := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
@@ -81,6 +91,7 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			"body":     "One session received two mention targets.",
 			"mentions": []map[string]any{{"target": "role:reviewer"}, {"target": "session:s1"}},
 		}))
+		requirePinnedAtCreation(t, comment, map[string]string{"role:reviewer": "s1", "session:s1": "s1"})
 		for _, target := range []string{"role:reviewer", "session:s1"} {
 			response := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s1"}, "target": target, "attempt": 1,
@@ -91,6 +102,21 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}
 	})
+}
+
+// requirePinnedAtCreation fails unless the comment answered with one attempt for each of its
+// mentions, each pinned to the session its target resolves to (sessions, by target): the pin is
+// what lets that session's reply to its own delivery through before the mention's sender runs.
+func requirePinnedAtCreation(t *testing.T, comment mentionedCommentRead, sessions map[string]string) {
+	t.Helper()
+	pinned := make(map[string]string, len(comment.Deliveries))
+	for _, delivery := range comment.Deliveries {
+		pinned[delivery.Target] = deref(delivery.SessionID)
+	}
+	if len(comment.Deliveries) != len(sessions) || !maps.Equal(pinned, sessions) {
+		t.Fatalf("the comment answered attempts pinned to %v (%d attempts), want one per mention pinned to %v",
+			pinned, len(comment.Deliveries), sessions)
+	}
 }
 
 func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing.T) {
@@ -106,7 +132,9 @@ func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Fatalf("decode initial mention send: %v", err)
+				t.Errorf("decode initial mention send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			sent = append(sent, request)
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
@@ -248,7 +276,10 @@ func TestInitialMentionDeliveryReturnsFailedAttemptAfterErrorReplyConsumesPendin
 // Two senders hold one attempt when the first outlives the claim lease and a retry resumes
 // what it left pending. If a reply then settles that attempt with a body mid-send, the receipt
 // the answered row owes belongs to the sender the claim names: the one whose claim lapsed pays
-// nothing, or the attempt carries two receipts saying the same thing.
+// nothing, or the attempt carries two receipts saying the same thing. The server's clock is held,
+// so the listener client's window on the resumed send never ends while the session's reply is
+// written from inside it: that send answers only once the reply is done, however long it takes.
+// Nothing here meets a take-over's failure, so no timer of the server's has to fire.
 func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
@@ -267,6 +298,8 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 				}
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					t.Errorf("decode mention send: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				var frame struct {
 					Delivery struct {
@@ -277,6 +310,8 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 				}
 				if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
 					t.Errorf("decode mention delivery frame: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+frame.Delivery.CommentID+"/reply", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
@@ -292,7 +327,7 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "TEST", "Mention answered under a resumed claim", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while a lapsed sender is still out there.", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -369,7 +404,10 @@ func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
 // attempt is being sent to is the send itself rather than the comment that created the mention.
 // The mentioned session answers the frame from inside that send, exactly as it does on the
 // attempt the comment's creation opened; an attempt row that named nobody would refuse its own
-// recipient's reply, and the attempt would carry no receipt at all.
+// recipient's reply, and the attempt would carry no receipt at all. The server's clock is held,
+// so the listener client's window on the retry's send never ends while the session's reply is
+// written from inside it: that send answers only once the reply is done, however long it takes.
+// Nothing here meets a take-over's failure, so no timer of the server's has to fire.
 func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
@@ -389,6 +427,8 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 				}
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					t.Errorf("decode mention send: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				var frame struct {
 					Delivery struct {
@@ -399,6 +439,8 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 				}
 				if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
 					t.Errorf("decode mention delivery frame: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+frame.Delivery.CommentID+"/reply", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
@@ -412,7 +454,7 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 		}
 	}))
 	defer listener.Close()
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Mention retry answered mid-send", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "The first send goes unanswered.", "mentions": []map[string]any{{"target": "session:s1"}},
@@ -450,13 +492,12 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 // and the reply is not refused for the life of the comment.
 //
 // A client that gives up no longer strands the attempt - a request's own send outlives its
-// connection - so the row a dead sender leaves is written here directly.
+// connection - so the row a dead sender leaves is written here directly, and nothing in this
+// process sends attempt 2: the listener takes the one send of the comment's creation, which the
+// row checks once the session has answered.
 func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T) {
 	t.Parallel()
-	var listenerState struct {
-		sync.Mutex
-		sends int
-	}
+	var sends atomic.Int32
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -465,14 +506,7 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			listenerState.Lock()
-			listenerState.sends++
-			stall := listenerState.sends == 2
-			listenerState.Unlock()
-			if stall {
-				// The retry's client gives up while its send is still in flight.
-				time.Sleep(1500 * time.Millisecond)
-			}
+			sends.Add(1)
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -509,6 +543,9 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 	}
 	if row := commentAttemptRow(t, database, comment.ID, "session:s1", 2); !strings.HasPrefix(row, "sent//") || strings.HasPrefix(row, "sent///") {
 		t.Fatalf("attempt 2 = %q, want the answer recorded against it", row)
+	}
+	if sent := sends.Load(); sent != 1 {
+		t.Fatalf("the listener took %d sends, want the comment's one: attempt 2's answer was accepted with no send of it", sent)
 	}
 }
 

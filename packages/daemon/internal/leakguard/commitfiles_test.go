@@ -15,26 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// commitFiles writes files into repo's working tree, each path to its content, a directory a path
-// names made where it is not there, commits the working tree with message, and answers the commit.
-// It is the commit of every fixture that commits what it wrote on top of HEAD; a fixture whose
-// commit has a parent of its own choosing writes its tree and runs commit-tree itself.
-func commitFiles(t *testing.T, fixture fixturegit.Runner, repo string, files map[string]string, message string) string {
-	t.Helper()
-	for name, content := range files {
-		path := filepath.Join(repo, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fixture.Run(repo, "git", "add", "-A")
-	fixture.Run(repo, "git", "commit", "--quiet", "-m", message)
-	return fixture.Run(repo, "git", "rev-parse", "HEAD")
-}
-
 // pushOf is a repository whose base the destination holds on its main, the base writing the
 // files held, and head, the commit the push adds, on that base, which makes edit's change to the
 // working tree, where edit is not nil, and then writes the files added, each path to its content.
