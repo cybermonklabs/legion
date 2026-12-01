@@ -1403,15 +1403,21 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "project.access_changed") {
     // What the reader may see of each question map is read again by `questionMapTargets`.
+    // A project the reader gains shows here. A project they lose leaves the list at its next read
+    // (on refocus or navigation) because they cannot read the event that took it away.
     return [
       { exact: true, queryKey: projectAccessQuery(event.payload.project).queryKey },
       { exact: true, queryKey: projectAccessTokensQuery(event.payload.project).queryKey },
+      { exact: true, queryKey: projectsKey },
     ];
   }
   if (event.type === "access_group.changed") {
     // A change of a group's members changes who may see each project that lists the group,
-    // so every question map is read again by `questionMapTargets`.
-    return [{ exact: true, queryKey: accessGroupsQuery().queryKey }];
+    // so the projects list and, through `questionMapTargets`, every question map are read again.
+    return [
+      { exact: true, queryKey: accessGroupsQuery().queryKey },
+      { exact: true, queryKey: projectsKey },
+    ];
   }
   if (event.type === "subscription.remove_requested") {
     return [];

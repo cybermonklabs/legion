@@ -950,14 +950,16 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
   test(
     "C3 fails when the comment has the wrong kind, session or owner, lacks proof, or has an author project",
     async () => {
-      const [asUser, asAgent, otherSession, unproven, otherOwner, namedProject] = await Promise.all([
-        codexStandInRun({ commentAuthor: { kind: "user" } }),
-        codexStandInRun({ commentAuthor: { kind: "agent" } }),
-        codexStandInRun({ commentAuthor: { id: "codex-thread-other" } }),
-        codexStandInRun({ commentAuthor: { proven: null } }),
-        codexStandInRun({ commentAuthor: { owner: "someone@example.com" } }),
-        codexStandInRun({ commentAuthor: { project: "EXAMPLE" } }),
-      ]);
+      const [asUser, asAgent, otherSession, unproven, otherOwner, namedProject] = await Promise.all(
+        [
+          codexStandInRun({ commentAuthor: { kind: "user" } }),
+          codexStandInRun({ commentAuthor: { kind: "agent" } }),
+          codexStandInRun({ commentAuthor: { id: "codex-thread-other" } }),
+          codexStandInRun({ commentAuthor: { proven: null } }),
+          codexStandInRun({ commentAuthor: { owner: "someone@example.com" } }),
+          codexStandInRun({ commentAuthor: { project: "EXAMPLE" } }),
+        ]
+      );
       const failed = (run: CodexRun, words: string) => {
         expect(rowOf(run, "C3")).toMatchObject({ row: { verdict: "FAIL" } });
         expect(rowOf(run, "C3").row?.got).toContain(words);
