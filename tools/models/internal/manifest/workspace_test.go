@@ -1,10 +1,14 @@
 package manifest
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -198,5 +202,64 @@ func TestWorkspaceRefusesDotDotInAbsoluteLinkText(t *testing.T) {
 	_, err = Workspace(t.Context(), f.root, "app")
 	if err == nil || !strings.Contains(err.Error(), "linkedlib") || !strings.Contains(err.Error(), text) || !strings.Contains(err.Error(), `".."`) {
 		t.Errorf("absolute link text %q not refused by name: %v", text, err)
+	}
+}
+
+// The kernel reads no component after one that is not a directory: with f a
+// file, "f/../lib" gives ENOTDIR where a walk that steps into f and back out
+// would read lib.
+func TestWorkspaceRefusesNonDirectoryBeforeMoreComponents(t *testing.T) {
+	for _, text := range []string{"f/../lib", "lf/../lib"} {
+		t.Run(text, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../linkedlib\n")
+			f.write("lib/go.mod", "module example.com/lib\ngo 1.23\n")
+			f.write("f", "")
+			link(t, f.root, "lf", "f")
+			link(t, f.root, "linkedlib", text)
+			if _, err := os.ReadFile(filepath.Join(f.root, "linkedlib", "go.mod")); !errors.Is(err, syscall.ENOTDIR) {
+				t.Fatalf("kernel control: reading linkedlib/go.mod gives %v, want ENOTDIR", err)
+			}
+			w, err := Workspace(t.Context(), f.root, "app")
+			if !errors.Is(err, syscall.ENOTDIR) || !strings.Contains(err.Error(), "linkedlib: f: ") {
+				t.Errorf("linkedlib -> %s read %v (%v), want ENOTDIR naming linkedlib and f", text, w.Directories, err)
+			}
+		})
+	}
+}
+
+// Linux follows at most 40 links in one lookup (MAXSYMLINKS), where
+// filepath.EvalSymlinks follows 255: a chain of 41 links gives ELOOP.
+func TestWorkspaceFollowsAtMostFortyLinks(t *testing.T) {
+	for _, n := range []int{40, 41} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			f := newFixture(t)
+			f.write("app/go.mod", "module example.com/app\ngo 1.23\nreplace example.com/lib => ../c1\n")
+			f.write("lib/go.mod", "module example.com/lib\ngo 1.23\n")
+			for i := 1; i <= n; i++ {
+				target := fmt.Sprintf("c%d", i+1)
+				if i == n {
+					target = "lib"
+				}
+				link(t, f.root, fmt.Sprintf("c%d", i), target)
+			}
+			_, kernel := os.ReadFile(filepath.Join(f.root, "c1", "go.mod"))
+			w, err := Workspace(t.Context(), f.root, "app")
+			if n <= 40 {
+				if kernel != nil {
+					t.Fatalf("kernel control: reading c1/go.mod through %d links gives %v", n, kernel)
+				}
+				if err != nil || len(w.Directories) != 2 || w.Directories[1] != "lib" {
+					t.Errorf("%d links read %v (%v), want lib", n, w.Directories, err)
+				}
+				return
+			}
+			if !errors.Is(kernel, syscall.ELOOP) {
+				t.Fatalf("kernel control: reading c1/go.mod through %d links gives %v, want ELOOP", n, kernel)
+			}
+			if !errors.Is(err, syscall.ELOOP) || !strings.Contains(err.Error(), "symlink c41 ") {
+				t.Errorf("%d links read %v (%v), want ELOOP naming c41", n, w.Directories, err)
+			}
+		})
 	}
 }

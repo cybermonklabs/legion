@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // GoWorkspace is the repository-local module closure needed by a Go check.
@@ -61,8 +62,9 @@ func (w GoWorkspace) InTree(ctx context.Context, tree string) (GoWorkspace, erro
 	return workspace(ctx, tree, w.root, w.roots...)
 }
 
-// A path resolution follows at most this many links, as filepath.EvalSymlinks does.
-const maxReplacementLinks = 255
+// One lookup follows at most this many links, as Linux does (MAXSYMLINKS);
+// filepath.EvalSymlinks would follow 255.
+const maxReplacementLinks = 40
 
 // components splits path text into its parts, keeping each "..". A link's text
 // is followed one part at a time, so a ".." in it goes up from where the parts
@@ -108,8 +110,10 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 	// filepath.EvalSymlinks do: a link's text stands in place of the link, and
 	// the components after it are read from where that text leads. Joining the
 	// text instead would clean away a ".." before the link it follows and read
-	// another module. Every link passed through is an input of the model, and so
-	// is every directory a ".." goes up from, since the kernel reads it, and
+	// another module. As in the kernel, no component may follow one that is not
+	// a directory (ENOTDIR), and one lookup follows at most 40 links (ELOOP).
+	// Every link passed through is an input of the model, and so is every
+	// directory a ".." goes up from, since the kernel reads it, and
 	// every step stays inside the repository. An absolute target is measured
 	// against the repository boundary as text, which cleans a ".." in it, so a
 	// ".." there is refused rather than read where the kernel would follow a
@@ -143,19 +147,22 @@ func workspace(ctx context.Context, root, original string, modules ...string) (G
 			if err != nil {
 				return "", err
 			}
+			link, _ := filepath.Rel(root, next)
 			if info.Mode()&os.ModeSymlink == 0 {
+				if !info.IsDir() && len(rest) > 0 {
+					return "", fmt.Errorf("Go replacement path %s: %s: %w", local, link, syscall.ENOTDIR)
+				}
 				current = next
 				continue
 			}
 			followed++
 			if followed > maxReplacementLinks {
-				return "", fmt.Errorf("cyclic Go replacement symlink: %s", next)
+				return "", fmt.Errorf("Go replacement path %s: symlink %s is past the kernel's limit of %d links: %w", local, link, maxReplacementLinks, syscall.ELOOP)
 			}
 			target, err := os.Readlink(next)
 			if err != nil {
 				return "", err
 			}
-			link, _ := filepath.Rel(root, next)
 			destination, from := target, filepath.Dir(next)
 			if filepath.IsAbs(target) {
 				if slices.Contains(components(target), "..") {
