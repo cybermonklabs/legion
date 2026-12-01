@@ -89,7 +89,7 @@ func TestAHostReviewerWorksInACloneOfItsOwnWithItsOwnGit(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(bin, "git")); err != nil || info.Mode().Perm()&0o100 == 0 {
 		t.Errorf("the reviewer's git shim at %s is no executable file: %v", filepath.Join(bin, "git"), err)
 	}
-	pairs := slices.Concat(sandbox.GitConfigPairs(""), [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", "/dev/null"}})
+	pairs := slices.Concat(sandbox.GitConfigPairs(workspace.GitHubBase{}), [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", "/dev/null"}})
 	want := map[string]string{"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": strconv.Itoa(len(pairs))}
 	for i, pair := range pairs {
 		want["GIT_CONFIG_KEY_"+strconv.Itoa(i)], want["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = pair[0], pair[1]

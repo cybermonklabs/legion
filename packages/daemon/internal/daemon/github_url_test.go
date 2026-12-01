@@ -17,14 +17,13 @@ import (
 
 // The deployment's GitHub base (github_url) reaches the runtime that starts each role, under either
 // runtime, and a tmux provision: the Sandbox runtime's Options and the tmux runtime's carry it, and
-// so does the request of each provision the outbox makes. A deployment that sets none hands each
-// of them the zero base, which every one reads as https://github.com.
+// so does the request of each provision the outbox makes, GitHub's own base as much as another.
 func TestTheGitHubBaseReachesEitherRuntimeAndATmuxProvision(t *testing.T) {
 	t.Parallel()
-	for _, base := range []string{"", "http://github.com"} {
+	for _, base := range []workspace.GitHubBase{{}, workspace.MustParseGitHubURL("http://github.com")} {
 		cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, GitHubURL: base}
 		if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).GitHubURL; got != base {
-			t.Errorf("tmux GitHubURL = %q, want the deployment's %q", got, base)
+			t.Errorf("tmux GitHubURL = %s, want the deployment's %s", got.URL(), base.URL())
 		}
 		k := kubernetesConfig(t, "https://127.0.0.1:1")
 		k.GitHubURL = base
@@ -33,9 +32,9 @@ func TestTheGitHubBaseReachesEitherRuntimeAndATmuxProvision(t *testing.T) {
 			t.Fatalf("sandboxOptions: %v", err)
 		}
 		if opts.GitHubURL != base {
-			t.Errorf("Sandbox GitHubURL = %q, want the deployment's %q", opts.GitHubURL, base)
+			t.Errorf("Sandbox GitHubURL = %s, want the deployment's %s", opts.GitHubURL.URL(), base.URL())
 		}
-		var requested []string
+		var requested []workspace.GitHubBase
 		r := &outbox{
 			stateDir: t.TempDir(), githubURL: base, tokens: outboxTokens{}, log: quietLogger(),
 			provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
@@ -47,7 +46,7 @@ func TestTheGitHubBaseReachesEitherRuntimeAndATmuxProvision(t *testing.T) {
 			t.Fatalf("provisionIn: %v", err)
 		}
 		if len(requested) != 1 || requested[0] != base {
-			t.Errorf("the tmux provision asked for the bases %q, want the deployment's %q once", requested, base)
+			t.Errorf("the tmux provision asked for the bases %+v, want the deployment's %s once", requested, base.URL())
 		}
 	}
 }
@@ -85,9 +84,9 @@ func TestTmuxBootScopesEveryClonesHelperToTheGitHubBase(t *testing.T) {
 		t.Fatalf("reconfigureCloneCredential of a current clone under no base = %v, logged %q; want nothing done", err, logs.String())
 	}
 
-	cfg.GitHubURL = "http://github.com"
+	cfg.GitHubURL = workspace.MustParseGitHubURL("http://github.com")
 	if err := reconfigureCloneCredential(context.Background(), cfg, tools, log); err != nil {
-		t.Fatalf("reconfigureCloneCredential under %s: %v", cfg.GitHubURL, err)
+		t.Fatalf("reconfigureCloneCredential under %s: %v", cfg.GitHubURL.URL(), err)
 	}
 	if got, want := git(t, located.Clone, "config", "--get-all", "credential.http://github.com.helper"), "\n"+workspace.GitHubCredentialHelper+"\n"; got != want {
 		t.Errorf("credential.http://github.com.helper reads %q after the fix-up, want the empty reset and then %q", got, workspace.GitHubCredentialHelper)

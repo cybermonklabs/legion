@@ -93,7 +93,7 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 2
 	}
 	request := readCredentialRequest(gitCredentialStdin)
-	protocol, host := workspace.GitHubProtocolHost(workspace.GitHubURLOrDefault(os.Getenv))
+	protocol, host := workspace.GitHubURLOrDefault(os.Getenv).ProtocolHost()
 	if request["protocol"] != protocol {
 		fmt.Fprintf(stderr, "legion git-credential: protocol %q is not %s; answering nothing\n", request["protocol"], protocol)
 		return 1

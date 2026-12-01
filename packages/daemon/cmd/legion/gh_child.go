@@ -249,5 +249,5 @@ func withGitHubUseHTTPPath(env []string) ([]string, error) {
 			out = append(out, pair)
 		}
 	}
-	return append(out, key+"="+workspace.GitHubCredentialKey(base, "useHttpPath"), value+"=true", fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+1)), nil
+	return append(out, key+"="+base.CredentialKey("useHttpPath"), value+"=true", fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+1)), nil
 }

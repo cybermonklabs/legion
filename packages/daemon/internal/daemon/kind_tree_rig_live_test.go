@@ -430,7 +430,7 @@ github_apps:
 		r.implement.ID, r.kind.AppTokenCommand(t, r.implement, r.repo.Owner, kindtest.LeakCheckRepository.Owner()),
 		r.review.ID, r.kind.AppTokenCommand(t, r.review, r.repo.Owner),
 		controller, kindTreeNamespace, r.kind.Image, r.kind.Kubeconfig, r.kind.Context,
-		kindTreeIssueResources, kindLiveCache, idle, kindLiveLeakCheck(t), strings.Join(podLines, "\n"), kindtest.GitHubURL)
+		kindTreeIssueResources, kindLiveCache, idle, kindLiveLeakCheck(t), strings.Join(podLines, "\n"), kindtest.GitHubURL.URL())
 	r.configPath = filepath.Join(r.work, "legion.yaml")
 	if err := os.WriteFile(r.configPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

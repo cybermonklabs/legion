@@ -87,7 +87,7 @@ func newTestRunner(t *testing.T, remote string) *testRunner {
 func (r *testRunner) serves(repo, remote string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.others[workspace.GitHubURL("", ghrepo.MustParse(repo))] = remote
+	r.others[workspace.GitHubBase{}.RepositoryURL(ghrepo.MustParse(repo))] = remote
 }
 
 func (r *testRunner) Timeout() time.Duration { return testTimeout }

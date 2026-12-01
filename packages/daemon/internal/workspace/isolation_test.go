@@ -333,7 +333,7 @@ func TestProvisionSendsTheTokenOnlyToGitHub(t *testing.T) {
 // operator's global configuration can set it), and never for another scheme, host, or port.
 func TestTheProvisioningCredentialAnswersOnlyGitHub(t *testing.T) {
 	t.Parallel()
-	credential, err := newProvisioningCredential(t.TempDir(), "test-installation-token", "")
+	credential, err := newProvisioningCredential(t.TempDir(), "test-installation-token", GitHubBase{})
 	if err != nil {
 		t.Fatal(err)
 	}

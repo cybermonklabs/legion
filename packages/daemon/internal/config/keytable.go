@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // keyDescriptor is one row of the loader's key table: a top-level key of `legion.yaml`, what the
@@ -302,8 +303,8 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: githubURLKey, Default: "`https://github.com`", RequiredBy: "no",
-			Description: "The GitHub base the daemon's pods and panes reach GitHub's git at: `https://github.com` or `http://github.com`, the one a cluster that answers github.com with a plain-HTTP stand-in names. Any other value is refused, naming why: another host or a port (`legion gh`'s routing and the leak guard read a remote as GitHub's on github.com alone), user info, a path, a query, a fragment or a trailing slash. It changes the repository URL every provision fetches from and every clone names as its remote, and the URL every clone's credential helper and every role's git credential settings are scoped to, which `legion git-credential` then answers. Under `runtime: kubernetes` an issue pod's `workspace-init` and a repository cache pod are handed it as `--github-url`, and each role is told it as `LEGION_GITHUB_URL`; under `runtime: tmux` the daemon's own provisions and its boot fix-up of each shared clone's helper use it, and each pane is told it as `LEGION_GITHUB_URL`. The REST and GraphQL APIs stay at `https://api.github.com`, and the leak guard's read with no credential stays at `https://github.com`. Writing `https://github.com` itself, or naming no key, hands the pods and panes nothing they were not handed before the key existed. A change of it reaches a pod or pane as it is next started, and a tmux shared clone made under another base keeps the remote it was made with.",
-			Read:        reads(readGitHubURL, func(f *fileConfig, v *string) { f.GitHubURL = v }),
+			Description: "The GitHub base the daemon's pods and panes reach GitHub's git at: `https://github.com` or `http://github.com`, the one a cluster that answers github.com with a plain-HTTP stand-in names. Any other value is refused, naming why: another host or a port (`legion gh`'s routing and the leak guard read a remote as GitHub's on github.com alone), user info, a path, a query, a fragment or a trailing slash. It changes the repository URL every provision fetches from and every clone names as its remote, and the URL every clone's credential helper and every role's git credential settings are scoped to, which `legion git-credential` then answers. Under `runtime: kubernetes` an issue pod's `workspace-init` and a repository cache pod are handed it as `--github-url`, and each role is told it as `LEGION_GITHUB_URL`; under `runtime: tmux` the daemon's own provisions and its boot fix-up of each shared clone's helper use it, and each pane is told it as `LEGION_GITHUB_URL`. The REST and GraphQL APIs stay at `https://api.github.com`, and the leak guard's read with no credential stays at `https://github.com`. Writing `https://github.com` itself, or naming no key, hands the pods and panes nothing. A change of it reaches a pod or pane as it is next started, and a tmux shared clone made under another base keeps the remote it was made with.",
+			Read:        reads(readGitHubURL, func(f *fileConfig, v *workspace.GitHubBase) { f.GitHubURL = v }),
 		},
 		{
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",

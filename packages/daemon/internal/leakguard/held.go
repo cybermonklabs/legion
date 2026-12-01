@@ -111,7 +111,7 @@ func heldReadInherits(_ []string) func(name, value string) bool {
 // workspace.GitHubURLOrDefault reads it): the base the role's own git pushed to, whose remote is
 // the destination read here.
 func (g *Guard) heldReadCredential() []string {
-	pairs := workspace.GitHubCredentialPairs(workspace.GitHubURLOrDefault(func(name string) string { return value(g.base(), name) }))
+	pairs := workspace.GitHubURLOrDefault(func(name string) string { return value(g.base(), name) }).CredentialPairs()
 	args := make([]string, 0, 2*len(pairs))
 	for _, pair := range pairs {
 		args = append(args, "-c", pair[0]+"="+pair[1])

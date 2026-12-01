@@ -55,30 +55,30 @@ func TestGitCredentialAnswersTheGitHubBaseItIsTold(t *testing.T) {
 // runs.
 func TestGhsGitFollowsTheGitHubBase(t *testing.T) {
 	t.Parallel()
-	const base = "http://github.com"
+	base := workspace.MustParseGitHubURL("http://github.com")
 	told := gitConfigEnviron(sandbox.GitConfigPairs(base))
-	caller := append([]string{"PATH=/usr/bin", workspace.GitHubURLVar + "=" + base}, told...)
+	caller := append([]string{"PATH=/usr/bin", workspace.GitHubURLVar + "=" + base.URL()}, told...)
 	if got, want := gitConfigPairsOf(t, ghChildGitConfig(caller)), append(sandbox.GitConfigPairs(base), ghForcedGitConfig...); !slices.Equal(got, want) {
-		t.Errorf("gh's git under %s reads %q, want %q", base, got, want)
+		t.Errorf("gh's git under %s reads %q, want %q", base.URL(), got, want)
 	}
 	// The pairs after the three credential ones are the same under every base.
-	unscoped := append(sandbox.GitConfigPairs("")[3:], ghForcedGitConfig...)
+	unscoped := append(sandbox.GitConfigPairs(workspace.GitHubBase{})[3:], ghForcedGitConfig...)
 	if got := gitConfigPairsOf(t, ghChildGitConfig(append([]string{"PATH=/usr/bin"}, told...))); !slices.Equal(got, unscoped) {
 		t.Errorf("gh's git told no base reads the base's pairs as %q, want %q", got, unscoped)
 	}
 	env := mustUseHTTPPath(t, ghChildEnviron(caller, nil))
-	if envValue(env, workspace.GitHubURLVar) != base {
-		t.Errorf("gh's environment holds %s=%q, want %s", workspace.GitHubURLVar, envValue(env, workspace.GitHubURLVar), base)
+	if envValue(env, workspace.GitHubURLVar) != base.URL() {
+		t.Errorf("gh's environment holds %s=%q, want %s", workspace.GitHubURLVar, envValue(env, workspace.GitHubURLVar), base.URL())
 	}
-	if pairs := gitConfigPairsOf(t, gitConfigBlock(env)); pairs[len(pairs)-1] != [2]string{"credential." + base + ".useHttpPath", "true"} {
-		t.Errorf("gh's git reads %q last, want useHttpPath for %s", pairs[len(pairs)-1], base)
+	if pairs := gitConfigPairsOf(t, gitConfigBlock(env)); pairs[len(pairs)-1] != [2]string{"credential." + base.URL() + ".useHttpPath", "true"} {
+		t.Errorf("gh's git reads %q last, want useHttpPath for %s", pairs[len(pairs)-1], base.URL())
 	}
 	plain := mustUseHTTPPath(t, ghChildEnviron([]string{"PATH=/usr/bin"}, nil))
 	if pairs := gitConfigPairsOf(t, gitConfigBlock(plain)); pairs[len(pairs)-1] != [2]string{"credential.https://github.com.useHttpPath", "true"} {
 		t.Errorf("gh's git told no base reads %q last, want useHttpPath for https://github.com", pairs[len(pairs)-1])
 	}
 	broken := []string{"PATH=/usr/bin", workspace.GitHubURLVar + "=http://evil.example"}
-	if got, want := gitConfigPairsOf(t, ghChildGitConfig(append(broken, gitConfigEnviron(sandbox.GitConfigPairs(""))...))), append(sandbox.GitConfigPairs(""), ghForcedGitConfig...); !slices.Equal(got, want) {
+	if got, want := gitConfigPairsOf(t, ghChildGitConfig(append(broken, gitConfigEnviron(sandbox.GitConfigPairs(workspace.GitHubBase{}))...))), append(sandbox.GitConfigPairs(workspace.GitHubBase{}), ghForcedGitConfig...); !slices.Equal(got, want) {
 		t.Errorf("gh's git told a value that is no base keeps %q, want GitHub's own pairs %q", got, want)
 	}
 	if pairs := gitConfigPairsOf(t, gitConfigBlock(mustUseHTTPPath(t, ghChildEnviron(broken, nil)))); pairs[len(pairs)-1] != [2]string{"credential.https://github.com.useHttpPath", "true"} {

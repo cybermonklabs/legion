@@ -155,7 +155,7 @@ var runtimeOwned = func() map[string]bool {
 		launcher.TestPGVariable: true,
 		// What holds a resumed Oh My Pi to the session it resumes (mainEnvironment).
 		runtime.SessionExclusiveVariable: true,
-		// The deployment's GitHub base, which a role is told where the deployment sets one
+		// The deployment's GitHub base, which a role is told where it is not GitHub's own
 		// (mainEnvironment): owned in every pod, since a spec or an operator's pod env naming
 		// another base would send every git credential of the pod there.
 		workspace.GitHubURLVar: true,
@@ -164,7 +164,7 @@ var runtimeOwned = func() map[string]bool {
 	// are the same names under every GitHub base, and the reviewer's (gitConfigEnvFor): its two
 	// pairs more, no global or system configuration, and the head and the default branch its
 	// role-init checks its own clone out at (agentEnv).
-	for _, entry := range slices.Concat(GitConfigEnv(""), gitConfigEnvFor(claim.RoleReviewer, "")) {
+	for _, entry := range slices.Concat(GitConfigEnv(workspace.GitHubBase{}), gitConfigEnvFor(claim.RoleReviewer, workspace.GitHubBase{})) {
 		owned[entry.Name] = true
 	}
 	owned["LEGION_DEFAULT_BRANCH"] = true
@@ -1909,9 +1909,9 @@ func (r *Runtime) LaunchBound() time.Duration {
 // would run a program another role planted in the clone, the fsmonitor and the hooks, turned off
 // (GitConfigEnv); other settings of the shared clone can still run one. The reviewer's git reads
 // no global or system configuration either, and the fsmonitor off and the hooks at /dev/null
-// after those pairs (gitConfigEnvFor). The deployment's GitHub base, where it sets one, is
-// LEGION_GITHUB_URL (workspace.GitHubURLVar). A Claude Code role, and no other, is also told Claude
-// Code's own three (claudelaunch.Environment, runsClaude) and the
+// after those pairs (gitConfigEnvFor). The deployment's GitHub base, where it is not GitHub's
+// own, is LEGION_GITHUB_URL (workspace.GitHubURLVar). A Claude Code role, and no other, is also
+// told Claude Code's own three (claudelaunch.Environment, runsClaude) and the
 // session its launcher keeps (claudelaunch.SessionVariable). An Oh My Pi role that resumes a
 // recorded session, and no other launch, is told last that the session is its alone
 // (runtime.SessionExclusiveVariable=1).
@@ -1940,14 +1940,14 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	add("PI_SHELL_PREFIX", shellprefix.For(legionDir))
 	add("GIT_TERMINAL_PROMPT", "0")
 	env = append(env, gitConfigEnvFor(spec.Role, r.github)...)
-	// The deployment's GitHub base (Options.GitHubURL), told where it sets one other than GitHub's
-	// own, so the `legion` processes the role runs that reach GitHub reach the base: `legion
-	// git-credential`, `legion gh`'s child and the leak guard's read of a push's destination
-	// (workspace.GitHubURLVar). A deployment that sets none tells nothing, and its roles reach
+	// The deployment's GitHub base (Options.GitHubURL), told where it is not GitHub's own, so the
+	// `legion` processes the role runs that reach GitHub reach the base: `legion git-credential`,
+	// `legion gh`'s child and the leak guard's read of a push's destination
+	// (workspace.GitHubURLVar). GitHub's own base tells nothing, and its roles reach
 	// https://github.com. The name is the runtime's (runtimeOwned) in every pod, so neither a spec
 	// nor an operator's pod env may point a role at another base.
-	if r.github != "" {
-		add(workspace.GitHubURLVar, r.github)
+	if !r.github.IsZero() {
+		add(workspace.GitHubURLVar, r.github.URL())
 	}
 	// The shared public leak check every write of this role runs first: its `legion gh` and its
 	// pushes each resolve PUBLIC_LEAK_CHECK before anything else (leakguard's Resolve) and, told
@@ -2077,13 +2077,13 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	return env
 }
 
-// GitConfigPairs are the git configuration entries GitConfigEnv sets for the GitHub base github
-// (workspace.ParseGitHubURL; the zero base is https://github.com): the helper for the base reset,
-// then set to `legion git-credential` (workspace.GitHubCredentialHelper), and
-// credential.useHttpPath on for the base, so git hands the helper the path whose owner picks the
-// token (workspace.GitHubCredentialPairs, which the leak guard's read of a push's destination
-// also carries); then core.fsmonitor off and core.hooksPath at /dev/null, so no git a role runs
-// starts the fsmonitor program or a hook any configuration file names. The issue's roles share the
+// GitConfigPairs are the git configuration entries GitConfigEnv sets for the GitHub base github:
+// the helper for the base reset, then set to `legion git-credential`
+// (workspace.GitHubCredentialHelper), and credential.useHttpPath on for the base, so git hands the
+// helper the path whose owner picks the token (workspace.GitHubBase.CredentialPairs, which the leak
+// guard's read of a push's destination also carries); then core.fsmonitor off and core.hooksPath
+// at /dev/null, so no git a role runs starts the fsmonitor program or a hook any configuration
+// file names. The issue's roles share the
 // clone, and each can write its `.git/config` and hooks, so without these a `git status` or `git
 // commit` of one role would run a program another planted, with the first role's credentials.
 // These are two of the settings that can do so, not all: a diff driver, a filter driver or a
@@ -2094,8 +2094,8 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 // `-c` still overrides one for its command. The keys and values are the same for every base but the
 // URL in the first three keys. `legion gh` hands the git gh runs a caller's GIT_CONFIG pair only
 // where it is one of these, key and value alike (cmd/legion's ghChildGitConfig).
-func GitConfigPairs(github string) [][2]string {
-	return slices.Concat(workspace.GitHubCredentialPairs(github), [][2]string{
+func GitConfigPairs(github workspace.GitHubBase) [][2]string {
+	return slices.Concat(github.CredentialPairs(), [][2]string{
 		{"core.fsmonitor", ""},
 		{"core.hooksPath", "/dev/null"},
 	}, workspace.PackWindowConfig())
@@ -2115,7 +2115,7 @@ func GitConfigPairs(github string) [][2]string {
 // which it reads from GitHub with GH_CONFIG_DIR's token; `legion gh` adds its own entry after these
 // (withGitHubUseHTTPPath, cmd/legion/gh_child.go). Exported for rolegitconfig, which prints it for
 // a Job that runs no daemon.
-func GitConfigEnv(github string) []corev1.EnvVar {
+func GitConfigEnv(github workspace.GitHubBase) []corev1.EnvVar {
 	pairs := GitConfigPairs(github)
 	env := []corev1.EnvVar{{Name: "GIT_CONFIG_COUNT", Value: strconv.Itoa(len(pairs))}}
 	for i, pair := range pairs {
@@ -2134,7 +2134,7 @@ func GitConfigEnv(github string) []corev1.EnvVar {
 // off and its hooks at /dev/null too. The reviewer's own git, the image's git wrapper, also puts
 // the reviewer's two settings in front of every subcommand, and --no-ext-diff and --no-textconv
 // after the ones that read a diff (packages/daemon/docker/git).
-func gitConfigEnvFor(role claim.Role, github string) []corev1.EnvVar {
+func gitConfigEnvFor(role claim.Role, github workspace.GitHubBase) []corev1.EnvVar {
 	if role != claim.RoleReviewer {
 		return GitConfigEnv(github)
 	}

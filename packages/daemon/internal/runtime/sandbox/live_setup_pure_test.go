@@ -228,10 +228,10 @@ type setupMarker struct {
 }
 
 // liveSetup is the argv each Stage 4a role's start wrapper runs before its stub agent. The
-// repository URL under base (workspace.GitHubURL; empty is GitHub's own base) travels as the
-// shell's positional argument, never interpolated into its script.
-func liveSetup(base string, repo ghrepo.Repository) []string {
-	return []string{"/bin/sh", "-c", liveSetupScript, "stage4a-setup", workspace.GitHubURL(base, repo)}
+// repository URL under base (workspace.GitHubBase.RepositoryURL) travels as the shell's positional
+// argument, never interpolated into its script.
+func liveSetup(base workspace.GitHubBase, repo ghrepo.Repository) []string {
+	return []string{"/bin/sh", "-c", liveSetupScript, "stage4a-setup", base.RepositoryURL(repo)}
 }
 
 // parseSetupMarker parses the one setup line a role appends to the marker the stub agent later

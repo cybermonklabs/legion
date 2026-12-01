@@ -19,7 +19,7 @@ func TestTheProvisioningHelperRunsWhileTheProcessForks(t *testing.T) {
 	t.Parallel()
 	parent := t.TempDir()
 	testexec.RunsBeside(t, 400, func(int) error {
-		credential, err := newProvisioningCredential(parent, testInstallationToken, "")
+		credential, err := newProvisioningCredential(parent, testInstallationToken, GitHubBase{})
 		if err != nil {
 			return fmt.Errorf("make the provisioning credential: %w", err)
 		}

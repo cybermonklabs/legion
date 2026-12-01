@@ -17,11 +17,12 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func main() {
 	var block strings.Builder
-	for _, variable := range sandbox.GitConfigEnv("") {
+	for _, variable := range sandbox.GitConfigEnv(workspace.GitHubBase{}) {
 		if strings.ContainsFunc(variable.Value, unicode.IsControl) {
 			fmt.Fprintf(os.Stderr, "rolegitconfig: %s (%q) holds a control character, so it cannot be printed as one line\n", variable.Name, variable.Value)
 			os.Exit(1)

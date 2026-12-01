@@ -482,7 +482,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh", GHDefault: "acme", GH: "/usr/bin/gh",
-		LeakCheckManifestSHA256: strings.Repeat("5e", 32), GitHubURL: "http://github.com",
+		LeakCheckManifestSHA256: strings.Repeat("5e", 32), GitHubURL: workspace.MustParseGitHubURL("http://github.com"),
 	}
 	owned := maps.Clone(runtimeOwned)
 	maps.Copy(owned, composed)
@@ -544,15 +544,15 @@ func TestAPaneIsToldTheDeploymentsCheckerOnlyWhereItNamesOne(t *testing.T) {
 	}
 }
 
-// A pane is told the deployment's GitHub base (workspace.GitHubURLVar) exactly where the deployment
-// sets one, once and with the setting's own value, which its `legion git-credential` and `legion
-// gh` read. A deployment that sets none tells its panes nothing of it, so every pane is the pane it
-// was before the setting existed, pair for pair.
+// A pane is told the deployment's GitHub base (workspace.GitHubURLVar) exactly where it is not
+// GitHub's own, once and with the base's own URL, which its `legion git-credential` and `legion
+// gh` read. A pane under GitHub's own base is told nothing of it: its pairs are those of a pane
+// under another base less the base's, pair for pair.
 func TestAPaneIsToldTheGitHubBaseOnlyWhereTheDeploymentSetsOne(t *testing.T) {
 	spec := testSpec()
 	plain := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43"}
 	based := plain
-	based.GitHubURL = "http://github.com"
+	based.GitHubURL = workspace.MustParseGitHubURL("http://github.com")
 	without := panePairs(spec, plain, secretFiles("/state", spec))
 	with := panePairs(spec, based, secretFiles("/state", spec))
 	var told []string

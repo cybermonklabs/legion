@@ -38,7 +38,7 @@ const provisioningTokenFileEnv = "LEGION_PROVISIONING_TOKEN_FILE"
 
 // provisioningHelper is the one-shot credential: a git credential helper that answers `get` with
 // the token. git asks it for the GitHub base alone (the helper is credential.<base>.helper,
-// GitHubCredentialKey, set after a reset of every helper configured before it), so a remote
+// GitHubBase.CredentialKey, set after a reset of every helper configured before it), so a remote
 // rewritten to another scheme, host, or port gets nothing, and no askpass is asked in its place. A
 // credentialed fetch of an issue's clone reads that clone's own configuration, which the issue's
 // agents write: the tmux runtime's shared clone, and a Kubernetes issue pod's clone, which
@@ -53,15 +53,15 @@ printf 'username=x-access-token\npassword=%s\n' "$(cat "$LEGION_PROVISIONING_TOK
 `
 
 // remote is how a clone or fetch reaches the repository: its environment, one-shot credential
-// directory and token, the GitHub base it reaches (ParseGitHubURL; the zero base is
-// DefaultGitHubURL), ordinary tmux branches, optional Kubernetes issue-pod fill state, and the
-// provision's step clock (Request.Steps), which Provision hands it once it opened the source and
-// the issue pod's fill begins each of its steps on; nil, the tmux runtime's, logs nothing.
+// directory and token, the GitHub base it reaches, ordinary tmux branches, optional Kubernetes
+// issue-pod fill state, and the provision's step clock (Request.Steps), which Provision hands it
+// once it opened the source and the issue pod's fill begins each of its steps on; nil, the tmux
+// runtime's, logs nothing.
 type remote struct {
 	env      []string
 	dir      string
 	token    string
-	github   string
+	github   GitHubBase
 	branches []string
 	issue    *issuePod
 	steps    *Steps
@@ -91,7 +91,7 @@ func (r remote) scrub(text string) string {
 // base the helper is scoped to and the remote reaches, over the base's protocol alone: its
 // GIT_ALLOW_PROTOCOL replaces the runner's (transportEnvironment), https for GitHub's own base and
 // http for http://github.com, whose every transfer the runner's would otherwise refuse.
-func newProvisioningCredential(parent, token, github string) (remote, error) {
+func newProvisioningCredential(parent, token string, github GitHubBase) (remote, error) {
 	if token == "" {
 		return remote{}, errors.New("workspace provisioning token is required")
 	}
@@ -120,7 +120,7 @@ func newProvisioningCredential(parent, token, github string) (remote, error) {
 	if err := programfile.Write(helper, os.O_EXCL, 0o700, strings.NewReader(provisioningHelper)); err != nil {
 		return cleanup(fmt.Errorf("write provisioning credential helper: %w", err))
 	}
-	protocol, _ := GitHubProtocolHost(github)
+	protocol, _ := github.ProtocolHost()
 	return remote{
 		dir:    directory,
 		token:  token,
@@ -133,7 +133,7 @@ func newProvisioningCredential(parent, token, github string) (remote, error) {
 			"GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=credential.helper",
 			"GIT_CONFIG_VALUE_0=",
-			"GIT_CONFIG_KEY_1=" + GitHubCredentialKey(github, "helper"),
+			"GIT_CONFIG_KEY_1=" + github.CredentialKey("helper"),
 			"GIT_CONFIG_VALUE_1=!" + shellprefix.Literal(helper),
 		},
 	}, nil
@@ -171,9 +171,9 @@ type Source interface {
 	// check refuses a Source that cannot reach repository, before provisioning runs anything.
 	check(repository ghrepo.Repository) error
 	// open is the remote the clone and the fetch of repository use, with bookmark the issue's own
-	// and defaultBranch the repository's, reaching GitHub at the base github (ParseGitHubURL; the
-	// zero base is DefaultGitHubURL); the caller removes it.
-	open(repository ghrepo.Repository, bookmark, defaultBranch, github string) (remote, error)
+	// and defaultBranch the repository's, reaching GitHub at the base github; the caller removes
+	// it.
+	open(repository ghrepo.Repository, bookmark, defaultBranch string, github GitHubBase) (remote, error)
 }
 
 // issuePod is the state ForIssuePod carries for one Kubernetes issue pod: its source's settings,
@@ -230,7 +230,7 @@ func (s issuePodSource) check(repository ghrepo.Repository) error {
 	return nil
 }
 
-func (s issuePodSource) open(repository ghrepo.Repository, bookmark, defaultBranch, github string) (remote, error) {
+func (s issuePodSource) open(repository ghrepo.Repository, bookmark, defaultBranch string, github GitHubBase) (remote, error) {
 	token, err := s.token()
 	if err != nil {
 		return remote{}, OutsideVolume(err)
@@ -270,7 +270,7 @@ func (s gitHubSource) check(ghrepo.Repository) error {
 	return nil
 }
 
-func (s gitHubSource) open(_ ghrepo.Repository, bookmark, defaultBranch, github string) (remote, error) {
+func (s gitHubSource) open(_ ghrepo.Repository, bookmark, defaultBranch string, github GitHubBase) (remote, error) {
 	token, err := s.token()
 	if err != nil {
 		return remote{}, err
@@ -520,7 +520,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	for _, branch := range defaults[1:] {
 		fetchRefs = append(fetchRefs, "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
 	}
-	if err := configureIssueOrigin(ctx, run, cloneDir, GitHubURL(source.github, issue.repository), configured); err != nil {
+	if err := configureIssueOrigin(ctx, run, cloneDir, source.github.RepositoryURL(issue.repository), configured); err != nil {
 		return 0, 0, nil, err
 	}
 	before, err := objectsSize(gitDir)
@@ -531,7 +531,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", GitHubURL(source.github, issue.repository)}, fetchRefs)
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", source.github.RepositoryURL(issue.repository)}, fetchRefs)
 	if _, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "fetch", argv: argv, dir: cloneDir}, held, deadline); err != nil {
 		return 0, 0, nil, err
 	}

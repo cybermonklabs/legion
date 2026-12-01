@@ -49,7 +49,7 @@ func TestARunUnderTheProvisioningCredentialReturnsItsTokenScrubbed(t *testing.T)
 		end  error
 	}{{"exited 128", nil}, {"killed", killed}} {
 		t.Run("the shared clone's fetch, "+ending.name, func(t *testing.T) {
-			source, err := newProvisioningCredential(t.TempDir(), token, "")
+			source, err := newProvisioningCredential(t.TempDir(), token, GitHubBase{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -59,7 +59,7 @@ func TestARunUnderTheProvisioningCredentialReturnsItsTokenScrubbed(t *testing.T)
 			}
 		})
 		t.Run("the clone from GitHub, "+ending.name, func(t *testing.T) {
-			source, err := newProvisioningCredential(t.TempDir(), token, "")
+			source, err := newProvisioningCredential(t.TempDir(), token, GitHubBase{})
 			if err != nil {
 				t.Fatal(err)
 			}

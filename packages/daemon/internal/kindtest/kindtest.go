@@ -68,6 +68,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The variables the kind job hands the rig. ImageArchiveEnv names the worker image under test as
@@ -110,7 +111,7 @@ const ImageRepository = "kind.local/legion-worker"
 // listener under github.com's own name, which the rig's CoreDNS answers with the fake's Service and
 // its port 80, so a process of a pod that takes no operator mount and trusts no authority of the
 // rig's (an issue pod's workspace-init, a repository cache pod) reaches the fake.
-const GitHubURL = "http://github.com"
+var GitHubURL = workspace.MustParseGitHubURL("http://github.com")
 
 // The rig's trust: a ConfigMap of the legion namespace (Start writes it) holding, under each
 // TrustFile's key, a file a test mounts over the worker image's own at the TrustFile's path, with

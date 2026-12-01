@@ -127,7 +127,7 @@ type Repository struct {
 // Slug is the repository's owner/name.
 func (r Repository) Slug() string { return r.Owner + "/" + r.Name }
 
-// URL is the repository's clone URL, as workspace.GitHubURL writes one.
+// URL is the repository's clone URL, as workspace.GitHubBase.RepositoryURL writes one.
 func (r Repository) URL() string { return "https://" + Host + "/" + r.Slug() }
 
 // Start serves a fake GitHub over TLS on options.Listen until the test ends, and over plain HTTP

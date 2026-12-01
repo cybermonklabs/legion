@@ -501,7 +501,7 @@ func newLocalGitHubRunner(t *testing.T, home string, repo ghrepo.Repository, fil
 	}
 	return localGitHubRunner{
 		Runner: workspace.NewRunnerIn(fixtureenv.Isolated(home), workspace.CommandTimeout, tools),
-		gitHub: workspace.GitHubURL("", repo), remote: remote,
+		gitHub: workspace.GitHubBase{}.RepositoryURL(repo), remote: remote,
 	}
 }
 

@@ -78,8 +78,8 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 	if got := made[0]; got.Clone != located.Clone || got.Dir != review || got.Repo != repo || got.Issue != "S1-2" || got.DefaultBranch != "release/v7.1" || got.Head != head {
 		t.Errorf("the review clone was asked of %+v, want the shared clone %s into %s for S1-2 of %s at %s, release/v7.1 its default", got, located.Clone, review, repo, head)
 	}
-	if made[0].Origin.IsZero() || made[0].Origin.URL != workspace.GitHubURL("", repo) {
-		t.Errorf("the review clone was handed the way to origin %q (zero: %v), want %s, the issue's recorded repository", made[0].Origin.URL, made[0].Origin.IsZero(), workspace.GitHubURL("", repo))
+	if made[0].Origin.IsZero() || made[0].Origin.URL != (workspace.GitHubBase{}).RepositoryURL(repo) {
+		t.Errorf("the review clone was handed the way to origin %q (zero: %v), want %s, the issue's recorded repository", made[0].Origin.URL, made[0].Origin.IsZero(), workspace.GitHubBase{}.RepositoryURL(repo))
 	}
 
 	refuse = errors.New("the shared clone records no branch")

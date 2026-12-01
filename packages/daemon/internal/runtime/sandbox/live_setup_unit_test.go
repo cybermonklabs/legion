@@ -87,16 +87,17 @@ func TestParseSetupMarkerRejectsMalformedRecords(t *testing.T) {
 func TestLiveSetupCarriesTheRepositoryAsAnArgument(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		base, wantURL string
+		base    workspace.GitHubBase
+		wantURL string
 	}{
-		"GitHub's own base":   {base: "", wantURL: "https://github.com/sjawhar/legion-smoke"},
+		"GitHub's own base":   {base: workspace.GitHubBase{}, wantURL: "https://github.com/sjawhar/legion-smoke"},
 		"the rig's http base": {base: kindtest.GitHubURL, wantURL: "http://github.com/sjawhar/legion-smoke"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			argv := liveSetup(tc.base, setupRigRepository(t))
 			if len(argv) != 5 || argv[0] != "/bin/sh" || argv[1] != "-c" || argv[3] != "stage4a-setup" || argv[4] != tc.wantURL {
-				t.Fatalf("liveSetup(%q) = %q, want /bin/sh -c <script> stage4a-setup %s", tc.base, argv, tc.wantURL)
+				t.Fatalf("liveSetup(%s) = %q, want /bin/sh -c <script> stage4a-setup %s", tc.base.URL(), argv, tc.wantURL)
 			}
 			for _, embedded := range []string{"sjawhar/legion-smoke", "https://github.com", "http://github.com"} {
 				if strings.Contains(argv[2], embedded) {
@@ -109,8 +110,8 @@ func TestLiveSetupCarriesTheRepositoryAsAnArgument(t *testing.T) {
 
 // setupBases are the GitHub bases each live setup test runs under, by name: GitHub's own, the zero
 // base, and the rig's http one.
-var setupBases = map[string]string{
-	"GitHub's own base":   "",
+var setupBases = map[string]workspace.GitHubBase{
+	"GitHub's own base":   {},
 	"the rig's http base": kindtest.GitHubURL,
 }
 
@@ -716,7 +717,7 @@ func TestLiveSetupIgnoresTheXDGGlobalConfig(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(xdg, "git"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[credential \""+workspace.GitHubBase(base)+"\"]\n\thelper = !xdg-global-helper\n"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[credential \""+base.URL()+"\"]\n\thelper = !xdg-global-helper\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("XDG_CONFIG_HOME", xdg)
@@ -733,7 +734,7 @@ func TestLiveSetupClassifiesGitCredentialEnv(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newSetupRigWithBase).
 	for baseName, base := range setupBases {
 		t.Run(baseName, func(t *testing.T) {
-			otherKey := workspace.GitHubCredentialKey(otherGitHubBase(base), "helper")
+			otherKey := otherGitHubBase(base).CredentialKey("helper")
 			for name, tc := range map[string]struct {
 				mutate                    func(t *testing.T)
 				helper, effective, gitOut string
@@ -781,9 +782,9 @@ func TestLiveSetupClassifiesEffectiveRepositoryHelpers(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newSetupRigWithBase).
 	for baseName, base := range setupBases {
 		t.Run(baseName, func(t *testing.T) {
-			baseURL := workspace.GitHubBase(base)
-			baseKey := workspace.GitHubCredentialKey(base, "helper")
-			otherKey := workspace.GitHubCredentialKey(otherGitHubBase(base), "helper")
+			baseURL := base.URL()
+			baseKey := base.CredentialKey("helper")
+			otherKey := otherGitHubBase(base).CredentialKey("helper")
 			extra := func(key, value string) func(t *testing.T, r *setupRig, clone string) {
 				return func(t *testing.T, r *setupRig, _ string) {
 					r.roleEnv()
@@ -925,7 +926,7 @@ func TestGitCredentialHelperURLForms(t *testing.T) {
 // emptiness and its directory under the rig's audit directory.
 type setupRig struct {
 	t                                          *testing.T
-	base                                       string
+	base                                       workspace.GitHubBase
 	root, start, bin, audit, owners, tmp, home string
 	marker, realGit                            string
 }
@@ -1080,10 +1081,10 @@ printf 'username=x-access-token\npassword=%s\n'
 
 func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
 	t.Helper()
-	return newSetupRigWithBase(t, network, "")
+	return newSetupRigWithBase(t, network, workspace.GitHubBase{})
 }
 
-func newSetupRigWithBase(t *testing.T, network setupNetwork, base string) *setupRig {
+func newSetupRigWithBase(t *testing.T, network setupNetwork, base workspace.GitHubBase) *setupRig {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -1120,12 +1121,12 @@ func newSetupRigWithBase(t *testing.T, network setupNetwork, base string) *setup
 }
 
 // otherGitHubBase returns the other scheme's GitHub base: http://github.com for GitHub's own base,
-// and "" (https://github.com) for the rig's http base.
-func otherGitHubBase(base string) string {
-	if base == "" {
+// and GitHub's own (https://github.com) for the rig's http base.
+func otherGitHubBase(base workspace.GitHubBase) workspace.GitHubBase {
+	if base.IsZero() {
 		return kindtest.GitHubURL
 	}
-	return ""
+	return workspace.GitHubBase{}
 }
 
 // roleEnv sets the role's command-scope git entries and, under a non-default base,
@@ -1134,8 +1135,8 @@ func (r *setupRig) roleEnv() {
 	for _, variable := range GitConfigEnv(r.base) {
 		r.t.Setenv(variable.Name, variable.Value)
 	}
-	if r.base != "" {
-		r.t.Setenv(workspace.GitHubURLVar, r.base)
+	if !r.base.IsZero() {
+		r.t.Setenv(workspace.GitHubURLVar, r.base.URL())
 	}
 }
 
@@ -1162,8 +1163,8 @@ func (r *setupRig) mktemp(template string) {
 // at command scope. gh reads GH_TOKEN and GITHUB_TOKEN; git ignores them, but they must not reach it.
 func (r *setupRig) poisons() map[string]map[string]string {
 	r.t.Helper()
-	baseURL := workspace.GitHubBase(r.base)
-	baseKey := workspace.GitHubCredentialKey(r.base, "helper")
+	baseURL := r.base.URL()
+	baseKey := r.base.CredentialKey("helper")
 	forged := filepath.Join(r.root, "forged-config")
 	if err := os.WriteFile(forged, []byte("[credential \""+baseURL+"\"]\n\thelper =\n\thelper = "+workspace.GitHubCredentialHelper+"\n"), 0o600); err != nil {
 		r.t.Fatal(err)
@@ -1298,8 +1299,8 @@ func (r *setupRig) wantEnvironment(withoutHelper bool, ceiling string) []string 
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
 		"GIT_CONFIG_COUNT=" + strconv.Itoa(len(pairs)),
 	}
-	if r.base != "" {
-		env = append(env, workspace.GitHubURLVar+"="+r.base)
+	if !r.base.IsZero() {
+		env = append(env, workspace.GitHubURLVar+"="+r.base.URL())
 	}
 	if ceiling != "" {
 		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)

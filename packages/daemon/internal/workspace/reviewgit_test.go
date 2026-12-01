@@ -386,8 +386,8 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 	if url := inspect.Run(reviewDir, git, "remote", "get-url", "origin"); url != "file://"+located.Clone {
 		t.Fatalf("the review clone's origin is %s, want the shared clone's file://%s", url, located.Clone)
 	}
-	if url := inspect.Run(reviewDir, git, "remote", "get-url", ReviewGitHubRemote); url != GitHubURL("", repo) {
-		t.Fatalf("the review clone's %s remote is %s, want %s", ReviewGitHubRemote, url, GitHubURL("", repo))
+	if url := inspect.Run(reviewDir, git, "remote", "get-url", ReviewGitHubRemote); url != (GitHubBase{}).RepositoryURL(repo) {
+		t.Fatalf("the review clone's %s remote is %s, want %s", ReviewGitHubRemote, url, GitHubBase{}.RepositoryURL(repo))
 	}
 	if info, err := os.Stat(filepath.Join(reviewDir, ".jj")); err != nil || !info.IsDir() {
 		t.Fatalf("the review clone holds no jj repository beside its git one, which the shim's adoption runs jj in: %v", err)

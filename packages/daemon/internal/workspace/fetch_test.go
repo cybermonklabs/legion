@@ -705,7 +705,7 @@ func issuePodRemote(t *testing.T, token func() (string, error), cacheURL string,
 	if err := source.check(ghrepo.MustParse("acme/widgets")); err != nil {
 		t.Fatal(err)
 	}
-	opened, err := source.open(ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-42", "main", "")
+	opened, err := source.open(ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-42", "main", GitHubBase{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -718,7 +718,7 @@ func issuePodRemote(t *testing.T, token func() (string, error), cacheURL string,
 func fillIssueClone(t *testing.T, run Runner, clock Clock, source remote) (string, error) {
 	t.Helper()
 	clone := filepath.Join(t.TempDir(), "repos", "github.com", "acme", "widgets")
-	return clone, ensureRepoClone(context.Background(), run, clock, clone, GitHubURL("", ghrepo.MustParse("acme/widgets")), source)
+	return clone, ensureRepoClone(context.Background(), run, clock, clone, GitHubBase{}.RepositoryURL(ghrepo.MustParse("acme/widgets")), source)
 }
 
 // Against a real git and curl reaching the stand-in as github.com, the failures a production
@@ -2052,7 +2052,7 @@ func cacheStream(url string, clock Clock, log func(string)) CacheStream {
 func assertNoGitHubTransfer(t *testing.T, run *recordingRunner) {
 	t.Helper()
 	for _, call := range run.Calls() {
-		if slices.Contains(call.Argv, GitHubURL("", ghrepo.MustParse("acme/widgets"))) {
+		if slices.Contains(call.Argv, GitHubBase{}.RepositoryURL(ghrepo.MustParse("acme/widgets"))) {
 			t.Errorf("the stream reached GitHub: %q", call.Argv)
 		}
 	}

@@ -53,7 +53,7 @@ type liveTurn struct {
 // that branch's head at origin, which is the `head` the op carries. The head it reports is read
 // straight back from GitHub as the same App, so a head no push landed fails here.
 func (r *liveRig) answerUpdate(c *liveClaim, dir workspace.Workspace) (string, error) {
-	url := workspace.GitHubURL(kindtest.GitHubURL, r.env.repo)
+	url := kindtest.GitHubURL.RepositoryURL(r.env.repo)
 	work := fmt.Sprintf("%s's work on %s, unpushed until its update message, at %s", c.role, c.issue, time.Now().UTC().Format(time.RFC3339Nano))
 	script := strings.Join([]string{
 		"set -e",
@@ -95,7 +95,7 @@ func (r *liveRig) answerUpdate(c *liveClaim, dir workspace.Workspace) (string, e
 // and not by the harness's.
 func (r *liveRig) branchHead(c *liveClaim, dir workspace.Workspace) (string, error) {
 	ref := "refs/heads/" + dir.Bookmark
-	url := workspace.GitHubURL(kindtest.GitHubURL, r.env.repo)
+	url := kindtest.GitHubURL.RepositoryURL(r.env.repo)
 	out, err := r.asAgent(c, "git --git-dir="+shellQuote(dir.Clone+"/.git")+" ls-remote "+shellQuote(url)+" "+shellQuote(ref))
 	if err != nil {
 		return "", fmt.Errorf("%s's git ls-remote of %s: %v: %s", c.name, dir.Bookmark, err, oneLine(out))

@@ -124,8 +124,8 @@ type Request struct {
 	DefaultBranch    string
 	CredentialHelper string
 	// GitHubURL is the GitHub base the clone and its fetches reach and the clone's persisted helper
-	// is scoped to (ParseGitHubURL): legion.yaml's github_url, the zero base being DefaultGitHubURL.
-	GitHubURL string
+	// is scoped to: legion.yaml's github_url.
+	GitHubURL GitHubBase
 	// Source is how FromGitHub or ForIssuePod reaches the repository.
 	Source Source
 	// Log takes the one line provisioning logs: the commits it set aside when it started a merged
@@ -988,34 +988,33 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 // that the clone would carry to another.
 const GitHubCredentialHelper = "!legion git-credential"
 
-// GitHubCredentialPairs returns the settings that select the GitHub credential helper for the
-// GitHub base base (ParseGitHubURL; the zero base is DefaultGitHubURL) and make Git pass it the
-// repository path. The sandbox puts the pairs in the role environment. The leak guard passes them
-// on the command line when it reads a push's destination.
-func GitHubCredentialPairs(base string) [][2]string {
-	helper := GitHubCredentialKey(base, "helper")
+// CredentialPairs returns the settings that select the GitHub credential helper for the base and
+// make Git pass it the repository path. The sandbox puts the pairs in the role environment. The
+// leak guard passes them on the command line when it reads a push's destination.
+func (b GitHubBase) CredentialPairs() [][2]string {
+	helper := b.CredentialKey("helper")
 	return [][2]string{
 		{helper, ""},
 		{helper, GitHubCredentialHelper},
-		{GitHubCredentialKey(base, "useHttpPath"), "true"},
+		{b.CredentialKey("useHttpPath"), "true"},
 	}
 }
 
 // ConfigureRepositoryCredential brings the shared clone's helper to GitHubCredentialHelper and its
 // credential.useHttpPath to true (configureRepositoryCredential), the helper for the GitHub base
-// github (ParseGitHubURL; the zero base is DefaultGitHubURL) among them, and reports whether it
-// wrote anything: the daemon runs it at every boot over a clone an earlier daemon provisioned, whose
-// helper may still name that daemon's (`legion credential`, or `gh auth git-credential`, which
-// answers every repository from one owner's files), so a pane's git answers from the owner's gh
-// files as a clone provisioned now does. A clone whose two helper keys already end in
-// GitHubCredentialHelper and whose useHttpPath is true is left as it is, so the ordinary boot runs
-// one read per key rather than six writes, and logs no rewrite.
-func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir, github string) (bool, error) {
+// github among them, and reports whether it wrote anything: the daemon runs it at every boot over a
+// clone an earlier daemon provisioned, whose helper may still name that daemon's (`legion
+// credential`, or `gh auth git-credential`, which answers every repository from one owner's
+// files), so a pane's git answers from the owner's gh files as a clone provisioned now does. A
+// clone whose two helper keys already end in GitHubCredentialHelper and whose useHttpPath is true
+// is left as it is, so the ordinary boot runs one read per key rather than six writes, and logs no
+// rewrite.
+func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir string, github GitHubBase) (bool, error) {
 	gitDir := cloneDir + "/.git"
 	current := true
 	for _, check := range []struct{ key, want string }{
 		{"credential.helper", GitHubCredentialHelper},
-		{GitHubCredentialKey(github, "helper"), GitHubCredentialHelper},
+		{github.CredentialKey("helper"), GitHubCredentialHelper},
 		{"credential.useHttpPath", "true"},
 	} {
 		// `git config --get-all` exits 1 for a key the clone never set, which is as stale as an old
@@ -1040,14 +1039,14 @@ func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir, gi
 
 // configureRepositoryCredential keeps the clone's persisted helper for worker panes after the
 // one-shot clone/fetch environment has been removed: the clone's own credential.helper, and the
-// one for the GitHub base github (GitHubCredentialKey), each reset and then set to
+// one for the GitHub base github (GitHubBase.CredentialKey), each reset and then set to
 // credentialHelper, with credential.interactive off so a helper that answers nothing fails rather
 // than prompts, and credential.useHttpPath on so git tells the helper which repository it asks
 // for, whose owner picks the token. This ports the helper writes in workspace.ts's
 // provisionIssueWorkspace.
-func configureRepositoryCredential(ctx context.Context, run Runner, cloneDir, credentialHelper, github string) error {
+func configureRepositoryCredential(ctx context.Context, run Runner, cloneDir, credentialHelper string, github GitHubBase) error {
 	gitDir := cloneDir + "/.git"
-	scoped := GitHubCredentialKey(github, "helper")
+	scoped := github.CredentialKey("helper")
 	for _, argv := range [][]string{
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "credential.helper", ""},
 		{"git", "--git-dir=" + gitDir, "config", "--add", "credential.helper", credentialHelper},

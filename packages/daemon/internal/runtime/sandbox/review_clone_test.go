@@ -88,7 +88,7 @@ func TestAPodReviewerIsToldItsOwnCloneAndGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pairs := slices.Concat(GitConfigPairs(""), [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", "/dev/null"}})
+	pairs := slices.Concat(GitConfigPairs(workspace.GitHubBase{}), [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", "/dev/null"}})
 	want := map[string]string{
 		"LEGION_WORKSPACE": review, "LEGION_DEFAULT_BRANCH": "release/v7", workspace.ReviewHeadEnv: head,
 		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": strconv.Itoa(len(pairs)),
@@ -121,8 +121,8 @@ func TestAPodReviewerIsToldItsOwnCloneAndGit(t *testing.T) {
 	if env["LEGION_WORKSPACE"] != located.Dir {
 		t.Errorf("the tester's LEGION_WORKSPACE = %q, want the issue's workspace %s", env["LEGION_WORKSPACE"], located.Dir)
 	}
-	if env["GIT_CONFIG_COUNT"] != strconv.Itoa(len(GitConfigPairs(""))) {
-		t.Errorf("the tester's GIT_CONFIG_COUNT = %q, want the %d pairs every role's git reads", env["GIT_CONFIG_COUNT"], len(GitConfigPairs("")))
+	if env["GIT_CONFIG_COUNT"] != strconv.Itoa(len(GitConfigPairs(workspace.GitHubBase{}))) {
+		t.Errorf("the tester's GIT_CONFIG_COUNT = %q, want the %d pairs every role's git reads", env["GIT_CONFIG_COUNT"], len(GitConfigPairs(workspace.GitHubBase{})))
 	}
 	for _, name := range []string{"LEGION_DEFAULT_BRANCH", workspace.ReviewHeadEnv, "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
 		if value, told := env[name]; told {

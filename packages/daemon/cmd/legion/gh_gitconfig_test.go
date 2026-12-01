@@ -145,7 +145,7 @@ func gitConfigPairsOf(t *testing.T, block []string) [][2]string {
 // no count reads none.
 func TestGhChildGitConfigKeepsOnlyTheRuntimesPairs(t *testing.T) {
 	t.Parallel()
-	runtime := sandbox.GitConfigPairs("")
+	runtime := sandbox.GitConfigPairs(workspace.GitHubBase{})
 	cased := slices.Clone(runtime)
 	cased[2][0] = "CREDENTIAL.https://github.com.USEHTTPPATH"
 	foreign := [][2]string{
@@ -241,7 +241,7 @@ func TestGhChildGitReadsNoConfigurationOfTheCallers(t *testing.T) {
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"GIT_CONFIG_GLOBAL=" + filepath.Join(home, "global.gitconfig"), "GIT_CONFIG_NOSYSTEM=",
 		"GIT_CONFIG_PARAMETERS='http.proxy'='http://127.0.0.1:2' 'submodule.recurse'='true'",
-	}, gitConfigEnviron(append(sandbox.GitConfigPairs(""), [2]string{"http.proxy", "http://127.0.0.1:3"}, [2]string{"fetch.recurseSubmodules", "true"}))...)
+	}, gitConfigEnviron(append(sandbox.GitConfigPairs(workspace.GitHubBase{}), [2]string{"http.proxy", "http://127.0.0.1:3"}, [2]string{"fetch.recurseSubmodules", "true"}))...)
 	cmd := exec.Command("git", "config", "--show-scope", "--get-regexp", ".*")
 	cmd.Dir = repo
 	cmd.Env = ghChildEnviron(caller, nil)
@@ -264,7 +264,7 @@ func TestGhChildGitReadsNoConfigurationOfTheCallers(t *testing.T) {
 		}
 	}
 	var want []string
-	for _, pair := range append(sandbox.GitConfigPairs(""), ghForcedGitConfig...) {
+	for _, pair := range append(sandbox.GitConfigPairs(workspace.GitHubBase{}), ghForcedGitConfig...) {
 		want = append(want, strings.TrimSpace(gitConfigKey(pair[0])+" "+pair[1]))
 	}
 	for i, entry := range command {

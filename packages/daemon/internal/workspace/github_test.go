@@ -20,14 +20,14 @@ import (
 // it refuses every other value, naming why, and never prints user info a value holds.
 func TestParseGitHubURLTakesABaseAndRefusesTheRest(t *testing.T) {
 	t.Parallel()
-	for value, want := range map[string]string{
-		"https://github.com": "",
-		"HTTPS://GitHub.COM": "",
-		"http://github.com":  "http://github.com",
-		"http://GitHub.com":  "http://github.com",
+	for value, want := range map[string]GitHubBase{
+		"https://github.com": {},
+		"HTTPS://GitHub.COM": {},
+		"http://github.com":  {url: "http://github.com"},
+		"http://GitHub.com":  {url: "http://github.com"},
 	} {
 		if got, err := ParseGitHubURL("github_url", value); err != nil || got != want {
-			t.Errorf("ParseGitHubURL(%q) = %q, %v; want %q", value, got, err, want)
+			t.Errorf("ParseGitHubURL(%q) = %+v, %v; want %+v", value, got, err, want)
 		}
 	}
 	for value, why := range map[string]string{
@@ -51,7 +51,7 @@ func TestParseGitHubURLTakesABaseAndRefusesTheRest(t *testing.T) {
 	} {
 		got, err := ParseGitHubURL("github_url", value)
 		if err == nil || !strings.HasPrefix(err.Error(), why) {
-			t.Errorf("ParseGitHubURL(%q) = %q, %v; want a refusal starting %q", value, got, err, why)
+			t.Errorf("ParseGitHubURL(%q) = %+v, %v; want a refusal starting %q", value, got, err, why)
 		}
 		if err != nil && strings.Contains(err.Error(), "s3cr3t") {
 			t.Errorf("ParseGitHubURL(%q)'s refusal prints the user info: %v", value, err)
@@ -64,9 +64,9 @@ func TestParseGitHubURLTakesABaseAndRefusesTheRest(t *testing.T) {
 // of github.com.
 func TestGitHubURLOrDefaultReadsTheVariable(t *testing.T) {
 	t.Parallel()
-	for env, want := range map[string]string{
-		"": "", "https://github.com": "", "http://github.com": "http://github.com",
-		"https://github.com/": "", "http://evil.example": "", "http://github.com:8080": "",
+	for env, want := range map[string]GitHubBase{
+		"": {}, "https://github.com": {}, "http://github.com": {url: "http://github.com"},
+		"https://github.com/": {}, "http://evil.example": {}, "http://github.com:8080": {},
 	} {
 		got := GitHubURLOrDefault(func(name string) string {
 			if name == GitHubURLVar {
@@ -75,7 +75,7 @@ func TestGitHubURLOrDefaultReadsTheVariable(t *testing.T) {
 			return "unread"
 		})
 		if got != want {
-			t.Errorf("GitHubURLOrDefault with %s=%q = %q, want %q", GitHubURLVar, env, got, want)
+			t.Errorf("GitHubURLOrDefault with %s=%q = %+v, want %+v", GitHubURLVar, env, got, want)
 		}
 	}
 }
@@ -116,16 +116,15 @@ func (r *githubAnswers) argvWith(word string) [][]string {
 // Each place provisioning and the repository cache name GitHub takes the base it is given: the
 // one-shot credential's scope and the one protocol its transfers may use, the issue pod's read of
 // HEAD, its fetch and its origin, the repository cache's read of HEAD and its fetch, and the helper
-// the clone keeps. The zero base names https://github.com in each, as every one of them did before
-// the base existed.
+// the clone keeps. The zero base names https://github.com in each.
 func TestTheGitHubBaseReachesEveryGitHubURLOfProvisioning(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
-	for base, url := range map[string]string{"": "https://github.com", "http://github.com": "http://github.com"} {
+	for base, url := range map[GitHubBase]string{{}: "https://github.com", {url: "http://github.com"}: "http://github.com"} {
 		t.Run(url, func(t *testing.T) {
 			t.Parallel()
-			if got := GitHubURL(base, repo); got != url+"/acme/widgets" {
-				t.Errorf("GitHubURL(%q) = %q, want %s/acme/widgets", base, got, url)
+			if got := base.RepositoryURL(repo); got != url+"/acme/widgets" {
+				t.Errorf("%+v.RepositoryURL = %q, want %s/acme/widgets", base, got, url)
 			}
 			scope := "credential." + url + ".helper"
 
@@ -208,7 +207,7 @@ func TestATransferUnderAnHTTPBaseReachesItsRemoteThroughTheRunner(t *testing.T) 
 		t.Fatalf("the transfer runs a real git: %v", err)
 	}
 	run := NewRunner(time.Minute, map[string]string{"git": git})
-	read := func(base string) (Result, []string) {
+	read := func(base GitHubBase) (Result, []string) {
 		t.Helper()
 		credential, err := newProvisioningCredential(t.TempDir(), testInstallationToken, base)
 		if err != nil {
@@ -227,10 +226,10 @@ func TestATransferUnderAnHTTPBaseReachesItsRemoteThroughTheRunner(t *testing.T) 
 		defer mu.Unlock()
 		return result, slices.Clone(asked)
 	}
-	if result, got := read("http://github.com"); !slices.Contains(got, "/acme/widgets/info/refs") {
+	if result, got := read(MustParseGitHubURL("http://github.com")); !slices.Contains(got, "/acme/widgets/info/refs") {
 		t.Errorf("git under the http base's credential asked the stand-in %q, want its read of /acme/widgets/info/refs; git said %q", got, result.Stderr)
 	}
-	if result, got := read(""); len(got) != 0 || !strings.Contains(result.Stderr, "transport 'http' not allowed") {
+	if result, got := read(GitHubBase{}); len(got) != 0 || !strings.Contains(result.Stderr, "transport 'http' not allowed") {
 		t.Errorf("git under the zero base's credential asked the stand-in %q and said %q, want no request and the transport refused", got, result.Stderr)
 	}
 }

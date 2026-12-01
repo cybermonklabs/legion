@@ -1223,7 +1223,7 @@ func (r *liveRig) checkSecondOwner() error {
 	}
 	note("operator", "negative control: the real gh with GH_CONFIG_DIR=%s/%s on repos/%s: 404", GHConfigDir, own, r.env.repo)
 	clone := TreeRoot + "/repos/github.com/" + c.repo.Owner() + "/" + c.repo.Name()
-	url := workspace.GitHubURL(kindtest.GitHubURL, r.env.repo)
+	url := kindtest.GitHubURL.RepositoryURL(r.env.repo)
 	refs, err := r.asAgent(c, "git --git-dir="+clone+"/.git ls-remote "+url+" HEAD")
 	if err != nil || !strings.Contains(refs, "HEAD") {
 		return fmt.Errorf("%s's git ls-remote %s through the clone's helper = %q, %v; want its HEAD", c.name, url, refs, err)
@@ -1239,7 +1239,7 @@ func (r *liveRig) checkSecondOwner() error {
 	// internal/capabilities/image.go) into curl's Authorization header over a pipe; what comes
 	// back is the status and the content type curl reports.
 	const advertisement = "application/x-git-receive-pack-advertisement"
-	protocol, host := workspace.GitHubProtocolHost(kindtest.GitHubURL)
+	protocol, host := kindtest.GitHubURL.ProtocolHost()
 	answer, err := r.asAgent(c, `printf 'protocol=`+protocol+`\nhost=`+host+`\npath=`+r.env.repo.String()+`\n\n'`+
 		` | git --git-dir=`+clone+`/.git credential fill`+
 		` | python3 -c 'import base64, sys; f = dict(l.split("=", 1) for l in sys.stdin.read().splitlines() if "=" in l);`+

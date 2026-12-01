@@ -174,7 +174,7 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, flags provisionFlag
 // GitHub base, the credentials, the tools it runs and the issue's workspace on the volume.
 type provisionInput struct {
 	repository ghrepo.Repository
-	githubURL  string
+	githubURL  workspace.GitHubBase
 	tools      map[string]string
 	located    workspace.Workspace
 	token      func() (string, error)

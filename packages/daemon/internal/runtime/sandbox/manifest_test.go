@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite the manifest goldens this package pins")
@@ -1475,7 +1476,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 			opts.AgentSecrets = agentSecrets
 			opts.TestPostgres = true
-			opts.GitHubURL = "http://github.com"
+			opts.GitHubURL = workspace.MustParseGitHubURL("http://github.com")
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
@@ -1624,7 +1625,7 @@ func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 				}
 			}
 			gitConfig := map[string]bool{}
-			for _, entry := range GitConfigEnv("") {
+			for _, entry := range GitConfigEnv(workspace.GitHubBase{}) {
 				gitConfig[entry.Name] = true
 			}
 			for _, pair := range start.Env {
@@ -2198,7 +2199,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	// deployment's github_url names one).
 	opts.TestPostgres = true
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
-	opts.GitHubURL = "http://github.com"
+	opts.GitHubURL = workspace.MustParseGitHubURL("http://github.com")
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
 		"the exchange identity off": rootEnrolled(),

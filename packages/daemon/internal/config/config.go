@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
@@ -185,11 +186,9 @@ type Config struct {
 
 	// GitHubURL is the deployment's GitHub base (`github_url`, readGitHubURL): where every
 	// provision, fetch and clone remote, every clone's credential helper scope and every role's
-	// git credential settings reach GitHub, in either runtime. "" is GitHub's own,
-	// workspace.DefaultGitHubURL, both where the file names no key and where it names that URL
-	// itself, so such a deployment hands its pods and panes nothing it did not before the key
-	// existed.
-	GitHubURL string
+	// git credential settings reach GitHub, in either runtime. A deployment whose file names no key,
+	// or names GitHub's own URL, hands its pods and panes nothing.
+	GitHubURL workspace.GitHubBase
 
 	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when
 	// the file sets none.
@@ -548,7 +547,7 @@ type fileConfig struct {
 	// GitHubGraphQLShare is `github_graphql_share` (readShare).
 	GitHubGraphQLShare *float64
 	// GitHubURL is `github_url` (readGitHubURL); nil where the file names none.
-	GitHubURL *string
+	GitHubURL *workspace.GitHubBase
 	// Hooks is `hooks`, a pointer so the settle tells a file that names no key, which runs
 	// DefaultHooks(), from one that writes the empty list, which runs no hook.
 	Hooks *[]Hook

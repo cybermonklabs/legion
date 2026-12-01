@@ -3,25 +3,26 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // github_url takes one of the two bases on github.com, https or http, and a file that names none,
-// or names GitHub's own URL however it is cased, resolves to the zero base, which every pod and
-// pane reads as https://github.com and is handed nothing for.
+// or names GitHub's own URL however it is cased, resolves to GitHub's own base.
 func TestGitHubURLTakesABase(t *testing.T) {
-	for line, want := range map[string]string{
-		"":                                 "",
-		"github_url: https://github.com\n": "",
-		"github_url: HTTPS://GitHub.com\n": "",
-		"github_url: http://github.com\n":  "http://github.com",
-		"github_url:\n":                    "",
+	for line, want := range map[string]workspace.GitHubBase{
+		"":                                 {},
+		"github_url: https://github.com\n": {},
+		"github_url: HTTPS://GitHub.com\n": {},
+		"github_url: http://github.com\n":  workspace.MustParseGitHubURL("http://github.com"),
+		"github_url:\n":                    {},
 	} {
 		cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+line), noEnv)
 		if err != nil {
 			t.Fatalf("LoadForValidation with %q: %v", line, err)
 		}
 		if cfg.GitHubURL != want {
-			t.Errorf("GitHubURL with %q = %q, want %q", line, cfg.GitHubURL, want)
+			t.Errorf("GitHubURL with %q = %s (zero: %t), want %s (zero: %t)", line, cfg.GitHubURL.URL(), cfg.GitHubURL.IsZero(), want.URL(), want.IsZero())
 		}
 	}
 }

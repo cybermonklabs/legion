@@ -14,30 +14,31 @@ import (
 // The deployment's GitHub base reaches each process of a pod that reaches GitHub by the route that
 // hands it its other settings: an issue pod's workspace-init and a repository cache pod's process
 // are given --github-url, and a role is told LEGION_GITHUB_URL beside git credential settings
-// scoped to the base. A runtime with no base, or with GitHub's own URL, adds none of them: the
-// init and cache argv end where they ended before the base existed, and a role's GIT_CONFIG keys
-// name https://github.com.
+// scoped to the base. A runtime under GitHub's own base, whether it was given no URL or GitHub's
+// own, adds none of them, and a role's GIT_CONFIG keys name https://github.com.
 func TestTheGitHubBaseReachesEveryProcessOfAPodThatReachesGitHub(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
 	for _, tc := range []struct {
-		name, option, base string
+		name string
+		base workspace.GitHubBase
+		told string
 	}{
-		{name: "no base", option: "", base: ""},
-		{name: "GitHub's own URL", option: "https://github.com", base: ""},
-		{name: "a base", option: "http://github.com", base: "http://github.com"},
+		{name: "no base", base: workspace.GitHubBase{}, told: ""},
+		{name: "GitHub's own URL", base: workspace.MustParseGitHubURL("https://github.com"), told: ""},
+		{name: "a base", base: workspace.MustParseGitHubURL("http://github.com"), told: "http://github.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			opts := testOptions()
-			opts.GitHubURL = tc.option
+			opts.GitHubURL = tc.base
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var flag []string
-			if tc.base != "" {
-				flag = []string{"--github-url", tc.base}
+			if tc.told != "" {
+				flag = []string{"--github-url", tc.told}
 			}
 
 			init := containerNamed(t, podOf(t, r, workerSpec(t)), initContainer)
@@ -56,14 +57,14 @@ func TestTheGitHubBaseReachesEveryProcessOfAPodThatReachesGitHub(t *testing.T) {
 			}
 
 			env := envOf(workerOf(t, r, workerSpec(t)))
-			if value, told := env[workspace.GitHubURLVar]; told != (tc.base != "") || value != tc.base {
-				t.Errorf("the role is told %s=%q (told: %t), want %q told only under a base", workspace.GitHubURLVar, value, told, tc.base)
+			if value, told := env[workspace.GitHubURLVar]; told != (tc.told != "") || value != tc.told {
+				t.Errorf("the role is told %s=%q (told: %t), want %q told only under a base", workspace.GitHubURLVar, value, told, tc.told)
 			}
 			pairs := GitConfigPairs(tc.base)
 			if env["GIT_CONFIG_COUNT"] != strconv.Itoa(len(pairs)) {
 				t.Errorf("the role is told GIT_CONFIG_COUNT=%s, want %d", env["GIT_CONFIG_COUNT"], len(pairs))
 			}
-			for i, want := range map[int]string{0: workspace.GitHubCredentialKey(tc.base, "helper"), 1: workspace.GitHubCredentialKey(tc.base, "helper"), 2: workspace.GitHubCredentialKey(tc.base, "useHttpPath")} {
+			for i, want := range map[int]string{0: tc.base.CredentialKey("helper"), 1: tc.base.CredentialKey("helper"), 2: tc.base.CredentialKey("useHttpPath")} {
 				if got := env["GIT_CONFIG_KEY_"+strconv.Itoa(i)]; got != want {
 					t.Errorf("the role is told GIT_CONFIG_KEY_%d=%q, want %q", i, got, want)
 				}
@@ -77,17 +78,12 @@ func TestTheGitHubBaseReachesEveryProcessOfAPodThatReachesGitHub(t *testing.T) {
 	}
 }
 
-// The runtime refuses a GitHub base that is no base, naming why, and an operator's pod env that
-// names LEGION_GITHUB_URL, which is the runtime's own in every pod whether or not the deployment
-// sets a base: a pod env naming another base would send every git credential of the pod there.
-func TestTheRuntimeRefusesABaseThatIsNoneAndAnOperatorsBase(t *testing.T) {
+// The runtime refuses an operator's pod env that names LEGION_GITHUB_URL, which is the runtime's
+// own in every pod whether or not the deployment sets a base: a pod env naming another base would
+// send every git credential of the pod there.
+func TestTheRuntimeRefusesAnOperatorsBase(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
-	opts.GitHubURL = "https://github.com/"
-	if _, err := configure(opts); err == nil || !strings.Contains(err.Error(), "the GitHub base URL ends in a slash") {
-		t.Errorf("configure with a base ending in a slash = %v, want its refusal", err)
-	}
-	opts = testOptions()
 	opts.Pod.Env = maps.Clone(opts.Pod.Env)
 	if opts.Pod.Env == nil {
 		opts.Pod.Env = map[string]string{}

@@ -418,7 +418,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Dispatch: credential,
 		NATSURLs: cfg.NatsURLs,
 		// The deployment's GitHub base, which reaches workspace-init and each cache pod as a flag
-		// and each role as LEGION_GITHUB_URL beside its git credential settings; "" hands none.
+		// and each role as LEGION_GITHUB_URL beside its git credential settings; GitHub's own hands
+		// no flag and no variable.
 		GitHubURL: cfg.GitHubURL,
 		// The controller this runtime launches reads the project's watched workflows from its
 		// registration's answer, and is relaunched when they change (sandbox's address record), so

@@ -41,9 +41,9 @@ var _ supervise.Specs = specs{}
 type specs struct {
 	stateDir string
 	project  string
-	// github is the deployment's GitHub base (config.Config.GitHubURL), "" for GitHub's own, whose
-	// credential settings the reviewer's git is told (reviewerGit).
-	github string
+	// github is the deployment's GitHub base (config.Config.GitHubURL), whose credential settings
+	// the reviewer's git is told (reviewerGit).
+	github workspace.GitHubBase
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
 	// configuration names none, and copies every copy of an instructions file, which SpawnSpec
 	// reads again before it builds a launch (instructionsCopies.refresh), so an edited file

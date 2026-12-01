@@ -345,7 +345,7 @@ func TestAReviewCloneHoldsNoBlobTheReviewDidNotRead(t *testing.T) {
 		"remote.origin.url":         "file://" + f.request.Clone,
 		"remote.origin.uploadpack":  reviewUploadPack,
 		"remote.origin.promisor":    "true",
-		"remote.github.url":         GitHubURL("", f.request.Repo),
+		"remote.github.url":         (GitHubBase{}).RepositoryURL(f.request.Repo),
 		"remote.github.gh-resolved": "base",
 	} {
 		if got := f.setup.Run(dir, f.git, "config", "--local", key); got != want {
@@ -623,7 +623,7 @@ printf 'username=x-access-token\npassword=%s\n' '`+token+`'
 		t.Fatalf("the shared clone holds %s, so this test would fetch nothing from GitHub", second)
 	}
 	f.request.Head = second
-	f.request.Origin = OriginWithHelper(GitHubURL("", f.request.Repo))
+	f.request.Origin = OriginWithHelper(GitHubBase{}.RepositoryURL(f.request.Repo))
 	if err := ProvisionReviewClone(context.Background(), run, f.request); err != nil {
 		t.Fatalf("a provision at %s, which the shared clone lacks and GitHub holds: %v", second, err)
 	}
@@ -643,12 +643,12 @@ func TestAPodReviewersRequestFetchesFromTheRecordedRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20), "")
+	request, err := ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20), GitHubBase{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if request.Origin.IsZero() || request.Origin.URL != GitHubURL("", repo) {
-		t.Fatalf("the pod reviewer's request fetches from %q (zero: %v), want %s", request.Origin.URL, request.Origin.IsZero(), GitHubURL("", repo))
+	if request.Origin.IsZero() || request.Origin.URL != (GitHubBase{}).RepositoryURL(repo) {
+		t.Fatalf("the pod reviewer's request fetches from %q (zero: %v), want %s", request.Origin.URL, request.Origin.IsZero(), GitHubBase{}.RepositoryURL(repo))
 	}
 }
 

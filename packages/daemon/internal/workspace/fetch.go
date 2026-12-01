@@ -55,14 +55,14 @@ var isolatedGit = func() []string {
 }()
 
 // FetchRequest is a fetch from GitHub: the repository cache's (Fetch), or an issue pod's fill's
-// (fetchIssuePod). It names the repository, the GitHub base it is fetched from (GitHubURL, the
-// zero base being DefaultGitHubURL) and, for Fetch alone, how to read the provisioning token, the
-// directory its one-shot credential goes under, and Root, the cache's volume. Bound is the one
-// deadline all of one fetch's transfers from GitHub share, counted from its first; zero is
-// FetchTimeout, and the repository cache gives its first fill CacheFetchTimeout.
+// (fetchIssuePod). It names the repository, the GitHub base it is fetched from (GitHubURL) and, for
+// Fetch alone, how to read the provisioning token, the directory its one-shot credential goes
+// under, and Root, the cache's volume. Bound is the one deadline all of one fetch's transfers from
+// GitHub share, counted from its first; zero is FetchTimeout, and the repository cache gives its
+// first fill CacheFetchTimeout.
 type FetchRequest struct {
 	Repo      ghrepo.Repository
-	GitHubURL string
+	GitHubURL GitHubBase
 	// Token answers the provisioning token as it stands when called, never a copy kept from an
 	// earlier call: the file a pod mounts it at, which the daemon keeps fresh for the pod's whole
 	// life, whatever its fetch has done.
@@ -452,7 +452,7 @@ func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, g
 	if target == "" {
 		return "", fmt.Errorf("GitHub names no default branch for %s", request.Repo)
 	}
-	transfer := cacheFetchInto(gitDir, GitHubURL(request.GitHubURL, request.Repo), target)
+	transfer := cacheFetchInto(gitDir, request.GitHubURL.RepositoryURL(request.Repo), target)
 	if sweep {
 		transfer.sweep = gitDir
 	}
@@ -490,7 +490,7 @@ func remoteHead(ctx context.Context, run Runner, request FetchRequest, gitDir st
 // fetch's credential, retries and deadline; "" when GitHub names no HEAD. A HEAD that names
 // anything but a branch is the fetch's failure.
 func remoteRefs(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time, patterns ...string) (string, map[string]string, error) {
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "ls-remote", "--symref", GitHubURL(request.GitHubURL, request.Repo), "HEAD"}, patterns)
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "ls-remote", "--symref", request.GitHubURL.RepositoryURL(request.Repo), "HEAD"}, patterns)
 	result, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "ls-remote", argv: argv, dir: gitDir}, held, deadline)
 	if err != nil {
 		return "", nil, fmt.Errorf("read GitHub's default branch of %s: %w", request.Repo, err)
