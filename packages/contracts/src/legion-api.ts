@@ -3030,7 +3030,14 @@ export const LegionEscalateRequest = z.strictObject({
  * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
  * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
- * children and the start it holds, before any of those (R11). */
+ * children and the start it holds, before any of those (R11). A sign-off that accepts the issue
+ * writes `retro` in Dispatch before the daemon records it. That write is refused
+ * `409 SIGNOFF_CHILD_OPEN` while a child of another project is open under the issue, naming each
+ * with its project and status; `409 ISSUE_CHANGED` where Dispatch shows a status that someone
+ * other than the daemon wrote and the daemon has not taken, naming who; and `502 DISPATCH_FAILED`
+ * where Dispatch cannot be reached or does not settle the write. With any of the three the daemon
+ * records nothing, and the architect signs off again: after `SIGNOFF_CHILD_OPEN`, once each child
+ * it names is done or in icebox; after `ISSUE_CHANGED`, once it has read the issue again. */
 export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3039,7 +3046,9 @@ export const LegionSignOffRequest = z.strictObject({
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,
  * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in
  * the same order (`SIGNOFF_CHILD_IN_WORKFLOW`, `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`,
- * `SIGNOFF_CHILD_OPEN`). */
+ * `SIGNOFF_CHILD_OPEN`). It writes `done` in Dispatch before the daemon records the close, and
+ * that write is refused as the sign-off's is (`409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
+ * `502 DISPATCH_FAILED`), with nothing recorded. */
 export const LegionRootCloseRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

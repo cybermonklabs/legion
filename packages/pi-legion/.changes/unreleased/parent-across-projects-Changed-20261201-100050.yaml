@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `legion` tool's text says that a `sign_off` that accepts the issue, and every `close_root`,
+  writes `retro` or `done` in Dispatch before the daemon records it, and that both answer
+  `409 ISSUE_CHANGED` where someone other than the daemon moved the issue and `502 DISPATCH_FAILED`
+  where Dispatch cannot be reached or does not settle the write: with either, the daemon records
+  nothing, and the architect reads the issue again and signs off or closes again.
+time: 2026-12-01T10:00:50Z
+custom:
+    Issue: parent-across-projects

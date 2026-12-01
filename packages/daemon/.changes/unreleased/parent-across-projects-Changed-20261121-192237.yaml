@@ -4,11 +4,12 @@ body: |-
   status in Dispatch, `retro` or `done`, before the daemon records the acceptance or the close, with
   `refuse_open_foreign_children` set; a `sign_off` its plan moves to a later step (`implementer
   acceptance:owner reviewer` or `tester`) accepts nothing, writes nothing ahead, and is applied as
-  any fact, its transition's status row writing that step's status. So whenever a
-  daemon records an acceptance, Dispatch already shows it, and the daemon of every other project
-  refuses a `register_gate` on that issue (`BASIS_ACCEPTED`) from that moment; and Dispatch refuses
-  the write while a child of another project is open under the issue (any status but `done` and
-  `icebox`, as `record.ChildOpen` reads it), also a child filed after the last controller tick.
+  any fact, its transition's status row writing that step's status. So the acceptance or the close
+  that `sign_off` or `close_root` makes is in Dispatch before the daemon records it, and the daemon
+  of every other project refuses a `register_gate` on that issue (`BASIS_ACCEPTED`) from that
+  moment; and Dispatch refuses the write while a child of another project is open under the issue
+  (any status but `done` and `icebox`, as `record.ChildOpen` reads it), also a child filed after
+  the last controller tick.
   The daemon answers that refusal `409 SIGNOFF_CHILD_OPEN`, naming each such child with its
   project and status, and records nothing. Where Dispatch's parent status rule is on, it judges a
   `done` by that rule first and refuses it `409 PARENT_STATUS_CONFLICT` while any child is not

@@ -1583,12 +1583,13 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the
 // issue, moving it into retro, writes retro in Dispatch before the daemon records it
-// (acceptStatus): so whenever this daemon records an acceptance, Dispatch already shows it, and
-// another project's daemon refuses a registration on the issue (register_gate's BASIS_ACCEPTED)
-// from that moment, and Dispatch refuses the write while a child of another project is open under
-// the issue, also one filed after the last controller tick: the two checks on an ancestor's
-// acceptance hold across projects too. A sign-off whose plan moves the issue to a later step, a
-// tester's or a reviewer's, accepts nothing, so it writes nothing ahead and is applied as any fact.
+// (acceptStatus): so the acceptance this sign-off makes is in Dispatch before the daemon records
+// it, another project's daemon refuses a registration on the issue (register_gate's
+// BASIS_ACCEPTED) from that moment, and Dispatch refuses the write while a child of another
+// project is open under the issue, also one filed after the last controller tick: the two checks
+// on an ancestor's acceptance hold across projects too. A sign-off whose plan moves the issue to a
+// later step, a tester's or a reviewer's, accepts nothing, so it writes nothing ahead and is
+// applied as any fact.
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	var req SignOffRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
@@ -1739,10 +1740,10 @@ type acceptAct struct {
 //     (workflow.PhaseStatus), which is none for admitted and awaiting_person, the two phases
 //     close_root takes.
 //
-// So whenever the daemon records an acceptance or a close, Dispatch already shows it, and every
-// other project's daemon reads it so. The judgement of step 2 can pass and the fact's own refuse,
-// when the record moves between the two; the write back covers that window, and step 3's set-back
-// covers a write back that could not be made.
+// So the acceptance or the close that sign_off or close_root makes is in Dispatch before the
+// daemon records it, and every other project's daemon reads it so. The judgement of step 2 can
+// pass and the fact's own refuse, when the record moves between the two; the write back covers
+// that window, and step 3's set-back covers a write back that could not be made.
 func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAct) {
 	if s.pool == nil || s.records == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")

@@ -1001,6 +1001,10 @@ export function createLegionTool(deps: {
         "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
         "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
+        "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it. " +
+        "It answers 409 ISSUE_CHANGED where Dispatch shows a status that someone other than the daemon wrote and the daemon has " +
+        "not taken, naming who, and 502 DISPATCH_FAILED where Dispatch cannot be reached or does not settle the write. With " +
+        "either, the daemon records nothing: read the issue again, and sign off or close again. " +
         "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
         "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
         "under it now: wait for the ancestor to close, then release it, where that ancestor is not the tree's root. " +
