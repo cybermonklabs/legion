@@ -156,8 +156,9 @@ It sets `LEGION_MODEL_SEEDS` to comma-separated decimal seeds and `LEGION_MODEL_
 It leaves each variable unset when the corresponding depth field is absent.
 For `postgres: true`, set `LEGION_TEST_PG_DSN` or `DISPATCH_TEST_DATABASE_URL` to the test database connection string.
 If neither is set to a nonempty value, the check reports `NORESULT` without running Go.
-It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE` to one private cache shared by all Go checks and fault trees in the run.
-Different packages run side by side, up to `--jobs`; groups for the same module and package run in manifest order.
+It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE` to one private directory shared by all Go checks and fault trees in the run. Replay helpers, not the command, consume this variable to reuse generated traces.
+Ordinary Go tests in different packages run side by side, up to `--jobs`; groups for the same module and package run in manifest order.
+Fuzz targets run serially and do not receive the entry's optional subtest `parallel` setting.
 `fuzz` reports the size of the target's corpus in Go's build cache.
 The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
 
@@ -269,6 +270,7 @@ The text on either side of the shard number must match the template.
 For example, with 16 shards, `data/{shard}.json` matches `data/3.json` but not `data/16.json`.
 Changes to the family's repository generator program or files named by arguments without `{shard}` also select its model.
 Changes to a Go test's module pins, package, compiled repository-local dependencies or embedded files also select its model, including dependencies in local replacement modules.
+A change to a local replacement's declared path or any symlink used to resolve it also selects the model.
 Changes to the PostgreSQL service settings select models with a PostgreSQL Go test.
 Changes to root `go.work` or `go.work.sum` select all matching models.
 If `go list` cannot find the packages, the runner selects the model and prints why.
@@ -283,8 +285,8 @@ Lean and Go checks, and faults that patch a `code` path, also copy the model's `
 The axioms check uses the build's tree and copies the declared script.
 Lean fault trees copy the baseline build's `.lake` directory. Go-only faults reuse the baseline executable.
 Go checks copy the module pins, package dependencies, embeds, test data and selected Go inputs, plus all repository-local replacement modules.
-Each Go tree, including a fault's tree, gets its own `go.work` at the highest Go version of the root workspace and included modules, and the root `go.work.sum` if present.
-Go trees also carry the model manifest, model command sources, installer and tool pins for nested model-control checks.
+Each Go tree, including a fault's tree, gets its own `go.work` at the highest Go version of that tree's root workspace and included modules, after any fault patch. Local replacements, including different module identities and symlink aliases, resolve within the tree. The root `go.work.sum` is copied if present.
+Go trees also carry the model manifest, every model's manifest-validation inputs, model command sources, installer and tool pins, so nested commands can load the complete manifest before selecting a model.
 The runner refuses to copy a symlink that leaves the repository, a non-regular file, or a directory cycle.
 If the runner refuses a copy, the check gives `NORESULT`.
 The runner removes its scratch trees after the checks.

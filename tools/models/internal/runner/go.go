@@ -41,6 +41,9 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 			continue
 		}
 		key := filepath.Clean(test.Module) + "\x00" + filepath.Clean(test.Package)
+		if fuzz {
+			key = "" // Fuzz binaries share the machine's worker budget.
+		}
 		group, ok := byPackage[key]
 		if !ok {
 			group = len(groups)
@@ -230,7 +233,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	argv := goArgs("test", "-json", "-count=1", "-run", pattern)
-	if test.Parallel > 0 {
+	if fuzz == "" && test.Parallel > 0 {
 		argv = append(argv, "-parallel", strconv.Itoa(test.Parallel))
 	}
 	timeout := checker.Timeout

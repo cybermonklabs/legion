@@ -1,0 +1,126 @@
+package runner
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+func TestAbsoluteReplacementAliasUsesScratch(t *testing.T) {
+	s, m := replacementFixture(t)
+	file(t, s.Root, "lib/go.mod", "module example.com/fork\ngo 1.23\n")
+	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => "+filepath.Join(s.Root, "lib")+"\n")
+	tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.goInTree(t.Context(), m, m.GoTests[0], "", tree, manifest.Depth{}, report.Row{Model: m.ID, Stage: "go-tests"}, "^TestLib$", "")
+	if err != nil || row.Verdict.Status != verdict.Pass {
+		t.Fatalf("control: %+v %v", row, err)
+	}
+	file(t, s.Root, "lib/lib.go", "package lib\nfunc Value() int { return 2 }\n")
+	row, err = s.goInTree(t.Context(), m, m.GoTests[0], "", tree, manifest.Depth{}, report.Row{Model: m.ID, Stage: "go-tests"}, "^TestLib$", "")
+	if err != nil || row.Verdict.Status != verdict.Pass {
+		t.Fatalf("source change affected scratch snapshot: %+v %v", row, err)
+	}
+}
+
+func TestRelativeReplacementAliasUsesScratch(t *testing.T) {
+	s, m := replacementFixture(t)
+	file(t, s.Root, "lib/go.mod", "module example.com/fork\ngo 1.23\n")
+	if err := os.Symlink("lib", filepath.Join(s.Root, "linkedlib")); err != nil {
+		t.Fatal(err)
+	}
+	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../linkedlib\n")
+	row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+	if err != nil || row.Verdict.Status != verdict.Pass {
+		t.Fatalf("in-repository replacement alias: %+v %v", row, err)
+	}
+}
+
+func TestPatchedWorkspaceVersion(t *testing.T) {
+	s, m := replacementFixture(t)
+	file(t, s.Root, "go.work", "go 1.23\n")
+	f := manifest.Fault{Name: "raise-go", Patch: "patches/raise-go.patch"}
+	file(t, s.Root, f.Patch, "--- a/lib/go.mod\n+++ b/lib/go.mod\n@@ -1,3 +1,3 @@\n module example.com/lib\n \n-go 1.23\n+go 1.24\n")
+	tree, err := s.faultTree(t.Context(), m, f, treeOptions{test: &m.GoTests[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := os.ReadFile(filepath.Join(tree, "go.work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := s.goInTree(t.Context(), m, m.GoTests[0], "", tree, manifest.Depth{}, report.Row{Model: m.ID, Stage: "go-tests"}, "^TestLib$", "")
+	if err != nil || row.Verdict.Status != verdict.Pass || !strings.Contains(string(work), "go 1.24") {
+		t.Fatalf("patched version workspace %q: %+v %v", work, row, err)
+	}
+}
+
+func TestActualNestedModelCommand(t *testing.T) {
+	s, m := replacementFixture(t)
+	source, err := filepath.Abs("../../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use the actual branch command and its committed manifest, not a program standing in for it.
+	s.Root = source
+	catalog, err := manifest.Load(t.Context(), source)
+	if err != nil {
+		t.Fatalf("source catalog control: %v", err)
+	}
+	if catalog.Len() < 2 {
+		t.Fatal("nested command control needs a multi-model manifest")
+	}
+	m = catalog.Models()[0]
+	s.Packages = (&selection.Packages{Root: source, Run: checker.Capture}).List
+	tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := checker.Environment()
+	env["GOWORK"] = filepath.Join(tree, "go.work")
+	out := checker.Capture(t.Context(), checker.Command{Args: []string{"go", "run", "./models/cmd/models", "select", "--model", "fixture", "--depth", "ci"}, Dir: filepath.Join(tree, "tools"), Env: env, SplitStderr: true})
+	if out.Incomplete() || out.Code != 0 {
+		t.Fatalf("actual nested command: %+v", out)
+	}
+	var selected []selection.Leg
+	if err := json.Unmarshal([]byte(out.Text), &selected); err != nil || len(selected) != 1 || selected[0].ID != "fixture" {
+		t.Fatalf("nested selection result: %s (%v)", out.Text, err)
+	}
+}
+
+func TestFaultRelocatesReplacementAliases(t *testing.T) {
+	for _, relative := range []bool{false, true} {
+		t.Run(map[bool]string{false: "absolute", true: "symlink"}[relative], func(t *testing.T) {
+			s, m := replacementFixture(t)
+			file(t, s.Root, "lib/go.mod", "module example.com/fork\ngo 1.23\n")
+			target := filepath.Join(s.Root, "lib")
+			if relative {
+				if err := os.Symlink("lib", filepath.Join(s.Root, "linkedlib")); err != nil {
+					t.Fatal(err)
+				}
+				target = "../linkedlib"
+			}
+			file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => "+target+"\n")
+			baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+			if err != nil || baseline.Verdict.Status != verdict.Pass {
+				t.Fatalf("baseline: %+v %v", baseline, err)
+			}
+			f := manifest.Fault{Name: "replace-alias", Patch: "patches/replace-alias.patch", Violates: "agrees"}
+			file(t, s.Root, f.Patch, "--- a/lib/lib.go\n+++ b/lib/lib.go\n@@ -1,2 +1,2 @@\n package lib\n-func Value() int { return 1 }\n+func Value() int { return 2 }\n")
+			rows := s.goFault(t.Context(), m, f, m.GoTests[0], "", "", manifest.Depth{}, baseline)
+			if len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass {
+				t.Fatalf("fault in replacement not caught: %+v", rows)
+			}
+		})
+	}
+}

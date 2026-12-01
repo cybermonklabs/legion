@@ -1,9 +1,10 @@
 package selection
 
 import (
-	"io"
+	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -28,14 +29,25 @@ func TestReplacementAndRootWorkspaceChangesSelectModel(t *testing.T) {
 	write("lib/lib.go", "package lib\nimport _ \"embed\"\n//go:embed data/file.txt\nvar s string\nfunc F(){}\n")
 	write("lib/data/file.txt", "embedded\n")
 	p := &Packages{Root: root, Run: checker.Capture}
+	packages, err := p.List(t.Context(), manifest.GoTest{Module: "app", Package: "checks"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(packages) != 2 || !slices.Equal(packages["lib"], []string{"data/file.txt"}) {
+		t.Fatalf("actual compiled dependencies and embeds: %v", packages)
+	}
+	if _, ok := packages["app/checks"]; !ok {
+		t.Fatalf("tested package missing from discovery: %v", packages)
+	}
 	model := Model{Model: manifest.Model{ID: "example", Dir: "models/example", GoTests: []manifest.GoTest{{Module: "app", Package: "checks"}}}}
 	for _, tc := range []struct {
 		path string
 		want int
 	}{{"lib/lib.go", 1}, {"lib/data/file.txt", 1}, {"go.work", 1}, {"go.work.sum", 1}, {"elsewhere/file.go", 0}} {
-		got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, p.List, io.Discard)
-		if len(got) != tc.want {
-			t.Errorf("%s selected %+v, want %d", tc.path, got, tc.want)
+		var stderr bytes.Buffer
+		got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, p.List, &stderr)
+		if len(got) != tc.want || stderr.Len() != 0 {
+			t.Errorf("%s selected %+v, want %d, warnings: %s", tc.path, got, tc.want, &stderr)
 		}
 	}
 }

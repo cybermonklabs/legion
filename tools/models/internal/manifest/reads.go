@@ -182,9 +182,38 @@ func validationPaths(m object, root string) ([]readPath, error) {
 			for _, local := range workspace.Directories[1:] {
 				paths = append(paths, readPath{local, "Go replacement module"})
 			}
+			for _, input := range workspace.Inputs {
+				paths = append(paths, readPath{input, "Go replacement path"})
+			}
 		}
 	}
 	return paths, nil
+}
+
+// ValidationInputs lists the source paths a nested command needs to load the
+// complete manifest before it applies model selection.
+func ValidationInputs(root string) ([]string, error) {
+	m, err := read(root)
+	if err != nil {
+		return nil, err
+	}
+	var inputs []string
+	for _, item := range m.models {
+		model, ok := item.(object)
+		if !ok {
+			return nil, errors.New("expected a model object")
+		}
+		paths, err := validationPaths(model, root)
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			if path.role != goModuleDirectory && !(path.role == "fault patch target" && path.path == ".") {
+				inputs = append(inputs, path.path)
+			}
+		}
+	}
+	return inputs, nil
 }
 
 // A path's first unspellable component and everything below it are covered by
@@ -233,6 +262,7 @@ func manifestReads(root string) ([]validationRead, error) {
 			path := p.path
 			full := filepath.Join(root, path)
 			switch {
+			case p.role == "Go replacement path":
 			case fileKind(full, "file"):
 			case !fileKind(full, "path"):
 				path = filepath.Join(nearestExistingParent(root, path), "**")

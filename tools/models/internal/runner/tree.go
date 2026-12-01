@@ -21,6 +21,7 @@ type treeOptions struct {
 	extra        []string
 	patched      map[string]bool
 	fault, warm  string
+	workspace    *manifest.GoWorkspace
 }
 
 func (s *session) inputs(model manifest.Model, use string) []string {
@@ -71,12 +72,20 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		if err != nil {
 			return "", err
 		}
+		opts.workspace = &workspace
 		for _, directory := range workspace.Directories[1:] {
 			if directory != "tools" || test.Module == "tools" {
 				paths = append(paths, directory)
 			}
 		}
-		paths = append(paths, manifest.Path, manifest.ToolRows, ".github/actions/install-model-tools", ".github/scripts/ci-tools.sh", "go.work.sum")
+		paths = append(paths, manifest.Path, manifest.ToolRows, ".github/actions/install-model-tools", ".github/scripts/ci-tools.sh", "go.work", "go.work.sum")
+		if manifest.RegularFile(filepath.Join(s.Root, manifest.Path)) {
+			inputs, err := manifest.ValidationInputs(s.Root)
+			if err != nil {
+				return "", err
+			}
+			paths = append(paths, inputs...)
+		}
 		paths = append(paths, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package, "testdata"))
 		paths = append(paths, s.inputs(model, "go-test-data")...)
 		packages, err := s.Packages(ctx, test)
@@ -117,6 +126,16 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		return "", err
 	}
 	if opts.test != nil {
+		if opts.fault != "" {
+			workspace, err = workspace.InTree(ctx, tree)
+			if err == nil {
+				err = workspace.CopyLinks(tree)
+			}
+			if err != nil {
+				os.RemoveAll(tree)
+				return "", err
+			}
+		}
 		if err := workspace.Write(tree, tree); err != nil {
 			os.RemoveAll(tree)
 			return "", err
@@ -128,6 +147,11 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {
 	if err := copyPaths(ctx, s.Root, tree, paths); err != nil {
 		return err
+	}
+	if opts.workspace != nil {
+		if err := opts.workspace.CopyLinks(tree); err != nil {
+			return err
+		}
 	}
 	if opts.warm != "" {
 		lake := filepath.Join(m.Dir, ".lake")

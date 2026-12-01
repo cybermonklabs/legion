@@ -38,6 +38,7 @@ func TestTreeCopiesEachLocalReplacementAndOwnWorkspace(t *testing.T) {
 	for _, p := range []string{manifest.Path, ".github/actions/install-model-tools/install.sh", ".github/scripts/ci-tools.sh"} {
 		file(t, s.Root, p, "input\n")
 	}
+	file(t, s.Root, manifest.Path, `{"schema":1,"models":[]}`)
 	baseline, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
 	if err != nil {
 		t.Fatal(err)
@@ -98,41 +99,23 @@ func TestGoImportIgnoresColdDownloadChatter(t *testing.T) {
 	}
 }
 
-func TestNestedModelCommandHasItsSourcesAndInputs(t *testing.T) {
-	s, m := replacementFixture(t)
-	file(t, s.Root, "tools/go.mod", "module example.com/tools\ngo 1.27.3\n")
-	file(t, s.Root, "tools/models/main.go", `package main
-import("os";"path/filepath")
-func main(){for _,p:=range []string{"tests/models/manifest.json",".github/actions/install-model-tools/install.sh",".github/scripts/ci-tools.sh",".github/ci-tools.yaml"}{if _,err:=os.Stat(filepath.Join("..",p));err!=nil{panic(err)}}}
-`)
-	for _, p := range []string{manifest.Path, ".github/actions/install-model-tools/install.sh", ".github/scripts/ci-tools.sh"} {
-		file(t, s.Root, p, "input\n")
-	}
-	// Run the nested command from its real module, through the generated workspace.
-	tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := checker.Environment()
-	env["GOWORK"] = filepath.Join(tree, "go.work")
-	out := checker.Capture(t.Context(), checker.Command{Args: []string{"go", "run", "./models"}, Dir: filepath.Join(tree, "tools"), Env: env})
-	if out.Incomplete() || out.Code != 0 {
-		t.Fatalf("nested command: %+v", out)
-	}
-}
-
 func TestGoTreeCarriesModelControlInputs(t *testing.T) {
 	s, m, _ := fixture(t)
-	for _, p := range []string{manifest.Path, ".github/actions/install-model-tools/install.sh", ".github/scripts/ci-tools.sh"} {
-		file(t, s.Root, p, "control input")
+	inputs := map[string]string{
+		manifest.Path: `{"schema":1,"models":[]}`,
+		".github/actions/install-model-tools/install.sh": "control input",
+		".github/scripts/ci-tools.sh":                    "control input",
+	}
+	for p, content := range inputs {
+		file(t, s.Root, p, content)
 	}
 	tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{manifest.Path, ".github/actions/install-model-tools/install.sh", ".github/scripts/ci-tools.sh"} {
+	for p, content := range inputs {
 		data, err := os.ReadFile(filepath.Join(tree, p))
-		if err != nil || string(data) != "control input" {
+		if err != nil || string(data) != content {
 			t.Errorf("missing model-control input %s: %s (%v)", p, data, err)
 		}
 	}

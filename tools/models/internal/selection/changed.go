@@ -104,17 +104,18 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 		}
 		if !matched {
 			matched = slices.ContainsFunc(model.GoTests, func(test manifest.GoTest) bool {
-				if !slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(test.Module, p) }) {
-					workspace, err := manifest.Workspace(ctx, root, test.Module)
-					if err != nil {
-						noteUnknown(stderr, model.ID, err)
-						return true
-					}
-					if !slices.ContainsFunc(workspace.Directories[1:], func(directory string) bool {
-						return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(directory, p) })
-					}) {
-						return false
-					}
+				workspace, err := manifest.Workspace(ctx, root, test.Module)
+				if err != nil {
+					noteUnknown(stderr, model.ID, err)
+					return true
+				}
+				if slices.ContainsFunc(workspace.Inputs, func(input string) bool { return paths[input] }) {
+					return true
+				}
+				if !slices.ContainsFunc(workspace.Directories, func(directory string) bool {
+					return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(directory, p) })
+				}) {
+					return false
 				}
 				packages, err := list(ctx, test)
 				if ctx.Err() != nil {
