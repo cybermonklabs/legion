@@ -393,12 +393,65 @@ func golangciReadGoList(out []byte, ignored, excluded map[string]bool) {
 	}
 }
 
+// golangciGoListArgs adds the directories of changed Go files to each module's go list args
+// when they hold a Go file and are not already explicit patterns. A nested module's packages
+// never appear in its parent's args, even when the nested module has no call.
+func golangciGoListArgs(root string, files []string, calls []golangciCall) (map[string][]string, error) {
+	if len(calls) == 0 {
+		return nil, nil
+	}
+	args := make(map[string][]string, len(calls))
+	seen := map[string]bool{}
+	for _, call := range calls {
+		args[call.Module] = append([]string{"list", "-e", "-f", golangciListFormat}, call.Patterns...)
+		for _, pattern := range call.Patterns {
+			if pattern != "./..." {
+				seen[path.Join(call.Module, pattern)] = true
+			}
+		}
+	}
+	isModule := func(dir string) bool {
+		if args[dir] != nil {
+			return true
+		}
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(dir), "go.mod"))
+		return err == nil && info.Mode().IsRegular()
+	}
+	for _, file := range files {
+		if !strings.HasSuffix(file, ".go") {
+			continue
+		}
+		dir := path.Dir(file)
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		module, ok := golangciModuleOf(dir, isModule)
+		if !ok || args[module] == nil {
+			continue
+		}
+		hasGo, err := golangciHoldsGo(filepath.Join(root, filepath.FromSlash(dir)))
+		if err != nil {
+			return nil, err
+		}
+		if hasGo {
+			args[module] = append(args[module], golangciPattern(module, dir))
+		}
+	}
+	return args, nil
+}
+
 // golangciFilterCalls lists packages once per module under the call's GOWORK and default build
-// tags. It filters calls and their pattern slices in place, dropping explicit packages that
-// those tags leave out entirely and calls that have no pattern left. It also returns the sorted
-// changed Go files that those tags leave out, including changed Go files in dropped packages.
+// tags. It names changed packages to go list even when ./... skips them, without adding patterns
+// to golangci-lint. It filters calls and their pattern slices in place, dropping explicit packages
+// that those tags leave out entirely and calls that have no pattern left. It also returns the
+// sorted changed Go files those tags leave out.
 func golangciFilterCalls(ctx context.Context, root string, files []string, calls []golangciCall) ([]golangciCall, []string, error) {
 	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	listArgs, err := golangciGoListArgs(real, files, calls)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -406,8 +459,7 @@ func golangciFilterCalls(ctx context.Context, root string, files []string, calls
 	excluded := map[string]bool{}
 	for i, call := range calls {
 		dir := filepath.Join(real, filepath.FromSlash(call.Module))
-		args := append([]string{"list", "-e", "-f", golangciListFormat}, call.Patterns...)
-		out, err := command(ctx, dir, []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, "go", args...)
+		out, err := command(ctx, dir, []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, "go", listArgs[call.Module]...)
 		if err != nil {
 			return nil, nil, err
 		}
