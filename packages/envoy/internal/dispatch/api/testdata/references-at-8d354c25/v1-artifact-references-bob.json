@@ -8,7 +8,7 @@
   "referenced_by": [
     {
       "kind": "message",
-      "id": "<uuid-1>",
+      "id": "<uuid-2>",
       "issue_key": "ACME-3",
       "project": "ACME",
       "excerpt": "Decided in dispatch://ACME-1, see dispatch://ACME/artifact/design-notes."

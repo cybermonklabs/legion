@@ -128,9 +128,11 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 // reserved for its author, alice, as a later release's author-private write marks a node
 // (graphstore.Write with the visibility graphstoretest.VisibilityFor answers for author, as
 // seedHiddenComment writes one). The message cites the document as well, so the document's lists
-// hold a link either reader sees. Each route is read as alice and as bob, who may not see the
-// reserved comment, so the two readers' answers differ by that comment: in the issue's edges and
-// in the document's referenced_by.
+// hold a link either reader sees. Last, the design notes cite the issue again, in a block added
+// after every other link, so one source's links stand apart in the routes' order, as a list
+// grouped by source would not answer them. Each route is read as alice and as bob, who may not
+// see the reserved comment, so the two readers' answers differ by that comment: in the issue's
+// edges and in the document's referenced_by.
 //
 // The seed fixes what a test can fix: the issue keys, which the test's own database numbers; each
 // document's block ids, which a counter of the test's own mints while that document is written
@@ -214,6 +216,25 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	})
 	write("the message", func() {
 		createSessionIssueMessage(t, handler, blocked, "Decided in "+reference+", see "+designRef+".")
+	})
+	// The design notes cite the issue again, in a block added after every other source linked it,
+	// so the notes are a source whose links stand apart in the routes' order: a read that answered
+	// the list grouped by source, as the Referenced by pages do, would answer them side by side and
+	// fail this test.
+	write("the design notes' later block", func() {
+		minted := 0
+		pmdoc.SetBlockIDGenerator(func() string {
+			minted++
+			return fmt.Sprintf("design-notes-later-%d", minted)
+		})
+		defer pmdoc.SetBlockIDGenerator(nil)
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/edits", map[string]any{
+			"ops":     []map[string]any{{"op": "insert", "after": "end", "markdown": "Later, " + reference + " took the plan whole.\n"}},
+			"summary": "edit",
+		}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("add a block to the design notes: status=%d body=%s", response.Code, response.Body.String())
+		}
 	})
 
 	type read struct {
