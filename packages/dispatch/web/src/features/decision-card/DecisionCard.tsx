@@ -1,4 +1,4 @@
-import { dispatchWritingBox } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -6,29 +6,32 @@ import type { Actor, DisplayTree } from "../../api/types";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
-  dangerText,
   decisionUnsureText,
   focusBorder,
-  linkHoverText,
-  linkText,
   pageFailedText,
   pageHairBorder,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageLineBorder,
-  pageMutedText,
   pagePaperBg,
-  pageQuietText,
   pageWordsText,
   primaryButton,
-  secondaryButtonCompact,
   textMutedOnSelectedCard,
   textPrimaryOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/classes";
+import {
+  dangerText,
+  linkHoverText,
+  linkText,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+  secondaryButtonCompact,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import { usePlainHeadline } from "../refs/plain-text";
@@ -624,6 +627,7 @@ function ChangeForm({
         label={DECISION_ACT_WORDS.your_change}
         labelClassName={`block text-sm ${tones.ink}`}
         onChange={(next) => setBody(next.body)}
+        onKeyDown={(event) => submitOnModifiedEnter(event)}
         rows={3}
         writing={dispatchWritingBox("decisions-change", "comment")}
       />

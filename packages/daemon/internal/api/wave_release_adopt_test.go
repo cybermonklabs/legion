@@ -52,23 +52,23 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 	h := newHarness(t)
 	records := record.NewStore()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, log)
-	admission := admit.New(records, engine, cap, testProject, log)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, log)
+	admission := admit.New(records, engine, cap, testDispatchProject, log)
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{
 		adoptionTree: {Key: adoptionTree, ResolvedRepo: "acme/widgets", Status: "in_progress"},
 	}}
 	// The engine and admission file this harness's issues, and so their mirror rows, under
-	// testProject; the release reads what its children wait on from the same rows. The handlers
-	// are the daemon's own, in its order (daemon/workflow.go): the mirror writes what each
+	// testDispatchProject; the release reads what its children wait on from the same rows. The
+	// handlers are the daemon's own, in its order (daemon/workflow.go): the mirror writes what each
 	// observation says an issue waits on before the engine behind it judges that issue.
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testProject, OperatorToken: testOperatorToken,
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{blockers.NewMirror(records, testProject), engine, admission}, Dispatch: statuses,
+		Handlers: []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admission}, Dispatch: statuses,
 	}).Handler
 	approved := 1
-	h.recordIssue(record.Issue{Key: adoptionTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree, Project: testProject, Title: adoptionTree, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "A"})
+	h.recordIssue(record.Issue{Key: adoptionTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree, Project: testDispatchProject, Title: adoptionTree, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "A"})
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: adoptionTree, Index: 0, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)}); err != nil {
 			return err
@@ -77,7 +77,7 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 	}); err != nil {
 		t.Fatalf("seed the live tree: %v", err)
 	}
-	h.openTree(t, testProject, adoptionTree)
+	h.openTree(t, testDispatchProject, adoptionTree)
 	// Where the cap is the root's one slot, another tree's issue at work holds a slot too. The root
 	// an adopted child joins under now waits on that open child in awaiting_children and holds no
 	// slot (dispatch://INFRA-3320 R11), so its own row would go to the child; this issue keeps the
@@ -85,13 +85,13 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 	// of a larger cap seeds none, for the tests that read one of its slots standing free. The
 	// slot's index is one no test seeds a slot of its own at.
 	if cap == 1 {
-		h.recordIssue(record.Issue{Key: adoptionFiller, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionFiller, Project: testProject, Title: adoptionFiller, Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "0"})
+		h.recordIssue(record.Issue{Key: adoptionFiller, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionFiller, Project: testDispatchProject, Title: adoptionFiller, Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "0"})
 		if err := store.Transact(context.Background(), h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
 			return records.PutSlot(context.Background(), tx, record.Slot{Issue: adoptionFiller, Index: 9, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)})
 		}); err != nil {
 			t.Fatalf("seed the slot of %s: %v", adoptionFiller, err)
 		}
-		h.openTree(t, testProject, adoptionFiller)
+		h.openTree(t, testDispatchProject, adoptionFiller)
 	}
 	return &adoptionHarness{harness: h, records: records, engine: engine, admission: admission, statuses: statuses,
 		architect: newLiveClaim(t, h, adoptionTree, claim.RoleArchitect)}
@@ -101,7 +101,7 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 func (a *adoptionHarness) apply(id string, fact intake.Fact) {
 	a.t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), a.store.Pool(), "test", id, fact,
-		blockers.NewMirror(a.records, testProject), a.engine, a.admission); err != nil {
+		blockers.NewMirror(a.records, testDispatchProject), a.engine, a.admission); err != nil {
 		a.t.Fatalf("apply %s: %v", id, err)
 	}
 }
@@ -131,7 +131,7 @@ func (a *adoptionHarness) release(keys ...string) *httptest.ResponseRecorder {
 // linger of its own.
 func (a *adoptionHarness) assertTheArchitectsBacklogStands(key string) {
 	a.t.Helper()
-	ownersBacklog(a.t, a.harness, []intake.Handler{blockers.NewMirror(a.records, testProject), a.engine, a.admission}, a.statuses, a.architect, key)
+	ownersBacklog(a.t, a.harness, []intake.Handler{blockers.NewMirror(a.records, testDispatchProject), a.engine, a.admission}, a.statuses, a.architect, key)
 	if got := a.record(key); got.Tree != adoptionTree || got.Lingers() {
 		a.t.Fatalf("%s after the backlog of the architect of %s = %#v, want it out of the workflow as a child of that tree, with no linger of its own", key, adoptionTree, got)
 	}
@@ -187,11 +187,11 @@ func (a *adoptionHarness) waiting() []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, a.records, testProject, issues, nil)
+		facts, err := record.ReadLineFacts(context.Background(), tx, a.records, testDispatchProject, issues, nil)
 		if err != nil {
 			return err
 		}
-		_, _, line, _, err := blockers.JudgeLine(context.Background(), tx, a.records, testProject, issues, slots, facts, nil, time.Now())
+		_, _, line, _, err := blockers.JudgeLine(context.Background(), tx, a.records, testDispatchProject, issues, slots, facts, nil, time.Now())
 		if err != nil {
 			return err
 		}
@@ -278,9 +278,9 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 	a.observe(adoptionChild, 1, "todo", "", true)
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, reading := range []record.DispatchReading{
-			{Key: adoptionChild, Project: testProject, Seq: 1,
+			{Key: adoptionChild, Project: testDispatchProject, Seq: 1,
 				Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{blocker})},
-			{Key: blocker, Project: testProject, Seq: 1,
+			{Key: blocker, Project: testDispatchProject, Seq: 1,
 				Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)},
 		} {
 			if err := a.records.PutDispatchIssue(context.Background(), tx, reading); err != nil {
@@ -318,8 +318,9 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 }
 
 // A queued root that left the line for backlog, lingering as a root of its own, and was then made
-// a child of a live tree is in the tree when its release answers, parked at done until the todo the
-// release writes reaches the daemon; that todo runs it in the tree as any parked child's does.
+// a child of a live tree is in the tree when its release answers, and runs there from the release's
+// own todo write, which the record takes in the request (recordOwnStatusWrite), as it takes any
+// parked child's todo; that write's event, once delivered, changes nothing.
 func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
 	a := newAdoptionHarness(t, 1)
 	a.observe(adoptionChild, 1, "todo", "", true)
@@ -332,10 +333,10 @@ func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
 	if recorder := a.release(adoptionChild); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s = %d %s, want released", adoptionChild, recorder.Code, recorder.Body)
 	}
-	if got := a.record(adoptionChild); got.Tree != adoptionTree || got.Generation != 2 || got.Phase != phase.Done || got.Lingers() {
-		t.Fatalf("%s when the release answered = %#v, want it parked at done in the tree of %s at generation 2, no linger of its own", adoptionChild, got, adoptionTree)
+	if got := a.record(adoptionChild); got.Tree != adoptionTree || got.Generation != 3 || got.Phase != phase.Admitted || got.LastDispatchSeq != 4 || got.Lingers() {
+		t.Fatalf("%s when the release answered = %#v, want it admitted in the tree of %s at generation 3, at its write's sequence 4, no linger of its own", adoptionChild, got, adoptionTree)
 	}
-	if want := []statusWrite{{issue: adoptionChild, status: "todo"}}; !reflect.DeepEqual(a.statuses.writes, want) {
+	if want := []statusWrite{{issue: adoptionChild, status: "todo", seq: 3}}; !reflect.DeepEqual(a.statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want %#v", a.statuses.writes, want)
 	}
 
@@ -432,7 +433,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 		t.Fatal(err)
 	}
 	queuedRoot := func(key, rank string) record.Issue {
-		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: key, Tree: key,
+		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testDispatchProject, Title: key, Tree: key,
 			Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: rank, HandedOver: true, LastDispatchSeq: 1}
 	}
 	seed := func(a *adoptionHarness, write func(tx pgx.Tx) error) {
@@ -490,9 +491,9 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 		{name: "a child running in another live tree", child: otherChild, code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of " + other + ", not " + adoptionTree,
 			seed: func(a *adoptionHarness) {
 				parent := other
-				a.recordIssue(record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testProject, Title: other,
+				a.recordIssue(record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: other,
 					Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "C"})
-				a.recordIssue(record.Issue{Key: otherChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testProject, Title: otherChild,
+				a.recordIssue(record.Issue{Key: otherChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: otherChild,
 					Parent: &parent, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "D", LastDispatchSeq: 1})
 				seed(a, func(tx pgx.Tx) error {
 					return a.records.PutSlot(context.Background(), tx, record.Slot{Issue: other, Index: 1, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)})
@@ -565,10 +566,10 @@ func TestReleaseOfAClosedTreesMemberIsAcceptedWhole(t *testing.T) {
 	// A tree whose root is finished with no linger left to run, holding one member that never
 	// started a phase, recorded on a repository of its own.
 	a.recordIssue(record.Issue{Key: closed, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: closed, Project: testProject, Title: closed, Phase: phase.Done, Generation: 3,
+		Tree: closed, Project: testDispatchProject, Title: closed, Phase: phase.Done, Generation: 3,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1})
 	a.recordIssue(record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: closed, Project: testProject, Title: member, Parent: record.ParentOf(closed), Phase: phase.Admitted,
+		Tree: closed, Project: testDispatchProject, Title: member, Parent: record.ParentOf(closed), Phase: phase.Admitted,
 		Generation: 3, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 	a.shows(member, "todo", adoptionTree, 2, true)
 
@@ -611,14 +612,14 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 	const closed, member, blocker = "LEGION-500", "LEGION-501", "LEGION-402"
 	a := newAdoptionHarness(t, 2)
 	a.recordIssue(record.Issue{Key: closed, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: closed, Project: testProject, Title: closed, Phase: phase.Done, Generation: 3,
+		Tree: closed, Project: testDispatchProject, Title: closed, Phase: phase.Done, Generation: 3,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1})
 	a.recordIssue(record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: closed, Project: testProject, Title: member, Parent: record.ParentOf(closed), Phase: phase.Admitted,
+		Tree: closed, Project: testDispatchProject, Title: member, Parent: record.ParentOf(closed), Phase: phase.Admitted,
 		Generation: 3, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 	// The mirror knows the blocker is unfinished and nothing of the link to it.
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return a.records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: blocker, Project: testProject, Seq: 1,
+		return a.records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: blocker, Project: testDispatchProject, Seq: 1,
 			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
 	}); err != nil {
 		t.Fatalf("seed the blocker's mirror row: %v", err)
@@ -680,7 +681,7 @@ func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
 	// The mirror knows the blocker is unfinished and nothing of the link to it: the child's own
 	// row is the one its event wrote, under no parent and waiting on nothing.
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return a.records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: blocker, Project: testProject, Seq: 1,
+		return a.records.PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: blocker, Project: testDispatchProject, Seq: 1,
 			Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
 	}); err != nil {
 		t.Fatalf("seed the blocker's mirror row: %v", err)
