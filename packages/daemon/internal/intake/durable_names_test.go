@@ -395,9 +395,10 @@ func TestAFreshDaemonCreatesEachDurableAtAFreshNameAndKeepsItAcrossBoots(t *test
 }
 
 // At the stream's consumer cap a fresh daemon's create is refused, and the daemon dials no
-// connection for its retired names: it cannot delete them (its grant has no consumer delete), so
-// reading each one first would open a connection per retired name for nothing (consumernames'
-// NoDelete). The boot stops with the cap's refusal, and the operator's cleanup frees the slots.
+// connection for its retired names: it cannot delete them (its grant holds no delete of its own
+// consumers), so reading each one first would open a connection per retired name for nothing
+// (consumernames' NoDelete). The boot stops with the cap's refusal, and the operator's cleanup
+// frees the slots.
 func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -563,7 +564,7 @@ func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
 				consumers.Close()
 				t.Fatal("the fresh boot opened over a convert's replace whose fixed name the stream still holds")
 			}
-			if !strings.Contains(err.Error(), "no consumer delete") {
+			if !strings.Contains(err.Error(), "holds no delete of its own consumers") {
 				t.Fatalf("the fresh boot over a held fixed name = %v, want it to name the delete the daemon cannot make", err)
 			}
 			if op := selectionOf(t, pool, dispatch).Op; op == nil || op.Old != dispatch {
@@ -852,7 +853,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 		calls.noNameCreatedTwice(t, spec.Project)
 		if deleted := calls.deleted(t, spec.Project); len(deleted) != 0 {
-			t.Fatalf("the daemons sent deletes of %v, want none: the daemon's grant has no consumer delete", deleted)
+			t.Fatalf("the daemons sent deletes of %v, want none: the daemon's grant holds no delete of its own consumers", deleted)
 		}
 	})
 }
@@ -1097,10 +1098,11 @@ func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 }
 
 // A daemon name is retired only after a create nobody answered, and the daemon itself never deletes
-// it (its grant has no consumer delete): the operator's status lists it from the daemon's records
-// (pgstore.Store.List on the daemon's database) and judges each record by the family's
-// naming (consumernames.CheckFamily), and its cleanup deletes it, once it has landed and the owner
-// check by the same naming passes (consumernames.OwnsFamily), and touches nothing the record selects.
+// it (its grant holds no delete of its own consumers, only of each earlier release's durable): the
+// operator's status lists it from the daemon's records (pgstore.Store.List on the daemon's
+// database) and judges each record by the family's naming (consumernames.CheckFamily), and its
+// cleanup deletes it, once it has landed and the owner check by the same naming passes
+// (consumernames.OwnsFamily), and touches nothing the record selects.
 func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

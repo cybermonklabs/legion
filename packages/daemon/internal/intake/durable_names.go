@@ -40,9 +40,10 @@ import (
 // retained message of its filter (DeliverAll); once its create lands the record saves its own
 // delivered sequence + 1 as the start a recovery creates at (first). Nothing here reads the
 // stream: a last floor carries the stream identity the sentinel records (streamID). And the daemon
-// deletes nothing: its NATS grant has no consumer delete, so a name it retires after a create
-// nobody answered stays on the server until the operator's `envoy-infra consumer-names cleanup`
-// deletes it (durableServer.Delete).
+// deletes none of its own consumers: the one delete its NATS grant holds is of each earlier
+// release's durable (natsgrant.DaemonEarlierConsumers), so a name it retires after a create nobody
+// answered stays on the server until the operator's `envoy-infra consumer-names cleanup` deletes
+// it (durableServer.Delete).
 
 // nameNotSettledLine is the message of the ERROR line a failed name step writes (durableNames.failed).
 const nameNotSettledLine = "intake: a durable consumer's physical name could not be settled"
@@ -168,8 +169,9 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, rema
 		StreamID:          d.streamID,
 		MissingRecord:     d.missingRecord,
 		NativeFirstCreate: true,
-		// The daemon's grant has no consumer delete (durableServer.Delete), so at a full cap it
-		// reads no retired name for a delete it cannot make: the operator's cleanup frees them.
+		// The daemon's grant holds no delete of its own consumers (durableServer.Delete), only of
+		// each earlier release's durable, so at a full cap it reads no retired name for a delete it
+		// cannot make: the operator's cleanup frees them.
 		NoDelete: true,
 		Owner:    fmt.Sprintf("legion daemon %s, pid %d", spec.Project, os.Getpid()),
 		Now:      spec.Now,
@@ -593,8 +595,9 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 	return consumer.CachedInfo(), nil
 }
 
-// Delete refuses: the daemon's grant has no consumer delete (natsgrant's daemon entries), so the
-// request would draw no answer. A retired daemon name is the operator's cleanup's to delete.
+// Delete refuses: the daemon's grant holds no delete of its own consumers, only of each earlier
+// release's durable (natsgrant's daemon entries, natsgrant.DaemonEarlierConsumers), so the request
+// would draw no answer. A retired daemon name is the operator's cleanup's to delete.
 func (s durableServer) Delete(_ context.Context, name string) error {
-	return fmt.Errorf("delete consumer %s: the daemon's NATS grant has no consumer delete; `envoy-infra consumer-names cleanup` deletes a retired daemon name with the operator's credential", name)
+	return fmt.Errorf("delete consumer %s: the daemon's NATS grant holds no delete of its own consumers; `envoy-infra consumer-names cleanup` deletes a retired daemon name with the operator's credential", name)
 }

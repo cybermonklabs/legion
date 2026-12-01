@@ -182,16 +182,18 @@ const (
 // (DaemonEarlierConsumers), by name. It grants no other delete.
 //
 // connection is the name a Legion daemon on fresh consumer names gives the connection it makes
-// every call on one generation on (daemon_generation.go). When it is exactly <name>/<generation>
-// for the name of a consumer of one of the projects' tables and a generation that is a
-// consumernames.FreshName suffix, 22 letters and digits (DaemonGenerationConnection), the grant
-// holds that one fresh name, <name>~<generation>, as it holds the table's consumers: its create on
-// its consumer's filter, its info, its pull and its acknowledgements, and no probe. When it is
-// exactly <probe>/<generation> for the probe of a Dispatch consumer of those tables, the grant
-// holds the create of <probe>~<generation> on that consumer's filter, and no other call on it. Any
-// other name adds nothing: "", a fixed name alone, a fresh name, a generation that is no
-// consumernames.FreshName suffix, a name of another project's consumer or of no consumer of the
-// table, and every other client's name.
+// every call on one generation on (daemon_generation.go). The grant reads it before one build
+// token it may end in, a space and legion@<commit> with a whole commit id, 40 lower-case hex
+// digits, as the daemon names its own connection. When the name it reads is exactly
+// <name>/<generation> for the name of a consumer of one of the projects' tables and a generation
+// that is a consumernames.FreshName suffix, 22 letters and digits (DaemonGenerationConnection),
+// the grant holds that one fresh name, <name>~<generation>, as it holds the table's consumers: its
+// create on its consumer's filter, its info, its pull and its acknowledgements, and no probe. When
+// it is exactly <probe>/<generation> for the probe of a Dispatch consumer of those tables, the
+// grant holds the create of <probe>~<generation> on that consumer's filter, and no other call on
+// it. Any other name adds nothing: "", a fixed name alone, a fresh name, a generation that is no
+// consumernames.FreshName suffix, a generation followed by any text but one build token, a name of
+// another project's consumer or of no consumer of the table, and every other client's name.
 //
 // So every entry that can reach a subject in the private form, and every filter a create names
 // there, begins private.<P>. of one of projects. Refused, naming the entry: a KV bucket's call; a

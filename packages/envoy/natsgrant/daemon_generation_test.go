@@ -231,3 +231,52 @@ func TestAHeldProbeConnectionGetsItsOwnProbesCreateAlone(t *testing.T) {
 		})
 	}
 }
+
+// A daemon names each generation's connection with its build after it, as it names its own
+// connection (natsauth.ConnectionName): <name>/<gen> legion@<commit>, a whole commit id. The grant
+// reads the name before that one token, so a consumer's or a probe's connection that names its
+// build is granted exactly what the bare name is: a consumer's generation its four calls, a
+// probe's generation its create. Any other text after the generation adds nothing: a second
+// token, a token whose commit is short, long, upper-case or no hex, a token after no space or two,
+// any other word, a trailing space and a tab. One subtest for each consumer and probe of the
+// table. The control is the same grant on no connection, which admits none of those calls.
+func TestAGenerationConnectionThatNamesItsBuildIsGrantedItsGeneration(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	build := " legion@" + commit
+	without := heldGrant(t, "PRIV")
+	type generation struct {
+		name  string
+		calls []string
+	}
+	var generations []generation
+	for _, consumer := range daemonTable(t, "PRIV") {
+		generations = append(generations, generation{consumer.Name, generationCalls(consumer.Name+"~"+ownGeneration, consumer.Filter)})
+		if consumer.Probe != "" {
+			generations = append(generations, generation{consumer.Probe, []string{heldCreate + consumer.Probe + "~" + ownGeneration + "." + consumer.Filter}})
+		}
+	}
+	for _, g := range generations {
+		t.Run(kindOf("PRIV", g.name), func(t *testing.T) {
+			bare := natsgrant.DaemonGenerationConnection(g.name + "~" + ownGeneration)
+			require.Equal(t, g.name+"/"+ownGeneration, bare)
+			named := bare + build
+			held := connectedGrant(t, named, "PRIV")
+			for _, subject := range g.calls {
+				require.True(t, admits(held.Publish, subject), "the connection %q is granted %s", named, subject)
+				require.False(t, admits(without.Publish, subject), "the control, no connection, admits %s", subject)
+			}
+			require.Len(t, addedEntries(held, without), len(g.calls), "the connection %q adds its generation's calls and nothing else", named)
+			require.Equal(t, connectedGrant(t, bare, "PRIV"), held, "the connection %q is granted what the bare name %q is", named, bare)
+
+			for _, trailing := range []string{
+				build + build, build + " legion@" + strings.Repeat("f", 40),
+				" legion@" + commit[:39], " legion@" + commit[:7], " legion@" + commit + "8",
+				" legion@" + strings.ToUpper(commit), " legion@" + commit[:39] + "g",
+				"legion@" + commit, "  legion@" + commit, "\tlegion@" + commit,
+				" legion@", " legion", " legion@main", " build", " ", "\t", build + " ", build + "\t",
+			} {
+				require.Equal(t, without, connectedGrant(t, bare+trailing, "PRIV"), "connection %q", bare+trailing)
+			}
+		})
+	}
+}

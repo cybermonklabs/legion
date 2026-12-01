@@ -52,7 +52,8 @@ import (
 //
 // The grant is held on connection too, the CONNECT's name (Request.Name): a daemon connection
 // named for one generation of one of those consumers, or of a Dispatch consumer's probe
-// (natsgrant.DaemonGenerationConnection), is granted that one fresh name beside the fixed ones.
+// (natsgrant.DaemonGenerationConnection), with or without the daemon's one build token after it
+// (legion@<commit>), is granted that one fresh name beside the fixed ones.
 // So a held daemon's token can create one durable for each connection it names for a new
 // generation, with no bound here: the grant bounds a connection, not a daemon, and the durables
 // outlive their connections. Every tenant shares ENVOY_NOTIFICATIONS's max_consumers of 24000

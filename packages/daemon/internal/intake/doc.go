@@ -31,10 +31,14 @@
 //     (natsgrant.DaemonGenerationConnection), which the auth service may grant that one consumer;
 //     each probe's create is a name of its own too, <probe>~<id>, sent on a connection of its
 //     own, <probe>/<id>, closed once the create is answered; each <id> is a fresh suffix
-//     (consumernames.FreshName). A daemon NATS connection keeps no reconnect buffer
-//     (natsauth.Connect), so nothing sent while it is cut is sent after the
-//     reconnect. The daemon reads nothing of the stream for these names and deletes no consumer: a
-//     name it retires is the operator's `envoy-infra consumer-names cleanup` to delete.
+//     (consumernames.FreshName). Each such connection's name ends in the daemon's build token,
+//     ` legion@<commit>`, when its build has one, as its own connection's name does
+//     (natsauth.ConnectionName), and the auth service reads the name before that token. A daemon
+//     NATS connection keeps no reconnect buffer (natsauth.Connect), so nothing sent while it is
+//     cut is sent after the reconnect. The daemon reads nothing of the stream for these names and
+//     deletes none of its own consumers: the one delete its NATS grant holds is of each earlier
+//     release's durable (natsgrant.DaemonEarlierConsumers), so a name it retires is the
+//     operator's `envoy-infra consumer-names cleanup` to delete.
 //
 // Any other value of `consumer_names` refuses the daemon's start, naming it. The daemon logs its mode
 // first at its boot, before any NATS connect (package daemon's consumerNamesLine).
