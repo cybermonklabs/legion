@@ -19,4 +19,4 @@ body: |-
   `streamsOperatorMade` unset, every static user renders as before.
 time: 2026-11-21T02:35:03Z
 custom:
-    Issue: streams-operator-made
+    Issue: pr6707

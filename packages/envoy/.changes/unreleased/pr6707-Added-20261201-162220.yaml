@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `envoy-infra hold` sets the NATS writer hold on the clustered hub: while a hold is set, the
+  auth service refuses every client but the operator (decision label `held`), every declared
+  server has restarted since the hold began, and the report shows no client connected but the
+  operator and the auth service. The hold's row and journal are in the secrets broker's
+  Postgres, signed by the operator's key. Its words are `status`, `prepare`, `set`, `abort`,
+  `release`, `restore`, `prove`, `keygen` and `broker-check`. `hold prepare` and `hold set` take
+  `--minters-job <name>`: they run the minter auditor Job from its CronJob, check its one pod
+  against the pinned form, and read its log as the minter report. `hold set` reads the serving
+  broker's pods and refuses one at another digest than `--broker-digest`. `envoy-infra buckets`
+  (`create`, `recreate`, `backup`, `restore --from`) and `envoy-infra streams update|census`
+  change the hub's protected streams only inside a hold of their workflow, and every word
+  refuses a `--nats` URL it cannot read before any dial. With `BROKER_NATS_HOLD_READ` false,
+  the broker reads no hold row and answers `released`, so a release changes no decision.
+time: 2026-12-01T16:22:20Z
+custom:
+    Issue: pr6707
