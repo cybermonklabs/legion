@@ -32,9 +32,11 @@ import (
 // reasons is, do not open on runtime.BreakingDrift: runtime.Breaks). That is so of a round the
 // project's controller asked for, and of a round the walk opened only for a start or a claim of a
 // role the pod was built without (runtime.DriftRoles), or for a start that waits on a slot whose
-// launcher was built before the credential wait (runtime.DriftCredentialWait), each a kind that
-// drains and that a start waits on: every role the pod was built with keeps working in it, and only
-// the waiting start cannot run until the pod is replaced. A kept volume that the issue's next pod
+// launcher was built before the credential wait (runtime.DriftCredentialWait), or for an act told
+// to an owner that waits on its slot's launcher, which answers no credential check
+// (runtime.DriftCredentialCheck), each a kind that drains and that a start or an act waits on:
+// every role the pod was built with keeps working in it, and only the waiting start or act cannot
+// go on until the pod is replaced. A kept volume that the issue's next pod
 // mounts is no exception: R7 keeps such a pod as it keeps any other, since a replacement would stop
 // the turn that runs at the bound and its subagents although the volume keeps the files.
 // A round over a drift that breaks the pod (a reason of a kind runtime.DriftDeclarations declares
@@ -162,7 +164,7 @@ type podWaiter struct {
 // before it. plans is the sweep's one reading of the issue's plan (podDrift.plans), which judges
 // each wait.
 func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, plans podPlanRoles, declined pods.IdleDecline) {
-	waiters := append(awaitingWaiters(s.runtime, issue, pod, group, plans), ownerCheckWaiters(s.runtime, s.supervisor, issue, pod)...)
+	waiters := append(awaitingWaiters(s.runtime, issue, pod, group, plans), ownerCheckWaiters(s.runtime, s.supervisor, issue, pod, s.clockNow())...)
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, waiters,
 		func(starts, acts []claim.Role, made string) string {
 			return podWaitDeclinedWords(issue, pod, starts, acts, made, declined, true)

@@ -168,6 +168,50 @@ func TestAMergeForwardAskedOfTheOwnerWaitsForTheImplementApp(t *testing.T) {
 	})
 }
 
+// The withdrawal of a merge forward asked of the owner asks the owner for no act: it tells the owner
+// that the merge is no longer its work, and is queued once the ask is withdrawn, when the owner's
+// slot no longer acts as the implementer for it (record.OwnersMergeForward). On
+// `implementer:owner reviewer`, standing at the reviewer's step, the record holds the ask of the
+// owner withdrawn, as the workflow's withdrawUnowed leaves it, and the withdrawal to the owner is
+// delivered at once, with no write or check of the owner's slot, although the slot's files answer
+// that they do not hold the implement App.
+//
+// The control: the withdrawal judged as an act as the implementer waits on the slot, and nothing is
+// published.
+func TestAWithdrawalOfAMergeForwardAskedOfTheOwnerIsToldAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newOwnerHoldRig(t, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "implementer:owner", "reviewer")
+	r.relaunched(t, ownerHoldLaunch, ownerHoldSession)
+	r.started(t, "step", 1, true)
+	r.askedOf(t, r.owner, phase.Reviewing)
+	ctx := context.Background()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := r.records.PullRequest(ctx, tx, "LEGION-1")
+		if err != nil || pr == nil {
+			return errors.Join(err, errors.New("LEGION-1 records no pull request"))
+		}
+		withdrawn := *pr.MergeForward
+		withdrawn.Withdrawn = true
+		pr.MergeForward = &withdrawn
+		return r.records.PutPullRequest(ctx, tx, *pr)
+	}); err != nil {
+		t.Fatalf("withdraw the merge forward asked of LEGION-1's owner: %v", err)
+	}
+	r.rt.ScriptSlotHolds(runtime.ErrSlotCredentialPending)
+	message := mergeForwardAsk(r.owner, phase.Reviewing)
+	message.Step = record.MergeForwardWithdrawn
+	row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, "LEGION-1", message, r.now))
+	if err := r.runner.execute(ctx, row); err != nil {
+		t.Fatalf("the withdrawal to the owner = %v, want it delivered", err)
+	}
+	if got := r.published(); len(got) != 1 {
+		t.Fatalf("the withdrawal to the owner published %v, want one message", got)
+	}
+	if calls := slotCalls(r.rt, r.owner); len(calls) != 0 {
+		t.Fatalf("the withdrawal asked the owner's slot %v, want no write and no check", calls)
+	}
+}
+
 // The review a landed merge forward asks of the reviewer is an act as the reviewer, and GitHub
 // refuses an approval from the pull request's author, the implement App. On `implementer:owner
 // reviewer:owner` the review goes to the owner's claim. In the owner's retro, which the owner does

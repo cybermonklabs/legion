@@ -340,6 +340,7 @@
   - TestAWorkflowStartStartsAStoppedWorkerAgain  # 7.0 s
   - TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive
   - TestAWorkspaceCheckThatCannotShowACleanWorkspaceDeclinesTheRelease  # 0.9 s
+  - TestAWriteBackCutOffByAStopOnItsLastAttemptRunsAgain
   - TestAWriteBackThatAlwaysFailsHoldsLaterNoticesForItsAttemptsAlone
   - TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt  # 0.2 s
   - TestAnAlreadyTodoAndLabelledChildConsumesItsHandover  # 0.3 s
@@ -1028,6 +1029,7 @@
   - TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed  # 0.1 s
   - TestAWakeWhoseTakeOutcomeIsUnknownIsResumedByItsRetry  # 1.5 s
   - TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady  # 0.7 s
+  - TestAWithdrawalOfAMergeForwardAskedOfTheOwnerIsToldAtOnce
   - TestAWorkerLaunchIsOnItsIssuesRecordedRepository  # 0.0 s
   - TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery  # 0.1 s
   - TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing  # 0.1 s

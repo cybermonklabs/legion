@@ -204,9 +204,11 @@ func (r *outbox) mergeForwardTold(ctx context.Context, issue, head string, agent
 // App has reached its gh files: it reaches the owner once, after that write-back. The landed told to
 // the owner at its own step (record.Issue.StepWorker) says to go on with that step at the new
 // head, so it waits the same way for that step's App. The hold asks no act, only that the worker
-// stop writing the workspace, and goes at once.
+// stop writing the workspace, and goes at once; so does the withdrawal, which tells the owner that
+// the merge is no longer its work and asks no act either, and which is queued once the ask is
+// withdrawn, when the slot no longer acts as the implementer for it (record.OwnersMergeForward).
 func (r *outbox) ownerSlotActs(ctx context.Context, row record.OutboxRow, token claim.Token, payload record.MergeForwardMessage) error {
-	if payload.Step == record.MergeForwardHold {
+	if payload.Step == record.MergeForwardHold || payload.Step == record.MergeForwardWithdrawn {
 		return nil
 	}
 	return r.ownerSlotFor(ctx, row, token, payload.Role, errMergeForwardWaits, "merge-forward "+string(payload.Step)+" row")

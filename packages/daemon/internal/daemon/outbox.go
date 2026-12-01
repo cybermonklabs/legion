@@ -6162,7 +6162,7 @@ func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, i
 				"row", row.ID, "issue", issue, "role", role, "pod", pod, "error", err)
 			return "", false, nil
 		}
-		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue], plans), row.CreatedAt)
+		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue], plans, r.now()), row.CreatedAt)
 		if !declined.CheckedSince(began) {
 			return "", false, nil
 		}

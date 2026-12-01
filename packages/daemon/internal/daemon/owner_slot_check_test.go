@@ -38,6 +38,25 @@ func ownerCheckReading(t *testing.T, r *ownerHoldRig) podDrift {
 	return s.groupDrift(context.Background(), "LEGION-1", group, nil)
 }
 
+// ownerCheckBootReading is the first reading since the daemon's boot of LEGION-1's pod pod-1, made
+// by the issue for an update round found open there (bootIssuePodDrift), over the owner's claim.
+func ownerCheckBootReading(t *testing.T, r *ownerHoldRig) runtime.DriftReasons {
+	t.Helper()
+	sup := r.runner.supervisor
+	s := &supervision{cfg: config.Config{Project: "LEGION"}, plan: plan{project: "legion"}, log: quietLogger(), runtime: sup.deps.Runtime, supervisor: sup}
+	group := []supervise.Claim{{Token: r.owner, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
+		State: supervise.StateWorking, Locator: podUpdateLocator(r.owner, "LEGION-1", "pod-1")}}
+	reader, ok := sup.deps.Runtime.(runtime.IssuePodDriftReader)
+	if !ok {
+		t.Fatal("the runtime reads no pod's drift by its issue")
+	}
+	reasons, err := s.bootIssuePodDrift(context.Background(), reader, "LEGION-1", group, "", "pod-1", nil)
+	if err != nil {
+		t.Fatalf("the boot reading of pod-1 = %v", err)
+	}
+	return reasons
+}
+
 // An act told to the owner as a role of another App than its own waits until its slot's launcher
 // says the slot's gh files hold that App (slotHoldsApp), and a launcher of an image before the
 // credential check never says it (runtime.ErrAwaitsPodUpdate). The row of such an act holds the
@@ -45,12 +64,14 @@ func ownerCheckReading(t *testing.T, r *ownerHoldRig) podDrift {
 // of the owner's `implementer:owner` step has waited on that launcher, the sweep's reading of the
 // pod carries one reason of runtime.DriftCredentialCheck naming the owner's slot and the pod, which
 // opens a round and breaks nothing, and the waits on the pod are dated from that ask (waitBegan).
-// Once the check answers, as the launchers of the pod that replaces it do, the owner-step is
+// While it waits, the slot is not written for the implement App at all, so the owner's gh keeps its
+// own App. The first reading by the issue of a round found open at the daemon's boot carries the
+// same reason once the owner-step asked again since the boot (bootIssuePodDrift). Once a launcher
+// that answers the check stands, as the launchers of the pod that replaces it do, the owner-step is
 // published and the reading carries no reason.
 //
-// The controls: the reading before any act waits carries no reason, the launcher's image alone
-// draining; and an owner-step of the owner's own App, the acceptance's, waits for nothing on that
-// launcher, so its reading carries none either.
+// The controls: before any act waits, the reading has no reason; and an owner-step of the owner's
+// own App, the acceptance's, waits for nothing on that launcher, so its reading has none either.
 func TestAnOwnersActOnALauncherThatCannotCheckOpensThePodsRound(t *testing.T) {
 	t.Parallel()
 	t.Run("a step of another App", func(t *testing.T) {
@@ -68,15 +89,22 @@ func TestAnOwnersActOnALauncherThatCannotCheckOpensThePodsRound(t *testing.T) {
 		if err := r.runner.execute(context.Background(), row); !errors.Is(err, errNoticeWaits) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 			t.Fatalf("the implementer's owner-step on a launcher that cannot check = %v, want it held for the slot", err)
 		}
+		if calls := slotCalls(r.rt, r.owner); len(calls) != 0 {
+			t.Fatalf("the owner-step on a launcher that cannot check asked the slot %v, want no write of the implement App and no check", calls)
+		}
 		drift := ownerCheckReading(t, r)
 		want := runtime.DriftReasons{{Kind: runtime.DriftCredentialCheck, Text: credentialCheckReason(claim.Agent(claim.RoleArchitect), "pod-1")}}
 		if drift.reading != podRead || !slices.Equal(drift.reasons, want) || !drift.reasons.OpensRound() || drift.reasons.Breaks() {
 			t.Fatalf("the sweep reads the pod the owner-step waits on as %+v, want the reasons %+v, which open a round and break nothing", drift, want)
 		}
-		if began := waitBegan(r.runner.supervisor.deps.Runtime, r.runner.supervisor, "LEGION-1", "pod-1", nil, nil, podPlanRoles{}); began.IsZero() {
+		if boot := ownerCheckBootReading(t, r); !slices.Equal(boot, want) {
+			t.Fatalf("the boot reading of the pod the owner-step asked again on since the boot = %+v, want %+v", boot, want)
+		}
+		if began := waitBegan(r.runner.supervisor.deps.Runtime, r.runner.supervisor, "LEGION-1", "pod-1", nil, nil, podPlanRoles{}, time.Now()); began.IsZero() {
 			t.Fatalf("the waits on the pod began at the zero time, want the owner-step's ask")
 		}
 
+		r.runner.supervisor.deps.Runtime = r.rt
 		r.rt.ScriptSlotHolds(nil)
 		row.LeaseToken = leaseOutboxRow(t, r.pool, row.ID)
 		if err := r.runner.execute(context.Background(), row); err != nil {

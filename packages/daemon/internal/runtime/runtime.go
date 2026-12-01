@@ -273,7 +273,9 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // kind a start waits on (DriftKind.StartWaits; internal/daemon's waitingStartDrift): a slot or role
 // the pod was built without whose start or claim waits for the pod (DriftRoles), and a slot whose
 // launcher was built before the credential wait where a start that gives that slot's claim another
-// role waits for the pod (DriftCredentialWait). Those kinds drain, so their reasons carry no mark.
+// role waits for the pod (DriftCredentialWait), and a slot of an owner whose launcher answers no
+// credential check where an act told to the owner waits for the pod (DriftCredentialCheck;
+// internal/daemon's ownerCheckDrift). Those kinds drain, so their reasons carry no mark.
 // A round records its reasons as one string at its open
 // (DriftReasons.String, RoundReasons, supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round

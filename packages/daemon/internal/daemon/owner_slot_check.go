@@ -79,6 +79,15 @@ func (w *slotCheckWaits) of(issue string, now time.Time) []ownerCheckWait {
 	return waits
 }
 
+// clockNow is the moment of the plan's clock, which the walk dates and judges its waits by, and the
+// wall clock where the plan names none, as the daemon's own plan does (supervise.RealClock).
+func (s *supervision) clockNow() time.Time {
+	if s.plan.clock == nil {
+		return time.Now()
+	}
+	return s.plan.clock.Now()
+}
+
 // ownerCheckWait is one owner's wait that stands, as slotCheckWaits.of answers it.
 type ownerCheckWait struct {
 	owner claim.Token
@@ -90,15 +99,16 @@ type ownerCheckWait struct {
 // credential check (runtime.SlotCredentialChecks), with the slot it is read in (waitSlot, the
 // owner's own slot, the architect's). It is the one reading of whether an owner's act waits on the
 // pod, which the drift (ownerCheckDrift), the date of the waits on the pod (waitBegan) and the
-// controller's notice of a wait a decline holds back (ownerCheckWaiters) read. A runtime with no
-// pods, and no pod, answer none.
-func ownerCheckWaitsOn(rt runtime.Runtime, sup *supervisor, issue, pod string) []ownerCheckWait {
+// controller's notice of a wait a decline holds back (ownerCheckWaiters) read, each at now, its own
+// reader's clock, which judges how fresh each wait is. A runtime with no pods, and no pod, answer
+// none.
+func ownerCheckWaitsOn(rt runtime.Runtime, sup *supervisor, issue, pod string, now time.Time) []ownerCheckWait {
 	checks, ok := rt.(runtime.SlotCredentialChecks)
 	if !ok || pod == "" || sup == nil {
 		return nil
 	}
 	var on []ownerCheckWait
-	for _, held := range sup.slotChecks.of(issue, time.Now()) {
+	for _, held := range sup.slotChecks.of(issue, now) {
 		live, checking, err := checks.SlotChecksCredential(issue, waitSlot(held.owner, claim.RoleArchitect))
 		if err == nil && !checking && live == pod {
 			on = append(on, held)
@@ -115,9 +125,9 @@ func ownerCheckWaitsOn(rt runtime.Runtime, sup *supervisor, issue, pod string) [
 // round asks each role to push first, its read of the workspace keeps a pod that holds work that
 // origin does not hold (roundKeeps), and the pod that replaces it has launchers that answer the
 // check, so the act's next ask is answered.
-func ownerCheckDrift(rt runtime.Runtime, sup *supervisor, issue, pod string) runtime.DriftReasons {
+func ownerCheckDrift(rt runtime.Runtime, sup *supervisor, issue, pod string, now time.Time) runtime.DriftReasons {
 	var reasons runtime.DriftReasons
-	for _, held := range ownerCheckWaitsOn(rt, sup, issue, pod) {
+	for _, held := range ownerCheckWaitsOn(rt, sup, issue, pod, now) {
 		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftCredentialCheck,
 			Text: credentialCheckReason(waitSlot(held.owner, claim.RoleArchitect), pod)})
 	}
@@ -130,9 +140,9 @@ func ownerCheckDrift(rt runtime.Runtime, sup *supervisor, issue, pod string) run
 // token with ownerCheckWaitKey, so it is told once for each decline and apart from any claim that
 // waits; the owner's role, the architect; and how the pod was made, before its launchers answered a
 // credential check. The owner's claim runs, so the wait is of its act (podWaiter.act).
-func ownerCheckWaiters(rt runtime.Runtime, sup *supervisor, issue, pod string) []podWaiter {
+func ownerCheckWaiters(rt runtime.Runtime, sup *supervisor, issue, pod string, now time.Time) []podWaiter {
 	var waiters []podWaiter
-	for _, held := range ownerCheckWaitsOn(rt, sup, issue, pod) {
+	for _, held := range ownerCheckWaitsOn(rt, sup, issue, pod, now) {
 		waiters = append(waiters, podWaiter{key: string(held.owner) + ownerCheckWaitKey, role: claim.RoleArchitect,
 			made: "before " + launchersAnsweredCredentialCheck, act: true})
 	}

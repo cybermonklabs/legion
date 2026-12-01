@@ -66,6 +66,35 @@ func TestAWriteBackThatAlwaysFailsHoldsLaterNoticesForItsAttemptsAlone(t *testin
 	}
 }
 
+// A daemon stop ends the context of a write-back that runs, and the lane settles the row on a fresh
+// context. On the write-back's last attempt that end is no failure of the write: the attempt's error
+// is the cancelled context's, which a retry repairs, so the row stands to run again after the
+// restart, and no line says the slot was dropped.
+//
+// The control: the last attempt's error wrapped as the write-back's last failure
+// (slotWriteBackDropped) finishes the row and logs slotWriteBackDroppedLine.
+func TestAWriteBackCutOffByAStopOnItsLastAttemptRunsAgain(t *testing.T) {
+	t.Parallel()
+	r := newOwnerHoldRig(t, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "implementer:owner", "reviewer")
+	r.started(t, "step", 1, true)
+	r.rt.ScriptSlotWrite(context.Canceled)
+	slot := r.slotCredentialRow(t)
+	slot.Attempts, slot.LeaseToken = slotWriteBackAttempts-1, leaseOutboxRow(t, r.pool, slot.ID)
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	err := r.runner.execute(stopped, slot)
+	if err == nil || permanentRefusal(slot, err) {
+		t.Fatalf("the last attempt cut off by the stop = %v, want an error a retry repairs", err)
+	}
+	r.runner.settle(context.Background(), slot, err)
+	if !outboxRowStands(t, r, slot.ID) {
+		t.Fatal("the write-back cut off on its last attempt was finished, want it to stand and run again")
+	}
+	if dropped := loggedMessages(t, r.logged.String(), slotWriteBackDroppedLine); len(dropped) != 0 {
+		t.Fatalf("the write-back cut off by the stop logged %v, want no line that says it was dropped", dropped)
+	}
+}
+
 // A write-back reads the App of the role the owner's slot acts as now (sameApp). While the owner
 // does `coder:owner`, a step of a role its issue's plan defines, a read of that plan that fails is
 // the row's error and no answer: the row writes nothing and stands, to be retried on its backoff,
