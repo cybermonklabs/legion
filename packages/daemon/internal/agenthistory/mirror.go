@@ -51,8 +51,8 @@ var keySafe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // RecordedAt out, which the listener sets.
 type Entry = listenerwire.LegionAgentEntry
 
-// entryOf is the registry entry of row, or why it has none: a session id the registry cannot key,
-// or a row whose token is not the one its project, issue and role build.
+// entryOf is the registry entry of row, or why it has none: a session id outside the registry's
+// pattern, or a row whose token is not the one its project, issue and role build.
 func entryOf(row store.AgentConversation) (Entry, string) {
 	if !keySafe.MatchString(row.Session) {
 		return Entry{}, "its session id is not one the registry can key"

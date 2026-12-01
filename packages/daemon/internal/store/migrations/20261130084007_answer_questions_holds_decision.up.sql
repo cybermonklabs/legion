@@ -2,12 +2,12 @@
 -- carries a person's decision it holds for the agent's wake, and whether the parked-decision relay
 -- carries that decision.
 --
--- A person's decision on the ask of an agent whose claim the daemon released goes to that agent,
--- through the outbox row that wakes its claim (agent_message). A decision that also asks is
+-- A person's decision on the ask of an agent whose claim the daemon released is for that agent,
+-- through the outbox row that is for waking its claim (agent_message). A decision that also asks is
 -- recorded as a question, held there, and given with the row the loop writes once the question is
 -- answered or given unanswered (answer_questions.wake, 20261130084005_released_agent_messages). If
 -- the claim fails or retires before that row wakes it, no session of the claim takes the message
--- again, so the row passes the decision on as the agent-decision notice an unreleased agent's
+-- again, so the row is to pass the decision on as the agent-decision notice an unreleased agent's
 -- decision is, to the architect that owns the issue or the controller. For that the row carries
 -- the decision (record.AgentMessageDecision), and the loop reads whether a question holds one
 -- from holds_decision, which the loop writes where it records the question and never changes
@@ -23,8 +23,7 @@
 -- would reach nobody.
 --
 -- Every row before this one reads false in both columns: its wake row, written or still to be
--- written, carries no decision and ends undelivered, with one line, where the claim has failed or
--- retired.
+-- written, carries no decision.
 --
 -- There is no down file: migrations here are forward-only. The release before this one names
 -- answer_questions in no statement, so it boots with the two columns standing, and its migrator

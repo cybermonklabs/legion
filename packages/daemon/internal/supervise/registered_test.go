@@ -44,8 +44,8 @@ func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 // runs under the claim-write bound as every store write of a decision does (Machine.write): a
 // database that has stopped answering holds the registration one bound, not the length of the
 // outage. The call is made once and its failure answers nothing: the claim's registration has
-// landed, and the next boot's backfill records the conversation. Here Deps.Registered returns only
-// when its context ends, and the registration still answers within a small multiple of the bound.
+// landed. Here Deps.Registered returns only when its context ends, and the registration still
+// answers within a small multiple of the bound.
 func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 	const bound = 200 * time.Millisecond
 	const answerWithin = 10 * bound

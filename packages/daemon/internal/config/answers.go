@@ -690,10 +690,9 @@ func checkRoutesFile(path string, keys []providerKey) error {
 // runtime.tmux.session_dsn_file, kept so by resolveTmux; its own IAM login on session_database's
 // instance under cloudsql-iam; none under runtime tmux's files store, whose conversations are files
 // on the daemon's own host. Each store refuses the key it does not use, as runtime.kubernetes'
-// session keys do; under runtime tmux the block names nothing, since the daemon reads the
-// conversations where its panes keep them. A database store whose own key is unset answers off,
-// the warning that the loop is off (answersOff), in place of a store: a deployment that names no
-// connection runs as one without `answers`.
+// session keys do; under runtime tmux the block names nothing. A database store whose own key is
+// unset answers off, the warning that the loop is off (answersOff), in place of a store: a
+// deployment that names no connection runs as one without `answers`.
 func conversationStoreOf(read *answersFile, configDir string, rt Runtime) (store ConversationStore, off string, err error) {
 	k := rt.Kubernetes
 	if k == nil {

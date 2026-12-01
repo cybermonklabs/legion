@@ -17,9 +17,7 @@
 -- with the table standing. A rollback leaves the table and this version's schema_version row as
 -- they are, so no statement is owed on the way back and this header carries none: the roll forward
 -- finds the version recorded, does not run this file again, and finds every conversation as this
--- release left it. What the rollback costs is the conversations the release before starts: it
--- records none of them, so a session that registered only while it ran has no row after the roll
--- forward until a registration or a backfill by title records it.
+-- release left it.
 create table agent_conversations (
   session text primary key,
   project text not null,

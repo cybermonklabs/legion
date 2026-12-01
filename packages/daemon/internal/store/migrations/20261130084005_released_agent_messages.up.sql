@@ -3,10 +3,10 @@
 --
 -- The answer loop answers for an agent whose claim the daemon released (suspended_by = 'released':
 -- an idle release of its issue pod, or a project's pause) as it answers for any stopped agent, and
--- gives that agent everything else it does not answer through one outbox row that wakes the claim
--- and delivers the message once the woken session holds its role: the outbox kind agent_message
--- (record.AgentMessage), which 20261130084008_outbox_kinds_with_the_agent_message adds to the
--- outbox's kind check.
+-- gives that agent everything else it does not answer through one outbox row, which is for waking
+-- the claim and delivering the message once the woken session holds its role: the outbox kind
+-- agent_message (record.AgentMessage), which 20261130084008_outbox_kinds_with_the_agent_message
+-- adds to the outbox's kind check.
 --
 -- answer_questions.wake marks a question whose claim was released when the loop received or
 -- decided it: a person's decision that also asks, received for a released claim, is held for the

@@ -1252,8 +1252,8 @@ type Deps struct {
 	// recorded session registering again (reregister), with the claim as written: the daemon's record
 	// of the conversations its agents have had (agent_conversations), which no close, suspension or
 	// retirement takes back. It is called while the machine decides, so its context ends at the
-	// claim-write bound (Machine.bounded), as every store write of a decision does: it is called once,
-	// and what it could not write by then is the next boot's backfill to record. nil tells no one.
+	// claim-write bound (Machine.bounded), as every store write of a decision does: it is called once.
+	// nil tells no one.
 	Registered func(ctx context.Context, c Claim)
 	// IssueInTurn names a claim of issue other than except whose agent is in a turn now, or is
 	// about to be, and reports whether there is one. The roles of an issue work one jj workspace,
@@ -6209,8 +6209,8 @@ func (m *Machine) pendingWriteMethod() string {
 
 // registered tells Deps.Registered of the registration persist just wrote, under the claim-write
 // bound (bounded), so a database that has stopped answering does not hold the machine's lock for
-// the length of the outage. It is one call and no retry: Deps.Registered answers nothing, logs a
-// write it could not make, and the next boot's backfill records the conversation.
+// the length of the outage. It is one call and no retry: Deps.Registered answers nothing and logs a
+// write it could not make.
 func (m *Machine) registered(ctx context.Context) {
 	if m.deps.Registered == nil {
 		return

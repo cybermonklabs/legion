@@ -186,7 +186,7 @@ func TestAWritesOutcomeIsItsAnswersStatus(t *testing.T) {
 	if got := writer.Entry(ctx, entry("ses-long")); got != Refused {
 		t.Fatalf("a write answered 409 came to %v, want Refused", got)
 	}
-	refusals := log.lines("the Envoy listener refused an agent registry write; it is not sent again", "path=/v1/legion/agents/sessions/ses-long", "status=409")
+	refusals := log.lines("the Envoy listener refused an agent registry write", "path=/v1/legion/agents/sessions/ses-long", "status=409")
 	if len(refusals) != 1 || !strings.Contains(refusals[0], long[:4096]) || strings.Contains(refusals[0], long[:4097]) {
 		t.Errorf("the 409 was logged as %q, want one line naming its answer's first 4096 bytes", refusals)
 	}
@@ -331,8 +331,7 @@ func TestAStoredEntryTheListenerCannotDecodeIsRefusedLoggedOnceAndCounted(t *tes
 // host goes, and the resolver's error names that host: the line a write no listener answered is
 // logged with holds no part of the tail, in its ASCII form or in the `xn--` form a tail that is not
 // ASCII is dialed by. A password holding a "/" ends the authority there, so url.Parse reads its
-// head as the port and no write is built: that line, whose error quotes the URL whole, holds no
-// part of the password either.
+// head as the port and no write is built: that line holds no part of the password either.
 func TestAWritesLoggedErrorHoldsNoPartOfThePassword(t *testing.T) {
 	t.Parallel()
 	passwordAt := "legion:p" + "@"

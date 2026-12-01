@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Backfill records, at boot, the conversations the daemon's agents had before their registrations
-// were recorded, each found by the title its session gave itself (Title). A conversation is
+// Backfill records the conversations the daemon's agents had before their registrations were
+// recorded, each found by the title its session gave itself (Title). A conversation is
 // recorded, as a scanned one, only when neither of two marks tells its session a subagent's (where
 // it lies: inside a session's directory; or a header that names a seanceSource), its title names
 // an issue role and issue (never the controller's), and its last envoy-role-claim entry names that

@@ -161,7 +161,7 @@ func (w *Writer) put(ctx context.Context, route, path, session string, body any)
 		}
 		return Refused
 	case status == http.StatusBadRequest || status == http.StatusConflict || malformed:
-		w.log.Warn("the Envoy listener refused an agent registry write; it is not sent again", "route", route, "path", path,
+		w.log.Warn("the Envoy listener refused an agent registry write", "route", route, "path", path,
 			"status", status, "answer", strings.TrimSpace(redact.Read(string(answer), cut)))
 		return Refused
 	default:

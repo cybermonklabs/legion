@@ -1,8 +1,8 @@
 -- 20261130084008_outbox_kinds_with_the_agent_message.up.sql — the outbox kind agent_message, the
 -- answer loop's message to an agent whose claim the daemon released.
 --
--- An agent_message row (record.AgentMessage) gives such an agent what the answer loop does not
--- answer for it: the row wakes the claim and delivers the message once the woken session holds its
+-- An agent_message row (record.AgentMessage) is for giving such an agent what the answer loop does
+-- not answer for it: waking the claim and delivering the message once the woken session holds its
 -- role (20261130084005_released_agent_messages). It runs on the role-message lane, a project's
 -- pause holds it, and it holds the issue's pod (the store's idleWaitingKinds).
 --
