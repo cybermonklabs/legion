@@ -206,7 +206,7 @@ func RegistryIDs(ctx context.Context, r *gitx.Repo, rev string) ([]string, error
 
 // Enumerate lists the maps a carry over base..target applies: the registry directories target's
 // tree holds and base's does not, each read and parsed from target (never from the branch), in
-// the order the first commit of target's first-parent history that adds the directory appears.
+// the order target's first-parent history adds them (ordered).
 func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded, error) {
 	atTarget, err := RegistryIDs(ctx, r, target)
 	if err != nil {
@@ -225,51 +225,99 @@ func Enumerate(ctx context.Context, r *gitx.Repo, base, target string) ([]Loaded
 	if len(added) == 0 {
 		return nil, nil
 	}
-	// Each first-parent commit of target after base with the files it adds under the registry,
-	// against its first parent: "\x00<commit>\x00" then its paths, oldest first.
-	out, err := r.Run(ctx, nil, "log", "--first-parent", "--diff-merges=first-parent", "--reverse", "--no-renames",
-		"--diff-filter=A", "--name-only", "-z", "--format=%x00%H", target, "^"+base, "--", RegistryDir+"/")
+	order, err := ordered(ctx, r, target, base, added)
 	if err != nil {
 		return nil, err
 	}
-	addedBy := map[string]string{}
-	var order []string
-	commit := ""
-	for _, field := range strings.Split(string(out), "\x00") {
-		field = strings.TrimLeft(field, "\n")
-		if field == "" {
-			continue
-		}
-		if !strings.Contains(field, "/") {
-			commit = field
-			continue
-		}
-		rest, ok := strings.CutPrefix(field, RegistryDir+"/")
-		if !ok {
-			continue
-		}
-		id, _, _ := strings.Cut(rest, "/")
-		if _, seen := addedBy[id]; !seen && slices.Contains(added, id) {
-			addedBy[id] = commit
-			order = append(order, id)
-		}
-	}
 	var loaded []Loaded
-	for _, id := range order {
-		m, err := Read(ctx, r, target, id)
+	for _, a := range order {
+		m, err := Read(ctx, r, target, a.id)
 		if err != nil {
 			return nil, err
 		}
-		loaded = append(loaded, Loaded{Manifest: m, Dir: RegistryDir + "/" + id, Commit: addedBy[id]})
+		loaded = append(loaded, Loaded{Manifest: m, Dir: RegistryDir + "/" + a.id, Commit: a.commit})
 	}
 	for _, id := range added {
-		if _, ok := addedBy[id]; !ok {
+		if !slices.ContainsFunc(order, func(a addition) bool { return a.id == id }) {
 			return nil, &refuse.Refusal{Kind: "unordered-move-map", Subject: RegistryDir + "/" + id,
 				Reason: fmt.Sprintf("%s holds this map and %s does not, but no first-parent commit of %s after %s adds it, so its order among the moves is unknown", target, base, target, base),
 				Next:   "carry onto a target whose first-parent history holds the move's merge, such as origin/main after `git fetch origin`"}
 		}
 	}
 	return loaded, nil
+}
+
+// addition is a map and the commit of the outermost first-parent history that added it.
+type addition struct{ id, commit string }
+
+// ordered lists the maps of wanted that tip's first-parent history after stop adds, in the order
+// it adds them. Where one commit adds several of them and is a merge of two parents, they keep
+// the order of its second parent's first-parent history after its first parent, read the same
+// way: a stacked parent's carry merge brings every map main added since the parent's base at
+// once. One commit that adds several and is no such merge gives them no order, and is refused.
+func ordered(ctx context.Context, r *gitx.Repo, tip, stop string, wanted []string) ([]addition, error) {
+	// Each first-parent commit of tip after stop with the files it adds under the registry,
+	// against its first parent: "\x00<commit> <parents>\x00" then its paths, oldest first.
+	out, err := r.Run(ctx, nil, "log", "--first-parent", "--diff-merges=first-parent", "--reverse", "--no-renames",
+		"--diff-filter=A", "--name-only", "-z", "--format=%x00%H %P", tip, "^"+stop, "--", RegistryDir+"/")
+	if err != nil {
+		return nil, err
+	}
+	type commit struct {
+		id      string
+		parents []string
+		adds    []string
+	}
+	var commits []*commit
+	seen := map[string]bool{}
+	for _, field := range strings.Split(string(out), "\x00") {
+		field = strings.TrimLeft(field, "\n")
+		if field == "" {
+			continue
+		}
+		if !strings.Contains(field, "/") {
+			words := strings.Fields(field)
+			commits = append(commits, &commit{id: words[0], parents: words[1:]})
+			continue
+		}
+		rest, ok := strings.CutPrefix(field, RegistryDir+"/")
+		if !ok || len(commits) == 0 {
+			continue
+		}
+		id, _, _ := strings.Cut(rest, "/")
+		if !seen[id] && slices.Contains(wanted, id) {
+			seen[id] = true
+			last := commits[len(commits)-1]
+			last.adds = append(last.adds, id)
+		}
+	}
+	var order []addition
+	for _, c := range commits {
+		switch {
+		case len(c.adds) == 1:
+			order = append(order, addition{c.adds[0], c.id})
+		case len(c.adds) > 1 && len(c.parents) == 2:
+			inner, err := ordered(ctx, r, c.parents[1], c.parents[0], c.adds)
+			if err != nil {
+				return nil, err
+			}
+			if len(inner) != len(c.adds) {
+				return nil, unordered(c.id, c.adds, "it is a merge whose second parent's first-parent history does not add each of them in its own commit")
+			}
+			for _, a := range inner {
+				order = append(order, addition{a.id, c.id})
+			}
+		case len(c.adds) > 1:
+			return nil, unordered(c.id, c.adds, "it adds them in one commit")
+		}
+	}
+	return order, nil
+}
+
+func unordered(commit string, ids []string, why string) error {
+	return &refuse.Refusal{Kind: "unordered-move-map", Subject: RegistryDir + "/{" + strings.Join(ids, ",") + "}",
+		Reason: fmt.Sprintf("commit %s adds these maps together and %s, so their order among the moves is unknown", commit, why),
+		Next:   "each move lands its map in a commit of its own (tools/moves/README.md, \"Make a move\"); carry onto a target whose history adds them one by one"}
 }
 
 // Match reports whether a map's pattern selects p. A pattern with no *, ? or [ is a path: it
