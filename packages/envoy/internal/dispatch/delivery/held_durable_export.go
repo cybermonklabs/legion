@@ -12,14 +12,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // HeldDurable is a heldDurable for a consumer outside this package: Dispatch's Legion state intake
 // (legion.Intake) delivers from its own durable under that durable's own hold and consumer lease,
 // exactly as the two intakes here deliver from theirs, so that of every envoy-dispatch process one
-// delivers from it at a time. Its owner names the durable's config, how a message is keyed, how
-// one is handled, what runs as each subscription is made, and what runs once a take-over has bound
-// the durable; Run, Queue and Stop are what it does with them.
+// delivers from it at a time, and names its consumers as they do (ApplyNaming). Its owner names the
+// durable's config, how a message is keyed, how one is handled, what runs as each subscription is
+// made, and what runs once a take-over has bound the durable; ApplyNaming, Run, Queue and Stop are
+// what it does with them.
 type HeldDurable struct {
 	heldDurable
 }
@@ -58,6 +60,18 @@ func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() 
 	return held
 }
 
+// ApplyNaming names the durable's consumers by naming, the process's ENVOY_CONSUMER_NAMES, by the
+// rule StartIntakes names its two durables by (IntakeNaming.apply): in the fixed mode each
+// take-over reads the cutover marker in pool before it deletes or creates anything, and over a
+// store the cutover converted refuses and tells naming.Converted; in the fresh mode the durable's
+// selection record is its row dispatch/<durable> of pool's intake_consumers, each take-over
+// connects its generation's connection through connect (dispatch-intake/<durable>/<generation>,
+// fresh_names.go), and the client NewHeldDurable was given only reads the stream. The owner calls
+// it once, before Run. A durable the family table refuses, none of Dispatch's, is its error.
+func (h *HeldDurable) ApplyNaming(pool *store.Pool, connect func(name string) (*bus.Client, error), naming IntakeNaming) error {
+	return naming.apply(pool, connect, &h.heldDurable)
+}
+
 // Run delivers from the durable while this process holds its hold, and stands by for the hold
 // otherwise, until ctx ends; then it stops delivering and releases the hold under intakeStopBudget
 // from ctx's end, as the intakes' Runs do (heldDurable.run), and returns.
@@ -65,15 +79,16 @@ func (h *HeldDurable) Run(ctx context.Context) {
 	h.run(ctx)
 }
 
-// Stop, called once Run has returned, closes the durable's NATS client and then waits for any
-// hand-back finalizer Run left behind, as StartIntakes' stop does for the intakes (stopIntakes). A
-// closed client makes such a finalizer settle: its close reset each socket that carried an
-// unconfirmed hand-back (bus.Client.MarkUnconfirmed), so the finalizer releases the hold through
-// the still-open database pool before Stop returns. So an owner that closes the pool after Stop,
-// as cmd/dispatch's shutdown does, closes it under no finalizer's write.
+// Stop, called once Run has returned, closes the durable's NATS clients and waits for any
+// hand-back finalizer Run left behind, as StartIntakes' stop does for the intakes (closeDurables):
+// in the fresh mode the connection of the generation it delivered from, none before its first
+// take-over, and the client it was given, which reads the stream. A closed client makes such a
+// finalizer settle: its close reset each socket that carried an unconfirmed hand-back
+// (bus.Client.MarkUnconfirmed), so the finalizer releases the hold through the still-open database
+// pool before Stop returns. So an owner that closes the pool after Stop, as cmd/dispatch's
+// shutdown does, closes it under no finalizer's write.
 func (h *HeldDurable) Stop() {
-	h.nats.Close()
-	h.waitFinalizers()
+	closeDurables(&h.heldDurable)
 }
 
 // Queue hands work to key's goroutine of the subscription this process delivers on, behind the

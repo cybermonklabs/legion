@@ -17,22 +17,23 @@ import (
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The fresh mode (ENVOY_CONSUMER_NAMES=fresh, IntakeNaming) names each of the intakes' durables by
-// a logical name, delivery-events or delivery-jobs, and gives every consumer created for it a
-// physical name of its own, <logical>~<generation>, created once and never again: nats-server can
-// leave a deleted consumer's late state write in a consumer created next under the same name, which
-// then skips messages after a restart (internal/dispatch/delivery's take-over deletes and creates
-// its durable on every change of holder). The logical name's selection record, Dispatch's
-// family's row dispatch/<logical> of the intake_consumers table (pgstore.Store of
-// DispatchFamily), says which physical name the intake delivers from (its current), and the
-// protocol that keeps it is consumernames.Names: Step 0 settles an operation another process left
-// open, a take-over replaces the current with a fresh generation at the predecessor's ack floor +
-// 1, saved before anything is deleted, and the check writes the current's last ack floor and
-// deletes the retired generations.
+// The fresh mode (ENVOY_CONSUMER_NAMES=fresh, IntakeNaming) names each of Dispatch's held durables
+// by a logical name, delivery-events, delivery-jobs or the Legion state intake's
+// legion-state-events, and gives every consumer created for it a physical name of its own,
+// <logical>~<generation>, created once and never again: nats-server can leave a deleted consumer's
+// late state write in a consumer created next under the same name, which then skips messages after
+// a restart (internal/dispatch/delivery's take-over deletes and creates its durable on every change
+// of holder). The logical name's selection record, Dispatch's family's row dispatch/<logical> of
+// the intake_consumers table (pgstore.Store of DispatchFamily), says which physical name the intake
+// delivers from (its current), and the protocol that keeps it is consumernames.Names: Step 0
+// settles an operation another process left open, a take-over replaces the current with a fresh
+// generation at the predecessor's ack floor + 1, saved before anything is deleted, and the check
+// writes the current's last ack floor and deletes the retired generations.
 //
 // Every call is refused until Dispatch's sentinel row, envoy.sentinel/dispatch, says the cutover
 // is done (consumernames.Admit), and a missing table, sentinel or row is a refusal too, never a
@@ -50,8 +51,10 @@ import (
 // settles the operation it left. The intake's own connection, named as in the fixed mode, reads
 // only the stream.
 
-// IntakeNaming is how the intakes name their durables' consumers: the process's
+// IntakeNaming is how Dispatch's held durables name their consumers: the process's
 // ENVOY_CONSUMER_NAMES, read once at its start. A process changes mode only by a restart.
+// StartIntakes names its two durables by it, and HeldDurable.ApplyNaming a held durable outside
+// this package, the Legion state intake's, by the same rule (apply).
 type IntakeNaming struct {
 	Mode consumernames.Mode
 	// Steps counts each step of the fresh mode's protocol by durable, operation and outcome
@@ -62,6 +65,31 @@ type IntakeNaming struct {
 	// on the intake's own goroutine, under its consumer lease, so it must not block; nil refuses
 	// and tells nothing.
 	Converted func(error)
+}
+
+// apply names each of durables by naming, before any of them runs. In the fixed mode each
+// take-over reads the cutover marker in pool before it changes anything and refuses a converted
+// store, telling naming.Converted (guardFixedNames). In the fresh mode each durable's selection
+// record is its row of pool's intake_consumers, Dispatch's family's store (pgstore.Store of
+// DispatchFamily), each generation's connection is one connect opens, and each step is counted on
+// naming.Steps (nameFreshly). A durable the family table refuses is its error.
+func (naming IntakeNaming) apply(pool *store.Pool, connect func(name string) (*bus.Client, error), durables ...*heldDurable) error {
+	if naming.Mode != consumernames.ModeFresh {
+		for _, durable := range durables {
+			durable.guardFixedNames(pool, naming.Converted)
+		}
+		return nil
+	}
+	records, err := pgstore.New(consumernames.DispatchFamily, pool)
+	if err != nil {
+		return fmt.Errorf("the intakes' selection store: %w", err)
+	}
+	for _, durable := range durables {
+		if err := durable.nameFreshly(records, connect, naming.Steps); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CheckNamingMode is what a process in mode checks of the selection table at its start, before
@@ -138,8 +166,8 @@ type fixedGuard struct {
 
 // guardFixedNames has each fixed take-over of the durable read the cutover marker in db, under the
 // durable's consumer lease, before it deletes or creates anything (fixedNamesAllowed), and call
-// converted, which must not block, when it reads the store converted. StartIntakes guards every
-// fixed intake; nil converted only refuses.
+// converted, which must not block, when it reads the store converted. Every fixed durable of
+// Dispatch's is guarded (IntakeNaming.apply); nil converted only refuses.
 func (d *heldDurable) guardFixedNames(db pgstore.Querier, converted func(error)) {
 	d.guard = &fixedGuard{db: db, converted: converted}
 }
@@ -280,7 +308,7 @@ const generationConnectWithin = 5 * time.Second
 // take-over sets it to the connection of the generation it delivers from. Its naming, metadata and
 // key rule are the family table's for Dispatch's store (consumernames.FamilyNaming of
 // DispatchFamily), the ones an operator's reader judges the record and the consumer by
-// (consumernames.CheckFamily, OwnsFamily); a durable the table refuses, none of Dispatch's two, is
+// (consumernames.CheckFamily, OwnsFamily); a durable the table refuses, none of Dispatch's three, is
 // its error.
 func (d *heldDurable) nameFreshly(store consumernames.Store, connect func(string) (*bus.Client, error), steps *metrics.Counter) error {
 	naming, err := consumernames.FamilyNaming(consumernames.DispatchFamily, d.name)
@@ -791,6 +819,9 @@ func (d *heldDurable) takeOverFresh(context.Context) {
 	d.nats, d.recorded, d.subject, f.current = candidate.client, bound, subject, current
 	d.tuning.log.Info("dispatch delivery: NATS consumer bound", "name", d.name, "physical", current, "subject", d.config(d.tuning).FilterSubject,
 		"start_seq", sel.Record.Start, "generation", bus.MetadataGeneration(sel.Info.Config.Metadata, consumerGenerationKey))
+	if d.bound != nil {
+		d.bound()
+	}
 	if d.boundHook != nil {
 		d.boundHook()
 	}

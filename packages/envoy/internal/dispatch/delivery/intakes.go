@@ -6,8 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -146,7 +144,8 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // take-over, refusing a store the cutover converted (guardFixedNames, IntakeNaming.Converted). In
 // the fresh mode each intake's client only reads the stream, and each take-over connects its own
 // generation's connection through connect (fresh_names.go), with its selection records in pool's
-// intake_consumers.
+// intake_consumers. The Legion state intake's durable is named by the same rule
+// (IntakeNaming.apply, HeldDurable.ApplyNaming).
 func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, naming IntakeNaming) (stop func(), err error) {
 	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, naming)
 }
@@ -158,12 +157,6 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	if github == nil {
 		tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 		return func() {}, nil
-	}
-	var records *pgstore.Store
-	if naming.Mode == consumernames.ModeFresh {
-		if records, err = pgstore.New(consumernames.DispatchFamily, pool); err != nil {
-			return nil, fmt.Errorf("the intakes' selection store: %w", err)
-		}
 	}
 	intakeClient, err := connect(intakeConnectionName)
 	if err != nil {
@@ -180,41 +173,33 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	intake.windowRepos = windowRepos
 	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, realJobClock{}, settings)
 	durables := []*heldDurable{&intake.heldDurable, &job.heldDurable}
-	if naming.Mode == consumernames.ModeFresh {
-		for _, durable := range durables {
-			if err := durable.nameFreshly(records, connect, naming.Steps); err != nil {
-				intakeClient.Close()
-				jobClient.Close()
-				return nil, err
-			}
-		}
-	} else {
-		for _, durable := range durables {
-			durable.guardFixedNames(pool, naming.Converted)
-		}
+	if err := naming.apply(pool, connect, durables...); err != nil {
+		intakeClient.Close()
+		jobClient.Close()
+		return nil, err
 	}
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })
 	running.Go(func() { intake.Run(ctx) })
 	running.Go(func() { job.Run(ctx) })
-	return sync.OnceFunc(func() {
-		stopIntakes(&running, durables...)
-		for _, durable := range durables {
-			if durable.fresh != nil {
-				durable.fresh.reader.Close()
-			}
-		}
-	}), nil
+	return sync.OnceFunc(func() { stopIntakes(&running, durables...) }), nil
 }
 
-// stopIntakes waits for their Runs, closes their NATS clients through each durable, then waits for
-// any hand-back finalizer each Run left behind. A closed client makes such a finalizer settle: its
-// close reset each socket that carried an unconfirmed hand-back (bus.Client.MarkUnconfirmed), so the
-// finalizer releases its hold through the still-open database pool before this stop returns, with
-// none of that hand-back's bytes left to send (StartIntakes).
-// A fresh-mode durable that never took its durable over holds no client.
+// stopIntakes waits for their Runs, then closes each durable's clients (closeDurables).
 func stopIntakes(running *sync.WaitGroup, durables ...*heldDurable) {
 	running.Wait()
+	closeDurables(durables...)
+}
+
+// closeDurables closes the NATS clients of durables whose Runs have returned, through each
+// durable, then waits for any hand-back finalizer each Run left behind, then closes the stream's
+// reader of each fresh-mode durable (freshNaming.reader). A closed client makes such a finalizer
+// settle: its close reset each socket that carried an unconfirmed hand-back
+// (bus.Client.MarkUnconfirmed), so the finalizer releases its hold through the still-open database
+// pool before this returns, with none of that hand-back's bytes left to send (StartIntakes). A
+// fresh-mode durable that never took its durable over holds no client of a generation (nats is nil
+// until its first take-over), only its reader.
+func closeDurables(durables ...*heldDurable) {
 	for _, durable := range durables {
 		if durable.nats != nil {
 			durable.nats.Close()
@@ -222,5 +207,10 @@ func stopIntakes(running *sync.WaitGroup, durables ...*heldDurable) {
 	}
 	for _, durable := range durables {
 		durable.waitFinalizers()
+	}
+	for _, durable := range durables {
+		if durable.fresh != nil {
+			durable.fresh.reader.Close()
+		}
 	}
 }

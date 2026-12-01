@@ -1432,7 +1432,7 @@ func main() {
 	// operation and outcome; registered in every mode, so the series' absence says no step ran.
 	durableNameSteps := met.NewCounter(
 		"envoy_dispatch_durable_names_total",
-		"Steps of the delivery intakes' fresh consumer names (ENVOY_CONSUMER_NAMES=fresh), by durable (delivery-events, delivery-jobs), op (select, create, replace, recover, missing_current, last_floor, cleanup) and outcome (ok, adopted, retired, refused, conflict, limit, error); refused is a call stopped before anything changed: the cutover not run, a missing selection table, sentinel or row, or no safe start",
+		"Steps of the fresh consumer names of Dispatch's held durables (ENVOY_CONSUMER_NAMES=fresh), by durable (delivery-events, delivery-jobs, legion-state-events), op (select, create, replace, recover, missing_current, last_floor, cleanup) and outcome (ok, adopted, retired, refused, conflict, limit, error); refused is a call stopped before anything changed: the cutover not run, a missing selection table, sentinel or row, or no safe start",
 	)
 	if natsClient != nil {
 		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
@@ -1455,8 +1455,12 @@ func main() {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
+		// The delivery intakes and the Legion state intake name their durables by the one naming:
+		// each durable's take-over is guarded in the fixed mode and takes a fresh generation in the
+		// fresh one (delivery.IntakeNaming).
+		intakeNaming := delivery.IntakeNaming{Mode: boot.ConsumerNames, Steps: durableNameSteps, Converted: storeConverted}
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos,
-			delivery.IntakeNaming{Mode: boot.ConsumerNames, Steps: durableNameSteps, Converted: storeConverted})
+			intakeNaming)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -1468,7 +1472,7 @@ func main() {
 		// name, a project's reads at least legion.ReadRetryAfter apart, and no recurring timer
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake)
+		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, intakeNaming)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
