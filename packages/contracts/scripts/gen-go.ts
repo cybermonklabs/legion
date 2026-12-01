@@ -68,6 +68,7 @@ import {
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
   SEARCH_OPERATOR_PHRASE,
@@ -75,6 +76,7 @@ import {
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
+  SPEC_CHECK_RESULT_BOUND_MS,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
@@ -223,9 +225,6 @@ function splitAtSentinels(built: string, ...sentinels: string[]): string[] {
   return parts;
 }
 
-// goConcat is the Go expression a builder's text becomes: its literal parts, read by
-// splitAtSentinels, with each Go value between them. A part the builder left empty is left out
-// rather than written as "".
 function goConcat(parts: string[], values: string[]): string {
   const terms = parts.flatMap((part, index) => {
     const value = values[index];
@@ -502,6 +501,9 @@ const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 // Dispatch writes and the string search-answer.ts compares against cannot drift apart.
 const SearchDegradedEmbedderUnavailable = ${JSON.stringify(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE)}
 
+// SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
+const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TIMEOUT)}
+
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a
 // quoted phrase, the OR between two words, and a -word it leaves out. Generated from
@@ -623,6 +625,12 @@ const SpecCheckObservedMax = ${SPEC_CHECK_OBSERVED_MAX}
 const SpecCheckObservedStart = ${SPEC_CHECK_OBSERVED_START}
 const SpecCheckObservedCutNote = ${JSON.stringify(SPEC_CHECK_OBSERVED_CUT_NOTE)}
 const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
+
+// SpecCheckResultBound is the one bound of a CI job's \`dispatch result --project\`: the command
+// ends every call it makes within it, answered or not. Generated from SPEC_CHECK_RESULT_BOUND_MS in
+// packages/contracts, so a Go program that runs the command reads the command's own bound from the
+// one source, whatever that bound becomes.
+const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
 
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
 // DefaultThreadPageLimit the page size when a caller names no limit: GET
@@ -1151,10 +1159,6 @@ function name(key: string) {
   return key.split("_").map(title).join("");
 }
 
-// mapValues is the value shape of a map property - an object whose keys are the data, declared
-// with `additionalProperties` and no properties of its own - and undefined for every other
-// property, an object with named properties among them, which is rendered as a struct of its own
-// (renderEnvelopeObject).
 function mapValues(prop: Prop): Prop | undefined {
   if (prop.type !== "object" || prop.properties) return undefined;
   return prop.additionalProperties === false ? undefined : prop.additionalProperties;
@@ -1204,8 +1208,6 @@ function check(access: string, path: string, prop: Prop, depth = 1) {
   throw new Error(`unsupported required envelope type for ${path}`);
 }
 
-// What Validate() says about one property's value: the type's own Validate() when the property
-// names a hand-written Go type, else a switch over the words its enum holds.
 function valueChecks(key: string, prop: Prop, optional: boolean) {
   if (prop["x-go-type"]) {
     return `\tif err := e.${name(key)}.Validate(); err != nil {\n\t\treturn err\n\t}`;
@@ -1322,9 +1324,6 @@ ${validate}
 }`;
 }
 
-// The envelope's object properties that are structs of their own (renderEnvelopeObject). A map
-// property is the Go map envelopeKind names it, so it has neither a struct of its own nor
-// required keys to check.
 function envelopeObjects(schema: Schema) {
   return Object.keys(schema.properties).filter(
     (key) => schema.properties[key].type === "object" && !mapValues(schema.properties[key])
@@ -1413,7 +1412,6 @@ function blockDescription(prop: BlockProp, what: string) {
   return prop.description;
 }
 
-// A description as comment lines of at most 100 columns, each behind prefix.
 function blockComment(text: string, prefix: string) {
   const lines: string[] = [];
   let line = "";
@@ -1601,8 +1599,6 @@ const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocum
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
 
-// Every generated file this script owns, each marked with the language it is written in: a Go
-// file is gofmt-formatted before it is written and before it is compared.
 const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
@@ -1702,7 +1698,6 @@ for (const { path, rendered } of outputs) {
   await Bun.write(path, rendered);
 }
 
-// One gofmt for every Go file written, rather than one spawn per output.
 if (fmt) {
   const gofmt = Bun.spawnSync({
     cmd: [

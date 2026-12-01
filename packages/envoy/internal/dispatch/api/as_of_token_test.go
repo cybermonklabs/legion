@@ -210,8 +210,8 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 // TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken builds every row's own chain as register
 // does (routeHandler), test hooks in, and sends each its probe body and a valid Idempotency-Key
 // under a read-only token cut an hour before the database's clock. The rows are read off the
-// table, not listed, and their kinds off their declarations (declaredClass), not off the row
-// (apiRoute.Read). The walk runs four times: with no as_of, with an as_of half an hour after the
+// table, not listed, and their kinds off their declarations (declaredClass), not off the mounted
+// route. The walk runs four times: with no as_of, with an as_of half an hour after the
 // token's cut, with an as_of an hour after the database's clock, and with an as_of that is no
 // time (yesterday). A token with no cut is refused each of the last two 400 INVALID_AS_OF on a
 // row of kind answers. On every pass:
